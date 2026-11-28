@@ -625,16 +625,6 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            if module == Some("Async")
-                && matches!(name, "join" | "try_join")
-                && let Some((_, _, rec)) = values.first()
-            {
-                for member in rec.members.values() {
-                    if !member.invocations.is_empty() {
-                        self.link_invocation(ctx, member);
-                    }
-                }
-            }
             return self.primitive(ctx, ledger, (name, sig), &values, args, span);
         }
         if let (Some(id), Expr::Path(path)) = (id, &callee.value)

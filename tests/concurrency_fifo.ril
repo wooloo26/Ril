@@ -246,3 +246,67 @@ fn main() @io -> () {
     }
     Io::println("{total}")
 }
+
+-- @case map_of_ctl_continuations_replace_remove_pop_and_defer_unwind run-pass backend=both
+-- @expect-stdout t1:step1
+-- @expect-stdout t2:step1
+-- @expect-stdout t1:step2
+-- @expect-stdout t2:defer
+use ril/io
+
+eff Yield {
+    ctl pause() -> ()
+}
+
+type Step {
+    Done
+    Paused(ctl() @io -> new Step)
+}
+
+fn unwind_step(step: Step) @io -> () {
+    match step {
+        Step::Done -> ()
+        Step::Paused(k) -> unwind_ctl(k)
+    }
+}
+
+fn start(work: fn() @Yield @io -> ()) @io -> new Step {
+    with {
+        ctl Yield::pause = \k -> Step::Paused(k)
+        work()
+        Step::Done
+    }
+}
+
+fn main() @io -> () {
+    let mut suspended: [int: Step] = [:]
+    defer {
+        while let Some((_, step)) = Map::pop_entry(mut suspended) {
+            unwind_step(step)
+        }
+    }
+    let s1 = start(\-> {
+        Io::println("t1:step1")
+        Yield::pause()
+        Io::println("t1:step2")
+    })
+    if let Some(old) = Map::replace(mut suspended, 1, s1) {
+        unwind_step(old)
+    }
+    let s2 = start(\-> {
+        defer Io::println("t2:defer")
+        Io::println("t2:step1")
+        Yield::pause()
+        Io::println("t2:unreachable")
+    })
+    if let Some(old) = Map::replace(mut suspended, 2, s2) {
+        unwind_step(old)
+    }
+    if let Some(step1) = Map::remove(mut suspended, 1) {
+        match step1 {
+            Step::Done -> ()
+            Step::Paused(k) -> unwind_step(k())
+        }
+    }
+    -- Task 2 remains in `suspended` and is unwound by `defer` via `Map::pop_entry`.
+}

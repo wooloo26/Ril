@@ -1,0 +1,40 @@
+-- Standard Time module: monotonic clock and thread sleep primitives plus simple helpers.
+
+-- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
+pub fn now_ms() @io -> int |> Nat
+
+-- Blocks the current thread for at least `ms` milliseconds (`@io`).
+pub fn sleep_ms(ms: Nat) @io -> ()
+
+-- Blocks the current thread for at least `secs` seconds (`@io`).
+pub fn sleep_secs(secs: Nat) @io -> () {
+    let ms = secs * 1000
+    if ms >= 0 {
+        sleep_ms(ms)
+    }
+}
+
+-- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@io`).
+pub fn elapsed_ms(since_ms: Nat) @io -> int |> Nat {
+    let diff = now_ms() - since_ms
+    if diff < 0 {
+        0
+    } else {
+        diff
+    }
+}
+
+-- Executes `action` and returns `(result, elapsed_ms)` (`@io`).
+--
+-- ```ril
+-- use ril/time
+-- fn bench() @io -> () {
+--     let (value, dt) = Time::measure_ms(\-> 20 + 22)
+--     assert(value == 42 && dt >= 0)
+-- }
+-- ```
+pub fn measure_ms<T>(via action: fn() @& -> T) @io -> new (T, int) {
+    let start = now_ms()
+    let out = action()
+    (out, elapsed_ms(start))
+}

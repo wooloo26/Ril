@@ -717,3 +717,42 @@ fn main() -> () {
     assert(mapped == [3, 6])
     assert(logs == ["tick", "f", "g", "route", "d1", "d2", "m", "m"])
 }
+
+-- @case spread_effect_discharged_on_callable_with_new_return_and_shared_handlers run-pass backend=both
+eff BoxOps {
+    fn make_pair(a: int, b: int) -> new (int, int)
+}
+
+eff Counter {
+    fn inc(delta: int) -> int
+    fn get() -> int
+}
+
+eff Combined {
+    ..BoxOps
+    ..Counter
+}
+
+fn run_combined(work: fn() @Combined -> (int, int)) -> (int, int) {
+    let mut state = .{ var count: 0 }
+    let ^mut st = state
+    with {
+        BoxOps::make_pair = \a, b -> (a, b)
+        Counter::inc = \delta -> {
+            st.count = st.count + delta
+            st.count
+        }
+        Counter::get = \-> st.count
+        work()
+    }
+}
+
+fn main() -> () {
+    let pair = run_combined(\-> {
+        let a = Counter::inc(10)
+        let _ = Counter::inc(32)
+        let b = Counter::get()
+        BoxOps::make_pair(a, b)
+    })
+    assert(pair == (10, 42))
+}

@@ -1527,3 +1527,59 @@ fn main() -> () {
     }
     assert(static_check)
 }
+
+-- @case time_primitives_and_helpers run-pass backend=both
+use ril/time
+
+fn main() @io -> () {
+    let t0 = Time::now_ms()
+    Time::sleep_ms(1)
+    Time::sleep_secs(0)
+    let dt = Time::elapsed_ms(t0)
+    assert(t0 >= 0 && dt >= 0)
+    let (val, took) = Time::measure_ms(\-> {
+        Time::sleep_ms(1)
+        42
+    })
+    assert(val == 42 && took >= 0)
+}
+
+-- @case time_requires_io compile-fail E0612
+use ril/time
+
+fn main() -> () {
+-- ^ E0612
+    let _ = Time::now_ms()
+}
+
+-- @case map_remove_plain_and_live_values run-pass backend=both
+fn main() -> () {
+    let mut plain: [int: int] = [1: 10, 2: 20]
+    assert(Map::remove(mut plain, 1) == Some(10))
+    assert(Map::remove(mut plain, 1) == None)
+    assert(len(ref plain) == 1)
+
+    let mut lists: [int: mut []int] = [1: [3, 4]]
+    if let Some(mut xs) = Map::remove(mut lists, 1) {
+        Array::push(mut xs, 5)
+        assert(xs == [3, 4, 5])
+    } else {
+        panic("expected removed list")
+    }
+    assert(len(ref lists) == 0)
+
+    let mut acc = .{ var n: 0 }
+    let ^mut shared = acc
+    shared.n = 10
+    let mut callbacks: [int: mut fn() &up -> int] = [:]
+    let _ = Map::replace(mut callbacks, 1, \-> {
+        shared.n = shared.n + 5
+        shared.n
+    })
+    if let Some(mut cb) = Map::remove(mut callbacks, 1) {
+        assert(cb() == 15)
+    } else {
+        panic("expected removed callback")
+    }
+    assert(shared.n == 15 && len(ref callbacks) == 0)
+}

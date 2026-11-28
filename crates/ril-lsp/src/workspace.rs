@@ -21,6 +21,7 @@ pub(crate) const STD_MODULES: &[(&str, &str)] = &[
     ("file", "File"),
     ("math", "Math"),
     ("panic", "Panic"),
+    ("time", "Time"),
     ("platform", "Platform"),
 ];
 

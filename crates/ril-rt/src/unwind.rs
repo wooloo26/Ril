@@ -28,7 +28,7 @@ pub struct Runtime {
     unwind_state: UnwindState,
     suspended: Vec<UnwindState>,
     pub(crate) ctl: crate::ctl::State,
-    pub(crate) reactor: crate::reactor::State,
+    clock_origin: Option<std::time::Instant>,
 }
 
 const _: () = {
@@ -41,6 +41,13 @@ const _: () = {
 };
 
 impl Runtime {
+    pub(crate) fn now_ms(&mut self) -> i64 {
+        let origin = *self
+            .clock_origin
+            .get_or_insert_with(std::time::Instant::now);
+        i64::try_from(origin.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+
     pub fn raise(&mut self, message: impl Into<String>) {
         if matches!(self.unwind_state, UnwindState::Panic(_))
             || self

@@ -90,16 +90,8 @@ pub enum Intrinsic {
     ReflectVariantAttrs,
     ReflectHasDefault,
     ReflectRawTypeKind,
-    AsyncNowMs,
-    AsyncTcpListen,
-    AsyncTcpConnect,
-    AsyncTcpTryAccept,
-    AsyncTcpTryRead,
-    AsyncTcpTryWrite,
-    AsyncTcpClose,
-    AsyncPollWait,
-    AsyncJoin,
-    AsyncTryJoin,
+    TimeNowMs,
+    TimeSleepMs,
 }
 
 impl Intrinsic {
@@ -143,16 +135,8 @@ impl Intrinsic {
                 | ReflectFieldAttrs
                 | ReflectVariantAttrs
                 | ReflectRawTypeKind
-                | AsyncNowMs
-                | AsyncTcpListen
-                | AsyncTcpConnect
-                | AsyncTcpTryAccept
-                | AsyncTcpTryRead
-                | AsyncTcpTryWrite
-                | AsyncTcpClose
-                | AsyncPollWait
-                | AsyncJoin
-                | AsyncTryJoin
+                | TimeNowMs
+                | TimeSleepMs
         )
     }
 }
