@@ -25,7 +25,7 @@ impl Checker<'_> {
     ) -> Ty {
         match name {
             "bool" | "int" | "f64" | "str" | "bytes" | "never" | "Type" | "Set" | "Derived"
-            | "Nominal" | "KeyOf"
+            | "Scoped" | "Nominal"
                 if !callee =>
             {
                 self.error(Code::E0319, span, "type value requires angle quotation");
@@ -459,44 +459,6 @@ impl Checker<'_> {
                     inner_ty
                 }
             }
-            "fields" => {
-                let key = if let Ty::TypeValue(Some(ty)) = first {
-                    match self.normalize(&ty) {
-                        Ty::Record(..) => Ty::Str,
-                        Ty::Tuple(_) | Ty::Unit => Ty::Int,
-                        Ty::Adt(adt)
-                            if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                                && adt.defining_scope != env.scope =>
-                        {
-                            self.error(Code::E0308, span, "opaque representation is sealed");
-                            Ty::Unknown
-                        }
-                        Ty::Adt(adt) => match self.representation(env, &adt) {
-                            Some(Ty::Record(..)) => Ty::Str,
-                            Some(Ty::Tuple(_) | Ty::Unit) => Ty::Int,
-                            _ => {
-                                self.error(
-                                    Code::E0358,
-                                    span,
-                                    "fields requires a tuple or record type",
-                                );
-                                Ty::Unknown
-                            }
-                        },
-                        Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => Ty::Unknown,
-                        _ => {
-                            self.error(Code::E0358, span, "fields requires a tuple or record type");
-                            Ty::Unknown
-                        }
-                    }
-                } else {
-                    Ty::Unknown
-                };
-                Ty::Array(Box::new(Member::plain(Ty::Tuple(vec![
-                    Member::plain(Ty::Mode),
-                    Member::plain(key),
-                ]))))
-            }
             "sum_tags" => {
                 if let Ty::TypeValue(Some(ty)) = first {
                     match self.normalize(&ty) {
@@ -531,32 +493,6 @@ impl Checker<'_> {
                     }
                 }
                 Ty::Array(Box::new(Member::plain(Ty::Str)))
-            }
-            "has_default" => {
-                if let Ty::TypeValue(Some(ty)) = &first {
-                    match self.normalize(ty) {
-                        Ty::Adt(adt)
-                            if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                                && adt.defining_scope != env.scope =>
-                        {
-                            self.error(Code::E0308, span, "opaque representation is sealed");
-                        }
-                        Ty::Record(..) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => {}
-                        Ty::Adt(adt)
-                            if matches!(self.representation(env, &adt), Some(Ty::Record(..))) => {}
-                        _ => {
-                            self.error(
-                                Code::E0358,
-                                span,
-                                "Reflect::has_default requires a record type",
-                            );
-                        }
-                    }
-                }
-                if let Some(key_ty) = types.get(1) {
-                    self.require(env, span, key_ty, &Ty::Str);
-                }
-                Ty::Bool
             }
             "derive" => first,
             "recover" => match self.normalize(&first) {

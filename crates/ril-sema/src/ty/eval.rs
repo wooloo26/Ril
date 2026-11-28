@@ -227,6 +227,16 @@ impl Checker<'_> {
     ) -> Option<Value> {
         match result {
             Ok(value) | Err(Signal::Return(value)) => {
+                if value.contains_closure() {
+                    if required {
+                        self.error(
+                            Code::E0814,
+                            span,
+                            "closure cannot escape compile-time evaluation",
+                        );
+                    }
+                    return None;
+                }
                 self.static_values.insert(span, value.clone());
                 Some(value)
             }

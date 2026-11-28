@@ -436,7 +436,16 @@ impl Checker<'_> {
                     Value::Unit
                 }),
             }),
-            Expr::Closure { .. } | Expr::Accessor(_) | Expr::Hole => Err(nonstatic(span)),
+            Expr::Closure { .. } | Expr::Accessor(_) => Ok(Value::Closure(Box::new(
+                crate::ty::value::StaticCallable::Closure {
+                    file: env.file,
+                    scope: env.scope,
+                    expr,
+                    captures: slots.locals.iter().map(|(&k, v)| (k, v.clone())).collect(),
+                    generics: env.generics.iter().map(|(&k, v)| (k, v.clone())).collect(),
+                },
+            ))),
+            Expr::Hole => Err(nonstatic(span)),
         }
     }
 
@@ -597,6 +606,13 @@ impl Checker<'_> {
             }
             DefinitionKind::Variant(_) => Ok(Value::Tag(def.name.value.clone(), Vec::new())),
             DefinitionKind::Type if self.hir.unit_constructor(id) => Ok(Value::Unit),
+            DefinitionKind::Function
+                if self.is_meta_fn(id) || self.hir.is_stdlib_file(def.name.span.file) =>
+            {
+                Ok(Value::Closure(Box::new(
+                    crate::ty::value::StaticCallable::Fn(id),
+                )))
+            }
             _ => Err(nonstatic(span)),
         }
     }

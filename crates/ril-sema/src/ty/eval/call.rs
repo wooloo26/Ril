@@ -195,23 +195,6 @@ impl Checker<'_> {
                         .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
                 }
                 DefinitionKind::Primitive(_)
-                    if name == "pop_front" && self.hir.primitive_module(id) == Some("Array") =>
-                {
-                    let [array] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, array.value, fuel)?;
-                    let Value::Array(items) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Array::pop_front requires an array"));
-                    };
-                    Ok(if items.is_empty() {
-                        none()
-                    } else {
-                        Value::Tag("Some".into(), vec![items.remove(0)])
-                    })
-                }
-                DefinitionKind::Primitive(_)
                     if name == "swap" && self.hir.primitive_module(id) == Some("Array") =>
                 {
                     let [array, i_arg, j_arg] = args else {
@@ -261,29 +244,6 @@ impl Checker<'_> {
                         return Err(defect(span, "static Array::remove index out of bounds"));
                     };
                     Ok(items.remove(idx))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "insert" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map, key, value] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, map.value, fuel)?;
-                    let key = self.evaluate(env, slots, key.value, fuel)?;
-                    let value = self.evaluate(env, slots, value.value, fuel)?;
-                    let Value::Map(entries) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Map::insert requires a map"));
-                    };
-                    if let Some((_, existing)) = entries
-                        .iter_mut()
-                        .find(|(stored, _)| ieee_equal(stored, &key))
-                    {
-                        *existing = value;
-                    } else {
-                        entries.push((key, value));
-                    }
-                    Ok(Value::Unit)
                 }
                 DefinitionKind::Primitive(_)
                     if name == "replace" && self.hir.primitive_module(id) == Some("Map") =>
@@ -442,35 +402,6 @@ impl Checker<'_> {
                             _ => Err(nonstatic(span)),
                         };
                     }
-                    if self.hir.is_stdlib_file(def.name.span.file)
-                        && self.hir.primitive_module(id) == Some("Array")
-                        && matches!(name, "filter" | "map")
-                    {
-                        let [array, callback] = args else {
-                            return Err(nonstatic(span));
-                        };
-                        let Value::Array(items) = self.evaluate(env, slots, array.value, fuel)?
-                        else {
-                            return Err(nonstatic(span));
-                        };
-                        let mut result = Vec::new();
-                        for item in items {
-                            let answer = self.eval_closure(
-                                env,
-                                slots,
-                                callback.value,
-                                vec![item.clone()],
-                                span,
-                                fuel,
-                            )?;
-                            if name == "map" {
-                                result.push(answer);
-                            } else if answer == Value::Bool(true) {
-                                result.push(item);
-                            }
-                        }
-                        return Ok(Value::Array(result));
-                    }
                     let mut evaluated = Vec::with_capacity(args.len());
                     for arg in args {
                         let place = if arg.mode == syntax::Mode::Mut {
@@ -486,6 +417,20 @@ impl Checker<'_> {
                         ));
                     }
                     self.eval_function_with_writeback(env, Some(slots), id, evaluated, span, fuel)
+                }
+                DefinitionKind::Local => {
+                    let values = self
+                        .eval_args(env, slots, args, fuel)?
+                        .into_iter()
+                        .map(|(_, value)| value)
+                        .collect();
+                    let callee_val = self.evaluate(env, slots, callee, fuel)?;
+                    match callee_val {
+                        Value::Closure(callable) => {
+                            self.eval_static_callable(env, *callable, values, span, fuel)
+                        }
+                        _ => Err(nonstatic(span)),
+                    }
                 }
                 _ => Err(nonstatic(span)),
             }
@@ -580,6 +525,7 @@ impl Checker<'_> {
     ) -> Eval {
         let def = self.hir.definition(id);
         let mut local = Env::new(def.name.span.file, def.scope);
+        local.caller_scope = env.caller_scope;
         local.phase = if env.phase == Phase::TypeEval {
             Phase::TypeEval
         } else {
@@ -676,6 +622,19 @@ impl Checker<'_> {
             }
             let outcome = match self.evaluate(&mut local, &mut slots, body, fuel) {
                 Err(Signal::Return(value)) => Ok(value),
+                Err(Signal::CompileError {
+                    code,
+                    span: err_span,
+                    message,
+                }) if self.hir.is_stdlib_file(err_span.file)
+                    && !self.hir.is_stdlib_file(span.file) =>
+                {
+                    Err(Signal::CompileError {
+                        code,
+                        span,
+                        message,
+                    })
+                }
                 rest => rest,
             };
             if outcome.is_ok()
@@ -748,7 +707,60 @@ impl Checker<'_> {
                     fuel,
                 )
             }
-            _ => Err(nonstatic(span)),
+            _ => match self.evaluate(env, slots, id, fuel)? {
+                Value::Closure(callable) => {
+                    self.eval_static_callable(env, *callable, input, span, fuel)
+                }
+                _ => Err(nonstatic(span)),
+            },
+        }
+    }
+
+    fn eval_static_callable(
+        &mut self,
+        env: &Env,
+        callable: crate::ty::value::StaticCallable,
+        input: Vec<Value>,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        fuel.step(span)?;
+        if fuel.depth >= 96 {
+            return Err(Signal::Error(
+                Code::E0811,
+                span,
+                "compile-time evaluation exceeded recursion capacity",
+            ));
+        }
+        match callable {
+            crate::ty::value::StaticCallable::Fn(id) => self.eval_function(
+                env,
+                id,
+                input.into_iter().map(|value| (None, value)).collect(),
+                span,
+                fuel,
+            ),
+            crate::ty::value::StaticCallable::Closure {
+                file,
+                scope,
+                expr,
+                captures,
+                generics,
+            } => {
+                let mut local = Env::new(file, scope);
+                local.phase = env.phase;
+                local.caller_scope = env.caller_scope;
+                local.require_concrete_types = env.require_concrete_types;
+                local.generics = generics.into_iter().collect();
+                let mut local_slots = Frame {
+                    locals: captures.into_iter().collect(),
+                    ..Frame::default()
+                };
+                fuel.depth += 1;
+                let res = self.eval_closure(&mut local, &mut local_slots, expr, input, span, fuel);
+                fuel.depth -= 1;
+                res
+            }
         }
     }
 }

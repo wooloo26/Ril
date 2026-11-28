@@ -228,18 +228,6 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
             kind: 7,
             doc: "Static-only type value. Bare `Type` is the kind of any type value; `Type<T>` is the exact type of quoted `<T>`. Unquote in type position with `<tv>`. Forbidden in runtime storage (`E0816`).",
         },
-        "KeyOf" => BuiltinDoc {
-            signature: "static check KeyOf<T>",
-            detail: "built-in static coordinate check",
-            kind: 22,
-            doc: "Built-in static value check (`meta key: str |> KeyOf<T>` or `int |> KeyOf<T>`) verifying that `key` is a valid field label or tuple index of accessible record/tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.",
-        },
-        "Nominal" => BuiltinDoc {
-            signature: "type pattern Nominal<Inner>",
-            detail: "built-in type pattern",
-            kind: 22,
-            doc: "Compile-time type pattern used in `match <T>` arms (`<Nominal<let Inner>>`) to match accessible nominal wrappers and in-scope `opaque` wrappers, binding their single-layer payload type `Inner`. Does not match sealed opaque types or sums.",
-        },
         _ => return None,
     })
 }
@@ -341,9 +329,7 @@ mod tests {
 
     #[test]
     fn builtin_doc_covers_all_language_primitives() {
-        for name in [
-            "bool", "int", "f64", "str", "bytes", "never", "Type", "KeyOf", "Nominal",
-        ] {
+        for name in ["bool", "int", "f64", "str", "bytes", "never", "Type"] {
             let info =
                 builtin_doc(name).unwrap_or_else(|| panic!("missing builtin_doc for {name}"));
             assert!(!info.signature.is_empty());

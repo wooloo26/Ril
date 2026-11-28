@@ -487,11 +487,22 @@ impl Checker<'_> {
             && def.name.value == name
     }
 
-    pub(super) fn is_map_clear_callee(&self, id: DefinitionId) -> bool {
+    pub(super) fn is_array_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
+        let def = self.hir.definition(id);
+        self.hir.is_stdlib_file(def.name.span.file)
+            && self.hir.primitive_module(id) == Some("Array")
+            && def.name.value == name
+    }
+
+    pub(super) fn is_map_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
         let def = self.hir.definition(id);
         self.hir.is_stdlib_file(def.name.span.file)
             && self.hir.primitive_module(id) == Some("Map")
-            && def.name.value == "clear"
+            && def.name.value == name
+    }
+
+    pub(super) fn is_map_clear_callee(&self, id: DefinitionId) -> bool {
+        self.is_map_stdlib_callee(id, "clear")
     }
 
     fn lower_expr_to_lin(&self, env: &Env, dbm: &Dbm, expr: ExprId) -> Option<LinExpr<Atom>> {
@@ -641,25 +652,18 @@ impl Checker<'_> {
                 *dbm = Dbm::join(&left_dbm, &right_dbm);
             }
             Expr::Call { callee, args } => {
-                // Proof-carrying boolean return (`Reflects(P)` / `Implies(P)`).
+                // Proof-carrying boolean return (`Iff<P>` / `Implies<P>` / custom bool proofs).
                 if let Some(proofs) = env.refinements.call_proofs.get(&test) {
                     for cp in proofs {
                         if cp.is_payload {
                             continue;
                         }
-                        let should_apply = match cp.kind {
-                            super::proofs::ProofKind::Reflects => true,
-                            super::proofs::ProofKind::Implies => truth,
-                            _ => false,
-                        };
-                        if should_apply
-                            && let Some(pred) = cp.pred.map_atoms(&mut |ra| match ra {
-                                ReturnAtom::Caller(a) => Some(a.clone()),
-                                _ => None,
-                            })
-                        {
-                            let effective = if truth { pred } else { pred.negate() };
-                            dbm.assume(&effective);
+                        let specialized = cp.pred.subst_subject_bool(truth);
+                        if let Some(pred) = specialized.map_atoms(&mut |ra| match ra {
+                            ReturnAtom::Caller(a) => Some(a.clone()),
+                            _ => None,
+                        }) {
+                            dbm.assume(&pred);
                         }
                     }
                 }
@@ -2850,12 +2854,9 @@ impl Checker<'_> {
                     if self.is_length_preserving_callee(id) || intr == Some(Intrinsic::Len) {
                         return true;
                     }
-                    if matches!(
-                        intr,
-                        Some(
-                            Intrinsic::ArrayPop | Intrinsic::ArrayPopFront | Intrinsic::ArrayRemove
-                        )
-                    ) && let Some(first) = args.first()
+                    if (matches!(intr, Some(Intrinsic::ArrayPop | Intrinsic::ArrayRemove))
+                        || self.is_array_stdlib_callee(id, "pop_front"))
+                        && let Some(first) = args.first()
                         && let Some(coll) = self.resolve_place(env, first.value)
                     {
                         let len_atom = Atom::Len(coll);

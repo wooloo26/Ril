@@ -11,7 +11,13 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 
 -- Removes and returns the first element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn pop_front<T>(mut xs: [via]T) -> new ?T
+pub fn pop_front<T>(mut xs: [via]T) -> new ?T {
+    if len(ref xs) == 0 {
+        None
+    } else {
+        Some(remove(mut xs, 0))
+    }
+}
 
 -- Swaps the elements at `i` and `j` in `xs` in place.
 pub fn swap<T>(mut xs: [via]T, i: InBounds<xs>, j: InBounds<xs>) -> ()

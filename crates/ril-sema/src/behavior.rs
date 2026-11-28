@@ -1565,7 +1565,6 @@ impl<'a> Collector<'a> {
                     Intrinsic::Clone
                     | Intrinsic::ArrayPush
                     | Intrinsic::ArrayInsert
-                    | Intrinsic::MapInsert
                     | Intrinsic::MapReplace
                     | Intrinsic::MapKeys
                     | Intrinsic::StringFromScalars

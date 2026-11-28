@@ -53,11 +53,9 @@ pub enum Intrinsic {
     WithScoped,
     UnwindCtl,
     RecoverPanic,
-    PanicMessage,
     TypeName,
     Fields,
     SumTags,
-    CompileError,
     CompileErrorCode,
     HasKey,
     Panic,
@@ -81,17 +79,16 @@ pub enum Intrinsic {
     MathAtan2,
     ArrayPush,
     ArrayPop,
-    ArrayPopFront,
     ArraySwap,
     ArrayInsert,
     ArrayRemove,
-    MapInsert,
     MapReplace,
     MapRemove,
     MapPopEntry,
     MapContains,
     MapKeys,
     StringRepr,
+    StringConcatMany,
     StringAt,
     StringScalars,
     StringFromScalars,
@@ -103,6 +100,8 @@ pub enum Intrinsic {
     ReflectVariantAttrs,
     ReflectHasDefault,
     ReflectRawTypeKind,
+    PlatformTargetOs,
+    PlatformTargetArch,
     TimeNowMs,
     TimeSleepMs,
 }
@@ -116,10 +115,9 @@ impl Intrinsic {
             self,
             Panic
                 | HasKey
-                | CompileError
                 | CompileErrorCode
-                | PanicMessage
                 | TypeName
+                | Fields
                 | StringRepr
                 | Print
                 | FileRead
@@ -141,17 +139,16 @@ impl Intrinsic {
                 | MathAtan2
                 | ArrayPush
                 | ArrayPop
-                | ArrayPopFront
                 | ArraySwap
                 | ArrayInsert
                 | ArrayRemove
-                | MapInsert
                 | MapReplace
                 | MapRemove
                 | MapPopEntry
                 | MapContains
                 | MapKeys
                 | StringAt
+                | StringConcatMany
                 | StringScalars
                 | StringFromScalars
                 | StringEncodeUtf8
@@ -160,7 +157,10 @@ impl Intrinsic {
                 | ReflectAttrs
                 | ReflectFieldAttrs
                 | ReflectVariantAttrs
+                | ReflectHasDefault
                 | ReflectRawTypeKind
+                | PlatformTargetOs
+                | PlatformTargetArch
                 | TimeNowMs
                 | TimeSleepMs
         )
@@ -174,8 +174,9 @@ pub enum StdType {
     Set,
     Derived,
     Scoped,
+    Nominal,
+    KeyOf,
     FieldMode,
-    TypeKind,
     PanicReport,
     PanicError,
 }
@@ -183,7 +184,6 @@ pub enum StdType {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GuardKind {
     StaticProof(DefinitionId),
-    StaticProofPrimitive(DefinitionId),
     RuntimeFn(DefinitionId),
     Invalid,
 }
@@ -846,24 +846,13 @@ impl Program {
                     GuardKind::Invalid
                 }
             }
-            DefinitionKind::Primitive(_)
-                if matches!(
-                    def.name.value.as_str(),
-                    "KeyOf" | "Reflects" | "Implies" | "Ensures"
-                ) =>
-            {
-                GuardKind::StaticProofPrimitive(id)
-            }
             DefinitionKind::Function | DefinitionKind::Primitive(_) => GuardKind::RuntimeFn(id),
             _ => GuardKind::Invalid,
         }
     }
 
     pub fn is_static_proof_guard(&self, file: FileId, expr: ExprId) -> bool {
-        matches!(
-            self.classify_guard(file, expr),
-            GuardKind::StaticProof(_) | GuardKind::StaticProofPrimitive(_)
-        )
+        matches!(self.classify_guard(file, expr), GuardKind::StaticProof(_))
     }
 
     pub fn has_static_param_proof(&self, def_id: DefinitionId) -> bool {

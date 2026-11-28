@@ -8,18 +8,11 @@ use ril_syntax::syntax::{Name, StmtId, Visibility};
 
 use crate::{DefinitionKind, Entry, PrimitivePhase, Program, ScopeId, Target, builtins};
 
-const LANGUAGE_PRIMITIVES: &[(PrimitivePhase, Visibility, &[&str])] = &[
-    (
-        PrimitivePhase::Both,
-        Visibility::Public,
-        &["bool", "int", "f64", "str", "bytes", "never", "Type"],
-    ),
-    (
-        PrimitivePhase::Static,
-        Visibility::Public,
-        &["KeyOf", "Nominal", "Reflects", "Implies", "Ensures"],
-    ),
-];
+const LANGUAGE_PRIMITIVES: &[(PrimitivePhase, Visibility, &[&str])] = &[(
+    PrimitivePhase::Both,
+    Visibility::Public,
+    &["bool", "int", "f64", "str", "bytes", "never", "Type"],
+)];
 
 impl Program {
     pub(crate) fn init_prelude(&mut self) {

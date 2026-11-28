@@ -602,6 +602,18 @@ impl Analyzer<'_> {
                             }
                         }
                     }
+                    if module == Some("Map")
+                        && name == "replace"
+                        && ctx.reachable
+                        && target.roots.iter().any(|origin| !origin.new)
+                        && !value.roots.is_empty()
+                        && !self.program.is_must_consume(self.ty(value_span))
+                    {
+                        let mut stored = value.clone();
+                        stored.publications.insert(ctx.owner, true);
+                        let place = target.slot_projection(Coordinate::Dynamic);
+                        ledger.replace_member(&place, stored, false);
+                    }
                     if module == Some("Array") && name == "push" {
                         self.mutate(ctx, ledger, target, span);
                         if ctx.reachable

@@ -1,0 +1,26 @@
+-- Target platform metadata constants.
+
+pkg meta fn target_os() -> str
+pkg meta fn target_arch() -> str
+
+-- Operating system identifier of the compilation target (for example, "linux", "macos", or "windows").
+pub meta let OS: str = target_os()
+
+-- CPU architecture identifier of the compilation target (for example, "x86_64" or "aarch64").
+pub meta let ARCH: str = target_arch()
+
+-- Whether the target platform supports POSIX `openat` directory-relative file operations.
+pub meta let HAS_OPENAT: bool = match OS {
+    "linux" |
+    "macos" |
+    "freebsd" |
+    "netbsd" |
+    "openbsd" |
+    "dragonfly" |
+    "android" |
+    "ios" |
+    "solaris" |
+    "illumos" ->
+        true
+    _ -> false
+}

@@ -543,3 +543,39 @@ type ReturnOf = \F -> match <F> {
 }
 type Bad = ReturnOf<int>
 -- ^ E0832
+
+-- @case meta_higher_order_stdlib_and_string_ops compile-pass
+meta let META_FOLD = {
+    let base = 10
+    let xs = [1, 2, 3, 4]
+    let mapped = Array::map(xs, \x -> x + base)
+    let filtered = Array::filter(mapped, \x -> x % 2 == 0)
+    Array::fold(filtered, 0, \acc, x -> acc + x)
+}
+
+meta let META_OPT_RES = {
+    let o = Options::and_then(Some(20), \x -> Some(x * 2))
+        |> Options::filter(\x -> x > 10)
+        |> Options::or_else(\-> Some(0))
+    let r: !<int, str> = Results::map(Ok(2), \x -> x + 1)
+    (o ?? 0) + (r ?? \_ -> 0)
+}
+
+meta let META_MAP_STR = {
+    let m: [str: int] = ["a": 1, "b": 2]
+    let m2 = Map::map_values(m, \v -> v * 10)
+    let words = Array::map(["hi", "ril"], String::to_ascii_upper)
+    let joined = String::join(words, "-")
+    let rep = String::repeat("x", 3)
+    let low = String::to_ascii_lower(joined)
+    (m2?["b"] ?? 0, joined, rep, low)
+}
+
+fn check_meta_hofs() -> () {
+    assert(META_FOLD == 26)
+    assert(META_OPT_RES == 43)
+    assert(META_MAP_STR.0 == 20)
+    assert(META_MAP_STR.1 == "HI-RIL")
+    assert(META_MAP_STR.2 == "xxx")
+    assert(META_MAP_STR.3 == "hi-ril")
+}

@@ -1059,12 +1059,8 @@ impl Checker<'_> {
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
                     && matches!(
-                        self.hir.definition(def_id).kind,
-                        ril_hir::DefinitionKind::Primitive(_)
-                    )
-                    && matches!(
-                        self.hir.definition(def_id).name.value.as_str(),
-                        "Nominal" | "KeyOf"
+                        self.hir.std_type(def_id),
+                        Some(ril_hir::StdType::Nominal | ril_hir::StdType::KeyOf)
                     )
                 {
                     return true;
@@ -1358,11 +1354,7 @@ impl Checker<'_> {
                     .last()
                     .map_or(&[][..], |seg| seg.arguments.as_slice());
                 if let Some(def_id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.definition(def_id).kind,
-                        ril_hir::DefinitionKind::Primitive(_)
-                    )
-                    && self.hir.definition(def_id).name.value == "Nominal"
+                    && self.hir.std_type(def_id) == Some(ril_hir::StdType::Nominal)
                     && !matches!(args, [GenericArg::Type(_)])
                 {
                     self.error(
@@ -1625,10 +1617,9 @@ impl Checker<'_> {
                 Ok(true)
             }
             (Type::Named(path), _)
-                if self.resolve(path.span).is_some_and(|id| {
-                    matches!(self.hir.definition(id).kind, DefinitionKind::Primitive(_))
-                        && self.hir.definition(id).name.value == "Nominal"
-                }) =>
+                if self
+                    .resolve(path.span)
+                    .is_some_and(|id| self.hir.std_type(id) == Some(ril_hir::StdType::Nominal)) =>
             {
                 let args = path
                     .segments

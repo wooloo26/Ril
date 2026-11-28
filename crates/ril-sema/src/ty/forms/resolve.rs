@@ -349,7 +349,7 @@ impl Checker<'_> {
             if let Some(std_ty) = std_ty {
                 let expected_arity = match std_ty {
                     StdType::Derived => Some(1),
-                    StdType::FieldMode | StdType::TypeKind => Some(0),
+                    StdType::FieldMode => Some(0),
                     _ => None,
                 };
                 if let Some(expected) = expected_arity
@@ -358,27 +358,10 @@ impl Checker<'_> {
                     self.error(Code::E0340, path.span, "incorrect number of type arguments");
                 }
                 match std_ty {
-                    StdType::Option | StdType::Result | StdType::Set | StdType::TypeKind => {}
+                    StdType::Option | StdType::Result | StdType::Set => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
                     StdType::Scoped => {}
-                    StdType::FieldMode => return Ty::Mode,
-                    StdType::PanicReport | StdType::PanicError => {}
-                }
-            }
-            if is_prim {
-                match prim_name {
-                    "Type" => {
-                        if last.arguments.len() > 1 {
-                            self.error(Code::E0340, path.span, "Type takes at most one argument");
-                        }
-                        let inner = if last.arguments.is_empty() {
-                            None
-                        } else {
-                            Some(Box::new(arg0(self, env)))
-                        };
-                        return Ty::TypeValue(inner);
-                    }
-                    "Nominal" => {
+                    StdType::Nominal => {
                         self.error(
                             Code::E0306,
                             path.span,
@@ -386,19 +369,28 @@ impl Checker<'_> {
                         );
                         return Ty::Unknown;
                     }
-                    "KeyOf" | "Reflects" | "Implies" | "Ensures" => {
+                    StdType::KeyOf => {
                         self.error(
                             Code::E0306,
                             path.span,
-                            format!(
-                                "{} is only valid as a static proof/check guard",
-                                last.name.value
-                            ),
+                            "KeyOf is only valid as a static proof/check guard",
                         );
                         return Ty::Unknown;
                     }
-                    _ => {}
+                    StdType::FieldMode => return Ty::Mode,
+                    StdType::PanicReport | StdType::PanicError => {}
                 }
+            }
+            if is_prim && prim_name == "Type" {
+                if last.arguments.len() > 1 {
+                    self.error(Code::E0340, path.span, "Type takes at most one argument");
+                }
+                let inner = if last.arguments.is_empty() {
+                    None
+                } else {
+                    Some(Box::new(arg0(self, env)))
+                };
+                return Ty::TypeValue(inner);
             }
         }
         let Some(id) = resolved else {

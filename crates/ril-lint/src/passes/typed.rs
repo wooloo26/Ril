@@ -1431,6 +1431,12 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
     if subject.bound.is_empty() {
         return false;
     }
+    if let [only] = subject.bound.as_slice()
+        && let Type::Named(path) = &file.ast.ty(*only).value
+        && matches!(path.segments.as_slice(), [seg] if seg.name.value == "bool")
+    {
+        return false;
+    }
     if type_params.is_empty() {
         return true;
     }

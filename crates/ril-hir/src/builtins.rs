@@ -27,7 +27,7 @@ pub struct PrimitiveTypeSpec {
     pub module: &'static str,
     pub name: &'static str,
     pub std_type: StdType,
-    pub is_object: bool,
+    pub primitive_phase: Option<PrimitivePhase>,
 }
 
 const fn prim(
@@ -50,29 +50,31 @@ const fn ptype(
     module: &'static str,
     name: &'static str,
     std_type: StdType,
-    is_object: bool,
+    primitive_phase: Option<PrimitivePhase>,
 ) -> PrimitiveTypeSpec {
     PrimitiveTypeSpec {
         module,
         name,
         std_type,
-        is_object,
+        primitive_phase,
     }
 }
 
 /// Single central manifest of compiler-known standard library types.
 pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
+    use PrimitivePhase::{Runtime, Static};
     use StdType::*;
     &[
-        ptype("Prelude", "Option", Option, false),
-        ptype("Prelude", "Result", Result, false),
-        ptype("Panic", "Report", PanicReport, false),
-        ptype("Panic", "Error", PanicError, false),
-        ptype("Prelude", "Derived", Derived, true),
-        ptype("Prelude", "Scoped", Scoped, true),
-        ptype("Reflect", "FieldMode", FieldMode, false),
-        ptype("Reflect", "TypeKind", TypeKind, false),
-        ptype("Set", "Set", Set, false),
+        ptype("Prelude", "Option", Option, None),
+        ptype("Prelude", "Result", Result, None),
+        ptype("Panic", "Report", PanicReport, None),
+        ptype("Panic", "Error", PanicError, None),
+        ptype("Prelude", "Derived", Derived, Some(Runtime)),
+        ptype("Prelude", "Scoped", Scoped, Some(Runtime)),
+        ptype("Prelude", "Nominal", Nominal, Some(Static)),
+        ptype("Prelude", "KeyOf", KeyOf, None),
+        ptype("Reflect", "FieldMode", FieldMode, None),
+        ptype("Set", "Set", Set, None),
     ]
 };
 
@@ -99,19 +101,25 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Panic", "recover", Runtime, None, Some(RecoverPanic)),
         prim(
-            "Panic",
-            "message",
-            Runtime,
-            Some("ril_rt_panic_message"),
-            Some(PanicMessage),
-        ),
-        prim("Prelude", "compile_error", Static, None, Some(CompileError)),
-        prim(
             "Prelude",
             "compile_error_code",
             Static,
             None,
             Some(CompileErrorCode),
+        ),
+        prim(
+            "Platform",
+            "target_os",
+            Static,
+            None,
+            Some(PlatformTargetOs),
+        ),
+        prim(
+            "Platform",
+            "target_arch",
+            Static,
+            None,
+            Some(PlatformTargetArch),
         ),
         prim("Prelude", "has_key", Static, None, Some(HasKey)),
         prim("Prelude", "panic", Both, Some("ril_rt_panic"), Some(Panic)),
@@ -234,13 +242,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Array",
-            "pop_front",
-            Both,
-            Some("ril_rt_array_pop_front"),
-            Some(ArrayPopFront),
-        ),
-        prim(
-            "Array",
             "swap",
             Both,
             Some("ril_rt_array_swap"),
@@ -261,13 +262,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(ArrayRemove),
         ),
         // Map
-        prim(
-            "Map",
-            "insert",
-            Both,
-            Some("ril_rt_map_insert"),
-            Some(MapInsert),
-        ),
         prim(
             "Map",
             "replace",
@@ -299,6 +293,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Map", "keys", Both, Some("ril_rt_map_keys"), Some(MapKeys)),
         // String
         prim("String", "repr", Both, None, Some(StringRepr)),
+        prim(
+            "String",
+            "concat_many",
+            Both,
+            Some("ril_rt_concat_many"),
+            Some(StringConcatMany),
+        ),
         prim(
             "String",
             "scalar_at",
@@ -385,7 +386,7 @@ pub(crate) fn lookup_primitive(module_name: &str, name: &str) -> Option<&'static
 }
 
 pub(super) enum TypeRegistration {
-    Object,
+    Primitive(PrimitivePhase),
     Regular,
 }
 
@@ -501,6 +502,15 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         "ril/std/time.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/time.ril")),
     ),
+    (
+        "Platform",
+        "ril/platform",
+        "ril/std/platform.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/platform.ril"
+        )),
+    ),
 ];
 
 fn render_diagnostic(source: &SourceFile, diag: &Diagnostic) -> String {
@@ -534,26 +544,14 @@ fn parse_embedded(path_str: &str, text: &str) -> File {
 pub(super) fn stdlib_modules() -> &'static [StdModule] {
     static MODULES: OnceLock<Vec<StdModule>> = OnceLock::new();
     MODULES.get_or_init(|| {
-        let mut modules: Vec<StdModule> = STD_SOURCES
+        STD_SOURCES
             .iter()
             .map(|&(module_name, import_key, path_str, text)| StdModule {
                 module_name,
                 import_key,
                 file: parse_embedded(path_str, text),
             })
-            .collect();
-        let platform_src = format!(
-            "-- Target platform metadata constants.\n\n-- Operating system identifier of the compilation target (for example, \"linux\", \"macos\", or \"windows\").\npub meta let OS: str = {:?}\n\n-- CPU architecture identifier of the compilation target (for example, \"x86_64\" or \"aarch64\").\npub meta let ARCH: str = {:?}\n\n-- Whether the target platform supports POSIX `openat` directory-relative file operations.\npub meta let HAS_OPENAT: bool = {}\n",
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            cfg!(unix),
-        );
-        modules.push(StdModule {
-            module_name: "Platform",
-            import_key: "ril/platform",
-            file: parse_embedded("ril/std/platform.ril", &platform_src),
-        });
-        modules
+            .collect()
     })
 }
 
@@ -563,9 +561,6 @@ pub(super) fn module(path: &Path) -> Option<&'static str> {
         .strip_prefix("ril/std/")
         .or_else(|| raw.strip_prefix("ril/"))?
         .strip_suffix(".ril")?;
-    if stem == "platform" {
-        return Some("Platform");
-    }
     STD_SOURCES
         .iter()
         .find(|&&(_, import_key, _, _)| import_key.strip_prefix("ril/") == Some(stem))
@@ -575,9 +570,6 @@ pub(super) fn module(path: &Path) -> Option<&'static str> {
 pub(super) fn std_import_key(path: &Path) -> Option<&'static str> {
     let raw = path.to_str()?;
     let stem = raw.strip_prefix("ril/std/")?.strip_suffix(".ril")?;
-    if stem == "platform" {
-        return Some("ril/platform");
-    }
     STD_SOURCES
         .iter()
         .find(|&&(_, import_key, _, _)| import_key.strip_prefix("ril/") == Some(stem))
@@ -638,15 +630,16 @@ pub(super) fn registered_type(
     actual: &TypeDecl,
 ) -> Option<Result<TypeRegistration, Diagnostic>> {
     let module_name = module(&file.path)?;
-    let is_object = PRIMITIVE_TYPES
+    let primitive_phase = PRIMITIVE_TYPES
         .iter()
-        .any(|spec| spec.module == module_name && spec.name == actual.name.value && spec.is_object);
+        .find(|spec| spec.module == module_name && spec.name == actual.name.value)
+        .and_then(|spec| spec.primitive_phase);
+    let registration = match primitive_phase {
+        Some(phase) => TypeRegistration::Primitive(phase),
+        None => TypeRegistration::Regular,
+    };
     if is_embedded_std(&file.path) {
-        return Some(Ok(if is_object {
-            TypeRegistration::Object
-        } else {
-            TypeRegistration::Regular
-        }));
+        return Some(Ok(registration));
     }
     let registered = registered_module_file(module_name)?;
     let (node, expected) = registered.ast.items.iter().find_map(|&item| {
@@ -668,11 +661,7 @@ pub(super) fn registered_type(
     {
         return Some(Err(mismatch(actual.name.span)));
     }
-    Some(Ok(if is_object {
-        TypeRegistration::Object
-    } else {
-        TypeRegistration::Regular
-    }))
+    Some(Ok(registration))
 }
 
 pub(super) fn bodyless(

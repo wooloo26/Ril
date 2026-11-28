@@ -54,7 +54,7 @@ const KEYWORDS: &[(&str, &str)] = &[
 ];
 
 const PRIMITIVE_TYPES: &[&str] = &[
-    "bool", "int", "f64", "str", "bytes", "never", "Type", "KeyOf", "Nominal", "Super",
+    "bool", "int", "f64", "str", "bytes", "never", "Type", "Super",
 ];
 
 pub(crate) fn complete(state: &mut LspState, params: &Value) -> Value {

@@ -529,22 +529,6 @@ impl Checker<'_> {
         };
         let def = self.hir.definition(check);
         if matches!(def.kind, DefinitionKind::Primitive(_)) {
-            if self.prelude_key(path)
-                && let GenericValue::Data(key) = input
-                && let Some(arg) = path
-                    .segments
-                    .last()
-                    .and_then(|segment| segment.arguments.first())
-            {
-                let target = self.type_argument(env, arg);
-                if !self.has_key(env, &target, key) {
-                    self.error(
-                        Code::E0323,
-                        span,
-                        "invalid coordinate for the statically checked type",
-                    );
-                }
-            }
             return;
         }
         let Some(stmt) = def.stmt else { return };
@@ -779,10 +763,12 @@ impl Checker<'_> {
             );
             return;
         }
-        let has_unresolved = local
-            .generics
-            .values()
-            .any(|v| matches!(v, GenericValue::Type(ty) if ty.has_unresolved_static_type()));
+        let has_unresolved = local.generics.values().any(|v| {
+            matches!(
+                v,
+                GenericValue::Type(ty) if matches!(ty, Ty::Unknown) || ty.has_unresolved_static_type()
+            )
+        });
         self.stack.push(check);
         let result = if local.shadow {
             None

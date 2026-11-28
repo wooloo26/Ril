@@ -1623,7 +1623,7 @@ impl<'a> Builder<'_, 'a> {
                 };
                 self.tag(tag, Vec::new())
             }
-            Value::Type(_) => {
+            Value::Type(_) | Value::Closure(_) => {
                 return Err(self.unsupported(span, "static-only value in runtime code"));
             }
         })

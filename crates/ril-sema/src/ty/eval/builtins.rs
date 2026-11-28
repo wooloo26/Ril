@@ -22,6 +22,19 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             .and_then(|index| text.chars().nth(index))
             .map(|scalar| Value::Int(u32::from(scalar).into()))
             .ok_or_else(|| defect(span, "static String::scalar_at index is out of bounds")),
+        (StringConcatMany, [Value::Array(items)]) => {
+            let mut out = String::new();
+            for item in items {
+                let Value::Str(part) = item else {
+                    return Some(Err(defect(
+                        span,
+                        "static String::concat_many requires []str",
+                    )));
+                };
+                out.push_str(part);
+            }
+            Ok(Value::Str(out))
+        }
         (StringScalars, [Value::Str(text)]) => Ok(Value::Array(
             text.chars()
                 .map(|scalar| Value::Int(u32::from(scalar).into()))
@@ -75,10 +88,13 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (MathAtan2, [Value::F64(y), Value::F64(x)]) => Ok(Value::F64(
             f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
         )),
+        (PlatformTargetOs, []) => Ok(Value::Str(std::env::consts::OS.to_owned())),
+        (PlatformTargetArch, []) => Ok(Value::Str(std::env::consts::ARCH.to_owned())),
         (
-            StringAt | StringScalars | StringFromScalars | BytesFromArray | StringEncodeUtf8
-            | StringDecodeUtf8 | NumericParseF64 | MathFloor | MathCeil | MathRound | MathTrunc
-            | MathSqrt | MathPow | MathExp | MathLn | MathSin | MathCos | MathTan | MathAtan2,
+            StringAt | StringConcatMany | StringScalars | StringFromScalars | BytesFromArray
+            | StringEncodeUtf8 | StringDecodeUtf8 | NumericParseF64 | MathFloor | MathCeil
+            | MathRound | MathTrunc | MathSqrt | MathPow | MathExp | MathLn | MathSin | MathCos
+            | MathTan | MathAtan2 | PlatformTargetOs | PlatformTargetArch,
             _,
         ) => Err(nonstatic(span)),
         _ => return None,
@@ -94,21 +110,12 @@ impl Checker<'_> {
         span: Span,
     ) -> Eval {
         match (name, args.as_slice()) {
-            ("compile_error", [Value::Str(message)]) => Err(Signal::CompileError {
-                code: Code::E0832,
-                span,
-                message: message.clone(),
-            }),
             ("compile_error_code", [Value::Str(code), Value::Str(message)]) => {
                 Err(Signal::CompileError {
                     code: code.parse::<Code>().unwrap_or(Code::E0832),
                     span,
                     message: message.clone(),
                 })
-            }
-            ("assert", [Value::Bool(true), ..]) => Ok(Value::Unit),
-            ("assert", [Value::Bool(false), ..]) => {
-                Err(Signal::Error(Code::E0830, span, "static assertion failed"))
             }
             ("panic", _) => Err(defect(span, "static evaluation panicked")),
             ("has_key", [Value::Map(entries), key]) => Ok(Value::Bool(
@@ -439,7 +446,7 @@ impl Checker<'_> {
         let rep;
         let ty = if let Ty::Adt(adt) = ty {
             if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                && adt.defining_scope != env.scope
+                && adt.defining_scope != env.effective_scope()
             {
                 return Err(Signal::Error(
                     Code::E0308,

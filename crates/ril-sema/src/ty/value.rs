@@ -2,9 +2,23 @@ use std::{cmp::Ordering, collections::BTreeMap, fmt::Write as _};
 
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
-use ril_syntax::syntax::{Literal, LiteralKind};
+use ril_hir::{DefinitionId, ScopeId};
+use ril_source::span::FileId;
+use ril_syntax::syntax::{ExprId, Literal, LiteralKind};
 
-use super::{MemberMode, Ty};
+use super::{GenericValue, MemberMode, Ty};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaticCallable {
+    Closure {
+        file: FileId,
+        scope: ScopeId,
+        expr: ExprId,
+        captures: BTreeMap<DefinitionId, Value>,
+        generics: BTreeMap<DefinitionId, GenericValue>,
+    },
+    Fn(DefinitionId),
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Value {
@@ -21,6 +35,23 @@ pub enum Value {
     Tag(String, Vec<Self>),
     Type(Box<Ty>),
     Mode(MemberMode),
+    Closure(Box<StaticCallable>),
+}
+
+impl Value {
+    pub fn contains_closure(&self) -> bool {
+        match self {
+            Self::Closure(_) => true,
+            Self::Tuple(items) | Self::Array(items) | Self::Tag(_, items) => {
+                items.iter().any(Self::contains_closure)
+            }
+            Self::Record(fields) => fields.values().any(Self::contains_closure),
+            Self::Map(entries) => entries
+                .iter()
+                .any(|(k, v)| k.contains_closure() || v.contains_closure()),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -155,6 +186,7 @@ pub fn render(value: &Value) -> String {
         Value::Tag(name, values) => format!("{name}({})", render_list(values)),
         Value::Type(_) => "<type>".into(),
         Value::Mode(mode) => super::mode_name(*mode).into(),
+        Value::Closure(_) => "<fn>".into(),
     }
 }
 

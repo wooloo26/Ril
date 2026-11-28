@@ -25,6 +25,8 @@ pub fn encode_utf8(text: str) -> bytes
 -- Decodes UTF-8 `data` into `Some(str)`, returning `None` if `data` is not valid UTF-8.
 pub fn decode_utf8(data: bytes) -> new ?str
 
+pkg fn concat_many(via parts: []str) -> str
+
 -- Lexicographic ordering on `str`.
 pub fn cmp(a: str, b: str) -> new Ordering {
     if a < b {
@@ -38,16 +40,16 @@ pub fn cmp(a: str, b: str) -> new Ordering {
 
 -- Concatenates `parts` into a single `str` separated by `separator`.
 pub fn join(via parts: []str, separator: str) -> str {
-    var out = ""
+    let mut chunks: []str = []
     var first = true
     for parts as part {
         if !first {
-            out = "{out}{separator}"
+            Array::push(mut chunks, separator)
         }
         first = false
-        out = "{out}{part}"
+        Array::push(mut chunks, part)
     }
-    out
+    concat_many(ref chunks)
 }
 
 -- Splits `text` on every non-overlapping occurrence of `separator`.
@@ -254,19 +256,13 @@ pub fn lines(text: str) -> new []str {
 
 -- Returns `text` repeated `count` times.
 pub fn repeat(text: str, count: Nat) -> str {
-    var out = ""
-    for 0..count as _ {
-        out = "{out}{text}"
-    }
-    out
+    concat_many(Array::repeat(text, count))
 }
 
 -- Returns a copy of `text` with ASCII uppercase letters (`A`..=`Z`) converted to lowercase.
 pub fn to_ascii_lower(text: str) -> str {
-    let n = len(text)
     let mut out: []int = []
-    for 0..n as i {
-        let ch = scalar_at(text, i)
+    for scalars(text) as ch {
         if ch >= 65 && ch <= 90 {
             Array::push(mut out, ch + 32)
         } else {
@@ -278,10 +274,8 @@ pub fn to_ascii_lower(text: str) -> str {
 
 -- Returns a copy of `text` with ASCII lowercase letters (`a`..=`z`) converted to uppercase.
 pub fn to_ascii_upper(text: str) -> str {
-    let n = len(text)
     let mut out: []int = []
-    for 0..n as i {
-        let ch = scalar_at(text, i)
+    for scalars(text) as ch {
         if ch >= 97 && ch <= 122 {
             Array::push(mut out, ch - 32)
         } else {

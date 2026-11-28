@@ -176,12 +176,6 @@ runtime_functions! {
         let message = rt.take_panic().unwrap_or_default();
         rt.gc.alloc(Object::Str(RilStr::new(message)))
     }
-    fn ril_rt_panic_message(rt, info: Value) -> Value {
-        match rt.gc.object(info) {
-            Some(Object::Str(_)) => info,
-            _ => rt.checked(Err("Panic::message requires Panic::Report")),
-        }
-    }
     fn ril_rt_len(rt, value: Value) -> Value {
         let value = rt.gc.draft_read(value).unwrap_or(value);
         let len = match rt.gc.object(value) {
@@ -299,20 +293,6 @@ runtime_functions! {
         };
         text::option(&mut rt.gc, item)
     }
-    fn ril_rt_array_pop_front(rt, target: Value) -> Value {
-        let target = rt.gc.draft_read(target).unwrap_or(target);
-        let item = match rt.gc.object_mut(target) {
-            Some(Object::Array(values)) => {
-                if values.is_empty() {
-                    None
-                } else {
-                    Some(values.remove(0))
-                }
-            }
-            _ => return rt.checked(Err("Array::pop_front requires an array")),
-        };
-        text::option(&mut rt.gc, item)
-    }
     fn ril_rt_array_swap(rt, target: Value, i: Value, j: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let (Some(i), Some(j)) = (
@@ -362,10 +342,6 @@ runtime_functions! {
             }
             _ => rt.checked(Err("Array::remove requires an array")),
         }
-    }
-    fn ril_rt_map_insert(rt, target: Value, key: Value, value: Value) -> Value {
-        let target = rt.gc.draft_read(target).unwrap_or(target);
-        store(rt, target, key, value)
     }
     fn ril_rt_map_replace(rt, target: Value, key: Value, value: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);

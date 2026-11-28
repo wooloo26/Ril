@@ -47,10 +47,38 @@ pub opaque type Derived<T>
 -- callback (`E0607`) and supports `mut`/`ref` attenuation via `inner(mut s)` / `inner(ref s)`.
 pub opaque type Scoped<T>
 
+-- Static-only type pattern matching any transparent nominal wrapper or in-scope `opaque`
+-- wrapper in `match <T>` arms (`<Nominal<let Payload>>`), binding its single-layer payload
+-- type `Payload`. Does not match sealed opaque types or sums, and cannot be used as a type.
+pub opaque type Nominal<T>
+
+pkg meta fn has_field_key<T>(target: Type<T>, key: Reflect::FieldKey<T>) -> bool {
+    match target {
+        <.{ .. }> | <(..)> -> {
+            var found = false
+            for Reflect::fields(target) as (_, field_key) {
+                if field_key == key {
+                    found = true
+                }
+            }
+            found
+        }
+        <Nominal<let Payload>> -> has_field_key(<Payload>, key)
+        _ -> false
+    }
+}
+
+-- Static value check verifying that `key` is a valid field label (`str`) or tuple index
+-- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.
+pub type KeyOf = \key: Reflect::FieldKey<T>, T ->
+    if has_field_key(<T>, key) { <()> } else { <never> }
+
 pkg meta fn compile_error_code(code: str, message: str) -> never
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
-pub meta fn compile_error(message: str) -> never
+pub meta fn compile_error(message: str) -> never {
+    compile_error_code("E0832", message)
+}
 
 -- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, maps,
 -- and `Derived<T>` wrapping any of them.
@@ -172,6 +200,15 @@ pkg meta fn has_key<C>(c: C, key: InKey<C>) -> bool
 
 -- Static proof that `key` is a present member of map or `Set` `c`.
 pub type In = \key: InKey<C>, c: C, C -> if has_key(c, key) { <()> } else { <never> }
+
+-- Static proof that `cond` holds unconditionally (independent of the piped value).
+pub type Always = \_v: T, cond: bool, T -> if cond { <()> } else { <never> }
+
+-- Static proof on a `bool` value that `cond` holds whenever the value is `true` (`res => cond`).
+pub type Implies = \res: bool, cond: bool -> if !res || cond { <()> } else { <never> }
+
+-- Static proof on a `bool` value that it is logically equivalent to `cond` (`res <=> cond`).
+pub type Iff = \res: bool, cond: bool -> if res == cond { <()> } else { <never> }
 
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
 -- or element/entry count for arrays, maps, `Set<T>`, and `Derived` collections.

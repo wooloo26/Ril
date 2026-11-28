@@ -894,19 +894,14 @@ impl Checker<'_> {
         let is_array_pop_or_remove = def_id.is_some_and(|id| {
             matches!(
                 self.hir.intrinsic(id),
-                Some(
-                    ril_hir::Intrinsic::ArrayPop
-                        | ril_hir::Intrinsic::ArrayPopFront
-                        | ril_hir::Intrinsic::ArrayRemove
-                )
-            )
+                Some(ril_hir::Intrinsic::ArrayPop | ril_hir::Intrinsic::ArrayRemove)
+            ) || self.is_array_stdlib_callee(id, "pop_front")
         });
         let is_array_clear = def_id.is_some_and(|id| self.is_array_clear_callee(id));
         let is_map_insert = def_id.is_some_and(|id| {
-            matches!(
-                self.hir.intrinsic(id),
-                Some(ril_hir::Intrinsic::MapInsert | ril_hir::Intrinsic::MapReplace)
-            ) || self.is_set_stdlib_callee(id, "insert")
+            self.hir.intrinsic(id) == Some(ril_hir::Intrinsic::MapReplace)
+                || self.is_map_stdlib_callee(id, "insert")
+                || self.is_set_stdlib_callee(id, "insert")
         });
         let is_map_remove = def_id.is_some_and(|id| {
             self.hir.intrinsic(id) == Some(ril_hir::Intrinsic::MapRemove)

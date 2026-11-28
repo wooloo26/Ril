@@ -77,6 +77,12 @@ pub(crate) enum ProofPred<A> {
         #[serde(default)]
         negated: bool,
     },
+    /// Propositional boolean atom (`atom == true` when `!negated`, `atom == false` when `negated`).
+    Bool {
+        atom: A,
+        #[serde(default)]
+        negated: bool,
+    },
     And(Vec<ProofPred<A>>),
     Or(Vec<ProofPred<A>>),
 }
@@ -181,6 +187,10 @@ impl<A: Clone + Eq> ProofPred<A> {
                 key: key.clone(),
                 negated: !negated,
             },
+            Self::Bool { atom, negated } => Self::Bool {
+                atom: atom.clone(),
+                negated: !negated,
+            },
             Self::And(ps) => Self::or(ps.iter().map(Self::negate).collect()),
             Self::Or(ps) => Self::and(ps.iter().map(Self::negate).collect()),
         }
@@ -224,6 +234,10 @@ impl<A: Clone + Eq> ProofPred<A> {
                 key: f(key)?,
                 negated: *negated,
             },
+            Self::Bool { atom, negated } => ProofPred::Bool {
+                atom: f(atom)?,
+                negated: *negated,
+            },
             Self::And(ps) => {
                 let mut out = Vec::with_capacity(ps.len());
                 for p in ps {
@@ -239,6 +253,50 @@ impl<A: Clone + Eq> ProofPred<A> {
                 ProofPred::or(out)
             }
         })
+    }
+
+    pub(crate) fn any_atom<F>(&self, f: &mut F) -> bool
+    where
+        F: FnMut(&A) -> bool,
+    {
+        match self {
+            Self::True | Self::False => false,
+            Self::DiffLe { lhs, rhs, .. } | Self::DiffNe { lhs, rhs, .. } => {
+                lhs.as_ref().is_some_and(&mut *f) || rhs.as_ref().is_some_and(f)
+            }
+            Self::Contains { container, key, .. } => f(container) || f(key),
+            Self::Bool { atom, .. } => f(atom),
+            Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_atom(f)),
+        }
+    }
+
+    pub(crate) fn any_bool_atom<F>(&self, f: &mut F) -> bool
+    where
+        F: FnMut(&A) -> bool,
+    {
+        match self {
+            Self::Bool { atom, .. } => f(atom),
+            Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_bool_atom(f)),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn subst_bool_atom<F>(&self, f: &mut F, truth: bool) -> Self
+    where
+        F: FnMut(&A) -> bool,
+    {
+        match self {
+            Self::Bool { atom, negated } if f(atom) => {
+                if truth ^ *negated {
+                    Self::True
+                } else {
+                    Self::False
+                }
+            }
+            Self::And(ps) => Self::and(ps.iter().map(|p| p.subst_bool_atom(f, truth)).collect()),
+            Self::Or(ps) => Self::or(ps.iter().map(|p| p.subst_bool_atom(f, truth)).collect()),
+            other => other.clone(),
+        }
     }
 }
 
@@ -272,8 +330,8 @@ pub(super) struct Dbm {
     contains: HashSet<(Atom, Atom)>,
     /// Proven absence facts: `(container_atom, key_atom)` meaning `key ∉ container`.
     not_contains: HashSet<(Atom, Atom)>,
-    /// Proven boolean facts on boolean places: `place -> bool`.
-    bool_facts: HashMap<Place, bool>,
+    /// Proven boolean facts on boolean atoms: `atom -> bool`.
+    bool_facts: HashMap<Atom, bool>,
     pub(super) unsat: bool,
     next_temp: u32,
 }
@@ -580,6 +638,9 @@ impl Dbm {
                     self.add_contains(container.clone(), key.clone());
                 }
             }
+            ProofPred::Bool { atom, negated } => {
+                self.add_bool_atom(atom.clone(), !*negated);
+            }
             ProofPred::And(ps) => {
                 for p in ps {
                     self.assume(p);
@@ -636,6 +697,7 @@ impl Dbm {
                     self.entails_contains(container, key)
                 }
             }
+            ProofPred::Bool { atom, negated } => self.entails_bool_atom(atom, !*negated),
             ProofPred::And(ps) => ps.iter().all(|p| self.entails(p)),
             ProofPred::Or(ps) => {
                 if ps.iter().any(|p| self.entails(p)) {
@@ -648,6 +710,17 @@ impl Dbm {
         }
     }
 
+    /// Checks whether `self ∧ assumption |= goal`, splitting disjunctive assumptions with a bounded budget.
+    pub(super) fn entails_under(
+        &self,
+        assumption: &ProofPred<Atom>,
+        goal: &ProofPred<Atom>,
+    ) -> bool {
+        let mut dbm = self.clone();
+        let mut queue = vec![assumption.clone()];
+        preds_entail_rec(&mut dbm, &mut queue, goal, 8)
+    }
+
     fn is_refuted(&self, neg_pred: &ProofPred<Atom>, budget: &mut usize) -> bool {
         if self.unsat {
             return true;
@@ -658,7 +731,10 @@ impl Dbm {
         match neg_pred {
             ProofPred::True => false,
             ProofPred::False => true,
-            ProofPred::DiffLe { .. } | ProofPred::DiffNe { .. } | ProofPred::Contains { .. } => {
+            ProofPred::DiffLe { .. }
+            | ProofPred::DiffNe { .. }
+            | ProofPred::Contains { .. }
+            | ProofPred::Bool { .. } => {
                 *budget -= 1;
                 let mut copy = self.clone();
                 copy.assume(neg_pred);
@@ -1317,14 +1393,25 @@ impl Dbm {
     }
 
     pub(super) fn add_bool(&mut self, place: Place, val: bool) {
+        self.add_bool_atom(Atom::Val(place), val);
+    }
+
+    pub(super) fn add_bool_atom(&mut self, atom: Atom, val: bool) {
         if self.unsat {
             return;
         }
-        if self.bool_facts.get(&place) == Some(&!val) {
+        if self.bool_facts.get(&atom) == Some(&!val) {
             self.unsat = true;
             return;
         }
-        self.bool_facts.insert(place, val);
+        self.bool_facts.insert(atom, val);
+    }
+
+    pub(super) fn entails_bool_atom(&self, atom: &Atom, val: bool) -> bool {
+        if self.unsat {
+            return true;
+        }
+        self.bool_facts.get(atom) == Some(&val)
     }
 
     /// Records exact 3-variable difference equality `target == hi - lo + bonus` (i.e. `target + lo == hi + bonus`),
@@ -1455,9 +1542,7 @@ impl Dbm {
         // Always filter non-matrix facts BEFORE `atom_idx` early return (Map/Set/str/bool places are not in `atoms`).
         self.contains.retain(|(c, k)| c != atom && k != atom);
         self.not_contains.retain(|(c, k)| c != atom && k != atom);
-        if let Atom::Val(p) = atom {
-            self.bool_facts.remove(p);
-        }
+        self.bool_facts.remove(atom);
         let Some(idx) = self.atom_idx(atom) else {
             return;
         };
@@ -1489,7 +1574,7 @@ impl Dbm {
         }
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
-        self.bool_facts.retain(|p, _| !pred(&Atom::Val(p.clone())));
+        self.bool_facts.retain(|a, _| !pred(a));
         let keep: Vec<usize> = self
             .atoms
             .iter()
@@ -1567,7 +1652,7 @@ impl Dbm {
         }
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
-        self.bool_facts.retain(|p, _| !pred(&Atom::Val(p.clone())));
+        self.bool_facts.retain(|a, _| !pred(a));
         let targets: Vec<Atom> = self
             .atoms
             .iter()
@@ -1669,11 +1754,21 @@ fn preds_entail_rec(
                     return true;
                 }
             }
+            ProofPred::Bool { atom, negated } => {
+                dbm.add_bool_atom(atom, !negated);
+                if dbm.unsat {
+                    return true;
+                }
+            }
             ProofPred::And(items) => {
                 queue.extend(items);
             }
             ProofPred::Or(items) => {
                 if or_budget == 0 || items.len() > 8 {
+                    continue;
+                }
+                if !queue.is_empty() && queue.iter().any(|p| !matches!(p, ProofPred::Or(_))) {
+                    queue.insert(0, ProofPred::Or(items));
                     continue;
                 }
                 return items.into_iter().all(|branch| {

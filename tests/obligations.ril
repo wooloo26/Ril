@@ -1071,18 +1071,18 @@ fn nan_guard(x: f64) -> int {
     }
 }
 
--- @case reflects_implies_and_ensures_compile_pass compile-pass
+-- @case iff_implies_and_always_compile_pass compile-pass
 fn is_valid_slice(lo: int, hi: int, xs: []int) -> bool
-    |> Reflects<Between<lo, 0, hi> && AtMost<hi, len(xs)>>
+    |> Iff<lo >= 0 && lo <= hi && hi <= len(xs)>
 {
     lo >= 0 && lo <= hi && hi <= len(xs)
 }
 
-fn is_pos_strict(x: int) -> bool |> Implies<Positive<x>> {
+fn is_pos_strict(x: int) -> bool |> Implies<x > 0> {
     x > 10
 }
 
-fn ensure_key(mut m: [str: int], k: str) -> () |> Ensures<In<k, m>> {
+fn ensure_key(mut m: [str: int], k: str) -> () |> Always<Map::contains(ref m, k)> {
     if !Map::contains(ref m, k) {
         m[k] = 0
     }
@@ -1109,10 +1109,48 @@ fn bad_else_negation(x: int) -> int {
     }
 }
 
--- @case reflects_unproved_false_branch_is_e0323 compile-fail E0323
-fn bad_reflects(x: int) -> bool |> Reflects<Positive<x>> {
+-- @case iff_unproved_false_branch_is_e0323 compile-fail E0323
+fn bad_iff(x: int) -> bool |> Iff<x > 0> {
     x > 10
     -- ^ E0323
+}
+
+-- @case user_defined_bool_proof_combinator_when_false compile-pass
+type WhenFalse = \res: bool, cond: bool -> if res || cond { <()> } else { <never> }
+
+fn is_zero_or_neg(x: int) -> bool |> WhenFalse<x > 0> {
+    x <= 0
+}
+
+fn use_when_false(x: int) -> int {
+    if is_zero_or_neg(x) {
+        0
+    } else {
+        100 / x
+    }
+}
+
+-- @case always_on_fallible_return_must_hold_on_none_e0323 compile-fail E0323
+fn bad_always_on_none(xs: []int) -> ?int |> Always<len(xs) > 0> {
+    if len(xs) > 0 {
+        Some(xs[0])
+    } else {
+        None
+        -- ^ E0323
+    }
+}
+
+-- @case always_on_param_seeds_and_checks compile-pass
+fn take_with_nonempty(x: int |> Always<len(xs) > 0>, xs: []int) -> int {
+    x + xs[0]
+}
+
+fn call_take_with_nonempty(xs: []int) -> int {
+    if len(xs) > 0 {
+        take_with_nonempty(1, xs)
+    } else {
+        0
+    }
 }
 
 -- @case hof_callback_static_proof_compile_pass compile-pass
@@ -1344,10 +1382,10 @@ fn bad() -> int {
 -- @case angle_bracket_proof_style_a_and_comparisons compile-pass
 fn get_explicit(xs: []int, i: InBounds<xs, []int>) -> int { xs[i] }
 fn lookup_explicit(m: [str: int], k: In<m, [str: int]>) -> int { m[k] }
-fn in_range_cmp(x: int, lo: int, hi: int) -> bool |> Reflects<x >= lo && x <= hi> {
+fn in_range_cmp(x: int, lo: int, hi: int) -> bool |> Iff<x >= lo && x <= hi> {
     x >= lo && x <= hi
 }
-fn push_nonempty(mut xs: []int, v: int) -> () |> Ensures<len(xs) > 0> {
+fn push_nonempty(mut xs: []int, v: int) -> () |> Always<len(xs) > 0> {
     Array::push(mut xs, v)
 }
 fn caller(xs: []int, m: [str: int], k: str) -> int {

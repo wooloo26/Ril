@@ -146,14 +146,14 @@ fn bodyless() -> ()
 -- @file pkg/main.ril
 use ril/array
 -- @file ril/array.ril
-pub fn pop_front<T>(xs: []T) -> ?T
+pub fn pop<T>(xs: []T) -> ?T
 -- ^ E0909
 
 -- @case builtin_body_requires_the_registered_module_identity compile-fail E0902 unit=lib
 -- @file pkg/main.ril
 use pkg/array
 -- @file pkg/array.ril
-pub fn pop_front<T>(mut xs: [via]T) -> new ?T
+pub fn pop<T>(mut xs: [via]T) -> new ?T
 -- ^ E0902
 
 -- @case registered_prelude_unwind_ctl_signature_must_match compile-fail E0909 unit=lib

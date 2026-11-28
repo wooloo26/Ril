@@ -3,7 +3,7 @@ mod resolve;
 
 use std::collections::HashSet;
 
-use ril_hir::{DefinitionId, DefinitionKind, GuardKind};
+use ril_hir::{DefinitionId, GuardKind};
 use ril_source::{diag::Code, span::Span};
 use ril_syntax::syntax::{
     self, GenericArg, GenericParam, Member as Coordinate, Mode, StateKind, StmtKind, Type,
@@ -120,73 +120,12 @@ impl Checker<'_> {
         guard: syntax::ExprId,
         subject: &Ty,
         output: &Ty,
-        is_return: bool,
+        _is_return: bool,
     ) {
         let original_span = self.ast(env.file).expr(guard).span;
         match self.hir.classify_guard(env.file, guard) {
             GuardKind::StaticProof(id) => {
                 self.check_static_proof_guard(env, guard, id, subject);
-            }
-            GuardKind::StaticProofPrimitive(id) => {
-                let name = self.hir.definition(id).name.value.as_str();
-                if matches!(name, "Reflects" | "Implies" | "Ensures") {
-                    if !is_return {
-                        self.error(
-                            Code::E0306,
-                            original_span,
-                            format!("{name} is only valid on function return types"),
-                        );
-                        return;
-                    }
-                    if matches!(name, "Reflects" | "Implies")
-                        && self.normalize(subject) != Ty::Bool
-                        && self.normalize(subject) != Ty::Unknown
-                    {
-                        self.error(
-                            Code::E0306,
-                            original_span,
-                            format!("{name} requires a bool return type"),
-                        );
-                    }
-                    let ast = self.ast(env.file);
-                    match &ast.expr(guard).value {
-                        syntax::Expr::Call { .. } => {
-                            self.error(
-                                Code::E0306,
-                                original_span,
-                                format!("{name} expects angle-bracket arguments `<...>`"),
-                            );
-                        }
-                        syntax::Expr::Path(path) => {
-                            let valid = path.segments.last().is_some_and(|seg| {
-                                matches!(seg.arguments.as_slice(), [GenericArg::Value(_)])
-                                    || matches!(
-                                        seg.arguments.as_slice(),
-                                        [GenericArg::Type(ty_id)]
-                                            if matches!(ast.ty(*ty_id).value, Type::Named(_))
-                                    )
-                            });
-                            if !valid {
-                                self.error(
-                                    Code::E0314,
-                                    original_span,
-                                    format!(
-                                        "{name} requires exactly one predicate argument in `<...>`"
-                                    ),
-                                );
-                            }
-                        }
-                        _ => {
-                            self.error(
-                                Code::E0314,
-                                original_span,
-                                format!(
-                                    "{name} requires exactly one predicate argument in `<...>`"
-                                ),
-                            );
-                        }
-                    }
-                }
             }
             GuardKind::RuntimeFn(id) => {
                 self.check_runtime_fn_guard(env, guard, id, subject, output);
@@ -1322,10 +1261,8 @@ impl Checker<'_> {
     }
 
     fn prelude_key(&self, path: &syntax::Path) -> bool {
-        self.resolve(path.span).is_some_and(|id| {
-            let def = self.hir.definition(id);
-            matches!(def.kind, DefinitionKind::Primitive(_)) && def.name.value == "KeyOf"
-        })
+        self.resolve(path.span)
+            .is_some_and(|id| self.hir.std_type(id) == Some(ril_hir::StdType::KeyOf))
     }
 
     fn has_key(&mut self, env: &Env, base: &Ty, key: &Value) -> bool {
@@ -1337,7 +1274,8 @@ impl Checker<'_> {
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Nominal
-                    || adt.kind == AdtKind::Opaque && adt.defining_scope == env.scope =>
+                    || adt.kind == AdtKind::Opaque
+                        && adt.defining_scope == env.effective_scope() =>
             {
                 self.representation(env, &adt)
                     .is_some_and(|ty| self.has_key(env, &ty, key))

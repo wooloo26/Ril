@@ -74,15 +74,26 @@ pub meta fn type_kind<T>(target: Type<T>) -> TypeKind {
 pub type FieldKey = \T -> match <T> {
     <.{ .. }> -> <str>
     <(..)> | <()> -> <int>
-    <Nominal<let Payload>> -> match <Payload> {
-        <.{ .. }> -> <str>
-        <(..)> | <()> -> <int>
-        _ -> compile_error_code("E0358", "FieldKey requires a record or tuple type")
-    }
+    <Nominal<let Payload>> -> <FieldKey<Payload>>
     _ -> match type_kind(<T>) {
         TypeKind::OpaqueValue | TypeKind::OpaqueShared | TypeKind::OpaqueSum | TypeKind::Opaque ->
             compile_error_code("E0308", "opaque representation is sealed")
         _ -> compile_error_code("E0358", "FieldKey requires a record or tuple type")
+    }
+}
+
+-- Static check accepting accessible record types (and transparent nominal wrappers over them).
+-- Fails `E0308` on sealed opaque types and `E0358` on non-records.
+pub type RecordTarget = \T -> match <T> {
+    <.{ .. }> -> <T>
+    <Nominal<let Payload>> -> {
+        let _ = <RecordTarget<Payload>>
+        <T>
+    }
+    _ -> match type_kind(<T>) {
+        TypeKind::OpaqueValue | TypeKind::OpaqueShared | TypeKind::OpaqueSum | TypeKind::Opaque ->
+            compile_error_code("E0308", "opaque representation is sealed")
+        _ -> compile_error_code("E0358", "Reflect::has_default requires a record type")
     }
 }
 
@@ -140,4 +151,4 @@ pub meta fn variant_attrs<T, A>(target: Type<T>, meta variant: str, attr: Type<A
 
 -- Reports whether field `key` on record `target` declares a default value.
 -- Requires `key` to satisfy `KeyOf<T>`.
-pub meta fn has_default<T>(target: Type<T>, meta key: str |> KeyOf<T>) -> bool
+pub meta fn has_default<T |> RecordTarget>(target: Type<T>, meta key: str |> KeyOf<T>) -> bool

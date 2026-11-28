@@ -695,7 +695,9 @@ impl Analyzer<'_> {
                 mark_ty(ty, &mut indices);
                 if !indices.is_empty() {
                     if name.value == "_" {
-                        forbids_drop.extend(indices.iter().copied());
+                        if matches!(p.mode, Mode::Plain | Mode::New | Mode::Via) {
+                            forbids_drop.extend(indices.iter().copied());
+                        }
                     } else {
                         param_defs.insert(def_id, (p.mode, indices));
                     }
@@ -983,7 +985,10 @@ impl Analyzer<'_> {
                                 let inside = dspan.file == yes_span.file
                                     && dspan.start >= yes_span.start
                                     && dspan.end <= yes_span.end;
-                                if !inside && let Some(ty) = this.program.bindings.get(&def_id) {
+                                if !inside
+                                    && local_generics.contains_key(&def_id)
+                                    && let Some(ty) = this.program.bindings.get(&def_id)
+                                {
                                     mark_ty(ty, forbids_drop);
                                 }
                             }
@@ -994,7 +999,10 @@ impl Analyzer<'_> {
                                 let inside = dspan.file == no_span.file
                                     && dspan.start >= no_span.start
                                     && dspan.end <= no_span.end;
-                                if !inside && let Some(ty) = this.program.bindings.get(&def_id) {
+                                if !inside
+                                    && local_generics.contains_key(&def_id)
+                                    && let Some(ty) = this.program.bindings.get(&def_id)
+                                {
                                     mark_ty(ty, forbids_drop);
                                 }
                             }
@@ -1006,7 +1014,10 @@ impl Analyzer<'_> {
                             let inside = dspan.file == yes_span.file
                                 && dspan.start >= yes_span.start
                                 && dspan.end <= yes_span.end;
-                            if !inside && let Some(ty) = this.program.bindings.get(&def_id) {
+                            if !inside
+                                && local_generics.contains_key(&def_id)
+                                && let Some(ty) = this.program.bindings.get(&def_id)
+                            {
                                 mark_ty(ty, forbids_drop);
                             }
                         }
@@ -1070,7 +1081,10 @@ impl Analyzer<'_> {
                         let inside = dspan.file == node.span.file
                             && dspan.start >= node.span.start
                             && dspan.end <= node.span.end;
-                        if !inside && let Some(ty) = this.program.bindings.get(&def_id) {
+                        if !inside
+                            && local_generics.contains_key(&def_id)
+                            && let Some(ty) = this.program.bindings.get(&def_id)
+                        {
                             mark_ty(ty, forbids_drop);
                             mark_ty(ty, forbids_dup);
                         }
@@ -1279,14 +1293,6 @@ impl Analyzer<'_> {
                     }
                 }
                 Expr::Call { callee, args } => {
-                    if let Expr::Path(path) = &ast.expr(*callee).value
-                        && let Some(def_id) = this.definition(path.span)
-                        && this.program.hir.primitive_module(def_id) == Some("Map")
-                        && this.program.hir.definition(def_id).name.value == "insert"
-                        && let Some(val_arg) = args.get(2)
-                    {
-                        mark_ty(this.ty(ast.expr(val_arg.value).span), forbids_drop);
-                    }
                     merge_sum(
                         &mut reads,
                         walk_expr(
@@ -1390,7 +1396,11 @@ impl Analyzer<'_> {
             reads
         }
 
-        let mut local_generics = BTreeMap::new();
+        let mut local_generics: BTreeMap<DefinitionId, BTreeSet<usize>> = param_defs
+            .iter()
+            .filter(|(_, (mode, _))| matches!(mode, Mode::Plain | Mode::New | Mode::Via))
+            .map(|(&id, (_, indices))| (id, indices.clone()))
+            .collect();
         let reads = walk_expr(
             self,
             ast,

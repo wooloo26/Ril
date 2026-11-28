@@ -3,7 +3,9 @@
 use ril/array
 
 -- Inserts or overwrites the entry for `key` with `value` in `map`.
-pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) -> ()
+pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) -> () {
+    let _ = replace(mut map, key, value)
+}
 
 -- Inserts `value` for `key` in `map`, returning the previous value (`Some(old)`) if present.
 -- Supports linear must-consume values without silently dropping overwritten entries.

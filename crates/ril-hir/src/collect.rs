@@ -13,10 +13,7 @@ use ril_syntax::{
     syntax::{Name, Pattern, StmtId, StmtKind, Type, TypeDefinition, Variant, Visibility},
 };
 
-use crate::{
-    DefinitionId, DefinitionKind, Entry, File, PrimitivePhase, Program, ScopeId, Target, builtins,
-    walk,
-};
+use crate::{DefinitionId, DefinitionKind, Entry, File, Program, ScopeId, Target, builtins, walk};
 
 pub fn lower(files: Vec<File>, entry: FileId) -> Result<Program, Vec<Diagnostic>> {
     let (program, errors) = lower_impl(files, entry, false);
@@ -263,11 +260,12 @@ impl Program {
                         }
                         Ok(sum)
                     } else {
-                        let kind = if matches!(contract, Some(builtins::TypeRegistration::Object)) {
-                            DefinitionKind::Primitive(PrimitivePhase::Runtime)
-                        } else {
-                            DefinitionKind::Type
-                        };
+                        let kind =
+                            if let Some(builtins::TypeRegistration::Primitive(phase)) = contract {
+                                DefinitionKind::Primitive(phase)
+                            } else {
+                                DefinitionKind::Type
+                            };
                         let type_name = decl.name.value.clone();
                         let result = self.register(scope, decl.name, kind, id, vis);
                         if let Ok(def_id) = result
