@@ -500,7 +500,7 @@ fn main() -> () {
     let snapshot = clone(ref first)
     let another = clone(ref first)
     assert(snapshot == another)
-    assert(String::inspect(snapshot) == #".{ next: Some(.{ next: Some(...), value: 22 }), value: 20 }"#)
+    assert(String::repr(snapshot) == #".{ next: Some(.{ next: Some(...), value: 22 }), value: 20 }"#)
     first.value += 1
     let changed = clone(ref first)
     assert(snapshot != changed)
@@ -779,8 +779,8 @@ fn main() @io -> () {
         parts: { Io::println("parts"); ["a", "β"] },
     )
     assert(joined == "a/β" && String::join([], "|") == "")
-    assert(String::inspect(bytes"A\xFF") == #"bytes"A\xff""#)
-    assert(String::inspect("{{a}}\u{1}") == #""{{a}}\u{1}""#)
+    assert(String::repr(bytes"A\xFF") == #"bytes"A\xff""#)
+    assert(String::repr("{{a}}\u{1}") == #""{{a}}\u{1}""#)
 }
 
 -- @case bigints_and_float run-pass backend=both
@@ -819,7 +819,7 @@ fn main() -> () {
     let values = clone([min, max, high])
     assert(values == [min, max, high])
     assert(values?[high] == None && values?[min] == None)
-    assert(String::inspect(values) == "[-4611686018427387904, 4611686018427387903, 4611686018427387904]")
+    assert(String::repr(values) == "[-4611686018427387904, 4611686018427387903, 4611686018427387904]")
 }
 
 -- @case bin_exit_status_return run-pass backend=both
@@ -897,7 +897,7 @@ use ril/io
 fn describe<T>(item: T) -> str {
     meta match <T> {
         <int> -> "int:{item}"
-        _ -> String::inspect(item)
+        _ -> String::repr(item)
     }
 }
 fn main() @io -> () {
@@ -1152,17 +1152,17 @@ pub opaque type Token(int)
 pub opaque type Packet { Hidden(int) }
 pub fn token(value: int) -> Token { value }
 pub fn packet() -> new Packet { Packet::Hidden(72) }
-pub fn inside() -> str { String::inspect(token(42)) }
+pub fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
 use ril/io
 use pkg/secret
-fn describe<T>(value: T) -> str { String::inspect(value) }
+fn describe<T>(value: T) -> str { String::repr(value) }
 fn describe_items<T>(items: []?T) -> str { describe(items) }
 fn make() @io -> Secret::Token { Io::println("evaluated"); Secret::token(42) }
 fn main() @io -> () {
     assert(Secret::inside() == "42")
-    assert(String::inspect(make()) == "<Token>")
-    assert(String::inspect(Secret::packet()) == "<Packet>")
+    assert(String::repr(make()) == "<Token>")
+    assert(String::repr(Secret::packet()) == "<Packet>")
     let token = Secret::token(17)
     let values = .{ plain: 17, sealed: [Some(token), None] }
     assert(describe(values) == ".{{ plain: 17, sealed: [Some(<Token>), None] }}")
@@ -1399,7 +1399,7 @@ fn weight_b() -> Weight { Weight::(1) }
 fn main() -> () {
     let id = next_id(UserId::(41))
     let UserId::(n) = id
-    assert(n == 42 && String::inspect(id) == "42")
+    assert(n == 42 && String::repr(id) == "42")
 
     let a = weight_a()
     let b = weight_b()
@@ -1582,4 +1582,201 @@ fn main() -> () {
         panic("expected removed callback")
     }
     assert(shared.n == 15 && len(ref callbacks) == 0)
+}
+
+-- @case prelude_options_and_results_combinators run-pass backend=both
+fn parse_even(s: str) -> new ?int {
+    Numeric::parse_int(s) |> Options::filter(\n -> n % 2 == 0)
+}
+
+fn main() -> () {
+    let mapped = Some(21) |> Options::map(\n -> n * 2)
+    assert(mapped == Some(42))
+    assert(None |> Options::map(\n: int -> n + 1) == None)
+
+    let chained = Some("10") |> Options::and_then(parse_even)
+    assert(chained == Some(10))
+    assert(Some("11") |> Options::and_then(parse_even) == None)
+
+    let fallback = None |> Options::or_else(\-> Some(99))
+    assert(fallback == Some(99))
+    assert((Some(7) |> Options::or_else(\-> Some(99))) == Some(7))
+
+    let nested: ??int = Some(Some(5))
+    assert(Options::flatten(nested) == Some(5))
+    let nested_none: ??int = Some(None)
+    assert(Options::flatten(nested_none) == None)
+
+    let r_ok: !<int, str> = Some(10) |> Options::ok_or("missing")
+    let r_err: !<int, str> = None |> Options::ok_or("missing")
+    assert(r_ok == Ok(10) && r_err == Err("missing"))
+
+    let r1: !<int, str> = r_ok |> Results::map(\n -> n + 5) |> Results::and_then(\n -> Ok(n * 2))
+    assert(r1 == Ok(30))
+    let r2: !<int, int> = r_err |> Results::map_err(\e -> len(e))
+    assert(r2 == Err(7))
+    let r3: !<int, str> = r_err |> Results::or_else(\_ -> Ok(123))
+    assert(r3 == Ok(123))
+    assert(Results::ok(r1) == Some(30))
+    assert(Results::ok(r2) == None)
+
+    let good_list: []!<int, str> = [Ok(1), Ok(2), Ok(3)]
+    let bad_list: []!<int, str> = [Ok(1), Err("first"), Err("second")]
+    assert(Results::all(good_list) == Ok([1, 2, 3]))
+    assert(Results::all(bad_list) == Err("first"))
+}
+
+-- @case prelude_math_and_numeric_dual_phase run-pass backend=both
+fn main() -> () {
+    -- Math in prelude without `use ril/math`
+    assert(Math::floor(2.9) == 2.0 && Math::floor(-2.1) == -3.0)
+    assert(Math::ceil(2.1) == 3.0 && Math::trunc(-2.9) == -2.0)
+    assert(Math::round(2.5) == 3.0 && Math::round(-2.5) == -3.0)
+    assert(Math::sqrt(9.0) == 3.0 && Math::pow(2.0, 10.0) == 1024.0)
+    assert(Math::abs(Math::exp(0.0) - 1.0) < 1e-12)
+    assert(Math::abs(Math::ln(Math::EULER) - 1.0) < 1e-12)
+    assert(Math::abs(Math::sin(0.0)) < 1e-12 && Math::abs(Math::cos(0.0) - 1.0) < 1e-12)
+    assert(Math::abs(Math::tan(0.0)) < 1e-12)
+    assert(Math::abs(Math::atan2(0.0, 1.0)) < 1e-12)
+
+    let nan = 0.0 / 0.0
+    let inf = 1.0 / 0.0
+    assert(Math::is_nan(nan) && !Math::is_finite(nan) && !Math::is_infinite(nan))
+    assert(Math::is_infinite(inf) && !Math::is_finite(inf) && !Math::is_nan(inf))
+    assert(Math::is_finite(42.0) && !Math::is_nan(42.0) && !Math::is_infinite(42.0))
+    assert(Math::cmp(1.0, 2.0) == Ordering::Less)
+    assert(Math::cmp(1.0, nan) == Ordering::Less)
+    assert(Math::cmp(nan, 1.0) == Ordering::Greater)
+    assert(Math::cmp(nan, nan) == Ordering::Equal)
+
+    -- Numeric parsing, pow, cmp, Euclidean div/rem
+    assert(Numeric::cmp(1, 2) == Ordering::Less && Numeric::cmp(2, 2) == Ordering::Equal)
+    assert(Numeric::parse_int("0") == Some(0))
+    assert(Numeric::parse_int("+42") == Some(42))
+    assert(Numeric::parse_int("-123456789012345678901234567890") == Some(-123456789012345678901234567890))
+    assert(Numeric::parse_int("") == None && Numeric::parse_int("-") == None && Numeric::parse_int(" 1") == None)
+    assert(Numeric::parse_f64("3.5") == Some(3.5))
+    assert(Numeric::parse_f64("-1.25e2") == Some(-125.0))
+    assert(Numeric::parse_f64("NaN") == None && Numeric::parse_f64("inf") == None && Numeric::parse_f64(" 1.0") == None)
+    assert(Numeric::pow(2, 10) == 1024 && Numeric::pow(0, 0) == 1 && Numeric::pow(-3, 3) == -27)
+    assert(Numeric::div_euclid(-7, 3) == -3 && Numeric::rem_euclid(-7, 3) == 2)
+    assert(Numeric::div_euclid(-7, -3) == 3 && Numeric::rem_euclid(-7, -3) == 2)
+    assert(Numeric::div_euclid(7, -3) == -2 && Numeric::rem_euclid(7, -3) == 1)
+
+    -- Dual-phase `meta` evaluation of Math and Numeric primitives
+    let static_ok = meta {
+        let a = Math::sqrt(16.0) == 4.0 && Math::floor(3.7) == 3.0
+        let b = Numeric::parse_int("-99") == Some(-99) && Numeric::parse_f64("2.25") == Some(2.25)
+        let c = Numeric::pow(3, 4) == 81 && Numeric::rem_euclid(-7, 3) == 2
+        a && b && c
+    }
+    assert(static_ok)
+}
+
+-- @case prelude_string_and_bytes_helpers run-pass backend=both
+fn main() -> () {
+    assert(String::cmp("abc", "abd") == Ordering::Less)
+    assert(String::trim("  \t\r\nhello world\u{3000} ") == "hello world")
+    assert(String::trim_start("  hi  ") == "hi  ")
+    assert(String::trim_end("  hi  ") == "  hi")
+    assert(String::contains("hello world", "world") && !String::contains("hello", "xyz"))
+    assert(String::index_of("ababa", "ba") == Some(1))
+    assert(String::last_index_of("ababa", "ba") == Some(3))
+    assert(String::index_of("", "") == Some(0))
+    assert(String::replace("a-b-c", "-", "::") == "a::b::c")
+    assert(String::strip_prefix("ril_core", "ril_") == Some("core"))
+    assert(String::strip_prefix("ril_core", "foo") == None)
+    assert(String::strip_suffix("main.ril", ".ril") == Some("main"))
+    assert(String::lines("a\nb\r\nc\n") == ["a", "b", "c"])
+    assert(String::lines("") == [])
+    assert(String::repeat("ha", 3) == "hahaha")
+    assert(String::to_ascii_lower("Ril-Lang 2026!") == "ril-lang 2026!")
+    assert(String::to_ascii_upper("Ril-Lang 2026!") == "RIL-LANG 2026!")
+
+    -- DBM proof check on String::index_of (`Between<0, len(text)>`)
+    let kv = "host=localhost"
+    if let Some(eq) = String::index_of(kv, "=") {
+        assert(kv[..eq] == "host")
+    }
+
+    -- Bytes helpers
+    let b1 = String::encode_utf8("ab")
+    let b2 = String::encode_utf8("cd")
+    let joined = Bytes::concat([b1, b2])
+    assert(joined == String::encode_utf8("abcd"))
+    assert(Bytes::cmp(b1, b2) == Ordering::Less)
+    assert(Bytes::starts_with(joined, b1) && Bytes::ends_with(joined, b2))
+    assert(Bytes::contains(joined, String::encode_utf8("bc")))
+    assert(Bytes::index_of(joined, String::encode_utf8("bc")) == Some(1))
+    assert(Bytes::index_of(joined, String::encode_utf8("zz")) == None)
+}
+
+-- @case prelude_array_set_map_helpers run-pass backend=both
+fn main() -> () {
+    -- Array merge sort + NaN-last + sort_by stability + reverse (DBM length-preserving)
+    let mut nums = [9, 1, 5, 3, 8, 2, 7, 4, 6, 0, 5]
+    Array::sort(mut nums)
+    assert(nums == [0, 1, 2, 3, 4, 5, 5, 6, 7, 8, 9])
+
+    let nan = 0.0 / 0.0
+    let mut floats = [3.0, nan, 1.0, 2.0]
+    Array::sort(mut floats)
+    assert(floats[0] == 1.0 && floats[1] == 2.0 && floats[2] == 3.0 && Math::is_nan(floats[3]))
+
+    let mut recs = [
+        .{ k: 2, tag: "a" },
+        .{ k: 1, tag: "b" },
+        .{ k: 2, tag: "c" },
+        .{ k: 1, tag: "d" },
+    ]
+    Array::sort_by(mut recs, \x, y -> Numeric::cmp(x.k, y.k))
+    -- Length preserved statically in DBM after sort_by + reverse
+    assert(recs[0].tag == "b" && recs[1].tag == "d" && recs[2].tag == "a" && recs[3].tag == "c")
+    Array::reverse(mut recs)
+    assert(recs[0].tag == "c" && recs[3].tag == "b")
+
+    -- Binary search (DBM InBounds on Ok) & index_of (DBM InBounds on Some)
+    let sorted = [10, 20, 30, 40, 50]
+    match Array::binary_search_by(sorted, \x -> Numeric::cmp(x, 30)) {
+        Ok(idx) -> assert(idx == 2 && sorted[idx] == 30)
+        Err(_) -> panic("expected Ok")
+    }
+    match Array::binary_search_by(sorted, \x -> Numeric::cmp(x, 25)) {
+        Ok(_) -> panic("expected Err")
+        Err(pos) -> assert(pos == 2)
+    }
+    if let Some(idx) = Array::index_of(sorted, 40) {
+        assert(idx == 3 && sorted[idx] == 40)
+    } else {
+        panic("expected Some")
+    }
+
+    -- concat, extend, flat_map, filter_map, zip
+    assert(Array::concat([1, 2], [3, 4]) == [1, 2, 3, 4])
+    let mut dst = [1]
+    Array::extend(mut dst, [2, 3])
+    assert(dst == [1, 2, 3])
+    assert(Array::flat_map([1, 2, 3], \n -> [n, n * 10]) == [1, 10, 2, 20, 3, 30])
+    assert(Array::filter_map(["1", "x", "3"], Numeric::parse_int) == [1, 3])
+    assert(Array::zip([1, 2, 3], ["a", "b"]) == [(1, "a"), (2, "b")])
+
+    -- Set algebra
+    let sa = Set::from_array([1, 2, 3])
+    let sb = Set::from_array([2, 3, 4])
+    let sc = Set::from_array([5, 6])
+    assert(Set::to_array(Set::union(sa, sb)) == [1, 2, 3, 4])
+    assert(Set::to_array(Set::intersection(sa, sb)) == [2, 3])
+    assert(Set::to_array(Set::difference(sa, sb)) == [1])
+    assert(Set::to_array(Set::symmetric_difference(sa, sb)) == [1, 4])
+    assert(Set::is_subset(Set::from_array([2, 3]), sa) && !Set::is_subset(sa, sb))
+    assert(Set::is_disjoint(sa, sc) && !Set::is_disjoint(sa, sb))
+
+    -- Map helpers
+    let m1: [str: int] = ["a": 1, "b": 2]
+    let m2: [str: int] = ["b": 20, "c": 30]
+    assert(Map::entries(m1) == [("a", 1), ("b", 2)])
+    assert(Map::from_entries([("x", 9), ("y", 8)]) == ["x": 9, "y": 8])
+    assert(Map::map_values(m1, \v -> v * 10) == ["a": 10, "b": 20])
+    assert(Map::filter(m1, \_, v -> v > 1) == ["b": 2])
+    assert(Map::merge(m1, m2) == ["a": 1, "b": 20, "c": 30])
 }

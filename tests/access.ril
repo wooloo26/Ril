@@ -3585,7 +3585,7 @@ linear type Ticket(int)
 fn spend(t: Ticket) -> int { inner(t) }
 fn bad() -> str {
     let t = Ticket::(1)
-    let s = String::inspect(t)
+    let s = String::repr(t)
     -- ^ E0405
     let _ = spend(t)
     s

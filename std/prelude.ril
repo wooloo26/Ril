@@ -3,9 +3,12 @@
 pub use ril/array
 pub use ril/bytes
 pub use ril/map
+pub use ril/math
 pub use ril/numeric
+pub use ril/options
 pub use ril/reflect
 pub use ril/reflect::FieldMode
+pub use ril/results
 pub use ril/set
 pub use ril/set::Set
 pub use ril/string
@@ -27,6 +30,13 @@ pub type Result<T, E> {
 }
 
 pub use Result::(Ok, Err)
+
+-- Three-way total ordering result used by comparison functions and `Array::sort_by` / `Array::binary_search_by`.
+pub type Ordering {
+    Less
+    Equal
+    Greater
+}
 
 -- Confined mutable handle to a `SharedObject` snapshot inside a `derive` callback.
 -- Permits path-targeted field, tuple-slot, collection, and variant updates without mutating

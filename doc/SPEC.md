@@ -618,7 +618,7 @@ assert(xs[0] == 10 && table?["ok"] == Some(200) && pair.1 == "one")
 ```
 
 - **Element modes (`E0356`)**: Unmarked `[]T` / `[K: V]` hold deeply immutable elements. Element modes admit `mut`, `^mut`, `ref`, `via`, or a static `FieldMode` expression without `var` (`E0356`). Must-consume linear values (`ctl(...)` continuations, user-defined `[opaque] linear type`s, and composites transitively containing them) live in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) with destructive extraction (`match`, `let`, `while let`, `Array::pop`, `Array::pop_front`, `Array::remove`, `Map::replace`, `Map::remove`, `Map::pop_entry`) while forbidding `var` (`E0532`), member access modes (`E0356`), non-destructive indexing/plain iteration (`xs[i]`, `m?[k]`, plain `for`, `E0548`), `Array::clear`/`Map::clear` and `Map::insert` overwrite (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections additionally support non-consuming `for ref` and `for mut` traversal and linear-safe `Map::contains` / `Map::keys`.
-- **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `for` over `m` / `Map::keys(m)`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. Iteration (`for`) and `String::inspect` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
+- **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `for` over `m` / `Map::keys(m)`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. Iteration (`for`) and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
 - **Tuples (`E0312`)**: Zero-element `()` or $\ge 2$ elements `(A, B)`. `(T)` is grouping. Tuple slots are immutable.
 
 ```ebnf
@@ -1626,7 +1626,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
   - Defined exclusively on `(int, int) -> int` and `(f64, f64) -> f64` (`E0327` on `str`, `bytes`, or `bool`; strings combine via interpolation `"{a}{b}"`).
   - Integer `/` truncates toward zero and `%` satisfies `(a / b) * b + (a % b) == a`.
   - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, static proof Type Functions (`d |> NonZero`, `d |> Positive`), `if`/`while`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`), or runtime signature guards.
-  - Explicit numeric conversions and proved integer helpers live in `Numeric`: `Numeric::to_f64(n: int) -> f64`, `Numeric::to_int_exact(x: f64) -> new ?int`, `Numeric::to_int_trunc(x: f64) -> new ?int`, `Numeric::abs(x: int) -> int |> Nat`, `Numeric::min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b>`, `Numeric::max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b>`, and `Numeric::clamp(x: int, lo: int, hi: int |> AtLeast<lo>) -> int |> Between<lo, hi>`. (`ril/math` provides `PI`, `EULER`, and `f64`-specialized `abs`/`min`/`max`/`clamp`.)
+  - Explicit numeric conversions, parsing, and proved integer helpers live in `Numeric`: `Numeric::to_f64(n: int) -> f64`, `Numeric::to_int_exact(x: f64) -> new ?int`, `Numeric::to_int_trunc(x: f64) -> new ?int`, `Numeric::parse_int(text: str) -> new ?int`, `Numeric::parse_f64(text: str) -> new ?f64`, `Numeric::cmp(a: int, b: int) -> new Ordering`, `Numeric::pow(base: int, exp: int |> Nat) -> int`, `Numeric::div_euclid(a: int, b: int |> NonZero) -> int`, `Numeric::rem_euclid(a: int, b: int |> NonZero) -> int |> Nat`, `Numeric::abs(x: int) -> int |> Nat`, `Numeric::min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b>`, `Numeric::max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b>`, and `Numeric::clamp(x: int, lo: int, hi: int |> AtLeast<lo>) -> int |> Between<lo, hi>`. Prelude `Math` provides `PI`, `EULER`, IEEE-754 `f64` math primitives (`floor`/`ceil`/`round`/`trunc`/`sqrt`/`pow`/`exp`/`ln`/`sin`/`cos`/`tan`/`atan2`), classification (`is_nan`/`is_infinite`/`is_finite`), `cmp`, and `f64`-specialized `abs`/`min`/`max`/`clamp`.
 - **Bitwise & Shifts (`~`, `&`, `|`, `^`, `<<`, `>>`)**:
   - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
   - Bit shifts `<<` and `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise), satisfied by non-negative literals/`meta let` constants, `k |> Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
@@ -1680,14 +1680,14 @@ Strings combine via interpolation `"{left}{right}"` or `String::join`. Prelude m
 type Pair = .{ var id: int, label: str }
 let mut p = Pair.{ id: 6, label: "ok" }
 p.id = 7
-assert(String::inspect(ref p) == #".{ id: 7, label: "ok" }"# && String::inspect(Some(3)) == "Some(3)")
+assert(String::repr(ref p) == #".{ id: 7, label: "ok" }"# && String::repr(Some(3)) == "Some(3)")
 assert(String::starts_with("src/lexer.ril", "src/") && String::ends_with("src/lexer.ril", ".ril"))
 assert(Bytes::from_array([65, 66]) == Some(bytes"AB") && Bytes::from_array([256]) == None)
 assert(String::decode_utf8(String::encode_utf8("Ril")) == Some("Ril"))
 assert(String::decode_utf8(bytes"\xC0\xAF") == None)
 ```
 
-- **`String::inspect<T>(via value: T) -> str`**: Pure dual-phase diagnostic formatter accepting plain values/snapshots or `ref` shared-object views (`E0401` on `ref` value types; `mut`/`^mut`/`new` markers rejected).
+- **`String::repr<T>(via value: T) -> str`**: Pure dual-phase diagnostic formatter accepting plain values/snapshots or `ref` shared-object views (`E0401` on `ref` value types; `mut`/`^mut`/`new` markers rejected).
   - Formats primitives, escaped `str`/`bytes` literals, tuples, collections (`Set([...])` for `Set<T>`, deterministic insertion order for maps and sets), transparent records/sums, and accessible `.ril` nominals / in-scope `opaque` wrappers transparently as their underlying representation (rendering runtime reference cycles as `"..."`).
   - Formats sealed `opaque` types outside their defining scope, callables, `ctl(...)` continuations, and `Derived<T>` handles as `"<TypeName>"` (or `"<fn>"` / `"<ctl>"`).
 - **String helpers**: `String::join(via parts: []str, separator: str) -> str` joins parts in array order and returns an empty string for an empty array. `String::split(text: str, separator: str) -> new []str |> NonEmpty`, `String::starts_with(text: str, prefix: str) -> bool`, `String::ends_with(text: str, suffix: str) -> bool`, `String::scalar_at(text: str, index: int |> InBounds<text>) -> int`, `String::scalars(text: str) -> new []int |> SameLen<text>`, `String::from_scalars(via values: []int) -> new ?str`.
@@ -2957,7 +2957,7 @@ fn line_ending() -> str {
 fn describe<T>(x: T) -> str {
     meta match <T> {
         <int> -> "int:{x}"
-        _     -> String::inspect(x)                            -- Resolved per concrete instantiation of T
+        _     -> String::repr(x)                            -- Resolved per concrete instantiation of T
     }
 }
 assert(describe(7) == "int:7" && describe(true) == "true")
@@ -2965,7 +2965,7 @@ assert(describe(7) == "int:7" && describe(true) == "true")
 
 | Evaluation context | Permitted calls (`E0810` otherwise) |
 | :--- | :--- |
-| `TypeEval` (type functions, static checks) | Type functions, `meta fn`, confined closures, static reflection, and dual-phase core ops (`len`, `inner`, `clone`, `derive`, `assert`, `panic`, `String::inspect`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
+| `TypeEval` (type functions, static checks) | Type functions, `meta fn`, confined closures, static reflection, and dual-phase core ops (`len`, `inner`, `clone`, `derive`, `assert`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
 | `MetaValue` (`meta fn`, `meta let`, `meta(...)`) | `meta fn`, confined closures, static reflection, and dual-phase core operations |
 | `RunTime` (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Compile-time evaluation and `meta fn` calls enter `MetaValue` explicitly via `meta expr` / `meta { ... }` (yielding immutable snapshots) |
 
@@ -3208,10 +3208,10 @@ fn main() @io -> new !<(), str> {
 ### Prelude Scope
 
 The implicit prelude encloses every compilation unit and inline `sub`:
-- **Types & effects**: Primitive types, `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Set<T>`, `FieldMode`, `Derived<T>`, and `@io`.
+- **Types & effects**: Primitive types, `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `FieldMode`, `Derived<T>`, `Scoped<T>`, and `@io`.
 - **Static checks, proofs, patterns & type helpers**: `SharedObject`, `LenTarget`, `InTarget`, `InnerTarget`, `Inner`, `KeyOf`, the static-only type pattern `Nominal<pat>`, and 11 orthogonal static proof Type Functions: `NonZero`, `Nat`, `Positive`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `Len`, `SameLen`, `InBounds`, and `In`.
-- **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::repeat`, `Array::map`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, plus linear-safe `Map::contains`, `Map::keys`, and `Map::values`), `Set`, `String`, `Bytes`, `Numeric` (`to_f64`, `to_int_trunc`, `to_int_exact`, and proved `int` `abs`/`min`/`max`/`clamp`), and `Reflect` (providing `TypeKind`, `FieldKey`, `type_name`, `type_kind`, `fields`, `sum_tags`, `attrs`, `field_attrs`, `variant_attrs`, `has_default`).
-- **Explicit standard imports**: `use ril/panic`, `use ril/io`, `use ril/file`, `use ril/time`, `use ril/platform`, and `use ril/math`.
+- **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Reflect` (providing `TypeKind`, `FieldKey`, `type_name`, `type_kind`, `fields`, `sum_tags`, `attrs`, `field_attrs`, `variant_attrs`, `has_default`).
+- **Explicit standard imports**: `use ril/panic`, `use ril/io`, `use ril/file`, `use ril/time`, and `use ril/platform`.
 
 #### Built-in Foundational Operations
 

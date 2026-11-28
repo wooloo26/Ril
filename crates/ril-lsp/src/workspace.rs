@@ -17,6 +17,8 @@ pub(crate) const STD_MODULES: &[(&str, &str)] = &[
     ("string", "String"),
     ("bytes", "Bytes"),
     ("reflect", "Reflect"),
+    ("options", "Options"),
+    ("results", "Results"),
     ("io", "Io"),
     ("file", "File"),
     ("math", "Math"),

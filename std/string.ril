@@ -2,12 +2,12 @@
 
 use ril/array
 
--- Dual-phase canonical debug formatter rendering any Ril value (including cycles) as `str`.
+-- Dual-phase canonical representation formatter rendering any Ril value (including cycles) as `str`.
 --
 -- ```ril
--- let s = String::inspect(.{ id: 1, tags: ["a", "b"] })
+-- let s = String::repr(.{ id: 1, tags: ["a", "b"] })
 -- ```
-pub fn inspect<T>(via value: T) -> str
+pub fn repr<T>(via value: T) -> str
 
 -- Returns the Unicode scalar code point (`int`) at 0-based scalar `index` of `text`.
 pub fn scalar_at(text: str, index: InBounds<text>) -> Between<0, 0x10FFFF>
@@ -24,6 +24,17 @@ pub fn encode_utf8(text: str) -> bytes
 
 -- Decodes UTF-8 `data` into `Some(str)`, returning `None` if `data` is not valid UTF-8.
 pub fn decode_utf8(data: bytes) -> new ?str
+
+-- Lexicographic ordering on `str`.
+pub fn cmp(a: str, b: str) -> new Ordering {
+    if a < b {
+        Ordering::Less
+    } else if a > b {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
 
 -- Concatenates `parts` into a single `str` separated by `separator`.
 pub fn join(via parts: []str, separator: str) -> str {
@@ -68,7 +79,7 @@ pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
 }
 
 -- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> bool {
+pub fn starts_with(text: str, prefix: str) -> bool |> Implies<len(text) >= len(prefix)> {
     let n = len(prefix)
     if n > len(text) {
         return false
@@ -77,11 +88,205 @@ pub fn starts_with(text: str, prefix: str) -> bool {
 }
 
 -- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> bool {
+pub fn ends_with(text: str, suffix: str) -> bool |> Implies<len(text) >= len(suffix)> {
     let n = len(suffix)
     let m = len(text)
     if n > m {
         return false
     }
     text[m - n..] == suffix
+}
+
+-- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
+pub fn index_of(text: str, needle: str) -> new ?int |> Between<0, len(text)> {
+    let n = len(text)
+    let m = len(needle)
+    if m > n {
+        return None
+    }
+    var i = 0
+    while i + m <= n {
+        if text[i..i + m] == needle {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+-- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
+pub fn last_index_of(text: str, needle: str) -> new ?int |> Between<0, len(text)> {
+    let n = len(text)
+    let m = len(needle)
+    if m > n {
+        return None
+    }
+    var i = n - m
+    while i >= 0 && i + m <= n {
+        if text[i..i + m] == needle {
+            return Some(i)
+        }
+        i -= 1
+    }
+    None
+}
+
+-- Reports whether `needle` occurs anywhere inside `text`.
+pub fn contains(text: str, needle: str) -> bool |> Implies<len(text) >= len(needle)> {
+    let n = len(text)
+    let m = len(needle)
+    if m > n {
+        return false
+    }
+    index_of(text, needle) != None
+}
+
+-- Returns `Some(rest)` if `text` starts with `prefix`, otherwise `None`.
+pub fn strip_prefix(text: str, prefix: str) -> new ?str {
+    let n = len(prefix)
+    if n > len(text) {
+        return None
+    }
+    if text[..n] == prefix {
+        Some(text[n..])
+    } else {
+        None
+    }
+}
+
+-- Returns `Some(rest)` if `text` ends with `suffix`, otherwise `None`.
+pub fn strip_suffix(text: str, suffix: str) -> new ?str {
+    let n = len(suffix)
+    let m = len(text)
+    if n > m {
+        return None
+    }
+    if text[m - n..] == suffix {
+        Some(text[..m - n])
+    } else {
+        None
+    }
+}
+
+-- Replaces every non-overlapping occurrence of `from` in `text` with `to`.
+pub fn replace(text: str, from: str, to: str) -> str {
+    join(split(text, from), to)
+}
+
+fn is_whitespace_scalar(ch: int) -> bool {
+    match ch {
+        0x0009..=0x000D |
+        0x0020 |
+        0x0085 |
+        0x00A0 |
+        0x1680 |
+        0x2000..=0x200A |
+        0x2028 |
+        0x2029 |
+        0x202F |
+        0x205F |
+        0x3000 ->
+            true
+        _ -> false
+    }
+}
+
+-- Removes leading Unicode `White_Space` scalars from `text`.
+pub fn trim_start(text: str) -> str {
+    let n = len(text)
+    var start = 0
+    while start < n && is_whitespace_scalar(scalar_at(text, start)) {
+        start += 1
+    }
+    text[start..]
+}
+
+-- Removes trailing Unicode `White_Space` scalars from `text`.
+pub fn trim_end(text: str) -> str {
+    var end = len(text)
+    while end > 0 && is_whitespace_scalar(scalar_at(text, end - 1)) {
+        end -= 1
+    }
+    text[..end]
+}
+
+-- Removes leading and trailing Unicode `White_Space` scalars from `text`.
+pub fn trim(text: str) -> str {
+    let n = len(text)
+    var start = 0
+    while start < n && is_whitespace_scalar(scalar_at(text, start)) {
+        start += 1
+    }
+    var end = n
+    while end > start && is_whitespace_scalar(scalar_at(text, end - 1)) {
+        end -= 1
+    }
+    text[start..end]
+}
+
+-- Splits `text` into lines separated by `\n` or `\r\n`, omitting a single trailing empty line.
+pub fn lines(text: str) -> new []str {
+    let mut out: []str = []
+    let n = len(text)
+    if n == 0 {
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i < n {
+        if scalar_at(text, i) == 10 {
+            if start <= i {
+                if i > start && scalar_at(text, i - 1) == 13 {
+                    Array::push(mut out, text[start..i - 1])
+                } else {
+                    Array::push(mut out, text[start..i])
+                }
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if start >= 0 && start < n {
+        Array::push(mut out, text[start..n])
+    }
+    out
+}
+
+-- Returns `text` repeated `count` times.
+pub fn repeat(text: str, count: Nat) -> str {
+    var out = ""
+    for 0..count as _ {
+        out = "{out}{text}"
+    }
+    out
+}
+
+-- Returns a copy of `text` with ASCII uppercase letters (`A`..=`Z`) converted to lowercase.
+pub fn to_ascii_lower(text: str) -> str {
+    let n = len(text)
+    let mut out: []int = []
+    for 0..n as i {
+        let ch = scalar_at(text, i)
+        if ch >= 65 && ch <= 90 {
+            Array::push(mut out, ch + 32)
+        } else {
+            Array::push(mut out, ch)
+        }
+    }
+    from_scalars(ref out) ?? text
+}
+
+-- Returns a copy of `text` with ASCII lowercase letters (`a`..=`z`) converted to uppercase.
+pub fn to_ascii_upper(text: str) -> str {
+    let n = len(text)
+    let mut out: []int = []
+    for 0..n as i {
+        let ch = scalar_at(text, i)
+        if ch >= 97 && ch <= 122 {
+            Array::push(mut out, ch - 32)
+        } else {
+            Array::push(mut out, ch)
+        }
+    }
+    from_scalars(ref out) ?? text
 }

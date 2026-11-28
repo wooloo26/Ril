@@ -66,6 +66,19 @@ pub enum Intrinsic {
     FileWrite,
     NumericToF64,
     NumericTrunc,
+    NumericParseF64,
+    MathFloor,
+    MathCeil,
+    MathRound,
+    MathTrunc,
+    MathSqrt,
+    MathPow,
+    MathExp,
+    MathLn,
+    MathSin,
+    MathCos,
+    MathTan,
+    MathAtan2,
     ArrayPush,
     ArrayPop,
     ArrayPopFront,
@@ -78,7 +91,7 @@ pub enum Intrinsic {
     MapPopEntry,
     MapContains,
     MapKeys,
-    StringInspect,
+    StringRepr,
     StringAt,
     StringScalars,
     StringFromScalars,
@@ -107,12 +120,25 @@ impl Intrinsic {
                 | CompileErrorCode
                 | PanicMessage
                 | TypeName
-                | StringInspect
+                | StringRepr
                 | Print
                 | FileRead
                 | FileWrite
                 | NumericToF64
                 | NumericTrunc
+                | NumericParseF64
+                | MathFloor
+                | MathCeil
+                | MathRound
+                | MathTrunc
+                | MathSqrt
+                | MathPow
+                | MathExp
+                | MathLn
+                | MathSin
+                | MathCos
+                | MathTan
+                | MathAtan2
                 | ArrayPush
                 | ArrayPop
                 | ArrayPopFront

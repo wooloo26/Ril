@@ -373,7 +373,7 @@ impl Checker<'_> {
                     };
                     Ok(Value::Array(entries.into_iter().map(|(k, _)| k).collect()))
                 }
-                DefinitionKind::Primitive(_) if name == "inspect" => {
+                DefinitionKind::Primitive(_) if name == "repr" => {
                     let [argument] = args else {
                         return Err(nonstatic(span));
                     };

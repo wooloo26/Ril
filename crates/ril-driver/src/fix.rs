@@ -863,6 +863,8 @@ fn stdlib_module_for_symbol(ident: &str) -> Option<&'static str> {
         "String" => Some("ril/string"),
         "Bytes" => Some("ril/bytes"),
         "Numeric" => Some("ril/numeric"),
+        "Options" => Some("ril/options"),
+        "Results" => Some("ril/results"),
         _ => None,
     }
 }

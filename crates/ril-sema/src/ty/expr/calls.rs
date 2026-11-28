@@ -997,7 +997,9 @@ impl Checker<'_> {
                 crate::ty::NarrowDropCause::OpenStateCall,
             );
             for argument in args {
-                if matches!(argument.mode, Mode::Mut | Mode::Shared) {
+                if argument.mode == Mode::Mut && is_len_preserving {
+                    self.writes_place_preserving_len(env, argument.value, span);
+                } else if matches!(argument.mode, Mode::Mut | Mode::Shared) {
                     self.writes_place(env, argument.value, span);
                 }
             }
@@ -1153,7 +1155,7 @@ impl Checker<'_> {
         }
         if let Some(known) = def_id {
             self.validate_generic_uses(env, known, &generics, span);
-            if self.hir.intrinsic(known) == Some(ril_hir::Intrinsic::StringInspect) {
+            if self.hir.intrinsic(known) == Some(ril_hir::Intrinsic::StringRepr) {
                 if let Some(arg) = args.first() {
                     let arg_span = ast.expr(arg.value).span;
                     let first = self.types.get(&arg_span).cloned().unwrap_or(Ty::Unknown);
@@ -1162,7 +1164,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0405,
                                 arg_span,
-                                "String::inspect cannot consume a must-consume value; pass ref for borrowable linear types",
+                                "String::repr cannot consume a must-consume value; pass ref for borrowable linear types",
                             );
                         }
                     } else if self.is_ctl_ty(env, &first) {
@@ -1182,7 +1184,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0406,
                             arg_span,
-                            "String::inspect accepts plain or ref access",
+                            "String::repr accepts plain or ref access",
                         );
                     }
                 }

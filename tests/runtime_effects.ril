@@ -296,7 +296,7 @@ fn main() @io -> () {
     match caught {
         Ok(_) -> panic("panic should have been recovered")
         Err(Panic::Error::Panicked(info)) -> {
-            assert(String::inspect(info) == "<Report>")
+            assert(String::repr(info) == "<Report>")
             Io::println(Panic::message(info))
         }
     }

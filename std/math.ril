@@ -1,10 +1,72 @@
--- Standard Math module: pure self-hosted `f64` constants and helpers.
+-- Standard Math module: pure dual-phase `f64` constants, IEEE-754 primitives, and helpers.
 
 -- Ratio of a circle's circumference to its diameter (π).
 pub meta let PI: f64 = 3.141592653589793
 
 -- Base of natural logarithms (e).
 pub meta let EULER: f64 = 2.718281828459045
+
+-- Returns the largest integer value less than or equal to `x`.
+pub fn floor(x: f64) -> f64
+
+-- Returns the smallest integer value greater than or equal to `x`.
+pub fn ceil(x: f64) -> f64
+
+-- Returns the nearest integer value to `x` (ties rounded away from zero).
+pub fn round(x: f64) -> f64
+
+-- Returns the integer part of `x`, truncating toward zero.
+pub fn trunc(x: f64) -> f64
+
+-- Returns the square root of `x` (`NaN` for negative finite `x`).
+pub fn sqrt(x: f64) -> f64
+
+-- Raises `base` to the floating-point power `exp`.
+pub fn pow(base: f64, exp: f64) -> f64
+
+-- Returns `e^x`.
+pub fn exp(x: f64) -> f64
+
+-- Returns the natural logarithm of `x`.
+pub fn ln(x: f64) -> f64
+
+-- Returns the sine of `x` (radians).
+pub fn sin(x: f64) -> f64
+
+-- Returns the cosine of `x` (radians).
+pub fn cos(x: f64) -> f64
+
+-- Returns the tangent of `x` (radians).
+pub fn tan(x: f64) -> f64
+
+-- Returns the four-quadrant arctangent of `y` and `x` in radians (`[-π, π]`).
+pub fn atan2(y: f64, x: f64) -> f64
+
+-- Reports whether `x` is IEEE-754 `NaN`.
+pub fn is_nan(x: f64) -> bool {
+    x != x
+}
+
+-- Reports whether `x` is `+inf` or `-inf`.
+pub fn is_infinite(x: f64) -> bool {
+    x == x && (x - x) != 0.0
+}
+
+-- Reports whether `x` is neither `NaN` nor infinite.
+pub fn is_finite(x: f64) -> bool {
+    (x - x) == 0.0
+}
+
+-- Total ordering on `f64` with `NaN` sorting after all non-`NaN` values (`NaN == NaN`).
+pub fn cmp(a: f64, b: f64) -> new Ordering {
+    if a < b || (a == a && !(b == b)) {
+        Ordering::Less
+    } else if a > b || (b == b && !(a == a)) {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
 
 -- Returns the absolute value of `x`.
 pub fn abs(x: f64) -> f64 {

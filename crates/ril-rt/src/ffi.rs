@@ -141,6 +141,31 @@ runtime_functions! {
         }
     }
     fn ril_rt_trunc(rt, value: Value) -> Value { float_to_int(rt, value) }
+    fn ril_rt_parse_f64(rt, value: Value) -> Value {
+        let parsed = match rt.gc.object(value) {
+            Some(Object::Str(text)) => {
+                let s = text.as_str();
+                (!s.is_empty() && !s.as_bytes().iter().any(u8::is_ascii_whitespace))
+                    .then(|| s.parse::<f64>().ok().filter(|v| v.is_finite()))
+                    .flatten()
+            }
+            _ => return rt.checked(Err("Numeric::parse_f64 requires str")),
+        };
+        let item = parsed.map(|v| rt.gc.alloc(Object::F64(v.to_bits())));
+        text::option(&mut rt.gc, item)
+    }
+    fn ril_rt_math_floor(rt, value: Value) -> Value { math_unary(rt, value, f64::floor) }
+    fn ril_rt_math_ceil(rt, value: Value) -> Value { math_unary(rt, value, f64::ceil) }
+    fn ril_rt_math_round(rt, value: Value) -> Value { math_unary(rt, value, f64::round) }
+    fn ril_rt_math_trunc(rt, value: Value) -> Value { math_unary(rt, value, f64::trunc) }
+    fn ril_rt_math_sqrt(rt, value: Value) -> Value { math_unary(rt, value, f64::sqrt) }
+    fn ril_rt_math_pow(rt, a: Value, b: Value) -> Value { math_binary(rt, a, b, f64::powf) }
+    fn ril_rt_math_exp(rt, value: Value) -> Value { math_unary(rt, value, f64::exp) }
+    fn ril_rt_math_ln(rt, value: Value) -> Value { math_unary(rt, value, f64::ln) }
+    fn ril_rt_math_sin(rt, value: Value) -> Value { math_unary(rt, value, f64::sin) }
+    fn ril_rt_math_cos(rt, value: Value) -> Value { math_unary(rt, value, f64::cos) }
+    fn ril_rt_math_tan(rt, value: Value) -> Value { math_unary(rt, value, f64::tan) }
+    fn ril_rt_math_atan2(rt, y: Value, x: Value) -> Value { math_binary(rt, y, x, f64::atan2) }
     fn ril_rt_print(rt, value: Value) -> Value { print(rt, value) }
     fn ril_rt_panic(rt, message: Value) -> Value {
         let text = read_text(rt, message).unwrap_or_else(|message| message.into());
@@ -553,6 +578,30 @@ runtime_functions! {
 fn file_error(rt: &mut Runtime, error: String) -> Value {
     let payload = rt.gc.alloc(Object::Str(RilStr::new(error)));
     rt.gc.alloc(Object::Tag("Err".into(), vec![payload]))
+}
+
+fn math_unary(rt: &mut Runtime, value: Value, op: fn(f64) -> f64) -> Value {
+    match rt.gc.object(value) {
+        Some(Object::F64(bits)) => rt
+            .gc
+            .alloc(Object::F64(op(f64::from_bits(*bits)).to_bits())),
+        _ => {
+            rt.raise("expected f64");
+            Value::UNIT
+        }
+    }
+}
+
+fn math_binary(rt: &mut Runtime, a: Value, b: Value, op: fn(f64, f64) -> f64) -> Value {
+    match (rt.gc.object(a), rt.gc.object(b)) {
+        (Some(Object::F64(ab)), Some(Object::F64(bb))) => rt.gc.alloc(Object::F64(
+            op(f64::from_bits(*ab), f64::from_bits(*bb)).to_bits(),
+        )),
+        _ => {
+            rt.raise("expected f64");
+            Value::UNIT
+        }
+    }
 }
 
 fn float_to_int(rt: &mut Runtime, value: Value) -> Value {

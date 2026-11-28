@@ -161,6 +161,62 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("ril_rt_trunc"),
             Some(NumericTrunc),
         ),
+        prim(
+            "Numeric",
+            "parse_f64",
+            Both,
+            Some("ril_rt_parse_f64"),
+            Some(NumericParseF64),
+        ),
+        // Math
+        prim(
+            "Math",
+            "floor",
+            Both,
+            Some("ril_rt_math_floor"),
+            Some(MathFloor),
+        ),
+        prim(
+            "Math",
+            "ceil",
+            Both,
+            Some("ril_rt_math_ceil"),
+            Some(MathCeil),
+        ),
+        prim(
+            "Math",
+            "round",
+            Both,
+            Some("ril_rt_math_round"),
+            Some(MathRound),
+        ),
+        prim(
+            "Math",
+            "trunc",
+            Both,
+            Some("ril_rt_math_trunc"),
+            Some(MathTrunc),
+        ),
+        prim(
+            "Math",
+            "sqrt",
+            Both,
+            Some("ril_rt_math_sqrt"),
+            Some(MathSqrt),
+        ),
+        prim("Math", "pow", Both, Some("ril_rt_math_pow"), Some(MathPow)),
+        prim("Math", "exp", Both, Some("ril_rt_math_exp"), Some(MathExp)),
+        prim("Math", "ln", Both, Some("ril_rt_math_ln"), Some(MathLn)),
+        prim("Math", "sin", Both, Some("ril_rt_math_sin"), Some(MathSin)),
+        prim("Math", "cos", Both, Some("ril_rt_math_cos"), Some(MathCos)),
+        prim("Math", "tan", Both, Some("ril_rt_math_tan"), Some(MathTan)),
+        prim(
+            "Math",
+            "atan2",
+            Both,
+            Some("ril_rt_math_atan2"),
+            Some(MathAtan2),
+        ),
         // Array
         prim(
             "Array",
@@ -242,7 +298,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Map", "keys", Both, Some("ril_rt_map_keys"), Some(MapKeys)),
         // String
-        prim("String", "inspect", Both, None, Some(StringInspect)),
+        prim("String", "repr", Both, None, Some(StringRepr)),
         prim(
             "String",
             "scalar_at",
@@ -414,6 +470,24 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         "ril/math",
         "ril/std/math.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/math.ril")),
+    ),
+    (
+        "Options",
+        "ril/options",
+        "ril/std/options.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/options.ril"
+        )),
+    ),
+    (
+        "Results",
+        "ril/results",
+        "ril/std/results.ril",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../std/results.ril"
+        )),
     ),
     (
         "Panic",

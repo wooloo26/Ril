@@ -64,7 +64,7 @@ impl Builder<'_, '_> {
         {
             return self.expr(arg.value);
         }
-        if intrinsic == Some(Intrinsic::StringInspect)
+        if intrinsic == Some(Intrinsic::StringRepr)
             && let [argument] = args
         {
             let argument_span = self.ast().expr(argument.value).span;

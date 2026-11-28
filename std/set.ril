@@ -44,3 +44,84 @@ pub fn clear<T>(mut set: Set<T>) -> () {
 pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
     Map::keys(inner(set))
 }
+
+-- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
+pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+    let mut m: [T: ()] = [:]
+    for inner(a) as (k, _) {
+        m[k] = ()
+    }
+    for inner(b) as (k, _) {
+        m[k] = ()
+    }
+    Set::(m)
+}
+
+-- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
+pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+    let mut m: [T: ()] = [:]
+    for inner(a) as (k, _) {
+        if inner(b)?[k] != None {
+            m[k] = ()
+        }
+    }
+    Set::(m)
+}
+
+-- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
+pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+    let mut m: [T: ()] = [:]
+    for inner(a) as (k, _) {
+        if inner(b)?[k] == None {
+            m[k] = ()
+        }
+    }
+    Set::(m)
+}
+
+-- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
+pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
+    let mut m: [T: ()] = [:]
+    for inner(a) as (k, _) {
+        if inner(b)?[k] == None {
+            m[k] = ()
+        }
+    }
+    for inner(b) as (k, _) {
+        if inner(a)?[k] == None {
+            m[k] = ()
+        }
+    }
+    Set::(m)
+}
+
+-- Reports whether every element of `a` is contained in `b`.
+pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
+    if len(a) > len(b) {
+        return false
+    }
+    for inner(a) as (k, _) {
+        if inner(b)?[k] == None {
+            return false
+        }
+    }
+    true
+}
+
+-- Reports whether `a` and `b` share no elements.
+pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
+    if len(a) <= len(b) {
+        for inner(a) as (k, _) {
+            if inner(b)?[k] != None {
+                return false
+            }
+        }
+    } else {
+        for inner(b) as (k, _) {
+            if inner(a)?[k] != None {
+                return false
+            }
+        }
+    }
+    true
+}

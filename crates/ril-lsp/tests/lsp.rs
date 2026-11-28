@@ -879,7 +879,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "fn main() @io -> () {\n",
         "    let mut out = [1, 2]\n",
         "    let log_push = \\x: int -> {\n",
-        "        Io::println(String::inspect(x))\n",
+        "        Io::println(String::repr(x))\n",
         "        Array::push(mut out, x)\n",
         "    }\n",
         "    log_push(clamp(3, 0, 5))\n",

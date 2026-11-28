@@ -34,6 +34,56 @@ pub fn values<K, V>(via map: [K: V]) &return(map) -> new []V |> SameLen<map> {
     out
 }
 
+-- Returns a new array of all `(key, value)` entries in `map` in insertion order.
+pub fn entries<K, V>(via map: [K: V]) &return(map) -> new [](K, V) |> SameLen<map> {
+    let mut out: [](K, V) = []
+    for map as (k, v) {
+        Array::push(mut out, (k, v))
+    }
+    out
+}
+
+-- Builds a new map from an array of `(key, value)` pairs (later duplicates overwrite earlier ones).
+pub fn from_entries<K, V>(via pairs: [](K, V)) &return(pairs) -> new [K: V] {
+    let mut out: [K: V] = [:]
+    for pairs as (k, v) {
+        out[k] = v
+    }
+    out
+}
+
+-- Returns a new map with the same keys and each value transformed by `f`.
+pub fn map_values<K, V, U>(via map: [K: V], via f: fn(V) @& -> U) -> new [K: U] {
+    let mut out: [K: U] = [:]
+    for map as (k, v) {
+        out[k] = f(v)
+    }
+    out
+}
+
+-- Returns a new map containing only entries for which `pred(k, v)` returns `true`.
+pub fn filter<K, V>(via map: [K: V], via pred: fn(K, V) @& -> bool) &return(map) -> new [K: V] {
+    let mut out: [K: V] = [:]
+    for map as (k, v) {
+        if pred(k, v) {
+            out[k] = v
+        }
+    }
+    out
+}
+
+-- Returns a new map combining `base` and `overrides`, with `overrides` taking precedence on shared keys.
+pub fn merge<K, V>(via base: [K: V], via overrides: [K: V]) &return(base, overrides) -> new [K: V] {
+    let mut out: [K: V] = [:]
+    for base as (k, v) {
+        out[k] = v
+    }
+    for overrides as (k, v) {
+        out[k] = v
+    }
+    out
+}
+
 -- Removes every entry from `map` in place.
 pub fn clear<K, V>(mut map: [K: via V]) -> () {
     let mut ks: []K = []

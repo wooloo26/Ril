@@ -104,7 +104,7 @@ fn main() @io -> () {
     })
     match res {
         Ok(_) -> Io::println("unexpected ok")
-        Err(_) -> Io::println(String::inspect(base.x))
+        Err(_) -> Io::println(String::repr(base.x))
     }
 }
 "#;
@@ -131,7 +131,7 @@ fn main() @io -> () {
     let mut counter = Counter.{ n: 5 }
     counter.n += 1
     let sum = call_twice(\-> read_n())
-    Io::println(String::inspect(p.x + p.y + sum))
+    Io::println(String::repr(p.x + p.y + sum))
     where
         fn read_n() &up(ref counter) -> int {
             counter.n
@@ -163,7 +163,7 @@ fn main() @io -> () {
         }
         None -> 0
     }
-    Io::println(String::inspect(r1 + a + r2))
+    Io::println(String::repr(r1 + a + r2))
 }
 "#;
     run_aot(source, "28\n")
@@ -176,7 +176,7 @@ use ril/io
 fn main() @io -> () {
     let add8 = \a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int ->
         a + b + c + d + e + f + g + h
-    Io::println(String::inspect(add8(1, 2, 3, 4, 5, 6, 7, 8)))
+    Io::println(String::repr(add8(1, 2, 3, 4, 5, 6, 7, 8)))
 }
 "#;
     run_aot(source, "36\n")
@@ -202,7 +202,7 @@ fn main() @io -> () {
         assert(cleaned == 1)
         acc += v
     }
-    Io::println(String::inspect(acc))
+    Io::println(String::repr(acc))
 }
 "#;
     run_aot(source, "4950\n")

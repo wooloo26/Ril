@@ -22,7 +22,7 @@ fn main() @io -> () {
         p.x += p.y
         total += p.x
     }
-    Io::println(String::inspect(total))
+    Io::println(String::repr(total))
 }
 "#,
     )

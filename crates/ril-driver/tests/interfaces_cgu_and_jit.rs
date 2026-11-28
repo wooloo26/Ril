@@ -145,7 +145,7 @@ fn combine(x: int) -> int {
 }
 fn main() @io -> () {
     let res = combine(20)
-    Io::println(String::inspect(res))
+    Io::println(String::repr(res))
 }
 "#;
     let pkg = bin_package(src);

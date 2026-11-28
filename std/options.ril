@@ -1,0 +1,65 @@
+-- Standard Options module: pure pipeline combinators for `Option<T>` (`?T`).
+
+-- Applies `f` to the inner value of `opt`, returning `None` if `opt` is `None`.
+--
+-- ```ril
+-- let x = Some(21) |> Options::map(\n -> n * 2)
+-- assert(x == Some(42))
+-- ```
+pub fn map<T, U>(via opt: ?T, via f: fn(T) @& -> U) -> new ?U {
+    match opt {
+        Some(v) -> Some(f(v))
+        None -> None
+    }
+}
+
+-- Chains an optional computation `f` onto `opt`, avoiding nested `??U`.
+pub fn and_then<T, U>(via opt: ?T, via f: fn(T) @& -> ?U) -> new ?U {
+    match opt {
+        Some(v) -> match f(v) {
+            Some(u) -> Some(u)
+            None -> None
+        }
+        None -> None
+    }
+}
+
+-- Keeps `Some(v)` when `pred(v)` holds; otherwise returns `None`.
+pub fn filter<T>(via opt: ?T, via pred: fn(T) @& -> bool) &return(opt) -> new ?T {
+    match opt {
+        Some(v) ->
+            if pred(v) {
+                Some(v)
+            } else {
+                None
+            }
+        None -> None
+    }
+}
+
+-- Converts `Some(v)` into `Ok(v)` and `None` into `Err(err)`.
+pub fn ok_or<T, E>(via opt: ?T, err: E) &return(opt, err) -> new !<T, E> {
+    match opt {
+        Some(v) -> Ok(v)
+        None -> Err(err)
+    }
+}
+
+-- Returns `opt` if it is `Some`, otherwise lazily evaluates `f()`.
+pub fn or_else<T>(via opt: ?T, via f: fn() @& -> ?T) &return(opt) -> new ?T {
+    match opt {
+        Some(v) -> Some(v)
+        None -> match f() {
+            Some(v) -> Some(v)
+            None -> None
+        }
+    }
+}
+
+-- Removes one layer of nesting from `??T`.
+pub fn flatten<T>(via opt: ??T) &return(opt) -> new ?T {
+    match opt {
+        Some(Some(v)) -> Some(v)
+        _ -> None
+    }
+}

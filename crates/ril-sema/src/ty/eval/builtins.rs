@@ -53,9 +53,32 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                 .ok()
                 .map(|text| Value::Str(text.to_owned())),
         )),
+        (NumericParseF64, [Value::Str(text)]) => {
+            let parsed = (!text.is_empty() && !text.as_bytes().iter().any(u8::is_ascii_whitespace))
+                .then(|| text.parse::<f64>().ok().filter(|v| v.is_finite()))
+                .flatten();
+            Ok(option(parsed.map(|v| Value::F64(v.to_bits()))))
+        }
+        (MathFloor, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).floor().to_bits())),
+        (MathCeil, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).ceil().to_bits())),
+        (MathRound, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).round().to_bits())),
+        (MathTrunc, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).trunc().to_bits())),
+        (MathSqrt, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).sqrt().to_bits())),
+        (MathPow, [Value::F64(a), Value::F64(b)]) => Ok(Value::F64(
+            f64::from_bits(*a).powf(f64::from_bits(*b)).to_bits(),
+        )),
+        (MathExp, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).exp().to_bits())),
+        (MathLn, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).ln().to_bits())),
+        (MathSin, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).sin().to_bits())),
+        (MathCos, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).cos().to_bits())),
+        (MathTan, [Value::F64(bits)]) => Ok(Value::F64(f64::from_bits(*bits).tan().to_bits())),
+        (MathAtan2, [Value::F64(y), Value::F64(x)]) => Ok(Value::F64(
+            f64::from_bits(*y).atan2(f64::from_bits(*x)).to_bits(),
+        )),
         (
             StringAt | StringScalars | StringFromScalars | BytesFromArray | StringEncodeUtf8
-            | StringDecodeUtf8,
+            | StringDecodeUtf8 | NumericParseF64 | MathFloor | MathCeil | MathRound | MathTrunc
+            | MathSqrt | MathPow | MathExp | MathLn | MathSin | MathCos | MathTan | MathAtan2,
             _,
         ) => Err(nonstatic(span)),
         _ => return None,

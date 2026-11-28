@@ -284,12 +284,15 @@ impl Analyzer<'_> {
             let arg_is_linear = self.program.is_must_consume(self.ty(node.span));
             if arg_is_linear
                 && !matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                && !(primitive && matches!(name, "len" | "inspect"))
+                && !(primitive && matches!(name, "len" | "repr"))
             {
                 self.consume_linear(ctx, ledger, &mut value);
             }
             if !is_constructor {
-                if parameter.is_some_and(|p| p.ty.is_result(&self.program.hir)) {
+                let callee_scope = def.map_or_else(|| self.hir_scope(ctx), |d| d.scope);
+                if parameter.is_some_and(|p| {
+                    crate::access::check::results::carries_result(self.program, callee_scope, &p.ty)
+                }) {
                     ledger.inspect(&value);
                 } else if !value.results().is_empty()
                     && (!primitive || !matches!(name, "inner" | "len"))

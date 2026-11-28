@@ -118,7 +118,7 @@ fn receive(n: ?int) -> int { let Some(x) = n else {}; x }
 fn describe<T>(x: T) -> str {
     meta match <T> {
         <int> -> "int:{x}"
-        _ -> String::inspect(x)
+        _ -> String::repr(x)
     }
 }
 

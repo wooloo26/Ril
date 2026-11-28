@@ -64,7 +64,7 @@ fn main() @io -> () {
             None -> {}
         }
     }
-    Io::println(String::inspect(total))
+    Io::println(String::repr(total))
 }
 "#;
     check_aot_equivalence(source, "2150\n").unwrap();

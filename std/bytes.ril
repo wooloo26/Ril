@@ -1,6 +1,7 @@
 -- Standard Bytes module: minimal byte primitives plus self-hosted Ril helpers.
 
 use ril/array
+use ril/string
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
 pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values>
@@ -12,4 +13,72 @@ pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
         Array::push(mut out, data[i])
     }
     out
+}
+
+-- Lexicographic ordering on `bytes`.
+pub fn cmp(a: bytes, b: bytes) -> new Ordering {
+    if a < b {
+        Ordering::Less
+    } else if a > b {
+        Ordering::Greater
+    } else {
+        Ordering::Equal
+    }
+}
+
+-- Concatenates all byte chunks in `parts` into a single `bytes` value.
+pub fn concat(via parts: []bytes) -> bytes {
+    let mut out: []int = []
+    for parts as chunk {
+        for 0..len(chunk) as i {
+            Array::push(mut out, chunk[i])
+        }
+    }
+    from_array(ref out) ?? String::encode_utf8("")
+}
+
+-- Reports whether `data` begins with `prefix`.
+pub fn starts_with(data: bytes, prefix: bytes) -> bool |> Implies<len(data) >= len(prefix)> {
+    let n = len(prefix)
+    if n > len(data) {
+        return false
+    }
+    data[..n] == prefix
+}
+
+-- Reports whether `data` ends with `suffix`.
+pub fn ends_with(data: bytes, suffix: bytes) -> bool |> Implies<len(data) >= len(suffix)> {
+    let n = len(suffix)
+    let m = len(data)
+    if n > m {
+        return false
+    }
+    data[m - n..] == suffix
+}
+
+-- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
+pub fn index_of(data: bytes, needle: bytes) -> new ?int |> Between<0, len(data)> {
+    let n = len(data)
+    let m = len(needle)
+    if m > n {
+        return None
+    }
+    var i = 0
+    while i + m <= n {
+        if data[i..i + m] == needle {
+            return Some(i)
+        }
+        i += 1
+    }
+    None
+}
+
+-- Reports whether `needle` occurs anywhere inside `data`.
+pub fn contains(data: bytes, needle: bytes) -> bool |> Implies<len(data) >= len(needle)> {
+    let n = len(data)
+    let m = len(needle)
+    if m > n {
+        return false
+    }
+    index_of(data, needle) != None
 }

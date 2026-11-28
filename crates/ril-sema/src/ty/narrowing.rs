@@ -3512,7 +3512,7 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         self.hir.is_stdlib_file(def.name.span.file)
             && self.hir.primitive_module(id) == Some("Array")
-            && def.name.value == "sort"
+            && matches!(def.name.value.as_str(), "sort" | "sort_by" | "reverse")
     }
 
     pub(super) fn is_array_clear_callee(&self, id: DefinitionId) -> bool {

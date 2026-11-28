@@ -1,0 +1,77 @@
+-- Standard Results module: pure `E0720`-native combinators for `Result<T, E>` (`!<T, E>`).
+
+use ril/array
+
+-- Applies `f` to the `Ok` payload of `res`, leaving `Err` unchanged.
+--
+-- ```ril
+-- let r: !<int, str> = Ok(21) |> Results::map(\n -> n * 2)
+-- assert(r == Ok(42))
+-- ```
+pub fn map<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> U) &return(res) -> new !<U, E> {
+    match res {
+        Ok(v) -> Ok(f(v))
+        Err(e) -> Err(e)
+    }
+}
+
+-- Applies `f` to the `Err` payload of `res`, leaving `Ok` unchanged.
+pub fn map_err<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> F) &return(res) -> new !<T, F> {
+    match res {
+        Ok(v) -> Ok(v)
+        Err(e) -> Err(f(e))
+    }
+}
+
+-- Chains a fallible computation `f` onto the `Ok` payload of `res`.
+pub fn and_then<T, U, E>(via res: !<T, E>, via f: fn(T) @& -> !<U, E>) &return(res) -> new !<U, E> {
+    match res {
+        Ok(v) -> match f(v) {
+            Ok(u) -> Ok(u)
+            Err(e) -> Err(e)
+        }
+        Err(e) -> Err(e)
+    }
+}
+
+-- Recovers from `Err(e)` by invoking `f(e)`, leaving `Ok` unchanged.
+pub fn or_else<T, E, F>(via res: !<T, E>, via f: fn(E) @& -> !<T, F>) &return(res) -> new !<T, F> {
+    match res {
+        Ok(v) -> Ok(v)
+        Err(e) -> match f(e) {
+            Ok(v) -> Ok(v)
+            Err(e2) -> Err(e2)
+        }
+    }
+}
+
+-- Converts `Ok(v)` into `Some(v)` and discards `Err(_)` as `None`.
+pub fn ok<T, E>(via res: !<T, E>) &return(res) -> new ?T {
+    match res {
+        Ok(v) -> Some(v)
+        Err(_) -> None
+    }
+}
+
+-- Collects an array of fallible results into `Ok(values)`, or returns the first `Err(e)`
+-- while inspecting every element to satisfy `E0720`.
+pub fn all<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
+    let mut out: []T = []
+    var first_err: ?E = None
+    for xs as item {
+        match item {
+            Ok(v) ->
+                if first_err == None {
+                    Array::push(mut out, v)
+                }
+            Err(e) ->
+                if first_err == None {
+                    first_err = Some(e)
+                }
+        }
+    }
+    if let Some(e) = first_err {
+        return Err(e)
+    }
+    Ok(out)
+}

@@ -368,7 +368,7 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
             Code::E0401,
         ),
         (
-            "fn main() -> () { let _ = String::inspect(ref 42) }\n",
+            "fn main() -> () { let _ = String::repr(ref 42) }\n",
             Code::E0401,
         ),
         (
@@ -894,7 +894,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             })
             assert(len(s0) == 2 && Set::contains(s0, 10) && !Set::contains(s0, 30))
             assert(len(s1) == 2 && !Set::contains(s1, 10) && Set::contains(s1, 30))
-            assert(String::inspect(s1) == "Set([20, 30])")
+            assert(String::repr(s1) == "Set([20, 30])")
 
             -- Self-hosted Numeric::to_int_exact
             assert(Numeric::to_int_exact(3.5) == None)
