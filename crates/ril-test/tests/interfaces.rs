@@ -2673,21 +2673,45 @@ fn exported_horn_facts_agree_with_lean() {
         return;
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
-    let mut cases = Vec::new();
+    let mut work = Vec::new();
     for suite in ril_test::discover(&root).unwrap() {
         for case in suite.cases {
-            let inputs: Vec<_> = if let Some(baseline) = &case.baseline {
-                vec![("baseline", baseline), ("revision", &case.pkg)]
+            if let Some(baseline) = case.baseline {
+                work.push((format!("{}::{} (baseline)", suite.name, case.id), baseline));
+                work.push((format!("{}::{} (revision)", suite.name, case.id), case.pkg));
             } else {
-                vec![("source", &case.pkg)]
-            };
-            for (label, package) in inputs {
-                if let Ok(rules) = Driver.horn_rules(package) {
-                    cases.push((format!("{}::{} ({label})", suite.name, case.id), rules));
-                }
+                work.push((format!("{}::{} (source)", suite.name, case.id), case.pkg));
             }
         }
     }
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(4)
+        .min(work.len().max(1));
+    let chunk_size = work.len().div_ceil(workers);
+    let cases: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = work
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|(label, package)| {
+                            Driver
+                                .horn_rules(package)
+                                .ok()
+                                .map(|rules| (label.clone(), rules))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect()
+    });
     assert!(cases.len() >= 75);
     let requests = cases.iter().map(|(_, rules)| rules).collect::<Vec<_>>();
     let mut child = Command::new(oracle)
@@ -2909,22 +2933,49 @@ fn exported_summaries_and_via_domains_agree_with_lean() {
             ..Summary::default()
         });
     }
+    let packages: Vec<_> = suite
+        .cases
+        .into_iter()
+        .flat_map(|case| case.baseline.into_iter().chain(std::iter::once(case.pkg)))
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1)
+        .min(4)
+        .min(packages.len().max(1));
+    let chunk_size = packages.len().div_ceil(workers);
+    let decoded_interfaces: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = packages
+            .chunks(chunk_size)
+            .map(|chunk| {
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .filter_map(|pkg| {
+                            Driver.interface(pkg).ok().map(|interface| {
+                                Interface::decode(&interface.encode().unwrap()).unwrap()
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().unwrap())
+            .collect()
+    });
     let mut domains = vec![ViaDomain::default()];
-    for case in suite.cases {
-        for pkg in case.baseline.iter().chain(std::iter::once(&case.pkg)) {
-            if let Ok(interface) = Driver.interface(pkg) {
-                let decoded = Interface::decode(&interface.encode().unwrap()).unwrap();
-                for function in decoded.functions.into_values() {
-                    summaries.push(function.summary);
-                    for instance in &function.domain {
-                        if !summaries.contains(instance.summary) {
-                            summaries.push(instance.summary.clone());
-                        }
-                    }
-                    if !domains.contains(&function.domain) {
-                        domains.push(function.domain);
-                    }
+    for decoded in decoded_interfaces {
+        for function in decoded.functions.into_values() {
+            summaries.push(function.summary);
+            for instance in &function.domain {
+                if !summaries.contains(instance.summary) {
+                    summaries.push(instance.summary.clone());
                 }
+            }
+            if !domains.contains(&function.domain) {
+                domains.push(function.domain);
             }
         }
     }

@@ -20,7 +20,20 @@ use super::{
 pub(super) const DEFAULT_BUDGET: u64 = 10_000;
 
 pub(super) fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, Vec<Diagnostic>> {
-    let (program, diagnostics) = check_impl(hir, budget, false);
+    let (program, diagnostics) = check_impl(hir, budget, false, true);
+    if diagnostics.is_empty() {
+        Ok(program)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn check_full_stdlib(
+    hir: Program,
+    budget: Option<u64>,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    let (program, diagnostics) = check_impl(hir, budget, false, false);
     if diagnostics.is_empty() {
         Ok(program)
     } else {
@@ -29,10 +42,17 @@ pub(super) fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, V
 }
 
 pub(super) fn check_partial(hir: Program, budget: Option<u64>) -> (TypedProgram, Vec<Diagnostic>) {
-    check_impl(hir, budget, true)
+    check_impl(hir, budget, true, true)
 }
 
-fn check_impl(hir: Program, budget: Option<u64>, partial: bool) -> (TypedProgram, Vec<Diagnostic>) {
+fn check_impl(
+    hir: Program,
+    budget: Option<u64>,
+    partial: bool,
+    prune_unreachable_stdlib: bool,
+) -> (TypedProgram, Vec<Diagnostic>) {
+    let reachable_stdlib = (prune_unreachable_stdlib && hir.all_stdlib_embedded())
+        .then(|| hir.reachable_stdlib_defs());
     let mut ck = Checker::new(&hir, budget);
     for (id, def) in hir.definitions() {
         if def.kind == DefinitionKind::Function && def.stmt.is_some() {
@@ -40,9 +60,21 @@ fn check_impl(hir: Program, budget: Option<u64>, partial: bool) -> (TypedProgram
         }
     }
     for file in hir.files() {
+        let is_pruned_stdlib = reachable_stdlib.is_some() && hir.is_stdlib_file(file.id);
         let scope = hir.module_scope(file.id);
         let mut env = Env::new(file.id, scope);
         for &item in &file.ast.items {
+            if is_pruned_stdlib
+                && let syntax::StmtKind::Function(fun) = &file.ast.stmt(item).value.kind
+                && fun.body.is_some()
+                && let Some(fn_id) = hir.resolve(fun.name.span).and_then(Resolution::definition)
+                && reachable_stdlib
+                    .as_ref()
+                    .is_some_and(|set| !set.contains(&fn_id))
+            {
+                ck.collect_export_proofs(file.id, fn_id, fun);
+                continue;
+            }
             ck.statement(&mut env, item, false);
         }
     }
@@ -79,6 +111,7 @@ fn check_impl(hir: Program, budget: Option<u64>, partial: bool) -> (TypedProgram
                 navigation_values: HashMap::new(),
                 propagation_inputs: HashMap::new(),
                 nominal_layouts: HashMap::new(),
+                sum_variant_payloads: HashMap::new(),
                 sum_must_consume: HashSet::new(),
                 record_adts: HashSet::new(),
                 effect_instances: BTreeMap::new(),
@@ -121,6 +154,10 @@ fn check_impl(hir: Program, budget: Option<u64>, partial: bool) -> (TypedProgram
     let nominal_layouts = std::mem::take(&mut ck.nominal_layouts)
         .into_iter()
         .map(|(id, ty)| (id, ck.finalize(&ty)))
+        .collect();
+    let sum_variant_payloads = std::mem::take(&mut ck.sum_variant_payloads)
+        .into_iter()
+        .map(|(id, tys)| (id, tys.into_iter().map(|ty| ck.finalize(&ty)).collect()))
         .collect();
     let static_generic_arguments = std::mem::take(&mut ck.generic_arguments)
         .into_iter()
@@ -214,6 +251,7 @@ fn check_impl(hir: Program, budget: Option<u64>, partial: bool) -> (TypedProgram
         navigation_values,
         propagation_inputs,
         nominal_layouts,
+        sum_variant_payloads,
         record_adts,
         effect_instances,
         operation_effects,
@@ -269,12 +307,6 @@ pub(super) struct CtlResumeProof {
     pub(super) formal_to_local: HashMap<DefinitionId, DefinitionId>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(super) enum ReturnProofRef {
-    Expr(syntax::ExprId),
-    Type(syntax::TypeId),
-}
-
 #[derive(Clone)]
 pub(super) struct Env {
     pub(super) file: FileId,
@@ -284,11 +316,13 @@ pub(super) struct Env {
     pub(super) phase: Phase,
     pub(super) generics: HashMap<DefinitionId, GenericValue>,
     pub(super) domains: HashMap<DefinitionId, Vec<Ty>>,
+    pub(super) dependent_bounds: Vec<(DefinitionId, Vec<syntax::TypeId>)>,
     pub(super) meta_keys: HashMap<DefinitionId, Ty>,
     pub(super) expected_return: Option<Ty>,
     pub(super) inferred_return: Option<usize>,
     pub(super) return_scope: Option<Span>,
-    pub(super) return_proofs: Vec<ReturnProofRef>,
+    pub(super) return_proofs: Vec<syntax::Path>,
+    pub(super) exit_where_proofs: Vec<syntax::Path>,
     pub(super) pending_closure_param_proofs: Vec<PendingClosureParamProof>,
     pub(super) pending_handler_proofs: Option<PendingHandlerProofs>,
     pub(super) active_handler_return_proofs: Option<CtlResumeProof>,
@@ -307,6 +341,7 @@ pub(super) struct Env {
     pub(super) map_store: Option<Span>,
     pub(super) checking_type_template: bool,
     pub(super) allow_open_record: bool,
+    pub(super) allow_domain: bool,
     pub(super) mode_scope: Option<bool>,
     pub(super) staging_owner: Option<Span>,
     pub(super) staging_gates: Vec<super::staging::StaticGate>,
@@ -346,11 +381,13 @@ impl Env {
             phase: Phase::Runtime,
             generics: HashMap::new(),
             domains: HashMap::new(),
+            dependent_bounds: Vec::new(),
             meta_keys: HashMap::new(),
             expected_return: None,
             inferred_return: None,
             return_scope: None,
             return_proofs: Vec::new(),
+            exit_where_proofs: Vec::new(),
             pending_closure_param_proofs: Vec::new(),
             pending_handler_proofs: None,
             active_handler_return_proofs: None,
@@ -369,6 +406,7 @@ impl Env {
             map_store: None,
             checking_type_template: false,
             allow_open_record: false,
+            allow_domain: false,
             mode_scope: Some(false),
             staging_owner: None,
             staging_gates: Vec::new(),
@@ -402,7 +440,7 @@ pub(super) struct Checker<'a> {
     substitutions: HashMap<u32, Ty>,
     pub(super) effect_infers: Vec<super::EffectRow>,
     pub(super) resolving: HashSet<DefinitionId>,
-    pub(super) must_consume_active: HashSet<DefinitionId>,
+    pub(super) must_consume_active: Vec<Arc<super::Adt>>,
     checked: HashSet<DefinitionId>,
     schemes: HashSet<DefinitionId>,
     pub(super) live: HashSet<DefinitionId>,
@@ -419,6 +457,7 @@ pub(super) struct Checker<'a> {
     pub(super) navigation_values: HashMap<Span, Ty>,
     pub(super) propagation_inputs: HashMap<Span, Ty>,
     pub(super) nominal_layouts: HashMap<DefinitionId, Ty>,
+    pub(super) sum_variant_payloads: HashMap<DefinitionId, Vec<Ty>>,
     pub(super) sum_must_consume: HashSet<DefinitionId>,
     pub(super) record_adts: HashSet<DefinitionId>,
     pub(super) effect_instances: BTreeMap<String, super::effects::Instance>,
@@ -467,7 +506,7 @@ impl<'a> Checker<'a> {
             substitutions: HashMap::new(),
             effect_infers: Vec::new(),
             resolving: HashSet::new(),
-            must_consume_active: HashSet::new(),
+            must_consume_active: Vec::new(),
             checked: HashSet::new(),
             schemes: HashSet::new(),
             live: HashSet::new(),
@@ -483,6 +522,7 @@ impl<'a> Checker<'a> {
             exported_type_invariants: BTreeMap::new(),
             propagation_inputs: HashMap::new(),
             nominal_layouts: HashMap::new(),
+            sum_variant_payloads: HashMap::new(),
             sum_must_consume: HashSet::new(),
             record_adts: HashSet::new(),
             effect_instances: BTreeMap::new(),
@@ -818,6 +858,9 @@ impl<'a> Checker<'a> {
                 self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
             }
             (Ty::TypeValue(Some(_)), Ty::TypeValue(None)) => true,
+            (Ty::Domain(a), Ty::Domain(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.equiv(env, x, y))
+            }
             (Ty::Array(a), Ty::Array(b)) => self.member_fits(env, a, b, true),
             (Ty::Map(ak, a), Ty::Map(bk, b)) => {
                 self.equiv(env, ak, bk) && self.member_fits(env, a, b, true)
@@ -915,6 +958,9 @@ impl<'a> Checker<'a> {
                 .is_some_and(|found| found != &b && self.equiv(env, &a, found)),
             (Ty::Draft(x), Ty::Draft(y)) => self.equiv(env, x, y),
             (Ty::TypeValue(Some(x)), Ty::TypeValue(Some(y))) => self.equiv(env, x, y),
+            (Ty::Domain(x), Ty::Domain(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.equiv(env, a, b))
+            }
             (Ty::Array(x), Ty::Array(y)) => self.member_equiv(env, x, y),
             (Ty::Map(xk, x), Ty::Map(yk, y)) => {
                 self.equiv(env, xk, yk) && self.member_equiv(env, x, y)
@@ -1369,6 +1415,7 @@ pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
         Ty::Draft(ty) => Ty::Draft(wrap(ty, f)),
         Ty::Projection(ty, key) => Ty::Projection(wrap(ty, f), *key),
         Ty::TypeValue(Some(ty)) => Ty::TypeValue(Some(wrap(ty, f))),
+        Ty::Domain(items) => Ty::Domain(items.iter().map(|ty| transform(ty, f)).collect()),
         Ty::Callable(call) => Ty::Callable(Arc::new(Callable {
             result: transform(&call.result, f),
             parameters: call

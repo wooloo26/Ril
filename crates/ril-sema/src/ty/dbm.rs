@@ -70,6 +70,16 @@ pub(crate) enum ProofPred<A> {
         rhs: Option<A>,
         offset: i128,
     },
+    /// 3-variable difference equality `target == hi - lo + bonus` (when `!negated`)
+    /// or `target != hi - lo + bonus` (when `negated`).
+    DiffEq3 {
+        target: A,
+        hi: A,
+        lo: A,
+        bonus: i128,
+        #[serde(default)]
+        negated: bool,
+    },
     /// `key ∈ container` (when `!negated`) or `key ∉ container` (when `negated`).
     Contains {
         container: A,
@@ -178,6 +188,19 @@ impl<A: Clone + Eq> ProofPred<A> {
                 }
             }
             Self::DiffNe { lhs, rhs, offset } => Self::diff_eq(lhs.clone(), rhs.clone(), *offset),
+            Self::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => Self::DiffEq3 {
+                target: target.clone(),
+                hi: hi.clone(),
+                lo: lo.clone(),
+                bonus: *bonus,
+                negated: !negated,
+            },
             Self::Contains {
                 container,
                 key,
@@ -225,6 +248,19 @@ impl<A: Clone + Eq> ProofPred<A> {
                 },
                 *offset,
             ),
+            Self::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => ProofPred::DiffEq3 {
+                target: f(target)?,
+                hi: f(hi)?,
+                lo: f(lo)?,
+                bonus: *bonus,
+                negated: *negated,
+            },
             Self::Contains {
                 container,
                 key,
@@ -264,6 +300,7 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::DiffLe { lhs, rhs, .. } | Self::DiffNe { lhs, rhs, .. } => {
                 lhs.as_ref().is_some_and(&mut *f) || rhs.as_ref().is_some_and(f)
             }
+            Self::DiffEq3 { target, hi, lo, .. } => f(target) || f(hi) || f(lo),
             Self::Contains { container, key, .. } => f(container) || f(key),
             Self::Bool { atom, .. } => f(atom),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_atom(f)),
@@ -627,6 +664,21 @@ impl Dbm {
                 let v = rhs.clone().unwrap_or(Atom::Zero);
                 self.add_ne(u, v, *offset);
             }
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => {
+                if *negated {
+                    if self.entails_diff_eq(target, hi, lo, *bonus) {
+                        self.unsat = true;
+                    }
+                } else {
+                    self.add_diff_eq(target.clone(), hi.clone(), lo.clone(), *bonus);
+                }
+            }
             ProofPred::Contains {
                 container,
                 key,
@@ -686,6 +738,19 @@ impl Dbm {
                 rhs.as_ref().unwrap_or(&Atom::Zero),
                 *offset,
             ),
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => {
+                if *negated {
+                    self.entails_not_diff_eq(target, hi, lo, *bonus)
+                } else {
+                    self.entails_diff_eq(target, hi, lo, *bonus)
+                }
+            }
             ProofPred::Contains {
                 container,
                 key,
@@ -733,6 +798,7 @@ impl Dbm {
             ProofPred::False => true,
             ProofPred::DiffLe { .. }
             | ProofPred::DiffNe { .. }
+            | ProofPred::DiffEq3 { .. }
             | ProofPred::Contains { .. }
             | ProofPred::Bool { .. } => {
                 *budget -= 1;
@@ -1414,6 +1480,15 @@ impl Dbm {
         self.bool_facts.get(atom) == Some(&val)
     }
 
+    fn exact_diff(&self, u: usize, v: usize) -> Option<i128> {
+        if u == v {
+            return Some(0);
+        }
+        let d = self.get(u, v)?;
+        let neg = d.checked_neg()?;
+        (self.get(v, u) == Some(neg)).then_some(d)
+    }
+
     /// Records exact 3-variable difference equality `target == hi - lo + bonus` (i.e. `target + lo == hi + bonus`),
     /// cross-links `target + lo <= hi + bonus` into `sum_le`, and runs congruence closure against existing `diff_eq` facts.
     pub(super) fn add_diff_eq(&mut self, target: Atom, hi: Atom, lo: Atom, bonus: i128) {
@@ -1432,15 +1507,7 @@ impl Dbm {
             if t2 == ut {
                 continue;
             }
-            let d_hi = self.get(uhi, hi2).filter(|&d| {
-                d.checked_neg()
-                    .is_some_and(|nd| self.get(hi2, uhi) == Some(nd))
-            });
-            let d_lo = self.get(ulo, lo2).filter(|&d| {
-                d.checked_neg()
-                    .is_some_and(|nd| self.get(lo2, ulo) == Some(nd))
-            });
-            if let (Some(dh), Some(dl)) = (d_hi, d_lo)
+            if let (Some(dh), Some(dl)) = (self.exact_diff(uhi, hi2), self.exact_diff(ulo, lo2))
                 && let Some(delta) = dh
                     .checked_sub(dl)
                     .and_then(|d| d.checked_add(bonus))
@@ -1448,6 +1515,26 @@ impl Dbm {
             {
                 derived.push((ut, t2, delta));
             }
+        }
+        if let Some(d) = self.exact_diff(uhi, ulo)
+            && let Some(val) = d.checked_add(bonus)
+        {
+            derived.push((ut, 0, val));
+        }
+        if let Some(tv) = self.exact_diff(ut, 0)
+            && let Some(val) = tv.checked_sub(bonus)
+        {
+            derived.push((uhi, ulo, val));
+        }
+        if let Some(d) = self.exact_diff(ut, uhi)
+            && let Some(val) = bonus.checked_sub(d)
+        {
+            derived.push((ulo, 0, val));
+        }
+        if let Some(lv) = self.exact_diff(ulo, 0)
+            && let Some(val) = bonus.checked_sub(lv)
+        {
+            derived.push((ut, uhi, val));
         }
         self.diff_eq.insert((ut, uhi, ulo, bonus));
         let (x, y) = if ut <= ulo { (ut, ulo) } else { (ulo, ut) };
@@ -1458,6 +1545,108 @@ impl Dbm {
                 self.add_le_idx(v, u, neg);
             }
         }
+    }
+
+    pub(super) fn entails_diff_eq(&self, target: &Atom, hi: &Atom, lo: &Atom, bonus: i128) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let (Some(ut), Some(uhi), Some(ulo)) =
+            (self.atom_idx(target), self.atom_idx(hi), self.atom_idx(lo))
+        else {
+            return false;
+        };
+        if let (Some(tv), Some(d)) = (self.exact_diff(ut, 0), self.exact_diff(uhi, ulo))
+            && d.checked_add(bonus) == Some(tv)
+        {
+            return true;
+        }
+        if let (Some(d), Some(lv)) = (self.exact_diff(ut, uhi), self.exact_diff(ulo, 0))
+            && d.checked_add(lv) == Some(bonus)
+        {
+            return true;
+        }
+        for &(t2, hi2, lo2, bonus2) in &self.diff_eq {
+            if let (Some(dt), Some(dhi), Some(dlo)) = (
+                self.exact_diff(ut, t2),
+                self.exact_diff(uhi, hi2),
+                self.exact_diff(ulo, lo2),
+            ) && bonus2
+                .checked_add(dt)
+                .and_then(|v| v.checked_sub(dhi))
+                .and_then(|v| v.checked_add(dlo))
+                == Some(bonus)
+            {
+                return true;
+            }
+            if let (Some(dt), Some(dhi), Some(dlo)) = (
+                self.exact_diff(ut, lo2),
+                self.exact_diff(uhi, hi2),
+                self.exact_diff(ulo, t2),
+            ) && bonus2
+                .checked_add(dt)
+                .and_then(|v| v.checked_sub(dhi))
+                .and_then(|v| v.checked_add(dlo))
+                == Some(bonus)
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn entails_not_diff_eq(
+        &self,
+        target: &Atom,
+        hi: &Atom,
+        lo: &Atom,
+        bonus: i128,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let (Some(ut), Some(uhi), Some(ulo)) =
+            (self.atom_idx(target), self.atom_idx(hi), self.atom_idx(lo))
+        else {
+            return false;
+        };
+        if let (Some(tv), Some(d)) = (self.exact_diff(ut, 0), self.exact_diff(uhi, ulo))
+            && d.checked_add(bonus).is_some_and(|rhs| rhs != tv)
+        {
+            return true;
+        }
+        if let (Some(d), Some(lv)) = (self.exact_diff(ut, uhi), self.exact_diff(ulo, 0))
+            && d.checked_add(lv).is_some_and(|lhs| lhs != bonus)
+        {
+            return true;
+        }
+        for &(t2, hi2, lo2, bonus2) in &self.diff_eq {
+            if let (Some(dt), Some(dhi), Some(dlo)) = (
+                self.exact_diff(ut, t2),
+                self.exact_diff(uhi, hi2),
+                self.exact_diff(ulo, lo2),
+            ) && bonus2
+                .checked_add(dt)
+                .and_then(|v| v.checked_sub(dhi))
+                .and_then(|v| v.checked_add(dlo))
+                .is_some_and(|rhs| rhs != bonus)
+            {
+                return true;
+            }
+            if let (Some(dt), Some(dhi), Some(dlo)) = (
+                self.exact_diff(ut, lo2),
+                self.exact_diff(uhi, hi2),
+                self.exact_diff(ulo, t2),
+            ) && bonus2
+                .checked_add(dt)
+                .and_then(|v| v.checked_sub(dhi))
+                .and_then(|v| v.checked_add(dlo))
+                .is_some_and(|rhs| rhs != bonus)
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn has_diff_eq(&self, target: &Atom, hi: &Atom, lo: &Atom, bonus: i128) -> bool {
@@ -1738,6 +1927,25 @@ fn preds_entail_rec(
                 dbm.add_ne(u, v, offset);
                 if dbm.unsat {
                     return true;
+                }
+            }
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => {
+                if negated {
+                    if dbm.entails_diff_eq(&target, &hi, &lo, bonus) {
+                        dbm.unsat = true;
+                        return true;
+                    }
+                } else {
+                    dbm.add_diff_eq(target, hi, lo, bonus);
+                    if dbm.unsat {
+                        return true;
+                    }
                 }
             }
             ProofPred::Contains {

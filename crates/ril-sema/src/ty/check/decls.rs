@@ -244,14 +244,8 @@ impl Checker<'_> {
             .enumerate()
         {
             if !p.is_meta {
-                if let Some(ty_id) = p.ty
-                    && let Some((tf_id, angle_args, span)) =
-                        self.bare_proof_type_info(local.file, ty_id)
-                {
-                    self.check_static_proof_args(&mut local, tf_id, &angle_args, span, &ty.ty);
-                }
-                for &guard in &p.guards {
-                    self.check_guard(&mut local, guard, &ty.ty, &call.result, false);
+                for guard in &p.guards {
+                    self.check_guard(&mut local, guard, &ty.ty);
                 }
                 if let Some(default) = p.default {
                     self.check_default_param_proofs(&mut local, fun, index, default);
@@ -288,18 +282,17 @@ impl Checker<'_> {
             normalized
         };
         local.return_proofs.clear();
-        if let Some((tf_id, angle_args, span)) =
-            self.bare_proof_type_info(local.file, fun.signature.result)
-        {
-            self.check_static_proof_args(&mut local, tf_id, &angle_args, span, &return_subject);
-            local
-                .return_proofs
-                .push(super::ReturnProofRef::Type(fun.signature.result));
+        local.exit_where_proofs.clear();
+        for guard in &fun.signature.guards {
+            self.check_guard(&mut local, guard, &return_subject);
+            if self.hir.resolve_static_proof_guard(guard).is_some() {
+                local.return_proofs.push(guard.clone());
+            }
         }
-        for &guard in &fun.signature.guards {
-            self.check_guard(&mut local, guard, &return_subject, &call.result, true);
-            if self.hir.is_static_proof_guard(local.file, guard) {
-                local.return_proofs.push(super::ReturnProofRef::Expr(guard));
+        for wp in &fun.signature.where_proofs {
+            self.check_where_proof(&mut local, &wp.path);
+            if wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
+                local.exit_where_proofs.push(wp.path.clone());
             }
         }
         self.collect_export_proofs(local.file, id, fun);
@@ -307,7 +300,8 @@ impl Checker<'_> {
             let prev_captured = std::mem::take(&mut self.captured_locals);
             self.collect_captured_locals(local.file, body);
             local.return_scope = Some(self.ast(local.file).expr(body).span);
-            local.checking_fn_tail = !local.return_proofs.is_empty();
+            local.checking_fn_tail =
+                !local.return_proofs.is_empty() || !local.exit_where_proofs.is_empty();
             self.expect(&mut local, body, &call.result);
             local.checking_fn_tail = false;
             self.captured_locals = prev_captured;
@@ -477,11 +471,11 @@ impl Checker<'_> {
             StmtKind::Binding {
                 pattern,
                 ty,
+                guards,
                 value,
                 fallback,
                 is_meta,
                 storage,
-                ..
             } => {
                 let mut env_meta;
                 let local = if *is_meta {
@@ -494,7 +488,20 @@ impl Checker<'_> {
                 } else {
                     env
                 };
-                let expect = ty.map(|ty| self.type_expr(local, ty));
+                let expect = if let Some(ty) = ty {
+                    Some(self.type_expr(local, *ty))
+                } else if let Some(first_guard) = guards.first()
+                    && let Some(tf_id) = self.hir.resolve_static_proof_guard(first_guard)
+                {
+                    let angle_args: Vec<syntax::GenericArg> = first_guard
+                        .segments
+                        .last()
+                        .map(|s| s.arguments.clone())
+                        .unwrap_or_default();
+                    self.static_proof_subject_type(local, tf_id, &angle_args, first_guard.span)
+                } else {
+                    None
+                };
                 let inferred = match (value, &expect) {
                     (Some(expr), Some(ty)) => self.receive(local, *expr, ty),
                     (Some(expr), None) => self.expr(local, *expr, None),
@@ -517,6 +524,15 @@ impl Checker<'_> {
                     }
                 }
                 let inferred = expect.unwrap_or(inferred);
+                if !guards.is_empty() {
+                    let guards_owned = guards.clone();
+                    for guard in &guards_owned {
+                        self.check_guard(local, guard, &inferred);
+                    }
+                    if let Some(val_expr) = value {
+                        self.verify_binding_proofs(local, &guards_owned, *val_expr);
+                    }
+                }
                 if fallback.is_none()
                     && !matches!(
                         self.ast(local.file).pattern(*pattern).value,
@@ -563,6 +579,10 @@ impl Checker<'_> {
                 }
                 self.pattern(local, *pattern, &inferred);
                 self.seed_binding_proofs(local, *pattern, *value, storage.variable);
+                if !guards.is_empty() {
+                    let guards_owned = guards.clone();
+                    self.seed_binding_guard_proofs(local, *pattern, &guards_owned);
+                }
                 let norm_inferred = self.normalize(&inferred);
                 let force_live = storage.variable
                     || storage.mode != Mode::Plain
@@ -638,7 +658,12 @@ impl Checker<'_> {
                 self.nominal_fields(&mut local, decl);
                 match &decl.definition {
                     TypeDefinition::Data(ty) => {
+                        let prev_domain = local.allow_domain;
+                        if decl.kind == ril_syntax::syntax::TypeKind::Alias {
+                            local.allow_domain = true;
+                        }
                         let representation = self.type_expr(&mut local, *ty);
+                        local.allow_domain = prev_domain;
                         if matches!(
                             decl.kind,
                             ril_syntax::syntax::TypeKind::Nominal
@@ -706,24 +731,21 @@ impl Checker<'_> {
                                         "type with static invariant cannot contain mutable, var, ref, or live member storage",
                                     );
                                 }
-                                for &guard in &decl.guards {
-                                    let guard_span = self.ast(local.file).expr(guard).span;
-                                    match self.hir.classify_guard(local.file, guard) {
-                                        ril_hir::GuardKind::StaticProof(tf_id) => {
-                                            self.check_static_proof_guard(
-                                                &mut local,
-                                                guard,
-                                                tf_id,
-                                                &representation,
-                                            );
-                                        }
-                                        _ => {
-                                            self.error(
-                                                Code::E0306,
-                                                guard_span,
-                                                "type invariant must be a static proof type function",
-                                            );
-                                        }
+                                for guard in &decl.guards {
+                                    if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard)
+                                    {
+                                        self.check_static_proof_guard(
+                                            &mut local,
+                                            guard,
+                                            tf_id,
+                                            &representation,
+                                        );
+                                    } else {
+                                        self.error(
+                                            Code::E0306,
+                                            guard.span,
+                                            "type invariant must be a static proof type function",
+                                        );
                                     }
                                 }
                                 if decl.kind != ril_syntax::syntax::TypeKind::Opaque {
@@ -741,7 +763,9 @@ impl Checker<'_> {
                                 .map(|pid| GenericValue::Type(Ty::Param(pid)))
                                 .collect();
                             if let Ty::Adt(adt) = self.adt(id, decl, args) {
-                                self.sum_variants(&adt);
+                                let variant_payloads: Vec<Ty> =
+                                    self.sum_variants(&adt).into_values().flatten().collect();
+                                self.sum_variant_payloads.insert(id, variant_payloads);
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
                                     self.sum_must_consume.insert(id);
                                     if decl.kind == ril_syntax::syntax::TypeKind::Opaque
@@ -797,12 +821,17 @@ impl Checker<'_> {
                         self.validate_defaults(&local, params);
                         self.generic_env(&mut local, params);
                         let ty = self.expr(&mut local, *body, None);
-                        self.require(
-                            &local,
-                            self.ast(local.file).expr(*body).span,
-                            &ty,
-                            &Ty::TypeValue(None),
-                        );
+                        let norm = self.normalize(&ty);
+                        if !matches!(
+                            norm,
+                            Ty::TypeValue(_) | Ty::Bool | Ty::Never | Ty::Unknown | Ty::Infer(_)
+                        ) {
+                            self.error(
+                                Code::E0306,
+                                self.ast(local.file).expr(*body).span,
+                                "type function must return a type value `<T>` or `bool`",
+                            );
+                        }
                     }
                     TypeDefinition::Opaque => {
                         if decl.kind == ril_syntax::syntax::TypeKind::Nominal

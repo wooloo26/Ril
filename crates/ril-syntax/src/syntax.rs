@@ -221,7 +221,7 @@ pub struct Parameter {
     pub mode: Mode,
     pub mode_span: Option<Span>,
     pub ty: Option<TypeId>,
-    pub guards: Vec<ExprId>,
+    pub guards: Vec<Path>,
     pub default: Option<ExprId>,
 }
 
@@ -251,6 +251,14 @@ pub struct StateClause {
 }
 
 #[derive(Clone, Debug)]
+pub struct WhereProof {
+    pub is_exit: bool,
+    pub inline: bool,
+    pub path: Path,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
 pub struct Signature {
     pub is_ctl: bool,
     pub params: Vec<Parameter>,
@@ -260,8 +268,9 @@ pub struct Signature {
     pub result_mode: Mode,
     pub result_mode_span: Option<Span>,
     pub result_sources: Vec<Name>,
-    pub result: TypeId,
-    pub guards: Vec<ExprId>,
+    pub result: Option<TypeId>,
+    pub guards: Vec<Path>,
+    pub where_proofs: Vec<WhereProof>,
 }
 
 #[derive(Clone, Debug)]
@@ -288,7 +297,7 @@ pub struct TypeDecl {
     pub is_linear: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
-    pub guards: Vec<ExprId>,
+    pub guards: Vec<Path>,
 }
 
 #[derive(Clone, Debug)]
@@ -359,6 +368,7 @@ pub enum StmtKind {
         storage: Storage,
         pattern: PatternId,
         ty: Option<TypeId>,
+        guards: Vec<Path>,
         value: Option<ExprId>,
         fallback: Option<ExprId>,
         is_meta: bool,
@@ -422,6 +432,7 @@ pub enum Type {
         base: TypeId,
         field: Member,
     },
+    TypeSet(Vec<TypeId>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -182,13 +182,6 @@ pub enum StdType {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum GuardKind {
-    StaticProof(DefinitionId),
-    RuntimeFn(DefinitionId),
-    Invalid,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DefinitionKind {
     Function,
     Constant,
@@ -348,6 +341,51 @@ impl Program {
         self.stdlib_files.contains(&file)
     }
 
+    /// Returns `true` when all embedded standard-library modules were attached
+    /// unmodified (none were shadowed by user-supplied `ril/*` files).
+    pub fn all_stdlib_embedded(&self) -> bool {
+        self.stdlib_files.len() == builtins::stdlib_modules().len()
+    }
+
+    pub fn file_resolutions(&self, file: FileId) -> &[(Span, DefinitionId)] {
+        self.resolutions_by_file
+            .get(&file)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Computes the transitive set of embedded stdlib definitions reachable
+    /// from non-stdlib files (direct references, calls, type/meta/proof
+    /// references, and transitive stdlib dependencies).
+    pub fn reachable_stdlib_defs(&self) -> std::collections::HashSet<DefinitionId> {
+        let mut reachable = std::collections::HashSet::new();
+        let mut queue = std::collections::VecDeque::new();
+        for file in self.files.values() {
+            if self.is_stdlib_file(file.id) {
+                continue;
+            }
+            for &(_, def_id) in self.file_resolutions(file.id) {
+                let def = self.definition(def_id);
+                if self.is_stdlib_file(def.name.span.file) && reachable.insert(def_id) {
+                    queue.push_back(def_id);
+                }
+            }
+        }
+        while let Some(def_id) = queue.pop_front() {
+            let def = self.definition(def_id);
+            let Some(stmt) = def.stmt else {
+                continue;
+            };
+            let span = self.file(def.name.span.file).ast.stmt(stmt).span;
+            for (_, target_id) in self.references_within(span) {
+                let target = self.definition(target_id);
+                if self.is_stdlib_file(target.name.span.file) && reachable.insert(target_id) {
+                    queue.push_back(target_id);
+                }
+            }
+        }
+        reachable
+    }
+
     pub fn is_effect_param(&self, id: DefinitionId) -> bool {
         self.effect_params.contains_key(&id)
     }
@@ -496,11 +534,13 @@ impl Program {
         if !fun.signature.is_ctl {
             return false;
         }
-        matches!(
-            &file.ast.ty(fun.signature.result).value,
-            ril_syntax::syntax::Type::Named(path)
-                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "never")
-        )
+        fun.signature.result.is_some_and(|res| {
+            matches!(
+                &file.ast.ty(res).value,
+                ril_syntax::syntax::Type::Named(path)
+                    if matches!(path.segments.as_slice(), [seg] if seg.name.value == "never")
+            )
+        })
     }
 
     pub fn effect_has_ctl(&self, effect: DefinitionId) -> bool {
@@ -813,46 +853,24 @@ impl Program {
         Ok(def)
     }
 
-    pub fn classify_guard(&self, file: FileId, expr: ExprId) -> GuardKind {
-        let ast = &self.file(file).ast;
-        let mut node = ast.expr(expr);
-        if let Expr::Unary { op, value } = &node.value
-            && op.value == "ref"
-        {
-            node = ast.expr(*value);
-        }
-        if let Expr::Call { callee, .. } = &node.value {
-            node = ast.expr(*callee);
-        }
-        let Expr::Path(path) = &node.value else {
-            return GuardKind::Invalid;
-        };
-        let Some(id) = self.resolve(path.span).and_then(|res| res.definition()) else {
-            return GuardKind::Invalid;
-        };
+    pub fn resolve_static_proof_guard(
+        &self,
+        path: &ril_syntax::syntax::Path,
+    ) -> Option<DefinitionId> {
+        let id = self.resolve(path.span).and_then(|res| res.definition())?;
         let def = self.definition(id);
-        match def.kind {
-            DefinitionKind::Type => {
-                if let Some(stmt) = def.stmt
-                    && let StmtKind::Type(decl) =
-                        &self.file(def.name.span.file).ast.stmt(stmt).value.kind
-                    && matches!(
-                        decl.definition,
-                        ril_syntax::syntax::TypeDefinition::Function(_, _)
-                    )
-                {
-                    GuardKind::StaticProof(id)
-                } else {
-                    GuardKind::Invalid
-                }
-            }
-            DefinitionKind::Function | DefinitionKind::Primitive(_) => GuardKind::RuntimeFn(id),
-            _ => GuardKind::Invalid,
+        if def.kind == DefinitionKind::Type
+            && let Some(stmt) = def.stmt
+            && let StmtKind::Type(decl) = &self.file(def.name.span.file).ast.stmt(stmt).value.kind
+            && matches!(
+                decl.definition,
+                ril_syntax::syntax::TypeDefinition::Function(_, _)
+            )
+        {
+            Some(id)
+        } else {
+            None
         }
-    }
-
-    pub fn is_static_proof_guard(&self, file: FileId, expr: ExprId) -> bool {
-        matches!(self.classify_guard(file, expr), GuardKind::StaticProof(_))
     }
 
     pub fn has_static_param_proof(&self, def_id: DefinitionId) -> bool {
@@ -868,8 +886,12 @@ impl Program {
             !p.is_meta
                 && p.guards
                     .iter()
-                    .any(|&g| self.is_static_proof_guard(file, g))
-        })
+                    .any(|g| self.resolve_static_proof_guard(g).is_some())
+        }) || fun
+            .signature
+            .where_proofs
+            .iter()
+            .any(|wp| !wp.is_exit && self.resolve_static_proof_guard(&wp.path).is_some())
     }
 
     fn namespace(&self, target: Target) -> Option<ScopeId> {

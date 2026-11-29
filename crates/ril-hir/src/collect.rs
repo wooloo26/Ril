@@ -393,9 +393,9 @@ impl Program {
         let valid = def.stmt.is_some_and(|id| match &ast.stmt(id).value.kind {
             StmtKind::Function(fun) => {
                 let signature = &fun.signature;
-                let result_ok = match &ast.ty(signature.result).value {
-                    Type::Unit => signature.result_mode == ril_syntax::syntax::Mode::Plain,
-                    Type::Result(ok, err) => {
+                let result_ok = match signature.result.map(|id| &ast.ty(id).value) {
+                    Some(Type::Unit) => signature.result_mode == ril_syntax::syntax::Mode::Plain,
+                    Some(Type::Result(ok, err)) => {
                         matches!(ast.ty(*ok).value, Type::Unit)
                             && matches!(&ast.ty(*err).value, Type::Named(path) if path.segments.len() == 1
                                 && path.segments.first().is_some_and(|s| s.name.value == "str"))
@@ -404,7 +404,7 @@ impl Program {
                                 ril_syntax::syntax::Mode::New | ril_syntax::syntax::Mode::Plain
                             )
                     }
-                    Type::Named(path)
+                    Some(Type::Named(path))
                         if path.segments.len() == 1
                             && path.segments.first().is_some_and(|s| {
                                 s.name.value == "Result" && s.arguments.len() == 2

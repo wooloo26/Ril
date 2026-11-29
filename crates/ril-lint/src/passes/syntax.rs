@@ -202,7 +202,9 @@ fn walk_stmt(
                     walk_expr(ctx, file_id, ast, tokens, src, def, nesting);
                 }
             }
-            walk_type(ctx, file_id, ast, src, fun.signature.result);
+            if let Some(res) = fun.signature.result {
+                walk_type(ctx, file_id, ast, src, res);
+            }
             for &h in &fun.helpers {
                 walk_stmt(ctx, file_id, ast, tokens, src, h, false, nesting);
             }
@@ -420,9 +422,16 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                     walk_type(ctx, file_id, ast, src, t);
                 }
             }
-            walk_type(ctx, file_id, ast, src, sig.result);
+            if let Some(res) = sig.result {
+                walk_type(ctx, file_id, ast, src, res);
+            }
         }
         Type::Project { base, .. } => walk_type(ctx, file_id, ast, src, *base),
+        Type::TypeSet(members) => {
+            for &m in members {
+                walk_type(ctx, file_id, ast, src, m);
+            }
+        }
         _ => {}
     }
 }

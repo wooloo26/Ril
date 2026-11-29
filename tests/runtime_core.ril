@@ -961,28 +961,22 @@ fn main() @io -> () {
     Io::println("{settings.finish}")
 }
 
--- @case signature_checks_entry_and_successful_exit run-pass backend=both
+-- @case let_and_signature_static_proofs_run run-pass backend=both
 -- @expect-stdout 5
 use ril/io
 type Span = .{ low: int, high: int }
-type Problem { OutOfOrder; Empty }
+type NonEmptySpan = \s: Span -> s.low < s.high
+type Below = \x: int, hi: int -> x < hi
 
-fn create(low |> ordered(high), high: int) -> new !<Span, Problem> |> non_empty
-where
-    fn ordered(low: int, high: int) -> new !<(), Problem> {
-        if low <= high { Ok() } else { Err(Problem::OutOfOrder) }
-    }
-    fn non_empty(x: Span) -> new !<(), Problem> {
-        if x.low < x.high { Ok() } else { Err(Problem::Empty) }
-    }
-{
-    Ok(Span.{ low, high })
+fn create(low |> Below<high>, high: int) -> new Span |> NonEmptySpan {
+    Span.{ low, high }
 }
 
 fn main() @io -> () {
-    assert(create(2, 1) == Err(Problem::OutOfOrder))
-    assert(create(3, 3) == Err(Problem::Empty))
-    match create(2, 5) { Ok(value) -> Io::println("{value.high}"); Err(_) -> panic("entry unexpectedly failed") }
+    let low |> Nat = 2
+    let high: int |> Positive = 5
+    let span = create(low, high)
+    Io::println("{span.high}")
 }
 
 -- @case text_and_array_slices run-pass backend=both

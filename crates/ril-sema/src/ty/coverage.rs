@@ -135,8 +135,21 @@ impl Checker<'_> {
                     Constructor(format!("<{key}>"), Vec::new())
                 }
                 _ => {
-                    let typed = self.type_expr(&mut env.clone(), *ty);
-                    Constructor(format!("<{}>", typed.display(self.hir)), Vec::new())
+                    let mut local = env.clone();
+                    local.allow_domain = true;
+                    let typed = self.type_expr(&mut local, *ty);
+                    match self.normalize(&typed) {
+                        Ty::Domain(members) => Shape::Or(
+                            members
+                                .into_iter()
+                                .map(|m| {
+                                    Constructor(format!("<{}>", m.display(self.hir)), Vec::new())
+                                })
+                                .collect(),
+                        ),
+                        Ty::Never => Shape::Or(Vec::new()),
+                        other => Constructor(format!("<{}>", other.display(self.hir)), Vec::new()),
+                    }
                 }
             },
             _ => Constructor(

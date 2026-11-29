@@ -4,8 +4,7 @@ use num_traits::ToPrimitive;
 use ril_hir::{DefinitionId, Intrinsic};
 use ril_source::{diag::Code, span::Span};
 use ril_syntax::syntax::{
-    Condition, Expr, ExprId, Member, Mode, Parameter as SyntaxParam, Pattern, PatternId, StmtId,
-    StmtKind,
+    Condition, Expr, ExprId, Member, Mode, Pattern, PatternId, StmtId, StmtKind,
 };
 
 use super::{
@@ -2286,126 +2285,6 @@ impl Checker<'_> {
                 }
             }
             _ => {}
-        }
-    }
-
-    pub(super) fn seed_guard_proofs(&mut self, env: &mut Env, param: &SyntaxParam) {
-        let Some(name) = &param.name else { return };
-        let Some(param_id) = self.resolve(name.span) else {
-            return;
-        };
-        for &guard_expr in &param.guards {
-            if self.hir.is_static_proof_guard(env.file, guard_expr) {
-                continue;
-            }
-            let ast = self.ast(env.file);
-            let callee_path = match &ast.expr(guard_expr).value {
-                Expr::Path(path) => path,
-                Expr::Call { callee, .. } => match &ast.expr(*callee).value {
-                    Expr::Path(path) => path,
-                    _ => continue,
-                },
-                _ => continue,
-            };
-            let Some(guard_def_id) = self.resolve(callee_path.span) else {
-                continue;
-            };
-            let guard_def = self.hir.definition(guard_def_id);
-            let Some(stmt_id) = guard_def.stmt else {
-                continue;
-            };
-            let guard_file = guard_def.name.span.file;
-            let guard_ast = self.ast(guard_file);
-            let StmtKind::Function(guard_fn) = &guard_ast.stmt(stmt_id).value.kind else {
-                continue;
-            };
-            let Some(guard_param_id) = guard_fn
-                .signature
-                .params
-                .first()
-                .and_then(|p| p.name.as_ref())
-                .and_then(|n| self.resolve(n.span))
-            else {
-                continue;
-            };
-            let Some(body_id) = guard_fn.body else {
-                continue;
-            };
-            let inner_expr = match &guard_ast.expr(body_id).value {
-                Expr::Block { statements, .. } => {
-                    if let [only] = statements.as_slice() {
-                        match &guard_ast.stmt(*only).value.kind {
-                            StmtKind::Expr(e) => *e,
-                            _ => continue,
-                        }
-                    } else {
-                        body_id
-                    }
-                }
-                _ => body_id,
-            };
-            let Expr::If {
-                condition: Condition::Expr(cond_id),
-                yes,
-                no: Some(no),
-                ..
-            } = &guard_ast.expr(inner_expr).value
-            else {
-                continue;
-            };
-            let is_ok_branch = |branch: ExprId| -> bool {
-                let b = match &guard_ast.expr(branch).value {
-                    Expr::Block { statements, .. } => {
-                        if let [only] = statements.as_slice() {
-                            match &guard_ast.stmt(*only).value.kind {
-                                StmtKind::Expr(e) => *e,
-                                _ => return false,
-                            }
-                        } else {
-                            branch
-                        }
-                    }
-                    _ => branch,
-                };
-                match &guard_ast.expr(b).value {
-                    Expr::Call { callee, .. } => {
-                        matches!(&guard_ast.expr(*callee).value, Expr::Path(p)
-                            if p.segments.last().is_some_and(|s| matches!(s.name.value.as_str(), "Ok" | "Some")))
-                    }
-                    _ => false,
-                }
-            };
-            let truth = if is_ok_branch(*yes) && !is_ok_branch(*no) {
-                true
-            } else if is_ok_branch(*no) && !is_ok_branch(*yes) {
-                false
-            } else {
-                continue;
-            };
-            let mut g_env = Env::new(guard_file, guard_def.scope);
-            self.relate_proofs(&mut g_env, *cond_id, truth);
-            let src_val = Atom::Val(Place::local(guard_param_id));
-            let dst_val = Atom::Val(Place::local(param_id));
-            if let Some(lb) = g_env.refinements.dbm.lb(&src_val)
-                && let Some(neg) = lb.checked_neg()
-            {
-                env.refinements.dbm.add_le(Atom::Zero, dst_val.clone(), neg);
-            }
-            if let Some(ub) = g_env.refinements.dbm.ub(&src_val) {
-                env.refinements.dbm.add_le(dst_val.clone(), Atom::Zero, ub);
-            }
-            if g_env.refinements.dbm.is_nonzero(&src_val) {
-                env.refinements.dbm.add_ne(dst_val, Atom::Zero, 0);
-            }
-            let src_len = Atom::Len(Place::local(guard_param_id));
-            if let Some(lb) = g_env.refinements.dbm.lb(&src_len)
-                && lb > 0
-                && let Some(neg) = lb.checked_neg()
-            {
-                env.refinements
-                    .dbm
-                    .add_le(Atom::Zero, Atom::Len(Place::local(param_id)), neg);
-            }
         }
     }
 

@@ -201,11 +201,6 @@ impl Analyzer<'_> {
         for &helper in &fun.helpers {
             self.statement(&mut ctx, &mut ledger, helper, false);
         }
-        for ast_param in &fun.signature.params {
-            if !ast_param.is_meta && !ast_param.guards.is_empty() {
-                self.check_guard_args(&mut ctx, &mut ledger, &ast_param.guards);
-            }
-        }
         let prior_slots = ctx.caller_slots.clone();
         let prior_holds = ledger.holds.len();
         let mut value = self.eval_exit_expr(
@@ -325,49 +320,20 @@ impl Analyzer<'_> {
         });
     }
 
-    pub(super) fn check_guard_args(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        guards: &[ExprId],
-    ) {
-        if !ctx.runtime || ctx.shadow || !ctx.reachable {
-            return;
-        }
-        for &guard in guards {
-            if self.program.hir.is_static_proof_guard(ctx.file, guard) {
-                continue;
-            }
-            let mut node = self.ast(ctx.file).expr(guard);
-            if let Expr::Unary { op, value } = &node.value
-                && op.value == "ref"
-            {
-                node = self.ast(ctx.file).expr(*value);
-            }
-            if let Expr::Call { args, .. } = &node.value {
-                let arg_exprs: Vec<ExprId> = args.iter().map(|a| a.value).collect();
-                for arg_expr in arg_exprs {
-                    let _ = self.expr(ctx, ledger, arg_expr);
-                }
-            }
-        }
-    }
-
     pub(super) fn check_return_static_proof_liveness(
         &mut self,
         ctx: &Context,
         ledger: &Ledger,
-        guards: &[ExprId],
+        guards: &[ril_syntax::syntax::Path],
     ) {
         if !ctx.runtime || ctx.shadow || !ctx.reachable {
             return;
         }
-        for &guard in guards {
-            if !self.program.hir.is_static_proof_guard(ctx.file, guard) {
+        for guard in guards {
+            if self.program.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
             }
-            let span = self.ast(ctx.file).expr(guard).span;
-            for (ref_span, def_id) in self.program.hir.references_within(span) {
+            for (ref_span, def_id) in self.program.hir.references_within(guard.span) {
                 let def = self.program.hir.definition(def_id);
                 if def.kind == ril_hir::DefinitionKind::Local
                     && let Some(slot) = ledger.slots.get(&def.name.span)

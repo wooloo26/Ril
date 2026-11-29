@@ -28,6 +28,16 @@ impl Checker<'_> {
         if args.len() > params.len() {
             self.error(Code::E0340, span, "too many generic arguments");
         }
+        let is_type_fn = def.stmt.is_some_and(|stmt| {
+            matches!(
+                &self.ast(def.name.span.file).stmt(stmt).value.kind,
+                StmtKind::Type(decl) if matches!(decl.definition, TypeDefinition::Function(_, _))
+            )
+        });
+        let prev_domain = env.allow_domain;
+        if !is_type_fn {
+            env.allow_domain = false;
+        }
         let mut values = Vec::new();
         for (index, param) in params.iter().enumerate() {
             let value = if let Some(arg) = args.get(index) {
@@ -42,12 +52,17 @@ impl Checker<'_> {
                 );
                 GenericValue::Type(Ty::Unknown)
             };
-            if let Some(param) = self.resolve(param.name.span) {
-                local.generics.insert(param, value.clone());
+            if let Some(param_id) = self.resolve(param.name.span) {
+                local.generics.insert(param_id, value.clone());
+            }
+            if let GenericValue::Type(actual) = &value {
+                let actual = self.normalize(actual);
+                self.check_domain_bound(env, &mut local, param, &actual, span);
             }
             self.validate_static_checks(&mut local, param, &value, span);
             values.push(value);
         }
+        env.allow_domain = prev_domain;
         (values, local)
     }
 
@@ -231,7 +246,13 @@ impl Checker<'_> {
             if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
                 break;
             }
-            if self.must_consume_active.contains(&adt.definition) {
+            if self
+                .must_consume_active
+                .iter()
+                .rev()
+                .find(|outer| outer.definition == adt.definition)
+                .is_some_and(|outer| !crate::ty::nested_type_argument(outer, adt))
+            {
                 break;
             }
             if active
@@ -246,9 +267,9 @@ impl Checker<'_> {
             if self.hir.unit_constructor(adt.definition) {
                 return false;
             }
-            self.must_consume_active.insert(adt.definition);
+            self.must_consume_active.push(Arc::clone(adt));
             let rep = self.representation(env, adt);
-            self.must_consume_active.remove(&adt.definition);
+            self.must_consume_active.pop();
             let Some(rep) = rep else {
                 break;
             };
@@ -324,41 +345,10 @@ impl Checker<'_> {
             }
             if let Some(GenericValue::Type(actual)) = supplied.get(&definition) {
                 let actual = self.normalize(actual);
-                local.allow_open_record = true;
-                let domain: Vec<_> = param
-                    .bound
-                    .iter()
-                    .map(|&ty| self.type_expr(&mut local, ty))
-                    .collect();
-                local.allow_open_record = false;
-                let allowed = domain.is_empty()
-                    || domain
-                        .iter()
-                        .any(|ty| matches!(ty, Ty::Unknown | Ty::Mode | Ty::TypeValue(None)))
-                    || match actual {
-                        Ty::Param(id) => caller.domains.get(&id).is_some_and(|actual_domain| {
-                            actual_domain.iter().all(|actual| {
-                                domain
-                                    .iter()
-                                    .any(|allowed| self.fits(caller, actual, allowed))
-                            })
-                        }),
-                        Ty::Infer(_) => true,
-                        _ => domain
-                            .iter()
-                            .any(|allowed| self.fits(caller, &actual, allowed)),
-                    };
-                if !allowed {
-                    self.error(
-                        Code::E0306,
-                        span,
-                        format!(
-                            "{} does not satisfy the domain of {}",
-                            actual.display(self.hir),
-                            param.name.value
-                        ),
-                    );
-                } else if matches!(actual, Ty::Infer(_))
+                let diags_before = self.diagnostics.len();
+                self.check_domain_bound(caller, &mut local, param, &actual, span);
+                if self.diagnostics.len() == diags_before
+                    && matches!(actual, Ty::Infer(_))
                     && !param
                         .name
                         .value
@@ -374,7 +364,7 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn validate_static_checks(
+    pub(in crate::ty) fn validate_static_checks(
         &mut self,
         env: &mut Env,
         parameter: &GenericParam,
@@ -576,6 +566,8 @@ impl Checker<'_> {
             if let Some(id) = self.resolve(subject.name.span) {
                 local.generics.insert(id, input.clone());
             }
+            let mut value_bindings: Vec<(&GenericParam, GenericValue)> =
+                vec![(subject, input.clone())];
             if !type_params.is_empty() {
                 if arguments.len() > trailing.len() + type_params.len() {
                     self.error(Code::E0340, path.span, "too many static check arguments");
@@ -603,8 +595,9 @@ impl Checker<'_> {
                         return;
                     };
                     if let Some(id) = self.resolve(parameter.name.span) {
-                        local.generics.insert(id, value);
+                        local.generics.insert(id, value.clone());
                     }
+                    value_bindings.push((parameter, value));
                 }
             } else {
                 if arguments.len() > trailing.len() {
@@ -621,9 +614,13 @@ impl Checker<'_> {
                         return;
                     };
                     if let Some(id) = self.resolve(parameter.name.span) {
-                        local.generics.insert(id, value);
+                        local.generics.insert(id, value.clone());
                     }
+                    value_bindings.push((parameter, value));
                 }
+            }
+            for (param, val) in value_bindings {
+                self.validate_static_checks(&mut local, param, &val, span);
             }
         } else {
             let Some((first, parameters)) = parameters.split_first() else {
@@ -658,94 +655,6 @@ impl Checker<'_> {
         self.finish_static_check(check, &local, body, input, span, call_span);
     }
 
-    pub(in crate::ty) fn apply_static_check_with_value_args(
-        &mut self,
-        env: &mut Env,
-        path: &syntax::Path,
-        input: &GenericValue,
-        value_args: &[syntax::Argument],
-        span: Span,
-    ) {
-        let Some(check) = self.resolve(path.span) else {
-            return;
-        };
-        let def = self.hir.definition(check);
-        let Some(stmt) = def.stmt else { return };
-        let file = def.name.span.file;
-        let StmtKind::Type(declaration) = &self.ast(file).stmt(stmt).value.kind else {
-            self.error(
-                Code::E0306,
-                path.span,
-                "static check requires a type function",
-            );
-            return;
-        };
-        let TypeDefinition::Function(parameters, body) = &declaration.definition else {
-            self.error(
-                Code::E0306,
-                path.span,
-                "static check requires a type function",
-            );
-            return;
-        };
-        let parameters = parameters.clone();
-        let body = *body;
-        let (type_params, Some(subject), trailing) = super::partition_type_fn_params(&parameters)
-        else {
-            self.error(
-                Code::E0340,
-                path.span,
-                "static check requires an input parameter",
-            );
-            return;
-        };
-        let angle_args = path
-            .segments
-            .last()
-            .map_or(&[][..], |segment| segment.arguments.as_slice());
-        let call_span = env.error_span.unwrap_or(span);
-        let mut local = Env::new(file, def.scope);
-        local.phase = Phase::TypeEval;
-        local.caller_scope = Some(env.effective_scope());
-        local.error_span = Some(call_span);
-        local.domains = env.domains.clone();
-        for (idx, tp) in type_params.iter().enumerate() {
-            if let Some(id) = self.resolve(tp.name.span) {
-                let gv = if let Some(arg) = angle_args.get(idx) {
-                    self.generic_argument(env, tp, arg, span)
-                } else {
-                    GenericValue::Type(self.fresh())
-                };
-                local.generics.insert(id, gv);
-            }
-        }
-        if let Some(id) = self.resolve(subject.name.span) {
-            local.generics.insert(id, input.clone());
-        }
-        for (idx, param) in trailing.iter().enumerate() {
-            let value = if let Some(arg) = value_args.get(idx) {
-                let mut eval_env = env.clone();
-                eval_env.phase = Phase::MetaValue;
-                match self.evaluate_static(&eval_env, arg.value) {
-                    Ok(v) | Err(crate::ty::eval::Signal::Return(v)) => GenericValue::Data(v),
-                    other => {
-                        self.finish_eval(call_span, other, true);
-                        return;
-                    }
-                }
-            } else if let Some(default) = &param.default {
-                self.generic_argument(&mut local, param, default, span)
-            } else {
-                self.error(Code::E0314, path.span, "missing static check argument");
-                return;
-            };
-            if let Some(id) = self.resolve(param.name.span) {
-                local.generics.insert(id, value);
-            }
-        }
-        self.finish_static_check(check, &local, body, input, span, call_span);
-    }
-
     fn finish_static_check(
         &mut self,
         check: DefinitionId,
@@ -775,27 +684,30 @@ impl Checker<'_> {
         } else {
             match self.evaluate_static(local, body) {
                 Err(crate::ty::eval::Signal::Dependent(_)) if has_unresolved => None,
-                other => self.finish_eval(call_span, other, true),
+                other => self.finish_eval_unrecorded(call_span, other, true),
             }
         };
         self.stack.pop();
         let Some(result) = result else { return };
-        let Value::Type(ty) = result else {
-            self.error(Code::E0306, span, "static check must return a type value");
-            return;
-        };
-        match input {
-            GenericValue::Type(actual) if *actual == *ty && *ty != Ty::Never => {}
-            GenericValue::Type(_) => self.error(Code::E0301, span, "type rejected by static check"),
-            _ if *ty == Ty::Unit => {}
-            _ if *ty == Ty::Never => {
+        match (input, result) {
+            (GenericValue::Type(actual), Value::Type(ty)) if *actual == *ty && *ty != Ty::Never => {
+            }
+            (GenericValue::Type(_), Value::Bool(true)) => {}
+            (GenericValue::Type(_), Value::Type(_) | Value::Bool(false)) => {
+                self.error(Code::E0301, span, "type rejected by static check");
+            }
+            (GenericValue::Type(_), _) => {
+                self.error(
+                    Code::E0306,
+                    span,
+                    "static type check must return a type value or bool",
+                );
+            }
+            (_, Value::Bool(true)) => {}
+            (_, Value::Bool(false)) => {
                 self.error(Code::E0323, span, "value rejected by static check");
             }
-            _ => self.error(
-                Code::E0306,
-                span,
-                "static value check must return <()> or <never>",
-            ),
+            _ => self.error(Code::E0306, span, "static value check must return `bool`"),
         }
     }
 

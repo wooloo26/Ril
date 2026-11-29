@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use num_traits::ToPrimitive;
-use ril_hir::{DefinitionId, GuardKind, Intrinsic};
+use ril_hir::{DefinitionId, Intrinsic};
 use ril_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
@@ -219,7 +219,71 @@ impl<A: Clone + Eq> LinExpr<A> {
 
     /// Lower `lhs op rhs` into an NNF `ProofPred<A>`.
     pub(super) fn compare(op: &str, lhs: Self, rhs: Self) -> Option<ProofPred<A>> {
-        let delta = lhs.sub(rhs)?;
+        let Some(delta) = lhs.clone().sub(rhs.clone()) else {
+            if matches!(op, "==" | "!=") {
+                let negated = op == "!=";
+                return match (lhs, rhs) {
+                    (
+                        LinExpr::Pos {
+                            atom: target,
+                            offset: ot,
+                        },
+                        LinExpr::Diff {
+                            pos: hi,
+                            neg: lo,
+                            offset: od,
+                        },
+                    )
+                    | (
+                        LinExpr::Diff {
+                            pos: hi,
+                            neg: lo,
+                            offset: od,
+                        },
+                        LinExpr::Pos {
+                            atom: target,
+                            offset: ot,
+                        },
+                    ) => Some(ProofPred::DiffEq3 {
+                        target,
+                        hi,
+                        lo,
+                        bonus: od.checked_sub(ot)?,
+                        negated,
+                    }),
+                    (
+                        LinExpr::Neg {
+                            atom: target,
+                            offset: ot,
+                        },
+                        LinExpr::Diff {
+                            pos: hi,
+                            neg: lo,
+                            offset: od,
+                        },
+                    )
+                    | (
+                        LinExpr::Diff {
+                            pos: hi,
+                            neg: lo,
+                            offset: od,
+                        },
+                        LinExpr::Neg {
+                            atom: target,
+                            offset: ot,
+                        },
+                    ) => Some(ProofPred::DiffEq3 {
+                        target,
+                        hi: lo,
+                        lo: hi,
+                        bonus: ot.checked_sub(od)?,
+                        negated,
+                    }),
+                    _ => None,
+                };
+            }
+            return None;
+        };
         // `delta op 0`
         let (a, b, offset) = match delta {
             LinExpr::Const(k) => {
@@ -273,7 +337,6 @@ pub(super) enum ProofArgVal {
     TupleExprs(Vec<ExprId>),
     Const(i128),
     KeyConst(KeyConst),
-    Pred(ProofPred<Atom>),
 }
 
 impl Checker<'_> {
@@ -382,7 +445,8 @@ impl Checker<'_> {
                         if let Some(seg) = guard_path.segments.last() {
                             for arg in &seg.arguments {
                                 if let syntax::GenericArg::Value(expr) = arg {
-                                    extra_places.push(self.lower_tf_arg(file, *expr, &locals)?);
+                                    extra_places
+                                        .push(self.lower_tf_arg(file, *expr, &locals, stack)?);
                                 }
                             }
                         }
@@ -418,7 +482,6 @@ impl Checker<'_> {
         let node = ast.expr(expr);
         let span = node.span;
         match &node.value {
-            Expr::Quote(ty_id) => self.lower_tf_quote(file, *ty_id, locals, stack, span),
             Expr::Block { statements, .. } => {
                 let mut local_env = locals.clone();
                 let mut tail_pred = None;
@@ -441,7 +504,7 @@ impl Checker<'_> {
                                 });
                             };
                             if let Some(id) = self.resolve(name.span) {
-                                let val = self.lower_tf_arg(file, *rhs, &local_env)?;
+                                let val = self.lower_tf_arg(file, *rhs, &local_env, stack)?;
                                 local_env.insert(id, val);
                             }
                         }
@@ -458,7 +521,7 @@ impl Checker<'_> {
                 }
                 tail_pred.ok_or(LowerError {
                     span,
-                    reason: "proof type function block must end with a type-value expression",
+                    reason: "proof type function block must end with a boolean expression",
                 })
             }
             Expr::If {
@@ -467,7 +530,7 @@ impl Checker<'_> {
                 no: Some(no),
                 ..
             } => {
-                let c = self.lower_tf_bool(file, *cond, locals)?;
+                let c = self.lower_tf_bool(file, *cond, locals, stack)?;
                 let y = self.lower_tf_body(file, *yes, locals, stack)?;
                 let n = self.lower_tf_body(file, *no, locals, stack)?;
                 Ok(combine_if_pred(c, y, n))
@@ -475,8 +538,8 @@ impl Checker<'_> {
             Expr::Match { value, arms, .. } => {
                 let scrut = *value;
                 let arms = arms.clone();
-                if let Ok(scrut_pred) = self.lower_tf_body(file, scrut, locals, stack) {
-                    // Compositional `match <OtherPred<...>> { <never> -> ..., _ -> ... }`.
+                if let Ok(scrut_pred) = self.lower_tf_bool(file, scrut, locals, stack) {
+                    // Compositional `match Positive<n> { true -> ..., false -> ... }`.
                     let mut true_branch = None;
                     let mut false_branch = None;
                     for arm in &arms {
@@ -488,22 +551,17 @@ impl Checker<'_> {
                         }
                         let body_p = self.lower_tf_body(file, arm.body, locals, stack)?;
                         match &self.ast(file).pattern(arm.pattern).value {
-                            Pattern::Type(ty_id) => match &self.ast(file).ty(*ty_id).value {
-                                Type::Unit => {
+                            Pattern::Literal(lit) => match super::literal(lit) {
+                                Ok(Value::Bool(true)) => {
                                     true_branch.get_or_insert(body_p);
                                 }
-                                Type::Named(path)
-                                    if matches!(
-                                        path.segments.as_slice(),
-                                        [seg] if seg.name.value == "never"
-                                    ) =>
-                                {
+                                Ok(Value::Bool(false)) => {
                                     false_branch.get_or_insert(body_p);
                                 }
                                 _ => {
                                     return Err(LowerError {
                                         span,
-                                        reason: "unsupported type pattern in proof type function",
+                                        reason: "unsupported literal pattern in boolean match",
                                     });
                                 }
                             },
@@ -523,7 +581,7 @@ impl Checker<'_> {
                     let n = false_branch.unwrap_or(ProofPred::False);
                     return Ok(combine_if_pred(scrut_pred, y, n));
                 }
-                // Integer / bool match scrutinee.
+                // Integer match scrutinee.
                 if let Ok(lin) = self.lower_tf_lin(file, scrut, locals) {
                     let mut prior_neg = Vec::new();
                     let mut disj = Vec::new();
@@ -562,82 +620,31 @@ impl Checker<'_> {
                         matches!(
                             &self.ast(def_file).stmt(stmt).value.kind,
                             StmtKind::Function(fun)
-                                if matches!(
-                                    &self.ast(def_file).ty(fun.signature.result).value,
-                                    Type::Named(p)
-                                        if matches!(p.segments.as_slice(), [s] if s.name.value == "never")
-                                )
+                                if fun.signature.result.is_some_and(|res| {
+                                    matches!(
+                                        &self.ast(def_file).ty(res).value,
+                                        Type::Named(p)
+                                            if matches!(p.segments.as_slice(), [s] if s.name.value == "never")
+                                    )
+                                })
                         )
                     });
                     if is_never_fn {
                         return Ok(ProofPred::False);
                     }
                 }
-                Err(LowerError {
-                    span,
-                    reason: "runtime call in proof type function is outside the decidable fragment",
-                })
+                self.lower_tf_bool(file, expr, locals, stack)
             }
-            _ => Err(LowerError {
-                span,
-                reason: "expression is outside the decidable symbolic proof fragment; use a 'meta' parameter for arbitrary compile-time checks",
-            }),
-        }
-    }
-
-    fn lower_tf_quote(
-        &mut self,
-        file: FileId,
-        ty_id: syntax::TypeId,
-        locals: &HashMap<DefinitionId, TfLocal>,
-        stack: &mut HashSet<DefinitionId>,
-        span: Span,
-    ) -> Result<ProofPred<ProofAtom>, LowerError> {
-        let ty = self.ast(file).ty(ty_id).value.clone();
-        match ty {
-            Type::Unit => Ok(ProofPred::True),
-            Type::Named(path)
-                if matches!(
-                    path.segments.as_slice(),
-                    [seg] if seg.name.value == "never" && seg.arguments.is_empty()
-                ) =>
-            {
-                Ok(ProofPred::False)
-            }
-            Type::Named(path) => {
-                let Some(target_id) = self.resolve(path.span) else {
-                    return Err(LowerError {
-                        span,
-                        reason: "unresolved type inside proof type function",
-                    });
-                };
-                let sub = self.lower_type_fn_inner(target_id, stack)?;
-                let mut val_args = Vec::new();
-                if let Some(seg) = path.segments.last() {
-                    for arg in &seg.arguments {
-                        if let syntax::GenericArg::Value(expr) = arg {
-                            val_args.push(self.lower_tf_arg(file, *expr, locals)?);
-                        }
-                    }
-                }
-                substitute_tf_pred(&sub.pred, &val_args).ok_or(LowerError {
-                    span,
-                    reason: "could not substitute arguments into nested proof type function",
-                })
-            }
-            Type::Unquote(expr) => self.lower_tf_body(file, expr, locals, stack),
-            _ => Err(LowerError {
-                span,
-                reason: "proof type function must return <()> or <never>",
-            }),
+            _ => self.lower_tf_bool(file, expr, locals, stack),
         }
     }
 
     fn lower_tf_arg(
-        &self,
+        &mut self,
         file: FileId,
         expr: ExprId,
         locals: &HashMap<DefinitionId, TfLocal>,
+        stack: &mut HashSet<DefinitionId>,
     ) -> Result<TfLocal, LowerError> {
         if let Some(place) = self.lower_tf_place(file, expr, locals) {
             return Ok(TfLocal::Place(place));
@@ -645,7 +652,7 @@ impl Checker<'_> {
         if let Ok(lin) = self.lower_tf_lin(file, expr, locals) {
             return Ok(TfLocal::Lin(lin));
         }
-        if let Ok(pred) = self.lower_tf_bool(file, expr, locals) {
+        if let Ok(pred) = self.lower_tf_bool(file, expr, locals, stack) {
             return Ok(TfLocal::Pred(pred));
         }
         if let Some(kc) = self.lower_tf_key_const(file, expr) {
@@ -787,15 +794,15 @@ impl Checker<'_> {
     }
 
     fn lower_tf_bool(
-        &self,
+        &mut self,
         file: FileId,
         expr: ExprId,
         locals: &HashMap<DefinitionId, TfLocal>,
+        stack: &mut HashSet<DefinitionId>,
     ) -> Result<ProofPred<ProofAtom>, LowerError> {
-        let ast = self.ast(file);
-        let node = ast.expr(expr);
-        let span = node.span;
-        match &node.value {
+        let node_val = self.ast(file).expr(expr).value.clone();
+        let span = self.ast(file).expr(expr).span;
+        match &node_val {
             Expr::Literal(lit) => match super::literal(lit) {
                 Ok(Value::Bool(true)) => Ok(ProofPred::True),
                 Ok(Value::Bool(false)) => Ok(ProofPred::False),
@@ -823,6 +830,33 @@ impl Checker<'_> {
                             ProofPred::False
                         });
                     }
+                    if self.hir.definition(id).kind == ril_hir::DefinitionKind::Type
+                        && let Some(stmt) = self.hir.definition(id).stmt
+                        && matches!(
+                            &self
+                                .ast(self.hir.definition(id).name.span.file)
+                                .stmt(stmt)
+                                .value
+                                .kind,
+                            StmtKind::Type(decl)
+                                if matches!(decl.definition, TypeDefinition::Function(_, _))
+                        )
+                    {
+                        let sub = self.lower_type_fn_inner(id, stack)?;
+                        let mut val_args = Vec::new();
+                        if let Some(seg) = path.segments.last() {
+                            for arg in &seg.arguments {
+                                if let syntax::GenericArg::Value(arg_expr) = arg {
+                                    val_args
+                                        .push(self.lower_tf_arg(file, *arg_expr, locals, stack)?);
+                                }
+                            }
+                        }
+                        return substitute_tf_pred(&sub.pred, &val_args).ok_or(LowerError {
+                            span,
+                            reason: "could not substitute arguments into nested proof type function",
+                        });
+                    }
                 }
                 Err(LowerError {
                     span,
@@ -842,16 +876,16 @@ impl Checker<'_> {
                 })
             }
             Expr::Unary { op, value } if op.value == "!" => {
-                Ok(self.lower_tf_bool(file, *value, locals)?.negate())
+                Ok(self.lower_tf_bool(file, *value, locals, stack)?.negate())
             }
             Expr::Binary { op, left, right } => match op.value.as_str() {
                 "&&" => Ok(ProofPred::and(vec![
-                    self.lower_tf_bool(file, *left, locals)?,
-                    self.lower_tf_bool(file, *right, locals)?,
+                    self.lower_tf_bool(file, *left, locals, stack)?,
+                    self.lower_tf_bool(file, *right, locals, stack)?,
                 ])),
                 "||" => Ok(ProofPred::or(vec![
-                    self.lower_tf_bool(file, *left, locals)?,
-                    self.lower_tf_bool(file, *right, locals)?,
+                    self.lower_tf_bool(file, *left, locals, stack)?,
+                    self.lower_tf_bool(file, *right, locals, stack)?,
                 ])),
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     if let (Ok(l), Ok(r)) = (
@@ -865,8 +899,8 @@ impl Checker<'_> {
                     }
                     if matches!(op.value.as_str(), "==" | "!=")
                         && let (Ok(l), Ok(r)) = (
-                            self.lower_tf_bool(file, *left, locals),
-                            self.lower_tf_bool(file, *right, locals),
+                            self.lower_tf_bool(file, *left, locals, stack),
+                            self.lower_tf_bool(file, *right, locals, stack),
                         )
                     {
                         return Ok(if op.value == "==" {
@@ -892,7 +926,7 @@ impl Checker<'_> {
                 }),
             },
             Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
+                if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && (matches!(
                         self.hir.intrinsic(id),
@@ -1117,23 +1151,10 @@ impl Checker<'_> {
     /// Extract `(tf_id, extra_args_by_trailing_param_idx)` from a static proof guard AST node.
     pub(super) fn extract_static_proof_guard(
         &self,
-        file: FileId,
-        guard: ExprId,
+        guard: &syntax::Path,
     ) -> Option<(DefinitionId, Vec<Option<ExprId>>)> {
-        let GuardKind::StaticProof(tf_id) = self.hir.classify_guard(file, guard) else {
-            return None;
-        };
-        let ast = self.ast(file);
-        let mut node = ast.expr(guard);
-        if let Expr::Unary { op, value } = &node.value
-            && op.value == "ref"
-        {
-            node = ast.expr(*value);
-        }
-        let Expr::Path(path) = &node.value else {
-            return None;
-        };
-        let angle_args = path
+        let tf_id = self.hir.resolve_static_proof_guard(guard)?;
+        let angle_args = guard
             .segments
             .last()
             .map(|s| s.arguments.as_slice())
@@ -1142,25 +1163,66 @@ impl Checker<'_> {
         Some((tf_id, bound))
     }
 
+    /// Extract `(tf_id, all_value_args)` from a standalone `where` static proof `Proof<arg0, arg1, ...>`.
+    pub(super) fn extract_where_proof(
+        &self,
+        path: &syntax::Path,
+    ) -> Option<(DefinitionId, Vec<Option<ExprId>>)> {
+        let tf_id = self.hir.resolve_static_proof_guard(path)?;
+        let def = self.hir.definition(tf_id);
+        let stmt = def.stmt?;
+        let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
+            return None;
+        };
+        let TypeDefinition::Function(tf_params, _) = &decl.definition else {
+            return None;
+        };
+        let (_, Some(_), trailing) = partition_type_fn_params(tf_params) else {
+            return None;
+        };
+        let angle_args = path
+            .segments
+            .last()
+            .map(|s| s.arguments.as_slice())
+            .unwrap_or(&[]);
+        let mut bound: Vec<Option<ExprId>> = vec![None; 1 + trailing.len()];
+        for (idx, slot) in bound.iter_mut().enumerate() {
+            if let Some(syntax::GenericArg::Value(expr)) = angle_args.get(idx) {
+                *slot = Some(*expr);
+            }
+        }
+        Some((tf_id, bound))
+    }
+
+    fn where_proofs_of(
+        &self,
+        sig: &syntax::Signature,
+        is_exit: bool,
+    ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
+        let mut out = Vec::new();
+        for wp in &sig.where_proofs {
+            if wp.is_exit == is_exit
+                && let Some((tf_id, args)) = self.extract_where_proof(&wp.path)
+            {
+                out.push((tf_id, args, wp.span));
+            }
+        }
+        out
+    }
+
     // -------------------------------------------------------------------------
     // 3. Callee Entry Seeding & Default Verification
     // -------------------------------------------------------------------------
 
     pub(super) fn param_static_proofs(
         &self,
-        file: FileId,
+        _file: FileId,
         param: &syntax::Parameter,
     ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
         let mut out = Vec::new();
-        if let Some(ty_id) = param.ty
-            && let Some((tf_id, angle_args, span)) = self.bare_proof_type_info(file, ty_id)
-            && let Some(extra) = self.extract_static_proof_angle_args(tf_id, &angle_args)
-        {
-            out.push((tf_id, extra, span));
-        }
-        for &guard in &param.guards {
-            if let Some((tf_id, extra)) = self.extract_static_proof_guard(file, guard) {
-                out.push((tf_id, extra, self.ast(file).expr(guard).span));
+        for guard in &param.guards {
+            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
+                out.push((tf_id, extra, guard.span));
             }
         }
         out
@@ -1168,18 +1230,13 @@ impl Checker<'_> {
 
     fn return_static_proofs(
         &self,
-        file: FileId,
+        _file: FileId,
         sig: &syntax::Signature,
     ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
         let mut out = Vec::new();
-        if let Some((tf_id, angle_args, span)) = self.bare_proof_type_info(file, sig.result)
-            && let Some(extra) = self.extract_static_proof_angle_args(tf_id, &angle_args)
-        {
-            out.push((tf_id, extra, span));
-        }
-        for &guard in &sig.guards {
-            if let Some((tf_id, extra)) = self.extract_static_proof_guard(file, guard) {
-                out.push((tf_id, extra, self.ast(file).expr(guard).span));
+        for guard in &sig.guards {
+            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
+                out.push((tf_id, extra, guard.span));
             }
         }
         out
@@ -1216,7 +1273,96 @@ impl Checker<'_> {
                     env.refinements.dbm = scratch;
                 }
             }
-            self.seed_guard_proofs(env, p);
+        }
+        for (tf_id, args, _) in self.where_proofs_of(&fun.signature, false) {
+            let Ok(lowered) = self.lower_type_fn(tf_id) else {
+                continue;
+            };
+            let arg_vals: Vec<ProofArgVal> = args
+                .into_iter()
+                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                .collect();
+            let mut scratch = env.refinements.dbm.clone();
+            if let Some(pred) =
+                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+            {
+                scratch.assume(&pred);
+                scratch.forget_temps();
+                env.refinements.dbm = scratch;
+            }
+        }
+    }
+
+    pub(super) fn verify_binding_proofs(
+        &mut self,
+        env: &mut Env,
+        guards: &[syntax::Path],
+        value_expr: ExprId,
+    ) {
+        if env.shadow {
+            return;
+        }
+        let val_span = self.ast(env.file).expr(value_expr).span;
+        for guard in guards {
+            let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) else {
+                continue;
+            };
+            let mut arg_vals = Vec::with_capacity(1 + extra.len());
+            arg_vals.push(ProofArgVal::Expr(value_expr));
+            for opt in extra {
+                if let Some(e) = opt {
+                    arg_vals.push(ProofArgVal::Expr(e));
+                } else {
+                    arg_vals.push(ProofArgVal::Const(0));
+                }
+            }
+            self.verify_proof_obligation(
+                env,
+                tf_id,
+                &arg_vals,
+                val_span,
+                guard.span,
+                "binding value does not satisfy static proof",
+            );
+        }
+    }
+
+    pub(super) fn seed_binding_guard_proofs(
+        &mut self,
+        env: &mut Env,
+        pattern: syntax::PatternId,
+        guards: &[syntax::Path],
+    ) {
+        let Pattern::Binding(_, name) = &self.ast(env.file).pattern(pattern).value else {
+            return;
+        };
+        let Some(local_id) = self.resolve(name.span) else {
+            return;
+        };
+        for guard in guards {
+            let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) else {
+                continue;
+            };
+            let Ok(lowered) = self.lower_type_fn(tf_id) else {
+                continue;
+            };
+            let mut arg_vals = Vec::with_capacity(1 + extra.len());
+            arg_vals.push(ProofArgVal::Place(Place::local(local_id)));
+            for opt in extra {
+                if let Some(e) = opt {
+                    arg_vals.push(ProofArgVal::Expr(e));
+                } else {
+                    arg_vals.push(ProofArgVal::Const(0));
+                }
+            }
+            let mut scratch = env.refinements.dbm.clone();
+            if let Some(pred) =
+                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+            {
+                scratch.assume(&pred);
+                scratch.forget_temps();
+                env.refinements.dbm = scratch;
+            }
         }
     }
 
@@ -1284,7 +1430,7 @@ impl Checker<'_> {
             }
             return;
         }
-        if env.return_proofs.is_empty() {
+        if env.return_proofs.is_empty() && env.exit_where_proofs.is_empty() {
             return;
         }
         if let Some(e) = expr {
@@ -1308,29 +1454,11 @@ impl Checker<'_> {
         });
 
         let return_proofs = exit_env.return_proofs.clone();
-        for proof_ref in return_proofs {
-            let (tf_id, extra, guard_span) = match proof_ref {
-                super::check::ReturnProofRef::Expr(guard) => {
-                    let Some((tf_id, extra)) =
-                        self.extract_static_proof_guard(exit_env.file, guard)
-                    else {
-                        continue;
-                    };
-                    (tf_id, extra, self.ast(exit_env.file).expr(guard).span)
-                }
-                super::check::ReturnProofRef::Type(ty_id) => {
-                    let Some((tf_id, angle_args, span)) =
-                        self.bare_proof_type_info(exit_env.file, ty_id)
-                    else {
-                        continue;
-                    };
-                    let Some(extra) = self.extract_static_proof_angle_args(tf_id, &angle_args)
-                    else {
-                        continue;
-                    };
-                    (tf_id, extra, span)
-                }
+        for guard in return_proofs {
+            let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard) else {
+                continue;
             };
+            let guard_span = guard.span;
             let lowered_opt = self.lower_type_fn(tf_id).ok();
             // Case 1: Subject-independent unconditional postcondition (e.g. `Always<cond>`).
             // Checked unconditionally on every return path (including `None` / `Err` / implicit `()`).
@@ -1503,6 +1631,25 @@ impl Checker<'_> {
                 "return value does not satisfy static proof",
             );
         }
+
+        let exit_where_proofs = exit_env.exit_where_proofs.clone();
+        for guard in exit_where_proofs {
+            let Some((tf_id, args)) = self.extract_where_proof(&guard) else {
+                continue;
+            };
+            let arg_vals: Vec<ProofArgVal> = args
+                .into_iter()
+                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                .collect();
+            self.verify_proof_obligation(
+                &mut exit_env,
+                tf_id,
+                &arg_vals,
+                report_span,
+                guard.span,
+                "function exit does not satisfy static proof",
+            );
+        }
     }
 
     fn extract_fallible_return_payload(&self, env: &Env, expr: ExprId) -> FalliblePayload {
@@ -1593,6 +1740,7 @@ impl Checker<'_> {
             return;
         };
         let params = fun.signature.params.clone();
+        let entry_where_proofs = self.where_proofs_of(&fun.signature, false);
 
         // Build formal DefinitionId -> caller ExprId mapping (handles named arg reordering!).
         let mut formal_to_caller: HashMap<DefinitionId, ExprId> = HashMap::new();
@@ -1643,7 +1791,6 @@ impl Checker<'_> {
                     };
                     match self.eval_callee_guard_arg(
                         env,
-                        &mut scratch,
                         def_file,
                         guard_arg_expr,
                         &formal_to_caller,
@@ -1684,6 +1831,52 @@ impl Checker<'_> {
                 }
             }
         }
+        for (tf_id, args, guard_span) in entry_where_proofs {
+            had_static_proof = true;
+            let mut scratch = env.refinements.dbm.clone();
+            let mut arg_vals = Vec::with_capacity(args.len());
+            let mut args_ok = true;
+            for opt in args {
+                let Some(guard_arg_expr) = opt else {
+                    arg_vals.push(ProofArgVal::Const(0));
+                    continue;
+                };
+                match self.eval_callee_guard_arg(env, def_file, guard_arg_expr, &formal_to_caller) {
+                    Some(val) => arg_vals.push(val),
+                    None => {
+                        args_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !args_ok {
+                all_ok = false;
+                let diag = Diagnostic::error(
+                    failure_code,
+                    call_span,
+                    format!(
+                        "call does not satisfy static proof '{}'",
+                        self.hir.definition(tf_id).name.value
+                    ),
+                )
+                .with_label(guard_span, "required by this static proof");
+                self.diagnostics.push(diag);
+                continue;
+            }
+            let ok = self.verify_proof_obligation_with_scratch_code(
+                env,
+                &mut scratch,
+                tf_id,
+                &arg_vals,
+                call_span,
+                guard_span,
+                "call does not satisfy static proof",
+                failure_code,
+            );
+            if !ok {
+                all_ok = false;
+            }
+        }
         if had_static_proof && all_ok {
             self.proved_ops.insert(call_span);
         }
@@ -1706,7 +1899,8 @@ impl Checker<'_> {
             return;
         };
         let ret_proofs = self.return_static_proofs(def_file, &fun.signature);
-        if ret_proofs.is_empty() {
+        let exit_where_proofs = self.where_proofs_of(&fun.signature, true);
+        if ret_proofs.is_empty() && exit_where_proofs.is_empty() {
             return;
         }
         let params = fun.signature.params.clone();
@@ -1762,6 +1956,37 @@ impl Checker<'_> {
         }
         if !instantiated.is_empty() {
             env.refinements.call_proofs.insert(call_expr, instantiated);
+        }
+        for (tf_id, args, _) in exit_where_proofs {
+            let Ok(lowered) = self.lower_type_fn(tf_id) else {
+                continue;
+            };
+            let mut arg_vals = Vec::with_capacity(args.len());
+            let mut ok = true;
+            for opt in args {
+                if let Some(e) = opt {
+                    if let Some(val) =
+                        self.eval_callee_guard_arg(env, def_file, e, &formal_to_caller)
+                    {
+                        arg_vals.push(val);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    arg_vals.push(ProofArgVal::Const(0));
+                }
+            }
+            if ok {
+                let mut scratch = env.refinements.dbm.clone();
+                if let Some(pred) =
+                    self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+                {
+                    scratch.assume(&pred);
+                    scratch.forget_temps();
+                    env.refinements.dbm = scratch;
+                }
+            }
         }
     }
 
@@ -1952,7 +2177,6 @@ impl Checker<'_> {
                     }
                     out.push(Value::Tuple(elems));
                 }
-                ProofArgVal::Pred(_) => return None,
             }
         }
         Some(out)
@@ -1992,30 +2216,36 @@ impl Checker<'_> {
                 local.generics.insert(pid, GenericValue::Type(self.fresh()));
             }
         }
+        let mut bound_params: Vec<(&syntax::GenericParam, GenericValue)> = Vec::new();
         if let Some(id) = self.resolve(subject.name.span)
             && let Some(val) = const_values.first()
         {
-            local.generics.insert(id, GenericValue::Data(val.clone()));
+            let gv = GenericValue::Data(val.clone());
+            local.generics.insert(id, gv.clone());
+            bound_params.push((subject, gv));
         }
         for (idx, param) in trailing.iter().enumerate() {
             if let Some(id) = self.resolve(param.name.span)
                 && let Some(val) = const_values.get(idx + 1)
             {
-                local.generics.insert(id, GenericValue::Data(val.clone()));
+                let gv = GenericValue::Data(val.clone());
+                local.generics.insert(id, gv.clone());
+                bound_params.push((param, gv));
             }
+        }
+        let diags_before = self.diagnostics.len();
+        for (param, val) in bound_params {
+            self.validate_static_checks(&mut local, param, &val, report_span);
+        }
+        if self.diagnostics.len() > diags_before {
+            return false;
         }
         self.stack.push(tf_id);
         let result = self.evaluate_static(&local, body);
         self.stack.pop();
         match result {
-            Ok(Value::Type(ref ty)) | Err(super::eval::Signal::Return(Value::Type(ref ty)))
-                if **ty == Ty::Unit =>
-            {
-                true
-            }
-            Ok(Value::Type(ref ty)) | Err(super::eval::Signal::Return(Value::Type(ref ty)))
-                if **ty == Ty::Never =>
-            {
+            Ok(Value::Bool(true)) | Err(super::eval::Signal::Return(Value::Bool(true))) => true,
+            Ok(Value::Bool(false)) | Err(super::eval::Signal::Return(Value::Bool(false))) => {
                 let tf_name = self.hir.definition(tf_id).name.value.clone();
                 let mut diag = Diagnostic::error(
                     failure_code,
@@ -2028,7 +2258,7 @@ impl Checker<'_> {
                 self.diagnostics.push(diag);
                 false
             }
-            _ => {
+            Err(super::eval::Signal::Dependent(_)) => {
                 // Fall back to Mode B if static eval hit a dependent type parameter.
                 let Ok(lowered) = self.lower_type_fn(tf_id) else {
                     return true;
@@ -2038,6 +2268,10 @@ impl Checker<'_> {
                     .iter()
                     .filter_map(|v| match v {
                         Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
+                        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                        Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                        Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                        Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
                         _ => None,
                     })
                     .collect();
@@ -2046,6 +2280,10 @@ impl Checker<'_> {
                 }
                 self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
                     .is_some_and(|g| scratch.entails(&g))
+            }
+            other => {
+                self.finish_eval_unrecorded(report_span, other, true);
+                false
             }
         }
     }
@@ -2094,6 +2332,19 @@ impl Checker<'_> {
                 },
                 *offset,
             ),
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => ProofPred::DiffEq3 {
+                target: self.resolve_cached_proof_atom(env, dbm, target, arg_vals, cache)?,
+                hi: self.resolve_cached_proof_atom(env, dbm, hi, arg_vals, cache)?,
+                lo: self.resolve_cached_proof_atom(env, dbm, lo, arg_vals, cache)?,
+                bonus: *bonus,
+                negated: *negated,
+            },
             ProofPred::Contains {
                 container,
                 key,
@@ -2165,7 +2416,6 @@ impl Checker<'_> {
             ProofAtom::Val(pp) => {
                 let arg = arg_vals.get(pp.param_idx)?;
                 match arg {
-                    ProofArgVal::Pred(p) if pp.path.is_empty() => Some(p.clone()),
                     ProofArgVal::KeyConst(KeyConst::Bool(b)) if pp.path.is_empty() => Some(if *b {
                         ProofPred::True
                     } else {
@@ -2707,21 +2957,17 @@ impl Checker<'_> {
         Some(expr)
     }
 
-    /// Evaluate a callee's `GuardArg` expression (in `def_file`, referencing formal parameters)
-    /// into a caller-side `ProofArgVal` (supporting `xs`, `s.rows`, `len(xs)`, `0`, `a ± b`).
+    /// Evaluate a callee's whitelisted `GuardArg` expression (in `def_file`, referencing formal
+    /// parameters, literals, constants, or field paths) into a caller-side `ProofArgVal`.
     pub(super) fn eval_callee_guard_arg(
         &self,
         env: &Env,
-        scratch: &mut Dbm,
         def_file: FileId,
         guard_arg: ExprId,
         formal_to_caller: &HashMap<DefinitionId, ExprId>,
     ) -> Option<ProofArgVal> {
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
-            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
-                self.eval_callee_guard_arg(env, scratch, def_file, *value, formal_to_caller)
-            }
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
                 Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s))),
@@ -2735,8 +2981,18 @@ impl Checker<'_> {
                 if let Some(&caller_expr) = formal_to_caller.get(&id) {
                     return Some(ProofArgVal::Expr(caller_expr));
                 }
-                if let Some(Value::Int(n)) = self.static_constant_value(id) {
-                    return Some(ProofArgVal::Const(n.to_i128()?));
+                if let Some(val) = self.static_constant_value(id) {
+                    return match val {
+                        Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                        Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                        Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                        Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                        _ => None,
+                    };
+                }
+                if self.hir.definition(id).kind == ril_hir::DefinitionKind::Local {
+                    return Some(ProofArgVal::Place(Place::local(id)));
                 }
                 None
             }
@@ -2746,7 +3002,7 @@ impl Checker<'_> {
                 safe: false,
             } => {
                 let base_val =
-                    self.eval_callee_guard_arg(env, scratch, def_file, *base, formal_to_caller)?;
+                    self.eval_callee_guard_arg(env, def_file, *base, formal_to_caller)?;
                 let seg = match member {
                     Member::Name(n) | Member::Index(n) => n.value.clone(),
                     Member::Computed(_) => return None,
@@ -2765,329 +3021,28 @@ impl Checker<'_> {
                                 .map(ProofArgVal::Expr)
                         }
                     }
-                    ProofArgVal::Const(_)
-                    | ProofArgVal::KeyConst(_)
-                    | ProofArgVal::Atom(_)
-                    | ProofArgVal::TupleExprs(_)
-                    | ProofArgVal::Pred(_) => None,
+                    _ => None,
                 }
-            }
-            Expr::Call { callee, args } => {
-                let Expr::Path(path) = &ast.expr(*callee).value else {
-                    return None;
-                };
-                let id = self.resolve(path.span)?;
-                if self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                    && let [arg] = args.as_slice()
-                {
-                    let inner = self.eval_callee_guard_arg(
-                        env,
-                        scratch,
-                        def_file,
-                        arg.value,
-                        formal_to_caller,
-                    )?;
-                    let len_atom = match inner {
-                        ProofArgVal::Atom(_) => return None,
-                        ProofArgVal::Place(p) => {
-                            scratch.ensure_atom(Atom::Len(p.clone()));
-                            Atom::Len(p)
-                        }
-                        ProofArgVal::Expr(e) => {
-                            if let Some(p) = self.resolve_place(env, e) {
-                                scratch.ensure_atom(Atom::Len(p.clone()));
-                                Atom::Len(p)
-                            } else {
-                                let t = scratch.fresh_temp();
-                                self.constrain_len_expr(env, scratch, &t, e);
-                                t
-                            }
-                        }
-                        ProofArgVal::Const(_)
-                        | ProofArgVal::KeyConst(_)
-                        | ProofArgVal::TupleExprs(_)
-                        | ProofArgVal::Pred(_) => return None,
-                    };
-                    if let Some(c) = scratch.exact(&len_atom) {
-                        return Some(ProofArgVal::Const(c));
-                    }
-                    return Some(ProofArgVal::Atom(len_atom));
-                }
-                None
             }
             Expr::Unary { op, value } if op.value == "-" => {
-                let inner =
-                    self.eval_callee_guard_arg(env, scratch, def_file, *value, formal_to_caller)?;
+                let inner = self.eval_callee_guard_arg(env, def_file, *value, formal_to_caller)?;
                 match inner {
                     ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
                     _ => None,
                 }
             }
-            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
-                let l =
-                    self.eval_callee_guard_arg(env, scratch, def_file, *left, formal_to_caller)?;
-                let r =
-                    self.eval_callee_guard_arg(env, scratch, def_file, *right, formal_to_caller)?;
-                match (l, r) {
-                    (ProofArgVal::Const(a), ProofArgVal::Const(b)) => {
-                        let v = if op.value == "+" {
-                            a.checked_add(b)?
-                        } else {
-                            a.checked_sub(b)?
-                        };
-                        Some(ProofArgVal::Const(v))
-                    }
-                    (lhs, ProofArgVal::Const(c)) => {
-                        let offset = if op.value == "+" { c } else { c.checked_neg()? };
-                        let base_atom = match lhs {
-                            ProofArgVal::Atom(a) => a,
-                            ProofArgVal::Place(p) => Atom::Val(p),
-                            ProofArgVal::Expr(e) => {
-                                if let Some(p) = self.resolve_place(env, e) {
-                                    Atom::Val(p)
-                                } else {
-                                    let t = scratch.fresh_temp();
-                                    self.constrain_expr(env, scratch, &t, e);
-                                    t
-                                }
-                            }
-                            ProofArgVal::Const(_)
-                            | ProofArgVal::KeyConst(_)
-                            | ProofArgVal::TupleExprs(_)
-                            | ProofArgVal::Pred(_) => return None,
-                        };
-                        let t = scratch.fresh_temp();
-                        scratch.add_eq(t.clone(), base_atom, offset);
-                        Some(ProofArgVal::Atom(t))
-                    }
-                    (lhs, rhs) if op.value == "-" => {
-                        let to_atom = |v: ProofArgVal, dbm: &mut Dbm| -> Option<Atom> {
-                            match v {
-                                ProofArgVal::Atom(a) => Some(a),
-                                ProofArgVal::Place(p) => Some(Atom::Val(p)),
-                                ProofArgVal::Expr(e) => {
-                                    if let Some(p) = self.resolve_place(env, e) {
-                                        Some(Atom::Val(p))
-                                    } else {
-                                        let t = dbm.fresh_temp();
-                                        self.constrain_expr(env, dbm, &t, e);
-                                        Some(t)
-                                    }
-                                }
-                                ProofArgVal::Const(c) => {
-                                    let t = dbm.fresh_temp();
-                                    dbm.add_eq(t.clone(), Atom::Zero, c);
-                                    Some(t)
-                                }
-                                ProofArgVal::KeyConst(_)
-                                | ProofArgVal::TupleExprs(_)
-                                | ProofArgVal::Pred(_) => None,
-                            }
-                        };
-                        let la = to_atom(lhs, scratch)?;
-                        let ra = to_atom(rhs, scratch)?;
-                        let t = scratch.fresh_temp();
-                        scratch.add_diff_eq(t.clone(), la, ra, 0);
-                        Some(ProofArgVal::Atom(t))
-                    }
-                    _ => None,
-                }
-            }
-            _ => self
-                .eval_callee_guard_bool(env, scratch, def_file, guard_arg, formal_to_caller)
-                .map(ProofArgVal::Pred),
-        }
-    }
-
-    fn eval_callee_guard_bool(
-        &self,
-        env: &Env,
-        scratch: &mut Dbm,
-        def_file: FileId,
-        guard_arg: ExprId,
-        formal_to_caller: &HashMap<DefinitionId, ExprId>,
-    ) -> Option<ProofPred<Atom>> {
-        let ast = self.ast(def_file);
-        match &ast.expr(guard_arg).value {
-            Expr::Literal(lit) => match super::literal(lit).ok()? {
-                Value::Bool(true) => Some(ProofPred::True),
-                Value::Bool(false) => Some(ProofPred::False),
-                _ => None,
-            },
-            Expr::Unary { op, value } if op.value == "!" => Some(
-                self.eval_callee_guard_bool(env, scratch, def_file, *value, formal_to_caller)?
-                    .negate(),
-            ),
-            Expr::Binary { op, left, right } => match op.value.as_str() {
-                "&&" => Some(ProofPred::and(vec![
-                    self.eval_callee_guard_bool(env, scratch, def_file, *left, formal_to_caller)?,
-                    self.eval_callee_guard_bool(env, scratch, def_file, *right, formal_to_caller)?,
-                ])),
-                "||" => Some(ProofPred::or(vec![
-                    self.eval_callee_guard_bool(env, scratch, def_file, *left, formal_to_caller)?,
-                    self.eval_callee_guard_bool(env, scratch, def_file, *right, formal_to_caller)?,
-                ])),
-                "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                    if let (Some(l), Some(r)) = (
-                        self.eval_callee_guard_lin(env, scratch, def_file, *left, formal_to_caller),
-                        self.eval_callee_guard_lin(
-                            env,
-                            scratch,
-                            def_file,
-                            *right,
-                            formal_to_caller,
-                        ),
-                    ) {
-                        return LinExpr::compare(&op.value, l, r);
-                    }
-                    if matches!(op.value.as_str(), "==" | "!=")
-                        && let (Some(l), Some(r)) = (
-                            self.eval_callee_guard_bool(
-                                env,
-                                scratch,
-                                def_file,
-                                *left,
-                                formal_to_caller,
-                            ),
-                            self.eval_callee_guard_bool(
-                                env,
-                                scratch,
-                                def_file,
-                                *right,
-                                formal_to_caller,
-                            ),
-                        )
-                    {
-                        return Some(if op.value == "==" {
-                            ProofPred::and(vec![
-                                ProofPred::or(vec![l.negate(), r.clone()]),
-                                ProofPred::or(vec![l, r.negate()]),
-                            ])
-                        } else {
-                            ProofPred::and(vec![
-                                ProofPred::or(vec![l.clone(), r.clone()]),
-                                ProofPred::or(vec![l.negate(), r.negate()]),
-                            ])
-                        });
-                    }
-                    None
-                }
-                _ => None,
-            },
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && (matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::HasKey | Intrinsic::MapContains)
-                    ) || self.is_set_stdlib_callee(id, "contains"))
-                    && let [c_arg, k_arg] = args.as_slice()
-                {
-                    let c_val = self.eval_callee_guard_arg(
-                        env,
-                        scratch,
-                        def_file,
-                        c_arg.value,
-                        formal_to_caller,
-                    )?;
-                    let k_val = self.eval_callee_guard_arg(
-                        env,
-                        scratch,
-                        def_file,
-                        k_arg.value,
-                        formal_to_caller,
-                    )?;
-                    let c_atom = self.proof_arg_to_membership_atom(env, scratch, &c_val)?;
-                    let k_atom = self.proof_arg_to_membership_atom(env, scratch, &k_val)?;
-                    return Some(ProofPred::Contains {
-                        container: c_atom,
-                        key: k_atom,
-                        negated: false,
-                    });
-                }
-                None
-            }
-            Expr::Path(_) | Expr::Member { safe: false, .. } => {
-                let val = self.eval_callee_guard_arg(
-                    env,
-                    scratch,
-                    def_file,
-                    guard_arg,
-                    formal_to_caller,
-                )?;
-                match val {
-                    ProofArgVal::Pred(p) => Some(p),
-                    ProofArgVal::KeyConst(KeyConst::Bool(b)) => {
-                        Some(if b { ProofPred::True } else { ProofPred::False })
-                    }
-                    ProofArgVal::Place(p) => Some(ProofPred::Bool {
-                        atom: Atom::Val(p),
-                        negated: false,
-                    }),
-                    ProofArgVal::Expr(e) => self.lower_expr_to_pred(env, scratch, e),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    fn eval_callee_guard_lin(
-        &self,
-        env: &Env,
-        scratch: &mut Dbm,
-        def_file: FileId,
-        guard_arg: ExprId,
-        formal_to_caller: &HashMap<DefinitionId, ExprId>,
-    ) -> Option<LinExpr<Atom>> {
-        let val =
-            self.eval_callee_guard_arg(env, scratch, def_file, guard_arg, formal_to_caller)?;
-        match val {
-            ProofArgVal::Const(c) => Some(LinExpr::Const(c)),
-            ProofArgVal::Atom(a) => {
-                scratch.ensure_atom(a.clone());
-                Some(LinExpr::Pos { atom: a, offset: 0 })
-            }
-            ProofArgVal::Place(p) => {
-                scratch.ensure_atom(Atom::Val(p.clone()));
-                Some(LinExpr::Pos {
-                    atom: Atom::Val(p),
-                    offset: 0,
-                })
-            }
-            ProofArgVal::Expr(e) => self.lower_proof_expr_to_lin(env, scratch, e),
-            _ => None,
-        }
-    }
-
-    fn proof_arg_to_membership_atom(
-        &self,
-        env: &Env,
-        scratch: &mut Dbm,
-        val: &ProofArgVal,
-    ) -> Option<Atom> {
-        match val {
-            ProofArgVal::Const(c) => Some(Atom::KeyConst(KeyConst::Int(*c))),
-            ProofArgVal::KeyConst(kc) => Some(Atom::KeyConst(kc.clone())),
-            ProofArgVal::Atom(a) => Some(a.clone()),
-            ProofArgVal::Place(p) => Some(Atom::Val(p.clone())),
-            ProofArgVal::Expr(e) => self.key_expr_to_atom(env, scratch, *e),
             _ => None,
         }
     }
 
     pub(super) fn eval_mapped_guard_arg(
         &self,
-        scratch: &mut Dbm,
         def_file: FileId,
         guard_arg: ExprId,
         formal_to_local: &HashMap<DefinitionId, DefinitionId>,
     ) -> Option<ProofArgVal> {
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
-            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
-                self.eval_mapped_guard_arg(scratch, def_file, *value, formal_to_local)
-            }
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
                 Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s))),
@@ -3101,18 +3056,21 @@ impl Checker<'_> {
                 if let Some(&local_id) = formal_to_local.get(&id) {
                     return Some(ProofArgVal::Place(Place::local(local_id)));
                 }
-                if let Some(Value::Int(n)) = self.static_constant_value(id) {
-                    return Some(ProofArgVal::Const(n.to_i128()?));
+                match self.static_constant_value(id)? {
+                    Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                    Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                    Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                    Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                    Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                    _ => None,
                 }
-                None
             }
             Expr::Member {
                 base,
                 member,
                 safe: false,
             } => {
-                let base_val =
-                    self.eval_mapped_guard_arg(scratch, def_file, *base, formal_to_local)?;
+                let base_val = self.eval_mapped_guard_arg(def_file, *base, formal_to_local)?;
                 let seg = match member {
                     Member::Name(n) | Member::Index(n) => n.value.clone(),
                     Member::Computed(_) => return None,
@@ -3125,78 +3083,10 @@ impl Checker<'_> {
                     _ => None,
                 }
             }
-            Expr::Call { callee, args } => {
-                let Expr::Path(path) = &ast.expr(*callee).value else {
-                    return None;
-                };
-                let id = self.resolve(path.span)?;
-                if self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                    && let [arg] = args.as_slice()
-                {
-                    let inner =
-                        self.eval_mapped_guard_arg(scratch, def_file, arg.value, formal_to_local)?;
-                    let ProofArgVal::Place(p) = inner else {
-                        return None;
-                    };
-                    scratch.ensure_atom(Atom::Len(p.clone()));
-                    let len_atom = Atom::Len(p);
-                    if let Some(c) = scratch.exact(&len_atom) {
-                        return Some(ProofArgVal::Const(c));
-                    }
-                    return Some(ProofArgVal::Atom(len_atom));
-                }
-                None
-            }
             Expr::Unary { op, value } if op.value == "-" => {
-                let inner =
-                    self.eval_mapped_guard_arg(scratch, def_file, *value, formal_to_local)?;
+                let inner = self.eval_mapped_guard_arg(def_file, *value, formal_to_local)?;
                 match inner {
                     ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
-                    _ => None,
-                }
-            }
-            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
-                let l = self.eval_mapped_guard_arg(scratch, def_file, *left, formal_to_local)?;
-                let r = self.eval_mapped_guard_arg(scratch, def_file, *right, formal_to_local)?;
-                match (l, r) {
-                    (ProofArgVal::Const(a), ProofArgVal::Const(b)) => {
-                        let v = if op.value == "+" {
-                            a.checked_add(b)?
-                        } else {
-                            a.checked_sub(b)?
-                        };
-                        Some(ProofArgVal::Const(v))
-                    }
-                    (lhs, ProofArgVal::Const(c)) => {
-                        let offset = if op.value == "+" { c } else { c.checked_neg()? };
-                        let base_atom = match lhs {
-                            ProofArgVal::Atom(a) => a,
-                            ProofArgVal::Place(p) => Atom::Val(p),
-                            _ => return None,
-                        };
-                        let t = scratch.fresh_temp();
-                        scratch.add_eq(t.clone(), base_atom, offset);
-                        Some(ProofArgVal::Atom(t))
-                    }
-                    (lhs, rhs) if op.value == "-" => {
-                        let to_atom = |v: ProofArgVal, dbm: &mut Dbm| -> Option<Atom> {
-                            match v {
-                                ProofArgVal::Atom(a) => Some(a),
-                                ProofArgVal::Place(p) => Some(Atom::Val(p)),
-                                ProofArgVal::Const(c) => {
-                                    let t = dbm.fresh_temp();
-                                    dbm.add_eq(t.clone(), Atom::Zero, c);
-                                    Some(t)
-                                }
-                                _ => None,
-                            }
-                        };
-                        let la = to_atom(lhs, scratch)?;
-                        let ra = to_atom(rhs, scratch)?;
-                        let t = scratch.fresh_temp();
-                        scratch.add_diff_eq(t.clone(), la, ra, 0);
-                        Some(ProofArgVal::Atom(t))
-                    }
                     _ => None,
                 }
             }
@@ -3247,12 +3137,9 @@ impl Checker<'_> {
                 let mut ok = true;
                 for opt in extra {
                     if let Some(e) = opt {
-                        if let Some(v) = self.eval_mapped_guard_arg(
-                            &mut scratch,
-                            pending.op_file,
-                            e,
-                            &formal_to_local,
-                        ) {
+                        if let Some(v) =
+                            self.eval_mapped_guard_arg(pending.op_file, e, &formal_to_local)
+                        {
                             arg_vals.push(v);
                         } else {
                             ok = false;
@@ -3272,8 +3159,39 @@ impl Checker<'_> {
                 }
             }
         }
+        for (tf_id, args, _) in self.where_proofs_of(&op_fun.signature, false) {
+            let Ok(lowered) = self.lower_type_fn(tf_id) else {
+                continue;
+            };
+            let mut scratch = local.refinements.dbm.clone();
+            let mut arg_vals = Vec::with_capacity(args.len());
+            let mut ok = true;
+            for opt in args {
+                if let Some(e) = opt {
+                    if let Some(v) =
+                        self.eval_mapped_guard_arg(pending.op_file, e, &formal_to_local)
+                    {
+                        arg_vals.push(v);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    arg_vals.push(ProofArgVal::Const(0));
+                }
+            }
+            if ok
+                && let Some(pred) =
+                    self.instantiate_proof_pred(local, &mut scratch, &lowered.pred, &arg_vals)
+            {
+                scratch.assume(&pred);
+                scratch.forget_temps();
+                local.refinements.dbm = scratch;
+            }
+        }
         let ret_proofs = self.return_static_proofs(pending.op_file, &op_fun.signature);
-        if ret_proofs.is_empty() {
+        let exit_where_proofs = self.where_proofs_of(&op_fun.signature, true);
+        if ret_proofs.is_empty() && exit_where_proofs.is_empty() {
             return;
         }
         let proof_ctx = super::check::CtlResumeProof {
@@ -3307,7 +3225,8 @@ impl Checker<'_> {
         };
         let op_sig = op_fun.signature.clone();
         let ret_proofs = self.return_static_proofs(proof_ctx.op_file, &op_sig);
-        if ret_proofs.is_empty() {
+        let exit_where_proofs = self.where_proofs_of(&op_sig, true);
+        if ret_proofs.is_empty() && exit_where_proofs.is_empty() {
             return;
         }
         let op_call = self.declare_function(proof_ctx.op_id);
@@ -3338,12 +3257,45 @@ impl Checker<'_> {
             let mut ok = true;
             for opt in extra {
                 if let Some(e) = opt {
-                    if let Some(v) = self.eval_mapped_guard_arg(
-                        &mut scratch,
-                        proof_ctx.op_file,
-                        e,
-                        &proof_ctx.formal_to_local,
-                    ) {
+                    if let Some(v) =
+                        self.eval_mapped_guard_arg(proof_ctx.op_file, e, &proof_ctx.formal_to_local)
+                    {
+                        arg_vals.push(v);
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                } else {
+                    arg_vals.push(ProofArgVal::Const(0));
+                }
+            }
+            if !ok {
+                let mut diag = Diagnostic::error(Code::E0323, report_span, message);
+                diag =
+                    diag.with_label(guard_span, "required by this effect operation static proof");
+                self.diagnostics.push(diag);
+                continue;
+            }
+            self.verify_proof_obligation_with_scratch_code(
+                &mut exit_env,
+                &mut scratch,
+                tf_id,
+                &arg_vals,
+                report_span,
+                guard_span,
+                message,
+                Code::E0323,
+            );
+        }
+        for (tf_id, args, guard_span) in exit_where_proofs {
+            let mut scratch = exit_env.refinements.dbm.clone();
+            let mut arg_vals = Vec::with_capacity(args.len());
+            let mut ok = true;
+            for opt in args {
+                if let Some(e) = opt {
+                    if let Some(v) =
+                        self.eval_mapped_guard_arg(proof_ctx.op_file, e, &proof_ctx.formal_to_local)
+                    {
                         arg_vals.push(v);
                     } else {
                         ok = false;
@@ -3468,9 +3420,6 @@ impl Checker<'_> {
     ) -> Option<CallerArgRef> {
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
-            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
-                self.resolve_callee_guard_arg_for_return(env, def_file, *value, formal_to_caller)
-            }
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => Some(CallerArgRef::Const(n.to_i128()?)),
                 Value::Str(s) => Some(CallerArgRef::KeyConst(KeyConst::Str(s))),
@@ -3513,36 +3462,42 @@ impl Checker<'_> {
                     if let Some(a) = key_atom {
                         return Some(CallerArgRef::Atom(a));
                     }
-                } else if let Some(Value::Int(n)) = self.static_constant_value(id) {
-                    return Some(CallerArgRef::Const(n.to_i128()?));
+                } else if let Some(val) = self.static_constant_value(id) {
+                    return match val {
+                        Value::Int(n) => Some(CallerArgRef::Const(n.to_i128()?)),
+                        Value::Str(s) => Some(CallerArgRef::KeyConst(KeyConst::Str(s.clone()))),
+                        Value::Bool(b) => Some(CallerArgRef::KeyConst(KeyConst::Bool(*b))),
+                        Value::Bytes(b) => Some(CallerArgRef::KeyConst(KeyConst::Bytes(b.clone()))),
+                        Value::Unit => Some(CallerArgRef::KeyConst(KeyConst::Unit)),
+                        _ => None,
+                    };
+                } else if self.hir.definition(id).kind == ril_hir::DefinitionKind::Local {
+                    return Some(CallerArgRef::Place(Place::local(id)));
                 }
                 None
             }
-            Expr::Call { callee, args } => {
-                let Expr::Path(path) = &ast.expr(*callee).value else {
-                    return None;
-                };
-                let id = self.resolve(path.span)?;
-                if self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                    && let [arg] = args.as_slice()
-                {
-                    let inner = self.resolve_callee_guard_arg_for_return(
-                        env,
-                        def_file,
-                        arg.value,
-                        formal_to_caller,
-                    )?;
-                    if let CallerArgRef::Place(p) = inner {
-                        return Some(CallerArgRef::LenOf(p));
-                    }
-                }
-                self.resolve_callee_guard_bool_for_return(
+            Expr::Member {
+                base,
+                member,
+                safe: false,
+            } => {
+                let base_ref = self.resolve_callee_guard_arg_for_return(
                     env,
                     def_file,
-                    guard_arg,
+                    *base,
                     formal_to_caller,
-                )
-                .map(CallerArgRef::Pred)
+                )?;
+                let seg = match member {
+                    Member::Name(n) | Member::Index(n) => n.value.clone(),
+                    Member::Computed(_) => return None,
+                };
+                match base_ref {
+                    CallerArgRef::Place(mut p) => {
+                        p.path.push(seg);
+                        Some(CallerArgRef::Place(p))
+                    }
+                    _ => None,
+                }
             }
             Expr::Unary { op, value } if op.value == "-" => {
                 let CallerArgRef::Const(c) = self.resolve_callee_guard_arg_for_return(
@@ -3556,256 +3511,7 @@ impl Checker<'_> {
                 };
                 Some(CallerArgRef::Const(c.checked_neg()?))
             }
-            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
-                let l = self.resolve_callee_guard_arg_for_return(
-                    env,
-                    def_file,
-                    *left,
-                    formal_to_caller,
-                )?;
-                let r = self.resolve_callee_guard_arg_for_return(
-                    env,
-                    def_file,
-                    *right,
-                    formal_to_caller,
-                )?;
-                match (l, r) {
-                    (CallerArgRef::Const(a), CallerArgRef::Const(b)) => {
-                        let v = if op.value == "+" {
-                            a.checked_add(b)?
-                        } else {
-                            a.checked_sub(b)?
-                        };
-                        Some(CallerArgRef::Const(v))
-                    }
-                    (lhs, CallerArgRef::Const(c)) => {
-                        let offset = if op.value == "+" { c } else { c.checked_neg()? };
-                        let base = match lhs {
-                            CallerArgRef::Place(p) => Atom::Val(p),
-                            CallerArgRef::LenOf(p) => Atom::Len(p),
-                            CallerArgRef::Atom(a) => a,
-                            _ => return None,
-                        };
-                        let t = env.refinements.dbm.fresh_temp();
-                        env.refinements.dbm.add_eq(t.clone(), base, offset);
-                        Some(CallerArgRef::Atom(t))
-                    }
-                    (lhs, rhs) if op.value == "-" => {
-                        let to_atom = |v: CallerArgRef, dbm: &mut Dbm| -> Option<Atom> {
-                            match v {
-                                CallerArgRef::Place(p) => Some(Atom::Val(p)),
-                                CallerArgRef::LenOf(p) => Some(Atom::Len(p)),
-                                CallerArgRef::Atom(a) => Some(a),
-                                CallerArgRef::Const(c) => {
-                                    let t = dbm.fresh_temp();
-                                    dbm.add_eq(t.clone(), Atom::Zero, c);
-                                    Some(t)
-                                }
-                                CallerArgRef::KeyConst(_) | CallerArgRef::Pred(_) => None,
-                            }
-                        };
-                        let la = to_atom(lhs, &mut env.refinements.dbm)?;
-                        let ra = to_atom(rhs, &mut env.refinements.dbm)?;
-                        let t = env.refinements.dbm.fresh_temp();
-                        env.refinements.dbm.add_diff_eq(t.clone(), la, ra, 0);
-                        Some(CallerArgRef::Atom(t))
-                    }
-                    _ => None,
-                }
-            }
-            _ => self
-                .resolve_callee_guard_bool_for_return(env, def_file, guard_arg, formal_to_caller)
-                .map(CallerArgRef::Pred),
-        }
-    }
-
-    fn resolve_callee_guard_bool_for_return(
-        &self,
-        env: &mut Env,
-        def_file: FileId,
-        guard_arg: ExprId,
-        formal_to_caller: &HashMap<DefinitionId, ExprId>,
-    ) -> Option<ProofPred<ReturnAtom>> {
-        let ast = self.ast(def_file);
-        match &ast.expr(guard_arg).value {
-            Expr::Literal(lit) => match super::literal(lit).ok()? {
-                Value::Bool(true) => Some(ProofPred::True),
-                Value::Bool(false) => Some(ProofPred::False),
-                _ => None,
-            },
-            Expr::Unary { op, value } if op.value == "!" => Some(
-                self.resolve_callee_guard_bool_for_return(env, def_file, *value, formal_to_caller)?
-                    .negate(),
-            ),
-            Expr::Binary { op, left, right } => match op.value.as_str() {
-                "&&" => Some(ProofPred::and(vec![
-                    self.resolve_callee_guard_bool_for_return(
-                        env,
-                        def_file,
-                        *left,
-                        formal_to_caller,
-                    )?,
-                    self.resolve_callee_guard_bool_for_return(
-                        env,
-                        def_file,
-                        *right,
-                        formal_to_caller,
-                    )?,
-                ])),
-                "||" => Some(ProofPred::or(vec![
-                    self.resolve_callee_guard_bool_for_return(
-                        env,
-                        def_file,
-                        *left,
-                        formal_to_caller,
-                    )?,
-                    self.resolve_callee_guard_bool_for_return(
-                        env,
-                        def_file,
-                        *right,
-                        formal_to_caller,
-                    )?,
-                ])),
-                "==" | "!=" | "<" | "<=" | ">" | ">=" => {
-                    if let (Some(l), Some(r)) = (
-                        self.resolve_callee_guard_lin_for_return(
-                            env,
-                            def_file,
-                            *left,
-                            formal_to_caller,
-                        ),
-                        self.resolve_callee_guard_lin_for_return(
-                            env,
-                            def_file,
-                            *right,
-                            formal_to_caller,
-                        ),
-                    ) {
-                        return LinExpr::compare(&op.value, l, r);
-                    }
-                    if matches!(op.value.as_str(), "==" | "!=")
-                        && let (Some(l), Some(r)) = (
-                            self.resolve_callee_guard_bool_for_return(
-                                env,
-                                def_file,
-                                *left,
-                                formal_to_caller,
-                            ),
-                            self.resolve_callee_guard_bool_for_return(
-                                env,
-                                def_file,
-                                *right,
-                                formal_to_caller,
-                            ),
-                        )
-                    {
-                        return Some(if op.value == "==" {
-                            ProofPred::and(vec![
-                                ProofPred::or(vec![l.negate(), r.clone()]),
-                                ProofPred::or(vec![l, r.negate()]),
-                            ])
-                        } else {
-                            ProofPred::and(vec![
-                                ProofPred::or(vec![l.clone(), r.clone()]),
-                                ProofPred::or(vec![l.negate(), r.negate()]),
-                            ])
-                        });
-                    }
-                    None
-                }
-                _ => None,
-            },
-            Expr::Call { callee, args } => {
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && (matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::HasKey | Intrinsic::MapContains)
-                    ) || self.is_set_stdlib_callee(id, "contains"))
-                    && let [c_arg, k_arg] = args.as_slice()
-                {
-                    let c_ref = self.resolve_callee_guard_arg_for_return(
-                        env,
-                        def_file,
-                        c_arg.value,
-                        formal_to_caller,
-                    )?;
-                    let k_ref = self.resolve_callee_guard_arg_for_return(
-                        env,
-                        def_file,
-                        k_arg.value,
-                        formal_to_caller,
-                    )?;
-                    let c_atom = caller_ref_to_return_atom(&mut env.refinements.dbm, &c_ref)?;
-                    let k_atom = caller_ref_to_return_atom(&mut env.refinements.dbm, &k_ref)?;
-                    return Some(ProofPred::Contains {
-                        container: c_atom,
-                        key: k_atom,
-                        negated: false,
-                    });
-                }
-                None
-            }
-            Expr::Path(_) | Expr::Member { safe: false, .. } => {
-                let r = self.resolve_callee_guard_arg_for_return(
-                    env,
-                    def_file,
-                    guard_arg,
-                    formal_to_caller,
-                )?;
-                match r {
-                    CallerArgRef::Pred(p) => Some(p),
-                    CallerArgRef::KeyConst(KeyConst::Bool(b)) => {
-                        Some(if b { ProofPred::True } else { ProofPred::False })
-                    }
-                    CallerArgRef::Place(p) => Some(ProofPred::Bool {
-                        atom: ReturnAtom::Caller(Atom::Val(p)),
-                        negated: false,
-                    }),
-                    CallerArgRef::Atom(a) => Some(ProofPred::Bool {
-                        atom: ReturnAtom::Caller(a),
-                        negated: false,
-                    }),
-                    _ => None,
-                }
-            }
             _ => None,
-        }
-    }
-
-    fn resolve_callee_guard_lin_for_return(
-        &self,
-        env: &mut Env,
-        def_file: FileId,
-        guard_arg: ExprId,
-        formal_to_caller: &HashMap<DefinitionId, ExprId>,
-    ) -> Option<LinExpr<ReturnAtom>> {
-        let r =
-            self.resolve_callee_guard_arg_for_return(env, def_file, guard_arg, formal_to_caller)?;
-        match r {
-            CallerArgRef::Const(c) => Some(LinExpr::Const(c)),
-            CallerArgRef::Place(p) => {
-                env.refinements.dbm.ensure_atom(Atom::Val(p.clone()));
-                Some(LinExpr::Pos {
-                    atom: ReturnAtom::Caller(Atom::Val(p)),
-                    offset: 0,
-                })
-            }
-            CallerArgRef::LenOf(p) => {
-                env.refinements.dbm.ensure_atom(Atom::Len(p.clone()));
-                Some(LinExpr::Pos {
-                    atom: ReturnAtom::Caller(Atom::Len(p)),
-                    offset: 0,
-                })
-            }
-            CallerArgRef::Atom(a) => {
-                env.refinements.dbm.ensure_atom(a.clone());
-                Some(LinExpr::Pos {
-                    atom: ReturnAtom::Caller(a),
-                    offset: 0,
-                })
-            }
-            CallerArgRef::KeyConst(_) | CallerArgRef::Pred(_) => None,
         }
     }
 }
@@ -3818,26 +3524,9 @@ enum FalliblePayload {
 
 enum CallerArgRef {
     Place(Place),
-    LenOf(Place),
     Const(i128),
     KeyConst(KeyConst),
     Atom(Atom),
-    Pred(ProofPred<ReturnAtom>),
-}
-
-fn caller_ref_to_return_atom(dbm: &mut Dbm, r: &CallerArgRef) -> Option<ReturnAtom> {
-    match r {
-        CallerArgRef::Place(p) => Some(ReturnAtom::Caller(Atom::Val(p.clone()))),
-        CallerArgRef::LenOf(p) => Some(ReturnAtom::Caller(Atom::Len(p.clone()))),
-        CallerArgRef::Const(c) => {
-            let t = dbm.fresh_temp();
-            dbm.add_eq(t.clone(), Atom::Zero, *c);
-            Some(ReturnAtom::Caller(t))
-        }
-        CallerArgRef::KeyConst(kc) => Some(ReturnAtom::Caller(Atom::KeyConst(kc.clone()))),
-        CallerArgRef::Atom(a) => Some(ReturnAtom::Caller(a.clone())),
-        CallerArgRef::Pred(_) => None,
-    }
 }
 
 fn instantiate_return_proof_pred(
@@ -3864,9 +3553,6 @@ fn instantiate_return_proof_pred(
                         let mut p = base.clone();
                         p.path.extend(pp.path.iter().cloned());
                         Some(ReturnAtom::Caller(Atom::Val(p)))
-                    }
-                    CallerArgRef::LenOf(base) if pp.path.is_empty() => {
-                        Some(ReturnAtom::Caller(Atom::Len(base.clone())))
                     }
                     CallerArgRef::Const(c) if pp.path.is_empty() => {
                         let t = dbm.fresh_temp();
@@ -3921,6 +3607,19 @@ fn instantiate_return_proof_pred(
             },
             *offset,
         ),
+        ProofPred::DiffEq3 {
+            target,
+            hi,
+            lo,
+            bonus,
+            negated,
+        } => ProofPred::DiffEq3 {
+            target: map_atom(dbm, target, extra_resolved)?,
+            hi: map_atom(dbm, hi, extra_resolved)?,
+            lo: map_atom(dbm, lo, extra_resolved)?,
+            bonus: *bonus,
+            negated: *negated,
+        },
         ProofPred::Contains {
             container,
             key,
@@ -3941,13 +3640,6 @@ fn instantiate_return_proof_pred(
             ProofAtom::Val(pp) if pp.param_idx > 0 && pp.path.is_empty() => {
                 let arg = extra_resolved.get(pp.param_idx - 1)?.as_ref()?;
                 match arg {
-                    CallerArgRef::Pred(p) => {
-                        if *negated {
-                            p.negate()
-                        } else {
-                            p.clone()
-                        }
-                    }
                     CallerArgRef::KeyConst(KeyConst::Bool(b)) => {
                         if *b ^ *negated {
                             ProofPred::True
@@ -4099,6 +3791,19 @@ fn substitute_tf_pred(
             let r = subst_atom(rhs, args)?.add(LinExpr::Const(*offset))?;
             LinExpr::compare("!=", l, r)?
         }
+        ProofPred::DiffEq3 {
+            target,
+            hi,
+            lo,
+            bonus,
+            negated,
+        } => {
+            let l = subst_atom(&Some(target.clone()), args)?;
+            let h = subst_atom(&Some(hi.clone()), args)?;
+            let lo_e = subst_atom(&Some(lo.clone()), args)?;
+            let r = h.sub(lo_e)?.add(LinExpr::Const(*bonus))?;
+            LinExpr::compare(if *negated { "!=" } else { "==" }, l, r)?
+        }
         ProofPred::Contains {
             container,
             key,
@@ -4217,42 +3922,8 @@ impl Checker<'_> {
                 param_idx: idx,
                 path: Vec::new(),
             });
-            if let Some(ty_id) = param.ty
-                && let Some((tf_id, angle_args, _)) = self.bare_proof_type_info(file, ty_id)
-                && let Some(extra) = self.extract_static_proof_angle_args(tf_id, &angle_args)
-            {
-                let mut sub_args = Vec::with_capacity(1 + extra.len());
-                sub_args.push(subject.clone());
-                let mut all_ok = true;
-                for opt in extra {
-                    if let Some(arg_expr) = opt {
-                        if let Ok(local_val) = self.lower_tf_arg(file, arg_expr, &param_locals) {
-                            sub_args.push(local_val);
-                        } else {
-                            all_ok = false;
-                            break;
-                        }
-                    } else {
-                        all_ok = false;
-                        break;
-                    }
-                }
-                let pred = if all_ok {
-                    self.lower_type_fn(tf_id)
-                        .ok()
-                        .and_then(|l| substitute_tf_pred(&l.pred, &sub_args))
-                } else {
-                    None
-                };
-                let fallback = self.hir.definition(tf_id).name.value.clone();
-                param_proofs.push(ExportProof {
-                    pred,
-                    fallback,
-                    is_payload: false,
-                });
-            }
-            for &guard in &param.guards {
-                if !self.hir.is_static_proof_guard(file, guard) {
+            for guard in &param.guards {
+                if self.hir.resolve_static_proof_guard(guard).is_none() {
                     continue;
                 }
                 param_proofs.push(self.export_single_guard(
@@ -4265,58 +3936,31 @@ impl Checker<'_> {
             }
         }
 
+        for wp in &fun.signature.where_proofs {
+            if !wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
+                param_proofs.push(self.export_where_proof(file, &wp.path, &param_locals));
+            }
+        }
+
         let is_fallible_return = self
             .callables
             .get(&fn_id)
             .map(|c| self.normalize(&c.result))
             .is_some_and(|r| r.is_option(self.hir) || r.is_result(self.hir))
-            || matches!(
-                &self.ast(file).ty(fun.signature.result).value,
-                Type::Option(_) | Type::Result(_, _)
-            );
+            || fun.signature.result.is_some_and(|res| {
+                matches!(
+                    &self.ast(file).ty(res).value,
+                    Type::Option(_) | Type::Result(_, _)
+                )
+            });
 
         let mut return_proofs = Vec::new();
         let ret_subject = TfLocal::Place(ProofPlace {
             param_idx: 0,
             path: Vec::new(),
         });
-        if let Some((tf_id, angle_args, _)) = self.bare_proof_type_info(file, fun.signature.result)
-            && let Some(extra) = self.extract_static_proof_angle_args(tf_id, &angle_args)
-        {
-            let mut sub_args = Vec::with_capacity(1 + extra.len());
-            sub_args.push(ret_subject.clone());
-            let mut all_ok = true;
-            for opt in extra {
-                if let Some(arg_expr) = opt {
-                    if let Ok(local_val) = self.lower_tf_arg(file, arg_expr, &return_locals) {
-                        sub_args.push(local_val);
-                    } else {
-                        all_ok = false;
-                        break;
-                    }
-                } else {
-                    all_ok = false;
-                    break;
-                }
-            }
-            let pred = if all_ok {
-                self.lower_type_fn(tf_id)
-                    .ok()
-                    .and_then(|l| substitute_tf_pred(&l.pred, &sub_args))
-            } else {
-                None
-            };
-            let fallback = self.hir.definition(tf_id).name.value.clone();
-            let is_payload =
-                is_fallible_return && pred.as_ref().is_none_or(|p| p.mentions_param0());
-            return_proofs.push(ExportProof {
-                pred,
-                fallback,
-                is_payload,
-            });
-        }
-        for &guard in &fun.signature.guards {
-            if !self.hir.is_static_proof_guard(file, guard) {
+        for guard in &fun.signature.guards {
+            if self.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
             }
             return_proofs.push(self.export_single_guard(
@@ -4326,6 +3970,11 @@ impl Checker<'_> {
                 &return_locals,
                 is_fallible_return,
             ));
+        }
+        for wp in &fun.signature.where_proofs {
+            if wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
+                return_proofs.push(self.export_where_proof(file, &wp.path, &return_locals));
+            }
         }
 
         if !param_proofs.is_empty() {
@@ -4344,8 +3993,8 @@ impl Checker<'_> {
     ) {
         let mut proofs = Vec::new();
         let empty = HashMap::new();
-        for &guard in &decl.guards {
-            if !self.hir.is_static_proof_guard(file, guard) {
+        for guard in &decl.guards {
+            if self.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
             }
             let subject = TfLocal::Place(ProofPlace {
@@ -4380,10 +4029,10 @@ impl Checker<'_> {
         let empty_formals = HashMap::new();
         let mut all_ok = true;
         for guard in guards {
-            let Some((tf_id, extra)) = self.extract_static_proof_guard(def_file, guard) else {
+            let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard) else {
                 continue;
             };
-            let guard_span = self.ast(def_file).expr(guard).span;
+            let guard_span = guard.span;
             let mut scratch = env.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(subject.clone());
@@ -4393,13 +4042,7 @@ impl Checker<'_> {
                     arg_vals.push(ProofArgVal::Const(0));
                     continue;
                 };
-                match self.eval_callee_guard_arg(
-                    env,
-                    &mut scratch,
-                    def_file,
-                    guard_arg_expr,
-                    &empty_formals,
-                ) {
+                match self.eval_callee_guard_arg(env, def_file, guard_arg_expr, &empty_formals) {
                     Some(val) => arg_vals.push(val),
                     None => {
                         extra_ok = false;
@@ -4490,8 +4133,7 @@ impl Checker<'_> {
                         };
                         let empty_formals = HashMap::new();
                         for guard in guards {
-                            let Some((tf_id, extra)) =
-                                self.extract_static_proof_guard(def_file, guard)
+                            let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard)
                             else {
                                 continue;
                             };
@@ -4510,7 +4152,6 @@ impl Checker<'_> {
                                     if let Some(e) = opt {
                                         if let Some(v) = self.eval_callee_guard_arg(
                                             env,
-                                            &mut scratch,
                                             def_file,
                                             *e,
                                             &empty_formals,
@@ -4590,12 +4231,12 @@ impl Checker<'_> {
     fn export_single_guard(
         &mut self,
         file: FileId,
-        guard: ExprId,
+        guard: &syntax::Path,
         subject: TfLocal,
         locals: &HashMap<DefinitionId, TfLocal>,
         is_fallible_return: bool,
     ) -> ExportProof {
-        if let Some((tf_id, extra)) = self.extract_static_proof_guard(file, guard)
+        if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
             && let Ok(lowered) = self.lower_type_fn(tf_id)
         {
             let mut tf_args = Vec::with_capacity(1 + extra.len());
@@ -4620,9 +4261,9 @@ impl Checker<'_> {
                 };
             }
         }
-        let span = self.ast(file).expr(guard).span;
+        let span = guard.span;
         let head = self
-            .extract_static_proof_guard(file, guard)
+            .extract_static_proof_guard(guard)
             .map(|(tf_id, _)| self.hir.export_name(tf_id))
             .unwrap_or_default();
         let tokens: Vec<_> = self.hir.file(file).token_text(span).collect();
@@ -4633,8 +4274,50 @@ impl Checker<'_> {
         }
     }
 
+    fn export_where_proof(
+        &mut self,
+        file: FileId,
+        path: &syntax::Path,
+        locals: &HashMap<DefinitionId, TfLocal>,
+    ) -> ExportProof {
+        if let Some((tf_id, args)) = self.extract_where_proof(path)
+            && let Ok(lowered) = self.lower_type_fn(tf_id)
+        {
+            let mut tf_args = Vec::with_capacity(args.len());
+            let mut all_lowered = true;
+            for opt in args {
+                if let Some(expr) = opt
+                    && let Some(val) = self.lower_export_arg(file, expr, locals)
+                {
+                    tf_args.push(val);
+                } else {
+                    all_lowered = false;
+                    break;
+                }
+            }
+            if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
+                return ExportProof {
+                    pred: Some(pred),
+                    fallback: String::new(),
+                    is_payload: false,
+                };
+            }
+        }
+        let span = path.span;
+        let head = self
+            .extract_where_proof(path)
+            .map(|(tf_id, _)| self.hir.export_name(tf_id))
+            .unwrap_or_default();
+        let tokens: Vec<_> = self.hir.file(file).token_text(span).collect();
+        ExportProof {
+            pred: None,
+            fallback: format!("{head}:{}", tokens.join(" ")),
+            is_payload: false,
+        }
+    }
+
     fn lower_export_arg(
-        &self,
+        &mut self,
         file: FileId,
         expr: ExprId,
         locals: &HashMap<DefinitionId, TfLocal>,
@@ -4645,7 +4328,8 @@ impl Checker<'_> {
         if let Ok(lin) = self.lower_tf_lin(file, expr, locals) {
             return Some(TfLocal::Lin(lin));
         }
-        if let Ok(pred) = self.lower_tf_bool(file, expr, locals) {
+        let mut stack = HashSet::new();
+        if let Ok(pred) = self.lower_tf_bool(file, expr, locals, &mut stack) {
             return Some(TfLocal::Pred(pred));
         }
         self.lower_tf_key_const(file, expr).map(TfLocal::Const)

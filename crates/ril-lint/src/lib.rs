@@ -30,7 +30,9 @@ use ril_syntax::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use config::{CliOverride, CliTarget, LintCategory, LintConfig, LintLevel, LintOptions};
+pub use config::{
+    CliOverride, CliTarget, LintCategory, LintConfig, LintLevel, LintOptions, ProofPlacement,
+};
 pub use registry::{ALL_LINTS, LintDescriptor, LintStage, find_rule};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

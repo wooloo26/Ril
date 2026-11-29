@@ -31,6 +31,14 @@ pub fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, Vec<Diag
     check::check(hir, budget)
 }
 
+#[cfg(test)]
+pub(crate) fn check_full_stdlib(
+    hir: Program,
+    budget: Option<u64>,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    check::check_full_stdlib(hir, budget)
+}
+
 /// Partial typecheck for IDE/LSP use: returns the best-effort `TypedProgram`
 /// alongside any type diagnostics.
 pub fn check_partial(hir: Program, budget: Option<u64>) -> (TypedProgram, Vec<Diagnostic>) {
@@ -58,11 +66,45 @@ pub enum Ty {
     Range,
     Callable(Arc<Callable>),
     TypeValue(Option<Box<Ty>>),
+    Domain(Vec<Ty>),
     Mode,
     Draft(Box<Ty>),
 }
 
 impl Ty {
+    pub(crate) fn make_domain(hir: &Program, members: Vec<Ty>) -> Self {
+        let mut flat = Vec::new();
+        fn push_flat(out: &mut Vec<Ty>, ty: Ty) {
+            match ty {
+                Ty::Domain(inner) => {
+                    for m in inner {
+                        push_flat(out, m);
+                    }
+                }
+                Ty::Never => {}
+                other => out.push(other),
+            }
+        }
+        for m in members {
+            push_flat(&mut flat, m);
+        }
+        let mut keyed: Vec<(String, Ty)> = flat
+            .into_iter()
+            .map(|ty| (ty.qualified_display(hir).to_string(), ty))
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut unique: Vec<Ty> = Vec::with_capacity(keyed.len());
+        for (_, ty) in keyed {
+            if !unique.contains(&ty) {
+                unique.push(ty);
+            }
+        }
+        match unique.len() {
+            0 => Self::Never,
+            1 => unique.pop().unwrap_or(Self::Never),
+            _ => Self::Domain(unique),
+        }
+    }
     pub(super) fn has_via_members(&self) -> bool {
         let has_via = |item: &Member| item.mode.mode == Mode::Via || item.ty.has_via_members();
         match self {
@@ -517,6 +559,7 @@ pub struct TypedProgram {
     pub navigation_values: HashMap<Span, Ty>,
     pub(crate) propagation_inputs: HashMap<Span, Ty>,
     nominal_layouts: HashMap<DefinitionId, Ty>,
+    sum_variant_payloads: HashMap<DefinitionId, Vec<Ty>>,
     record_adts: HashSet<DefinitionId>,
     pub subset_tags: HashMap<Span, Vec<String>>,
     pub subset_types: HashMap<Span, Ty>,
@@ -676,7 +719,7 @@ impl TypedProgram {
     }
 
     pub fn is_must_consume(&self, ty: &Ty) -> bool {
-        self.is_must_consume_inner(ty, &mut HashSet::new())
+        self.is_must_consume_inner(ty, &mut Vec::new())
     }
 
     pub(crate) fn type_param_in_must_consume_position(
@@ -688,108 +731,137 @@ impl TypedProgram {
             program: &TypedProgram,
             ty: &Ty,
             target: DefinitionId,
-            seen: &mut HashSet<DefinitionId>,
+            active: &mut Vec<Arc<Adt>>,
         ) -> bool {
             match ty {
                 Ty::Param(id) => *id == target,
                 Ty::Callable(_) => false,
-                Ty::Array(item) => walk(program, &item.ty, target, seen),
+                Ty::Array(item) => walk(program, &item.ty, target, active),
                 Ty::Map(k, v) => {
-                    walk(program, k, target, seen) || walk(program, &v.ty, target, seen)
+                    walk(program, k, target, active) || walk(program, &v.ty, target, active)
                 }
-                Ty::Tuple(items) => items.iter().any(|m| walk(program, &m.ty, target, seen)),
-                Ty::Record(fields, _) => {
-                    fields.values().any(|m| walk(program, &m.ty, target, seen))
-                }
+                Ty::Tuple(items) => items.iter().any(|m| walk(program, &m.ty, target, active)),
+                Ty::Record(fields, _) => fields
+                    .values()
+                    .any(|m| walk(program, &m.ty, target, active)),
                 Ty::Adt(adt) => {
-                    if !seen.insert(adt.definition) {
+                    if active
+                        .iter()
+                        .rev()
+                        .find(|outer| outer.definition == adt.definition)
+                        .is_some_and(|outer| !nested_type_argument(outer, adt))
+                    {
                         return false;
                     }
+                    active.push(Arc::clone(adt));
                     let res = if let Some(indices) =
                         program.imported_must_consume_params.get(&adt.definition)
                     {
                         indices.iter().any(|&i| {
                             matches!(
                                 adt.arguments.get(i),
-                                Some(GenericValue::Type(inner)) if walk(program, inner, target, seen)
+                                Some(GenericValue::Type(inner)) if walk(program, inner, target, active)
                             )
                         })
                     } else if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
                         program
                             .nominal_layout(adt)
-                            .is_some_and(|rep| walk(program, &rep, target, seen))
+                            .is_some_and(|rep| walk(program, &rep, target, active))
+                    } else if let Some(payloads) = program.sum_variant_payloads_instantiated(adt) {
+                        payloads
+                            .iter()
+                            .any(|payload| walk(program, payload, target, active))
                     } else {
-                        adt.arguments.iter().any(|arg| {
-                            matches!(arg, GenericValue::Type(inner) if walk(program, inner, target, seen))
-                        }) || program.hir.definitions().any(|(vid, def)| {
-                            def.kind == ril_hir::DefinitionKind::Variant(adt.definition)
-                                && program.callables.get(&vid).is_some_and(|sig| {
-                                    sig.parameters
-                                        .iter()
-                                        .any(|p| walk(program, &p.ty, target, seen))
-                                })
-                        })
+                        false
                     };
-                    seen.remove(&adt.definition);
+                    active.pop();
                     res
                 }
                 _ => false,
             }
         }
-        walk(self, ty, target, &mut HashSet::new())
+        walk(self, ty, target, &mut Vec::new())
     }
 
-    fn is_must_consume_inner(&self, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
+    fn is_must_consume_inner(&self, ty: &Ty, active: &mut Vec<Arc<Adt>>) -> bool {
         match ty {
             Ty::Callable(c) => c.is_ctl,
             Ty::Adt(adt) => {
-                if !seen.insert(adt.definition) {
-                    return false;
-                }
-                let result = if adt.is_linear
+                if adt.is_linear
                     || self.imported_must_consume.contains(&adt.definition)
                     || self.sum_must_consume.contains(&adt.definition)
                 {
-                    true
-                } else if let Some(indices) = self.imported_must_consume_params.get(&adt.definition)
-                    && indices.iter().any(|&i| {
-                        matches!(
-                            adt.arguments.get(i),
-                            Some(GenericValue::Type(inner)) if self.is_must_consume_inner(inner, seen)
-                        )
-                    })
+                    return true;
+                }
+                if active
+                    .iter()
+                    .rev()
+                    .find(|outer| outer.definition == adt.definition)
+                    .is_some_and(|outer| !nested_type_argument(outer, adt))
                 {
-                    true
+                    return false;
+                }
+                active.push(Arc::clone(adt));
+                let result = if let Some(indices) =
+                    self.imported_must_consume_params.get(&adt.definition)
+                {
+                    indices.iter().any(|&i| {
+                            matches!(
+                                adt.arguments.get(i),
+                                Some(GenericValue::Type(inner)) if self.is_must_consume_inner(inner, active)
+                            )
+                        })
                 } else if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
                     self.nominal_layout(adt)
-                        .is_some_and(|rep| self.is_must_consume_inner(&rep, seen))
+                        .is_some_and(|rep| self.is_must_consume_inner(&rep, active))
+                } else if let Some(payloads) = self.sum_variant_payloads_instantiated(adt) {
+                    payloads
+                        .iter()
+                        .any(|payload| self.is_must_consume_inner(payload, active))
                 } else {
-                    adt.arguments.iter().any(|arg| {
-                        matches!(arg, GenericValue::Type(inner) if self.is_must_consume_inner(inner, seen))
-                    }) || self.hir.definitions().any(|(vid, def)| {
-                        def.kind == ril_hir::DefinitionKind::Variant(adt.definition)
-                            && self.callables.get(&vid).is_some_and(|sig| {
-                                sig.parameters
-                                    .iter()
-                                    .any(|p| self.is_must_consume_inner(&p.ty, seen))
-                            })
-                    })
+                    false
                 };
-                seen.remove(&adt.definition);
+                active.pop();
                 result
             }
-            Ty::Array(item) => self.is_must_consume_inner(&item.ty, seen),
+            Ty::Array(item) => self.is_must_consume_inner(&item.ty, active),
             Ty::Map(key, item) => {
-                self.is_must_consume_inner(key, seen) || self.is_must_consume_inner(&item.ty, seen)
+                self.is_must_consume_inner(key, active)
+                    || self.is_must_consume_inner(&item.ty, active)
             }
             Ty::Tuple(items) => items
                 .iter()
-                .any(|item| self.is_must_consume_inner(&item.ty, seen)),
+                .any(|item| self.is_must_consume_inner(&item.ty, active)),
             Ty::Record(fields, _) => fields
                 .values()
-                .any(|item| self.is_must_consume_inner(&item.ty, seen)),
+                .any(|item| self.is_must_consume_inner(&item.ty, active)),
             _ => false,
         }
+    }
+
+    pub fn sum_variant_payloads_instantiated(&self, adt: &Adt) -> Option<Vec<Ty>> {
+        let payloads = self.sum_variant_payloads.get(&adt.definition)?;
+        let definition = self.hir.definition(adt.definition);
+        let ast = &self.hir.file(definition.name.span.file).ast;
+        let ril_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(definition.stmt?).value.kind
+        else {
+            return None;
+        };
+        let arguments = decl
+            .generics
+            .iter()
+            .zip(&adt.arguments)
+            .filter_map(|(param, value)| {
+                let id = self.hir.resolve(param.name.span)?.definition()?;
+                Some((id, value.clone()))
+            })
+            .collect();
+        Some(
+            payloads
+                .iter()
+                .map(|ty| check::substitute(ty, &arguments))
+                .collect(),
+        )
     }
 
     pub(crate) fn parameter_callable_mode(&self, param: &Parameter) -> Mode {
@@ -1014,6 +1086,15 @@ impl fmt::Display for Display<'_> {
             }
             Ty::TypeValue(Some(ty)) => write!(f, "Type<{}>", show(ty)),
             Ty::TypeValue(None) => f.write_str("Type"),
+            Ty::Domain(members) => {
+                for (index, member) in members.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(" | ")?;
+                    }
+                    write!(f, "{}", show(member))?;
+                }
+                Ok(())
+            }
             Ty::Draft(ty) => write!(f, "Derived<{}>", show(ty)),
         }
     }

@@ -1,9 +1,9 @@
 mod instantiate;
 mod resolve;
 
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
-use ril_hir::{DefinitionId, GuardKind};
+use ril_hir::DefinitionId;
 use ril_source::{diag::Code, span::Span};
 use ril_syntax::syntax::{
     self, GenericArg, GenericParam, Member as Coordinate, Mode, StateKind, StmtKind, Type,
@@ -114,74 +114,71 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn check_guard(
-        &mut self,
-        env: &mut Env,
-        guard: syntax::ExprId,
-        subject: &Ty,
-        output: &Ty,
-        _is_return: bool,
-    ) {
-        let original_span = self.ast(env.file).expr(guard).span;
-        match self.hir.classify_guard(env.file, guard) {
-            GuardKind::StaticProof(id) => {
-                self.check_static_proof_guard(env, guard, id, subject);
-            }
-            GuardKind::RuntimeFn(id) => {
-                self.check_runtime_fn_guard(env, guard, id, subject, output);
-            }
-            GuardKind::Invalid => {
-                self.error(
-                    Code::E0306,
-                    original_span,
-                    "signature guard must be a function or proof type function",
-                );
-            }
+    pub(super) fn check_guard(&mut self, env: &mut Env, guard: &syntax::Path, subject: &Ty) {
+        if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
+            self.check_static_proof_guard(env, guard, id, subject);
+        } else {
+            self.error(
+                Code::E0306,
+                guard.span,
+                "static proof guard must be a proof type function",
+            );
         }
     }
 
     pub(in crate::ty) fn check_static_proof_guard(
         &mut self,
         env: &mut Env,
-        guard: syntax::ExprId,
+        guard: &syntax::Path,
         id: DefinitionId,
         subject: &Ty,
     ) {
-        let ast = self.ast(env.file);
-        let original = ast.expr(guard);
-        let span = original.span;
-        let mut node = original;
-        let mut pipe_ref = false;
-        if let syntax::Expr::Unary { op, value } = &node.value
-            && op.value == "ref"
-        {
-            pipe_ref = true;
-            node = ast.expr(*value);
-        }
-        if pipe_ref {
-            self.error(
-                Code::E0406,
-                span,
-                "static proof guard does not take 'ref' mode prefix",
-            );
-        }
-        if matches!(&node.value, syntax::Expr::Call { .. }) {
-            self.error(
-                Code::E0306,
-                span,
-                "static proof type functions expect angle-bracket arguments `<...>`",
-            );
-            return;
-        }
-        let syntax::Expr::Path(path) = &node.value else {
-            return;
-        };
-        let angle_args: Vec<GenericArg> = path
+        let angle_args: Vec<GenericArg> = guard
             .segments
             .last()
             .map(|s| s.arguments.clone())
             .unwrap_or_default();
-        self.check_static_proof_args(env, id, &angle_args, span, subject);
+        self.check_static_proof_args(env, id, &angle_args, guard.span, subject);
+    }
+
+    fn validate_static_proof_arg_expr(
+        &mut self,
+        file: ril_source::span::FileId,
+        expr: syntax::ExprId,
+    ) -> bool {
+        let node = self.ast(file).expr(expr);
+        match &node.value {
+            syntax::Expr::Literal(_) | syntax::Expr::Unit | syntax::Expr::Path(_) => true,
+            syntax::Expr::Unary { op, value } if op.value == "-" => {
+                match &self.ast(file).expr(*value).value {
+                    syntax::Expr::Literal(lit) if lit.kind == syntax::LiteralKind::Int => true,
+                    syntax::Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
+                        self.hir.definition(id).kind == ril_hir::DefinitionKind::Constant
+                    }),
+                    _ => {
+                        self.error(
+                            Code::E0306,
+                            node.span,
+                            "static proof arguments in `<...>` must be types, literals, constants, or parameter/field paths; move expressions into a proof type function",
+                        );
+                        false
+                    }
+                }
+            }
+            syntax::Expr::Member {
+                base,
+                member: syntax::Member::Name(_) | syntax::Member::Index(_),
+                safe: false,
+            } => self.validate_static_proof_arg_expr(file, *base),
+            _ => {
+                self.error(
+                    Code::E0306,
+                    node.span,
+                    "static proof arguments in `<...>` must be types, literals, constants, or parameter/field paths; move expressions into a proof type function",
+                );
+                false
+            }
+        }
     }
 
     pub(in crate::ty) fn check_static_proof_args(
@@ -246,12 +243,11 @@ impl Checker<'_> {
         // Bind subject type (if it depends on an uninferred trailing type param via a
         // type function like `InKey<C>`, `subject_param_ty` evaluates to `Ty::Unknown` here
         // and will be re-evaluated once trailing arguments resolve `tf_env.generics`).
-        let subject_param_ty = subject_param
-            .bound
-            .first()
-            .map(|&ty| self.type_expr(&mut tf_env, ty))
+        let subject_param_ty = self
+            .value_generic_param_type(&mut tf_env, subject_param)
             .unwrap_or(Ty::Unknown);
-        let subject_deferred = subject_param_ty == Ty::Unknown && !subject_param.bound.is_empty();
+        let subject_deferred = subject_param_ty == Ty::Unknown
+            && (!subject_param.bound.is_empty() || !subject_param.guards.is_empty());
         if !subject_deferred {
             let expected_subject = super::check::substitute(&subject_param_ty, &subst);
             self.require(env, span, subject, &expected_subject);
@@ -268,11 +264,10 @@ impl Checker<'_> {
                     );
                     continue;
                 };
+                self.validate_static_proof_arg_expr(env.file, *arg_expr);
                 let arg_span = self.ast(env.file).expr(*arg_expr).span;
-                let param_ty = param
-                    .bound
-                    .first()
-                    .map(|&ty| self.type_expr(&mut tf_env, ty))
+                let param_ty = self
+                    .value_generic_param_type(&mut tf_env, param)
                     .unwrap_or(Ty::Unknown);
                 let expected_arg = super::check::substitute(&param_ty, &subst);
                 let mut arg_env = env.clone();
@@ -312,53 +307,253 @@ impl Checker<'_> {
                     );
                     continue;
                 }
-                let prev_open = tf_env.allow_open_record;
-                tf_env.allow_open_record = true;
-                let domain: Vec<_> = tp
-                    .bound
-                    .iter()
-                    .map(|&ty| self.type_expr(&mut tf_env, ty))
-                    .collect();
-                tf_env.allow_open_record = prev_open;
-                let allowed = domain.is_empty()
-                    || domain
-                        .iter()
-                        .any(|ty| matches!(ty, Ty::Unknown | Ty::Mode | Ty::TypeValue(None)))
-                    || match &actual {
-                        Ty::Param(actual_id) => env.domains.get(actual_id).is_some_and(|ad| {
-                            ad.iter()
-                                .all(|a| domain.iter().any(|ok| self.fits(env, a, ok)))
-                        }),
-                        _ => domain.iter().any(|ok| self.fits(env, &actual, ok)),
-                    };
-                if !allowed {
-                    self.error(
-                        Code::E0306,
-                        span,
-                        format!(
-                            "{} does not satisfy the domain of {}",
-                            actual.display(self.hir),
-                            tp.name.value
-                        ),
-                    );
-                }
+                self.check_domain_bound(env, &mut tf_env, tp, &actual, span);
                 self.validate_static_checks(&mut tf_env, tp, &GenericValue::Type(actual), span);
             }
         }
         if subject_deferred {
-            let subject_param_ty = subject_param
-                .bound
-                .first()
-                .map(|&ty| self.type_expr(&mut tf_env, ty))
+            let subject_param_ty = self
+                .value_generic_param_type(&mut tf_env, subject_param)
                 .unwrap_or(Ty::Unknown);
             if subject_param_ty != Ty::Unknown {
                 self.require(env, span, subject, &subject_param_ty);
             }
         }
 
-        // Validate that the Type Function body returns only `<()>` / `<never>`.
-        let mut seen = HashSet::new();
-        self.check_static_proof_shape(id, def_file, tf_body, span, &mut seen);
+        // Validate that the Type Function body returns `bool` (or `never`).
+        self.check_static_proof_shape(id, def_file, tf_body, span);
+    }
+
+    pub(in crate::ty) fn check_where_proof(&mut self, env: &mut Env, path: &syntax::Path) {
+        let Some(id) = self.hir.resolve_static_proof_guard(path) else {
+            self.error(
+                Code::E0306,
+                path.span,
+                "signature where proof requires a static proof type function",
+            );
+            return;
+        };
+        let span = path.span;
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else { return };
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            self.error(Code::E0306, span, "static proof requires a type function");
+            return;
+        };
+        let TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
+            self.error(Code::E0306, span, "static proof requires a type function");
+            return;
+        };
+        let tf_params = tf_params.clone();
+        let tf_body = *tf_body;
+        let (type_params, Some(subject_param), trailing_params) =
+            partition_type_fn_params(&tf_params)
+        else {
+            self.error(
+                Code::E0306,
+                span,
+                "static value proof requires a type function with a value parameter",
+            );
+            return;
+        };
+        let mut value_params = Vec::with_capacity(1 + trailing_params.len());
+        value_params.push(subject_param);
+        value_params.extend(trailing_params.iter());
+
+        let angle_args: Vec<GenericArg> = path
+            .segments
+            .last()
+            .map(|s| s.arguments.clone())
+            .unwrap_or_default();
+
+        let mut tf_env = Env::new(def_file, def_scope);
+        tf_env.phase = Phase::TypeEval;
+        tf_env.caller_scope = Some(env.effective_scope());
+        tf_env.error_span = Some(span);
+
+        let value_arg_count = angle_args.len().min(value_params.len());
+        let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
+        if explicit_type_args.len() > type_params.len() {
+            self.error(Code::E0340, span, "too many arguments for static proof");
+        }
+        let mut subst = std::collections::HashMap::new();
+        let mut type_param_ids = Vec::new();
+        for (idx, tp) in type_params.iter().enumerate() {
+            let Some(pid) = self.resolve(tp.name.span) else {
+                continue;
+            };
+            let gv = if let Some(arg) = explicit_type_args.get(idx) {
+                self.generic_argument(env, tp, arg, span)
+            } else {
+                GenericValue::Type(self.fresh())
+            };
+            subst.insert(pid, gv.clone());
+            tf_env.generics.insert(pid, gv);
+            type_param_ids.push((idx, pid));
+        }
+
+        let mut deferred_checks: Vec<(usize, syntax::ExprId)> = Vec::new();
+        for (idx, param) in value_params.iter().enumerate() {
+            if let Some(arg) = angle_args.get(idx) {
+                let GenericArg::Value(arg_expr) = arg else {
+                    self.error(
+                        Code::E0314,
+                        span,
+                        "expected value argument for static proof parameter",
+                    );
+                    continue;
+                };
+                self.validate_static_proof_arg_expr(env.file, *arg_expr);
+                let arg_span = self.ast(env.file).expr(*arg_expr).span;
+                let param_ty = self
+                    .value_generic_param_type(&mut tf_env, param)
+                    .unwrap_or(Ty::Unknown);
+                if param_ty == Ty::Unknown && (!param.bound.is_empty() || !param.guards.is_empty())
+                {
+                    deferred_checks.push((idx, *arg_expr));
+                    continue;
+                }
+                let expected_arg = super::check::substitute(&param_ty, &subst);
+                let mut arg_env = env.clone();
+                arg_env.shadow = true;
+                arg_env.clear_effects_seen();
+                let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
+                if arg_env.has_effects_seen() {
+                    self.error(
+                        Code::E0409,
+                        arg_span,
+                        "static proof argument expression must be pure",
+                    );
+                }
+            } else if param.default.is_none() {
+                self.error(Code::E0314, span, "missing required static proof argument");
+            }
+        }
+
+        for (idx, pid) in type_param_ids {
+            let Some(tp) = type_params.get(idx) else {
+                continue;
+            };
+            if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
+                let actual = self.normalize(actual);
+                tf_env
+                    .generics
+                    .insert(pid, GenericValue::Type(actual.clone()));
+                if matches!(actual, Ty::Infer(_)) {
+                    self.error(
+                        Code::E0344,
+                        span,
+                        format!(
+                            "could not infer type parameter {} of static proof {}",
+                            tp.name.value, def.name.value
+                        ),
+                    );
+                    continue;
+                }
+                self.check_domain_bound(env, &mut tf_env, tp, &actual, span);
+                self.validate_static_checks(&mut tf_env, tp, &GenericValue::Type(actual), span);
+            }
+        }
+
+        for (idx, arg_expr) in deferred_checks {
+            if let Some(param) = value_params.get(idx) {
+                let param_ty = self
+                    .value_generic_param_type(&mut tf_env, param)
+                    .unwrap_or(Ty::Unknown);
+                if param_ty != Ty::Unknown {
+                    let arg_span = self.ast(env.file).expr(arg_expr).span;
+                    let mut arg_env = env.clone();
+                    arg_env.shadow = true;
+                    arg_env.clear_effects_seen();
+                    let _ = self.expect(&mut arg_env, arg_expr, &param_ty);
+                    if arg_env.has_effects_seen() {
+                        self.error(
+                            Code::E0409,
+                            arg_span,
+                            "static proof argument expression must be pure",
+                        );
+                    }
+                }
+            }
+        }
+
+        self.check_static_proof_shape(id, def_file, tf_body, span);
+    }
+
+    pub(in crate::ty) fn ensure_type_fn_checked(&mut self, tf_id: DefinitionId) {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else { return };
+        let file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return;
+        };
+        let TypeDefinition::Function(_, body) = decl.definition else {
+            return;
+        };
+        let body_span = self.ast(file).expr(body).span;
+        if !self.types.contains_key(&body_span) && self.resolving.insert(tf_id) {
+            let mut check_env = Env::new(file, def.scope);
+            self.statement(&mut check_env, stmt, false);
+            self.resolving.remove(&tf_id);
+        }
+    }
+
+    pub(in crate::ty) fn is_bool_proof_tf(&mut self, tf_id: DefinitionId) -> bool {
+        self.ensure_type_fn_checked(tf_id);
+        self.is_bool_proof_tf_readonly(tf_id)
+    }
+
+    pub(in crate::ty) fn is_bool_proof_tf_readonly(&self, tf_id: DefinitionId) -> bool {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return false;
+        };
+        let TypeDefinition::Function(params, body) = &decl.definition else {
+            return false;
+        };
+        let body_span = self.ast(file).expr(*body).span;
+        if let Some(ty) = self.types.get(&body_span) {
+            let norm = self.normalize(ty);
+            return match norm {
+                Ty::Bool => true,
+                Ty::TypeValue(_) => false,
+                Ty::Never => partition_type_fn_params(params).1.is_some(),
+                _ => false,
+            };
+        }
+        // Fallback before typechecking completes: inspect return branches syntactically.
+        if partition_type_fn_params(params).1.is_none() {
+            return false;
+        }
+        !self.expr_returns_quote(file, *body)
+    }
+
+    fn expr_returns_quote(&self, file: ril_source::span::FileId, expr: syntax::ExprId) -> bool {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Quote(_) => true,
+            syntax::Expr::Block { statements, .. } => statements
+                .last()
+                .and_then(|&s| match ast.stmt(s).value.kind {
+                    StmtKind::Expr(tail) => Some(self.expr_returns_quote(file, tail)),
+                    _ => None,
+                })
+                .unwrap_or(false),
+            syntax::Expr::If { yes, no, .. } => {
+                self.expr_returns_quote(file, *yes)
+                    || no.is_some_and(|e| self.expr_returns_quote(file, e))
+            }
+            syntax::Expr::Match { arms, .. } => {
+                arms.iter().any(|a| self.expr_returns_quote(file, a.body))
+            }
+            _ => false,
+        }
     }
 
     fn check_static_proof_shape(
@@ -367,213 +562,151 @@ impl Checker<'_> {
         file: ril_source::span::FileId,
         expr: syntax::ExprId,
         report_span: Span,
-        seen: &mut HashSet<DefinitionId>,
     ) {
-        if !seen.insert(tf_id) {
-            return;
-        }
-        // Ensure the type function's statement has been typechecked so `self.types` is populated.
-        if let Some(stmt) = self.hir.definition(tf_id).stmt {
-            let body_span = self.ast(file).expr(expr).span;
-            if !self.types.contains_key(&body_span) {
-                let def = self.hir.definition(tf_id);
-                let mut check_env = Env::new(def.name.span.file, def.scope);
-                self.statement(&mut check_env, stmt, false);
-            }
-        }
-        self.check_proof_return_branches(file, expr, report_span, seen);
-    }
-
-    fn check_proof_return_branches(
-        &mut self,
-        file: ril_source::span::FileId,
-        expr: syntax::ExprId,
-        report_span: Span,
-        seen: &mut HashSet<DefinitionId>,
-    ) {
-        let ast = self.ast(file);
-        let node = ast.expr(expr);
-        match &node.value {
-            syntax::Expr::Block { statements, .. } => {
-                if let Some(&last) = statements.last()
-                    && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
-                {
-                    self.check_proof_return_branches(file, tail, report_span, seen);
-                }
-            }
-            syntax::Expr::If { yes, no, .. } => {
-                let then_b = *yes;
-                let else_b = *no;
-                self.check_proof_return_branches(file, then_b, report_span, seen);
-                if let Some(eb) = else_b {
-                    self.check_proof_return_branches(file, eb, report_span, seen);
-                }
-            }
-            syntax::Expr::Match { arms, .. } => {
-                let bodies: Vec<_> = arms.iter().map(|a| a.body).collect();
-                for body in bodies {
-                    self.check_proof_return_branches(file, body, report_span, seen);
-                }
-            }
-            syntax::Expr::Quote(ty_id) => match &ast.ty(*ty_id).value {
-                Type::Unit => {}
-                Type::Named(path)
-                    if matches!(
-                        path.segments.as_slice(),
-                        [seg] if seg.name.value == "never" && seg.arguments.is_empty()
-                    ) => {}
-                Type::Named(path) => {
-                    if let Some(target_id) = self.resolve(path.span)
-                        && let Some(stmt) = self.hir.definition(target_id).stmt
-                        && let StmtKind::Type(decl) = &self
-                            .ast(self.hir.definition(target_id).name.span.file)
-                            .stmt(stmt)
-                            .value
-                            .kind
-                        && let TypeDefinition::Function(_, target_body) = decl.definition
-                    {
-                        let target_file = self.hir.definition(target_id).name.span.file;
-                        self.check_static_proof_shape(
-                            target_id,
-                            target_file,
-                            target_body,
-                            report_span,
-                            seen,
-                        );
-                    } else {
-                        self.error(
-                            Code::E0306,
-                            report_span,
-                            "static value proof must return <()> or <never>",
-                        );
-                    }
-                }
-                _ => {
-                    self.error(
-                        Code::E0306,
-                        report_span,
-                        "static value proof must return <()> or <never>",
-                    );
-                }
-            },
+        self.ensure_type_fn_checked(tf_id);
+        let body_span = self.ast(file).expr(expr).span;
+        let ty = self
+            .types
+            .get(&body_span)
+            .cloned()
+            .map(|t| self.normalize(&t));
+        match ty {
+            Some(Ty::Bool | Ty::Never | Ty::Unknown) => {}
             _ => {
-                let ty = self
-                    .types
-                    .get(&node.span)
-                    .cloned()
-                    .map(|t| self.normalize(&t));
-                match ty {
-                    Some(Ty::Never | Ty::Unknown | Ty::TypeValue(None)) => {}
-                    Some(Ty::TypeValue(Some(inner)))
-                        if matches!(*inner, Ty::Unit | Ty::Never | Ty::Unknown) => {}
-                    _ => {
-                        self.error(
-                            Code::E0306,
-                            report_span,
-                            "static value proof must return <()> or <never>",
-                        );
-                    }
-                }
+                self.error(
+                    Code::E0306,
+                    report_span,
+                    "static value proof must return `bool`",
+                );
             }
         }
     }
 
-    fn check_runtime_fn_guard(
+    pub(in crate::ty) fn resolve_domain_bound(
         &mut self,
         env: &mut Env,
-        guard: syntax::ExprId,
-        id: DefinitionId,
-        subject: &Ty,
-        output: &Ty,
-    ) {
-        let ast = self.ast(env.file);
-        let original = ast.expr(guard);
-        let mut node = original;
-        if let syntax::Expr::Unary { op, value } = &node.value
-            && op.value == "ref"
-        {
-            node = ast.expr(*value);
+        bound: &[syntax::TypeId],
+    ) -> Option<Vec<Ty>> {
+        if bound.is_empty() {
+            return None;
         }
-        let mut extra_args: Vec<syntax::Argument> = Vec::new();
-        if let syntax::Expr::Call { callee, args } = &node.value {
-            extra_args = args.clone();
-            node = ast.expr(*callee);
-        }
-        let _ = node;
-        let signature = self.declare_function(id);
-        let mut fresh_generics = std::collections::HashMap::new();
-        if let Some(stmt) = self.hir.definition(id).stmt
-            && let StmtKind::Function(fun) = &self
-                .ast(self.hir.definition(id).name.span.file)
-                .stmt(stmt)
-                .value
-                .kind
-        {
-            for param in &fun.generics {
-                if let Some(pid) = self.resolve(param.name.span) {
-                    fresh_generics.insert(pid, GenericValue::Type(self.fresh()));
+        let prev_open = env.allow_open_record;
+        let prev_domain = env.allow_domain;
+        env.allow_open_record = true;
+        env.allow_domain = true;
+        let mut flat = Vec::new();
+        for &ty_id in bound {
+            let ty = self.type_expr(env, ty_id);
+            let norm = self.normalize(&ty);
+            match norm {
+                Ty::Domain(members) => {
+                    for m in members {
+                        if !matches!(m, Ty::Never) && !flat.contains(&m) {
+                            flat.push(m);
+                        }
+                    }
+                }
+                Ty::Never => {}
+                other => {
+                    if !flat.contains(&other) {
+                        flat.push(other);
+                    }
                 }
             }
         }
-        if signature.open_effects
-            || signature.direct_open_effects
-            || signature.open_state
-            || signature.has_open_effect_or_state_param()
-            || !signature.effects.is_empty()
-            || !signature.effect_vars.is_empty()
-            || !signature.state.is_empty()
-        {
-            self.error(Code::E0409, original.span, "signature guard must be pure");
-        }
-        let expected_extra = signature.parameters.len().saturating_sub(1);
-        let required_extra = signature
-            .parameters
-            .iter()
-            .skip(1)
-            .filter(|p| !p.optional)
-            .count();
-        if extra_args.len() < required_extra || extra_args.len() > expected_extra {
-            self.error(
-                Code::E0314,
-                original.span,
-                "signature guard argument count does not match",
-            );
-        }
-        if let Some(first_param) = signature.parameters.first() {
-            let expected_subject = super::check::substitute(&first_param.ty, &fresh_generics);
-            self.require(env, original.span, subject, &expected_subject);
-        }
-        for (arg, param) in extra_args.iter().zip(signature.parameters.iter().skip(1)) {
-            let expected_arg = super::check::substitute(&param.ty, &fresh_generics);
-            self.expect(env, arg.value, &expected_arg);
-        }
-        let guard_result = super::check::substitute(&signature.result, &fresh_generics);
-        let compatible = if let Some(inner) = guard_result.as_option(self.hir)
-            && *inner == Ty::Unit
-        {
-            output.is_option(self.hir)
-        } else if let Some((ok, err)) = guard_result.as_result(self.hir)
-            && *ok == Ty::Unit
-        {
-            output.as_result(self.hir).is_some_and(|(_, expected)| {
-                self.fits(env, err, expected) || self.sum_subset(env, err, expected)
-            })
-        } else if guard_result == Ty::Unknown {
-            return;
-        } else {
-            self.error(
-                Code::E0712,
-                original.span,
-                "signature guard must return fallible unit",
-            );
+        env.allow_open_record = prev_open;
+        env.allow_domain = prev_domain;
+        Some(flat)
+    }
+
+    pub(in crate::ty) fn check_domain_bound(
+        &mut self,
+        caller: &Env,
+        local: &mut Env,
+        param: &GenericParam,
+        actual: &Ty,
+        span: Span,
+    ) {
+        let Some(domain) = self.resolve_domain_bound(local, &param.bound) else {
             return;
         };
-        if !compatible {
+        if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
+            // Dependent bound (e.g. `To: NextState<From>`) where an earlier parameter is still
+            // abstract `Ty::Param`. If `actual` is itself a dependent parameter, defer to concrete
+            // specialization; otherwise universally check against every member of the abstract
+            // parameter's finite domain.
+            if let Ty::Param(actual_id) = actual
+                && caller
+                    .dependent_bounds
+                    .iter()
+                    .any(|(dep_id, _)| dep_id == actual_id)
+            {
+                return;
+            }
+            let abstract_deps: Vec<(DefinitionId, Vec<Ty>)> = local
+                .generics
+                .iter()
+                .filter_map(|(&k, v)| match v {
+                    GenericValue::Type(Ty::Param(cid)) => {
+                        let dom = caller.domains.get(cid)?;
+                        (!dom.is_empty() && dom.len() <= 16).then(|| (k, dom.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if let [(dep_key, dep_members)] = abstract_deps.as_slice() {
+                for member in dep_members {
+                    let mut inst_local = local.clone();
+                    inst_local
+                        .generics
+                        .insert(*dep_key, GenericValue::Type(member.clone()));
+                    if let Some(inst_dom) = self.resolve_domain_bound(&mut inst_local, &param.bound)
+                        && !inst_dom.iter().any(|t| matches!(t, Ty::Unknown))
+                        && !self.domain_allows(caller, &inst_dom, actual)
+                    {
+                        self.error(
+                            Code::E0306,
+                            span,
+                            format!(
+                                "{} does not satisfy the domain of {}",
+                                actual.display(self.hir),
+                                param.name.value
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if !self.domain_allows(caller, &domain, actual) {
             self.error(
-                Code::E0713,
-                original.span,
-                "signature guard cannot propagate its failure",
+                Code::E0306,
+                span,
+                format!(
+                    "{} does not satisfy the domain of {}",
+                    actual.display(self.hir),
+                    param.name.value
+                ),
             );
+        }
+    }
+
+    fn domain_allows(&mut self, caller: &Env, domain: &[Ty], actual: &Ty) -> bool {
+        if domain
+            .iter()
+            .any(|ty| matches!(ty, Ty::Mode | Ty::TypeValue(None)))
+        {
+            return true;
+        }
+        match actual {
+            Ty::Infer(_) | Ty::Unknown => true,
+            Ty::Param(id) => caller.domains.get(id).is_some_and(|actual_domain| {
+                actual_domain
+                    .iter()
+                    .all(|a| domain.iter().any(|ok| self.fits(caller, a, ok)))
+            }),
+            _ => domain.iter().any(|ok| self.fits(caller, actual, ok)),
         }
     }
 
@@ -586,31 +719,84 @@ impl Checker<'_> {
             }
             if let Some(id) = self.resolve(param.name.span)
                 && !env.generics.contains_key(&id)
+                && let Some(domain) = self.resolve_domain_bound(env, &param.bound)
             {
-                let prev_open = env.allow_open_record;
-                env.allow_open_record = true;
-                let domain: Vec<_> = param
-                    .bound
-                    .iter()
-                    .map(|&ty| self.type_expr(env, ty))
-                    .collect();
-                env.allow_open_record = prev_open;
-                if !domain.is_empty() {
+                if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
+                    env.dependent_bounds.push((id, param.bound.clone()));
+                    // Compute conservative union over earlier finite-domain parameters so
+                    // downstream ADT bounds (e.g. `Conn<To>` where `To: NextState<From>`)
+                    // know the upper bound of `To`.
+                    let finite_prev: Vec<(DefinitionId, Vec<Ty>)> = env
+                        .domains
+                        .iter()
+                        .filter(|(_, d)| !d.is_empty() && d.len() <= 16)
+                        .map(|(&k, d)| (k, d.clone()))
+                        .collect();
+                    if let [(prev_id, prev_members)] = finite_prev.as_slice() {
+                        let mut union = Vec::new();
+                        let mut all_resolved = true;
+                        for member in prev_members {
+                            let mut probe = env.clone();
+                            probe
+                                .generics
+                                .insert(*prev_id, GenericValue::Type(member.clone()));
+                            if let Some(sub) = self.resolve_domain_bound(&mut probe, &param.bound) {
+                                if sub.iter().any(|t| matches!(t, Ty::Unknown)) {
+                                    all_resolved = false;
+                                    break;
+                                }
+                                for item in sub {
+                                    if !union.contains(&item) {
+                                        union.push(item);
+                                    }
+                                }
+                            }
+                        }
+                        if all_resolved {
+                            env.domains.insert(id, union);
+                        }
+                    }
+                } else {
                     env.domains.insert(id, domain);
                 }
             }
         }
-        // Pass 2: resolve value parameter types.
+        // Pass 2: resolve value parameter types (explicit `: Type` or omitted base type from leading `|> Proof`).
+        let mut unresolved = Vec::new();
         for param in params {
             if !is_value_generic_param(param) {
                 continue;
             }
+            if let Some(&ty_id) = param.bound.first() {
+                let ty = self.type_expr(env, ty_id);
+                if let Some(id) = self.resolve(param.name.span) {
+                    self.bindings.insert(id, ty);
+                }
+            } else {
+                unresolved.push(param);
+            }
+        }
+        for param in unresolved {
+            let ty = if let Some(guard) = param.guards.first() {
+                if let Some(inferred) = self.value_generic_param_type(env, param) {
+                    inferred
+                } else {
+                    self.error(
+                        Code::E0344,
+                        guard.span,
+                        "first static proof does not uniquely determine the value parameter type; write the explicit type before '|>'",
+                    );
+                    Ty::Unknown
+                }
+            } else {
+                self.error(
+                    Code::E0544,
+                    param.name.span,
+                    "static value parameter needs a type or leading static proof",
+                );
+                Ty::Unknown
+            };
             if let Some(id) = self.resolve(param.name.span) {
-                let ty = param
-                    .bound
-                    .first()
-                    .map(|&ty| self.type_expr(env, ty))
-                    .unwrap_or(Ty::Unknown);
                 self.bindings.insert(id, ty);
             }
         }
@@ -662,28 +848,25 @@ impl Checker<'_> {
     ) -> Callable {
         // Read the complete signature before deciding which mode parameters
         // are in scope for a nested callable type.
-        // 2-pass parameter resolution so proof-typed parameters (e.g., `k: In(m)` or
-        // `i: InBounds(xs)`) can reference sibling parameters even when declared earlier.
+        // 2-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
+        // `i |> InBounds<xs>`) can reference sibling parameters even when declared earlier.
         let enclosing = env.mode_scope.take();
         let mut resolved_tys: Vec<Option<Ty>> = vec![None; signature.params.len()];
         let mut saved_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
         for (idx, param) in signature.params.iter().enumerate() {
             if let Some(ty_id) = param.ty {
-                let is_proof_ty = self.bare_proof_type_info(env.file, ty_id).is_some();
-                if !is_proof_ty {
-                    let prev_open = env.allow_open_record;
-                    env.allow_open_record = named;
-                    let resolved = self.type_expr(env, ty_id);
-                    env.allow_open_record = prev_open;
-                    if let Some(name) = &param.name
-                        && let Some(pid) = self.resolve(name.span)
-                    {
-                        let prev = self.bindings.insert(pid, resolved.clone());
-                        saved_bindings.push((pid, prev));
-                    }
-                    if let Some(slot) = resolved_tys.get_mut(idx) {
-                        *slot = Some(resolved);
-                    }
+                let prev_open = env.allow_open_record;
+                env.allow_open_record = named;
+                let resolved = self.type_expr(env, ty_id);
+                env.allow_open_record = prev_open;
+                if let Some(name) = &param.name
+                    && let Some(pid) = self.resolve(name.span)
+                {
+                    let prev = self.bindings.insert(pid, resolved.clone());
+                    saved_bindings.push((pid, prev));
+                }
+                if let Some(slot) = resolved_tys.get_mut(idx) {
+                    *slot = Some(resolved);
                 }
             }
         }
@@ -691,22 +874,7 @@ impl Checker<'_> {
             if resolved_tys.get(idx).and_then(Option::as_ref).is_some() {
                 continue;
             }
-            let resolved = if let Some(ty_id) = param.ty {
-                if let Some((tf_id, angle_args, span)) = self.bare_proof_type_info(env.file, ty_id)
-                {
-                    self.static_proof_subject_type(env, tf_id, &angle_args, span)
-                        .unwrap_or_else(|| {
-                            self.error(
-                                Code::E0544,
-                                span,
-                                "static proof does not uniquely determine the parameter type",
-                            );
-                            Ty::Unknown
-                        })
-                } else {
-                    Ty::Unknown
-                }
-            } else if let Some(&guard) = param.guards.first() {
+            let resolved = if let Some(guard) = param.guards.first() {
                 self.guard_parameter(env, guard)
             } else {
                 if named && let Some(name) = &param.name {
@@ -728,6 +896,15 @@ impl Checker<'_> {
                 *slot = Some(resolved);
             }
         }
+        let result_span = signature.result.map_or_else(
+            || {
+                signature
+                    .guards
+                    .first()
+                    .map_or(signature.arrow_span, |g| g.span)
+            },
+            |ty| self.ast(env.file).ty(ty).span,
+        );
         let params: Vec<_> = signature
             .params
             .iter()
@@ -745,10 +922,7 @@ impl Checker<'_> {
                         || (is_user_linear && param.mode == Mode::Shared)
                         || (!is_user_linear && self.is_value_ty(env, &ty)))
                 {
-                    let span = param.name.as_ref().map_or_else(
-                        || self.ast(env.file).ty(signature.result).span,
-                        |name| name.span,
-                    );
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0401,
                         span,
@@ -762,10 +936,7 @@ impl Checker<'_> {
                     );
                 }
                 if param.mode == Mode::New && is_linear_root {
-                    let span = param.name.as_ref().map_or_else(
-                        || self.ast(env.file).ty(signature.result).span,
-                        |name| name.span,
-                    );
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0411,
                         span,
@@ -779,10 +950,9 @@ impl Checker<'_> {
                 if param.mode == Mode::Via && (self.is_value_only_ty(env, &ty) || is_linear_root) {
                     let span = param.name.as_ref().map_or_else(
                         || {
-                            param.ty.map_or_else(
-                                || self.ast(env.file).ty(signature.result).span,
-                                |ty| self.ast(env.file).ty(ty).span,
-                            )
+                            param
+                                .ty
+                                .map_or(result_span, |ty| self.ast(env.file).ty(ty).span)
                         },
                         |name| name.span,
                     );
@@ -803,10 +973,7 @@ impl Checker<'_> {
                     && env.phase == Phase::Runtime
                     && ty.contains_type_value()
                 {
-                    let span = param.name.as_ref().map_or_else(
-                        || self.ast(env.file).ty(signature.result).span,
-                        |name| name.span,
-                    );
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0816,
                         span,
@@ -816,10 +983,7 @@ impl Checker<'_> {
                 if param.default.is_some()
                     && matches!(param.mode, Mode::Mut | Mode::Shared | Mode::New | Mode::Via)
                 {
-                    let span = param.name.as_ref().map_or_else(
-                        || self.ast(env.file).ty(signature.result).span,
-                        |name| name.span,
-                    );
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0404,
                         span,
@@ -839,21 +1003,31 @@ impl Checker<'_> {
                 }
             })
             .collect();
-        let result = if let Some((tf_id, angle_args, span)) =
-            self.bare_proof_type_info(env.file, signature.result)
-        {
-            self.static_proof_subject_type(env, tf_id, &angle_args, span)
-                .unwrap_or_else(|| {
+        let result = match signature.result {
+            Some(ty) => self.type_expr(env, ty),
+            None if named => {
+                if let Some(guard) = signature.guards.first() {
+                    self.guard_return(env, guard)
+                } else {
                     self.error(
                         Code::E0544,
-                        span,
-                        "static proof does not uniquely determine the return type",
+                        signature.arrow_span,
+                        "return type requires a type or leading static proof",
                     );
                     Ty::Unknown
-                })
-        } else {
-            self.type_expr(env, signature.result)
+                }
+            }
+            None => Ty::Unknown,
         };
+        if !named {
+            for guard in &signature.guards {
+                self.error(
+                    Code::E0534,
+                    guard.span,
+                    "callable types cannot carry return static proofs",
+                );
+            }
+        }
         for (pid, prev) in saved_bindings.into_iter().rev() {
             if let Some(old) = prev {
                 self.bindings.insert(pid, old);
@@ -870,7 +1044,7 @@ impl Checker<'_> {
         if !named && signature.is_ctl && env.phase != Phase::Runtime && !env.shadow {
             self.error(
                 Code::E0810,
-                self.ast(env.file).ty(signature.result).span,
+                result_span,
                 "ctl(...) continuation types are prohibited in static evaluation",
             );
         }
@@ -879,7 +1053,7 @@ impl Checker<'_> {
         {
             self.error(
                 Code::E0546,
-                self.ast(env.file).ty(signature.result).span,
+                result_span,
                 "linear type cannot carry a return access mode",
             );
         }
@@ -899,7 +1073,6 @@ impl Checker<'_> {
         };
         if let Some(enclosing) = enclosing {
             let template = callable.has_via_inputs() || enclosing && !named;
-            let result_span = self.ast(env.file).ty(signature.result).span;
             if signature.result_mode == Mode::Infer && !template {
                 self.error(
                     Code::E0412,
@@ -935,76 +1108,62 @@ impl Checker<'_> {
         });
     }
 
-    pub(in crate::ty) fn bare_proof_type_info(
-        &self,
-        file: ril_source::span::FileId,
-        ty_id: syntax::TypeId,
-    ) -> Option<(DefinitionId, Vec<GenericArg>, Span)> {
-        let node = self.ast(file).ty(ty_id);
-        let Type::Named(path) = &node.value else {
-            return None;
-        };
-        let id = self.resolve(path.span)?;
-        let def = self.hir.definition(id);
-        let stmt = def.stmt?;
-        let def_file = def.name.span.file;
-        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            return None;
-        };
-        let TypeDefinition::Function(tf_params, _) = &decl.definition else {
-            return None;
-        };
-        let (_, Some(_), _) = partition_type_fn_params(tf_params) else {
-            return None;
-        };
-        let angle_args = path
+    pub(in crate::ty) fn value_generic_param_type(
+        &mut self,
+        env: &mut Env,
+        param: &GenericParam,
+    ) -> Option<Ty> {
+        if let Some(&ty_id) = param.bound.first() {
+            return Some(self.type_expr(env, ty_id));
+        }
+        let guard = param.guards.first()?;
+        let id = self.hir.resolve_static_proof_guard(guard)?;
+        let angle_args: Vec<GenericArg> = guard
             .segments
             .last()
             .map(|s| s.arguments.clone())
             .unwrap_or_default();
-        Some((id, angle_args, node.span))
+        self.static_proof_subject_type(env, id, &angle_args, guard.span)
     }
 
-    fn guard_parameter(&mut self, env: &Env, guard: syntax::ExprId) -> Ty {
-        let ast = self.ast(env.file);
-        let mut node = ast.expr(guard);
-        if let syntax::Expr::Unary { op, value } = &node.value
-            && op.value == "ref"
-        {
-            node = ast.expr(*value);
-        }
-        if let syntax::Expr::Call { callee, .. } = &node.value {
-            node = ast.expr(*callee);
-        }
-        let node_span = node.span;
-        match self.hir.classify_guard(env.file, guard) {
-            GuardKind::RuntimeFn(id) => {
-                let call = self.declare_function(id);
-                if let Some(param) = call.parameters.first() {
-                    return param.ty.clone();
-                }
+    fn guard_parameter(&mut self, env: &Env, guard: &syntax::Path) -> Ty {
+        let node_span = guard.span;
+        if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
+            let angle_args: Vec<GenericArg> = guard
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if let Some(inferred) = self.static_proof_subject_type(env, id, &angle_args, node_span)
+            {
+                return inferred;
             }
-            GuardKind::StaticProof(id) => {
-                let angle_args: Vec<GenericArg> = match &node.value {
-                    syntax::Expr::Path(path) => path
-                        .segments
-                        .last()
-                        .map(|s| s.arguments.clone())
-                        .unwrap_or_default(),
-                    _ => Vec::new(),
-                };
-                if let Some(inferred) =
-                    self.static_proof_subject_type(env, id, &angle_args, node_span)
-                {
-                    return inferred;
-                }
-            }
-            _ => {}
         }
         self.error(
-            Code::E0544,
+            Code::E0344,
             node_span,
-            "first guard does not determine the parameter type",
+            "first static proof does not uniquely determine the parameter type; write the explicit type before '|>'",
+        );
+        Ty::Unknown
+    }
+
+    fn guard_return(&mut self, env: &Env, guard: &syntax::Path) -> Ty {
+        let node_span = guard.span;
+        if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
+            let angle_args: Vec<GenericArg> = guard
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if let Some(inferred) = self.static_proof_subject_type(env, id, &angle_args, node_span)
+            {
+                return inferred;
+            }
+        }
+        self.error(
+            Code::E0344,
+            node_span,
+            "first static proof does not uniquely determine the return type; write the explicit type before '|>'",
         );
         Ty::Unknown
     }
@@ -1061,10 +1220,8 @@ impl Checker<'_> {
             // so trailing type parameters like `C` in `In = \key: InKey<C>, c: C, C` can be deduced.
             for (idx, param) in trailing_params.iter().enumerate() {
                 if let Some(GenericArg::Value(arg_expr)) = angle_args.get(idx) {
-                    let param_ty = param
-                        .bound
-                        .first()
-                        .map(|&ty| self.type_expr(&mut tf_env, ty))
+                    let param_ty = self
+                        .value_generic_param_type(&mut tf_env, param)
                         .unwrap_or(Ty::Unknown);
                     let expected_arg = super::check::substitute(&param_ty, &subst);
                     let mut arg_env = caller_env.clone();
@@ -1083,13 +1240,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            let ty = subject_param
-                .bound
-                .first()
-                .map(|&t| self.type_expr(&mut tf_env, t))?;
+            let ty = self.value_generic_param_type(&mut tf_env, subject_param)?;
             let ty = self.normalize(&ty);
             if ty == Ty::Unknown
-                || matches!(ty, Ty::Infer(_))
+                || matches!(ty, Ty::Infer(_) | Ty::Domain(_))
                 || ty_mentions_any_param(&ty, &unbound)
             {
                 None
@@ -1245,10 +1399,9 @@ impl Checker<'_> {
             return;
         };
         self.meta_parameters.insert(key);
-        for &guard in &parameter.guards {
-            if let syntax::Expr::Path(path) = &self.ast(env.file).expr(guard).value
-                && self.prelude_key(path)
-                && let Some(argument) = path
+        for guard in &parameter.guards {
+            if self.prelude_key(guard)
+                && let Some(argument) = guard
                     .segments
                     .last()
                     .and_then(|member| member.arguments.first())
@@ -1327,9 +1480,16 @@ impl Checker<'_> {
                 if adt.is_linear {
                     return true;
                 }
-                if !self.must_consume_active.insert(adt.definition) {
+                if self
+                    .must_consume_active
+                    .iter()
+                    .rev()
+                    .find(|outer| outer.definition == adt.definition)
+                    .is_some_and(|outer| !super::nested_type_argument(outer, &adt))
+                {
                     return false;
                 }
+                self.must_consume_active.push(Arc::clone(&adt));
                 let result = if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
                     self.sum_variants(&adt)
                         .values()
@@ -1339,7 +1499,7 @@ impl Checker<'_> {
                     self.representation(env, &adt)
                         .is_some_and(|rep| self.is_must_consume_ty_inner(env, &rep))
                 };
-                self.must_consume_active.remove(&adt.definition);
+                self.must_consume_active.pop();
                 result
             }
             _ => false,

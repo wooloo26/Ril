@@ -3,16 +3,13 @@ use ril_source::diag::Code;
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        ExprId, Function, Handler, Import, ImportTarget, Mode, Obligations, Parameter, Signature,
-        StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl, TypeDefinition,
-        TypeKind, Variant, Visibility,
+        ExprId, Function, Handler, Import, ImportTarget, Mode, Obligations, Parameter, Path,
+        Signature, StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl,
+        TypeDefinition, TypeKind, Variant, Visibility, WhereProof,
     },
 };
 
-use super::{
-    Angle, FileKind, Layout, Parser, Result,
-    expr::{ARGUMENT, ExprContext},
-};
+use super::{Angle, FileKind, Layout, Parser, Result, expr::ARGUMENT};
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum Context {
@@ -311,13 +308,14 @@ impl Parser<'_> {
         }
         let name = self.name(Some(Word::Value), false)?;
         let generics = self.generics()?;
-        let signature = self.signature(true, operation, is_ctl)?;
+        let mut signature = self.signature(true, operation, is_ctl)?;
         self.continue_lines(|tok| matches!(tok, "where" | "{"));
-        let helpers = if !operation && self.eat("where") {
-            self.sequence(Some("{"), Context::SignatureWhere)?
+        let (helpers, where_proofs) = if self.eat("where") {
+            self.signature_where(operation)?
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
+        signature.where_proofs.extend(where_proofs);
         let body = if self.is("{") && !operation {
             let block = self.block()?;
             if !meta
@@ -345,6 +343,98 @@ impl Parser<'_> {
             helpers,
             body,
         })
+    }
+
+    fn signature_where(&mut self, operation: bool) -> Result<(Vec<StmtId>, Vec<WhereProof>)> {
+        let mut helpers = Vec::new();
+        let mut proofs = Vec::new();
+        self.separators();
+        while self.current().kind != Kind::Eof && !self.is("{") {
+            let is_proof = self.is("->") || matches!(self.current().kind, Kind::Word(Word::Pascal));
+            if operation && !is_proof {
+                break;
+            }
+            if !is_proof
+                && helpers.is_empty()
+                && !proofs.is_empty()
+                && matches!(self.text(), "pub" | "pkg" | "}")
+            {
+                break;
+            }
+            if is_proof {
+                let start = self.current().span;
+                let is_exit = self.eat("->");
+                if is_exit {
+                    self.skip_lines();
+                }
+                let path = self.path(Angle::Type, false)?;
+                let span = start.join(path.span);
+                proofs.push(WhereProof {
+                    is_exit,
+                    inline: false,
+                    path,
+                    span,
+                });
+                let before_sep = self.pos;
+                let had_sep = self.separators();
+                let next_is_proof =
+                    self.is("->") || matches!(self.current().kind, Kind::Word(Word::Pascal));
+                let stops_bodyless = if operation {
+                    !next_is_proof
+                } else {
+                    helpers.is_empty() && matches!(self.text(), "pub" | "pkg" | "}")
+                        || self.current().kind == Kind::Eof
+                };
+                if stops_bodyless {
+                    if had_sep {
+                        self.pos = before_sep;
+                    }
+                    break;
+                }
+                if !had_sep && !self.is("{") && !self.is("}") {
+                    return Err(self.unexpected("expected a newline or semicolon"));
+                }
+            } else {
+                let before = self.pos;
+                let start = self.current().span;
+                let delimiter_depth = self.delimiters.len();
+                match self.nested(|p| p.statement(Context::SignatureWhere)) {
+                    Ok(stmt) => {
+                        helpers.push(stmt);
+                        if !self.separators() && self.current().kind != Kind::Eof && !self.is("{") {
+                            let diag = self.unexpected("expected a newline or semicolon");
+                            if !self.recover || matches!(diag.code, Some(Code::E0122 | Code::E0123))
+                            {
+                                return Err(diag);
+                            }
+                            self.diagnostics.push(diag);
+                            self.sync_statement(Some("{"), Context::SignatureWhere);
+                        }
+                    }
+                    Err(diag) => {
+                        if !self.recover || matches!(diag.code, Some(Code::E0122 | Code::E0123)) {
+                            return Err(diag);
+                        }
+                        self.delimiters.truncate(delimiter_depth);
+                        self.diagnostics.push(diag);
+                        let err_stmt = self.ast.add_stmt(
+                            start.join(self.last),
+                            Stmt {
+                                attrs: Vec::new(),
+                                visibility: Visibility::Private,
+                                kind: StmtKind::Error,
+                            },
+                        );
+                        helpers.push(err_stmt);
+                        if self.pos == before {
+                            self.bump();
+                        }
+                        self.sync_statement(Some("{"), Context::SignatureWhere);
+                    }
+                }
+            }
+        }
+        Ok((helpers, proofs))
     }
 
     pub(super) fn signature(
@@ -376,12 +466,29 @@ impl Parser<'_> {
             self.close(")")?;
         }
         let result_mode_span = result_mode_start.map(|start| start.join(self.last));
-        let result = self.ty()?;
-        let guards = if named || !is_ctl {
-            self.guards()?
+        let (result, guards) = if self.text() == "|>" {
+            (None, self.guards()?)
         } else {
-            Vec::new()
+            let result = self.ty()?;
+            let guards = if named || !is_ctl {
+                self.guards()?
+            } else {
+                Vec::new()
+            };
+            (Some(result), guards)
         };
+        let mut where_proofs = Vec::new();
+        if named {
+            while matches!(self.current().kind, Kind::Word(Word::Pascal)) {
+                let path = self.path(Angle::Type, false)?;
+                where_proofs.push(WhereProof {
+                    is_exit: true,
+                    inline: true,
+                    span: path.span,
+                    path,
+                });
+            }
+        }
         Ok(Signature {
             is_ctl,
             params,
@@ -393,6 +500,7 @@ impl Parser<'_> {
             result_sources,
             result,
             guards,
+            where_proofs,
         })
     }
 
@@ -413,7 +521,13 @@ impl Parser<'_> {
                 crate::syntax::Pattern::Binding(_, name) => Some(name.clone()),
                 _ => None,
             }
-        } else if !types_only || self.next_text() == ":" {
+        } else if !types_only
+            || self.next_text() == ":"
+            || (matches!(
+                self.current().kind,
+                Kind::Word(Word::Value | Word::Wildcard)
+            ) && self.next_text() == "|>")
+        {
             Some(self.name(Some(Word::Value), true)?)
         } else {
             None
@@ -449,18 +563,12 @@ impl Parser<'_> {
         })
     }
 
-    fn guards(&mut self) -> Result<Vec<ExprId>> {
+    fn guards(&mut self) -> Result<Vec<Path>> {
         let mut guards = Vec::new();
         self.continue_lines(|tok| tok == "|>");
         while self.eat("|>") {
             self.skip_lines();
-            guards.push(self.expression(
-                7,
-                ExprContext {
-                    guard: true,
-                    ..ExprContext::default()
-                },
-            )?);
+            guards.push(self.path(Angle::Type, false)?);
             self.continue_lines(|tok| tok == "|>");
         }
         Ok(guards)
@@ -579,7 +687,7 @@ impl Parser<'_> {
                     if param
                         .name
                         .value
-                        .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                        .starts_with(|c: char| c.is_ascii_lowercase())
                         && param.bound.is_empty()
                         && param.guards.is_empty()
                     {
@@ -747,10 +855,10 @@ impl Parser<'_> {
                 ));
             }
             let guards = self.guards()?;
-            if is_linear && let Some(&first_guard) = guards.first() {
+            if is_linear && let Some(first_guard) = guards.first() {
                 return Err(self.error(
                     Code::E0120,
-                    self.ast.expr(first_guard).span,
+                    first_guard.span,
                     "linear types cannot carry static invariants",
                 ));
             }
@@ -804,19 +912,12 @@ impl Parser<'_> {
                 "effect and state clauses cannot be used as data aliases",
             ));
         }
-        let ty = self.ty()?;
+        let ty = self.type_set(false)?;
         if matches!(self.text(), "@" | "&") {
             return Err(self.error(
                 Code::E0613,
                 self.current().span,
                 "type alias cannot carry effect or state clauses",
-            ));
-        }
-        if self.is("|") {
-            return Err(self.error(
-                Code::E0318,
-                self.current().span,
-                "untagged union is not a data type",
             ));
         }
         Ok(TypeDefinition::Data(ty))
@@ -905,6 +1006,16 @@ impl Parser<'_> {
         } else {
             None
         };
+        let guards = self.guards()?;
+        if let Some(first_guard) = guards.first()
+            && (variable || mode != Mode::Plain)
+        {
+            return Err(self.error(
+                Code::E0120,
+                first_guard.span,
+                "static proof guards are only allowed on immutable 'let' bindings",
+            ));
+        }
         if matches!(self.text(), "@" | "&") {
             return Err(self.error(
                 Code::E0613,
@@ -924,6 +1035,13 @@ impl Parser<'_> {
                     "else fallback is only permitted on let bindings",
                 ));
             }
+            if let Some(first_guard) = guards.first() {
+                return Err(self.error(
+                    Code::E0120,
+                    first_guard.span,
+                    "static proof guards cannot be combined with 'else' fallback",
+                ));
+            }
             self.skip_lines();
             Some(self.block()?)
         } else {
@@ -940,6 +1058,7 @@ impl Parser<'_> {
             },
             pattern,
             ty,
+            guards,
             value,
             fallback,
             is_meta,

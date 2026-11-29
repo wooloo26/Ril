@@ -9,8 +9,11 @@ use ril/array
 -- ```
 pub fn repr<T>(via value: T) -> str
 
+-- Maximum valid Unicode scalar code point (`U+10FFFF`).
+pub meta let MAX_SCALAR: int = 0x10FFFF
+
 -- Returns the Unicode scalar code point (`int`) at 0-based scalar `index` of `text`.
-pub fn scalar_at(text: str, index: InBounds<text>) -> Between<0, 0x10FFFF>
+pub fn scalar_at(text: str, index |> InBounds<text>) -> |> Between<0, MAX_SCALAR>
 
 -- Returns all Unicode scalar code points of `text` as a new `[]int`.
 pub fn scalars(text: str) -> new []int |> SameLen<text>
@@ -81,7 +84,7 @@ pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
 }
 
 -- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> bool |> Implies<len(text) >= len(prefix)> {
+pub fn starts_with(text: str, prefix: str) -> |> TrueAtLeastLen<text, prefix> {
     let n = len(prefix)
     if n > len(text) {
         return false
@@ -90,7 +93,7 @@ pub fn starts_with(text: str, prefix: str) -> bool |> Implies<len(text) >= len(p
 }
 
 -- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> bool |> Implies<len(text) >= len(suffix)> {
+pub fn ends_with(text: str, suffix: str) -> |> TrueAtLeastLen<text, suffix> {
     let n = len(suffix)
     let m = len(text)
     if n > m {
@@ -100,7 +103,7 @@ pub fn ends_with(text: str, suffix: str) -> bool |> Implies<len(text) >= len(suf
 }
 
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) -> new ?int |> Between<0, len(text)> {
+pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     let n = len(text)
     let m = len(needle)
     if m > n {
@@ -117,7 +120,7 @@ pub fn index_of(text: str, needle: str) -> new ?int |> Between<0, len(text)> {
 }
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) -> new ?int |> Between<0, len(text)> {
+pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     let n = len(text)
     let m = len(needle)
     if m > n {
@@ -134,7 +137,7 @@ pub fn last_index_of(text: str, needle: str) -> new ?int |> Between<0, len(text)
 }
 
 -- Reports whether `needle` occurs anywhere inside `text`.
-pub fn contains(text: str, needle: str) -> bool |> Implies<len(text) >= len(needle)> {
+pub fn contains(text: str, needle: str) -> |> TrueAtLeastLen<text, needle> {
     let n = len(text)
     let m = len(needle)
     if m > n {
@@ -255,7 +258,7 @@ pub fn lines(text: str) -> new []str {
 }
 
 -- Returns `text` repeated `count` times.
-pub fn repeat(text: str, count: Nat) -> str {
+pub fn repeat(text: str, count |> Nat) -> str {
     concat_many(Array::repeat(text, count))
 }
 

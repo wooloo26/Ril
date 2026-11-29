@@ -14,7 +14,6 @@ pub(super) struct ExprContext {
     pub angle: bool,
     pub for_iterable: bool,
     pub slice: bool,
-    pub guard: bool,
 }
 
 pub(super) const ARGUMENT: &[Mode] = &[Mode::Mut, Mode::Ref, Mode::Shared];
@@ -78,7 +77,6 @@ impl Parser<'_> {
             self.continue_lines(|tok| matches!(tok, "." | "?." | "|>" | "as" | "??"));
             if context.angle && self.text().starts_with('>') && !self.angle_is_comparison()
                 || context.for_iterable && self.is("as")
-                || context.guard && matches!(self.text(), "|" | "|>" | "=")
             {
                 break;
             }
@@ -415,7 +413,7 @@ impl Parser<'_> {
             },
             "<" => {
                 self.open("<", ">", Layout::List)?;
-                let ty = self.ty()?;
+                let ty = self.type_set(false)?;
                 self.skip_lines();
                 self.close(">")?;
                 Expr::Quote(ty)
@@ -444,14 +442,7 @@ impl Parser<'_> {
                     })
                 }
                 Kind::Word(Word::Pascal | Word::Constant | Word::Value | Word::Primitive) => {
-                    let angle = if context.guard
-                        && matches!(self.current().kind, Kind::Word(Word::Pascal))
-                    {
-                        Angle::Type
-                    } else {
-                        Angle::Expression
-                    };
-                    let path = self.path(angle, true)?;
+                    let path = self.path(Angle::Expression, true)?;
                     if self.is("::") && self.next_text() == "(" {
                         if !self.tight("::") {
                             return Err(self.error(

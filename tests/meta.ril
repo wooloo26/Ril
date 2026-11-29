@@ -124,14 +124,14 @@ meta let _ = assert(-0.0 == 0.0)
 meta let _ = assert(len("αβ") == 2 && len(bytes"\xFF\0") == 2)
 
 -- @case static_value_checks_run_with_trailing_arguments compile-pass
-type Positive = \n: int -> if n > 0 { <()> } else { <never> }
-type AtLeast = \n: int, lo: int -> if n >= lo { <()> } else { <never> }
+type Positive = \n: int -> n > 0
+type AtLeast = \n: int, lo: int -> n >= lo
 type Buffer<capacity: int |> Positive |> AtLeast<4> = 8> = .{ size: int }
 type Explicit = Buffer<4>
 type Default = Buffer<>
 
 -- @case static_value_check_rejects_invalid_argument compile-fail E0323
-type Positive = \n: int -> if n > 0 { <()> } else { <never> }
+type Positive = \n: int -> n > 0
 type Buffer<capacity: int |> Positive> = .{ size: int }
 type Invalid = Buffer<0>
 -- ^ E0323
@@ -250,7 +250,7 @@ meta fn check_payloads() -> bool {
 meta let CHECK = assert(check_payloads())
 
 -- @case forwarded_static_guard_fails_at_type_checking compile-fail E0323
-type Positive = \n: int -> if n > 0 { <()> } else { <never> }
+type Positive = \n: int -> n > 0
 fn positive(meta n: int |> Positive) -> int { n }
 fn relay(meta n: int) -> int {
     positive(n - 1)
@@ -579,3 +579,85 @@ fn check_meta_hofs() -> () {
     assert(META_MAP_STR.2 == "xxx")
     assert(META_MAP_STR.3 == "hi-ril")
 }
+
+-- @case closed_type_set_orderable_and_meta_match compile-pass
+fn cmp_min<T: Orderable>(a: T, b: T) -> T {
+    if a < b { a } else { b }
+}
+fn describe<T>(x: T) -> str {
+    let _ = x
+    meta match <T> {
+        <Orderable> -> "orderable"
+        _ -> "other"
+    }
+}
+fn check_orderable() -> () {
+    assert(cmp_min(3, 1) == 1)
+    assert(cmp_min(2.5, 1.5) == 1.5)
+    assert(cmp_min("b", "a") == "a")
+    assert(describe(1) == "orderable")
+    assert(describe(true) == "other")
+}
+
+-- @case closed_type_set_dependent_domain_empty_rejected_e0306 compile-fail E0306
+type Disconnected
+type Connected
+type Closed
+type ConnState = Disconnected | Connected | Closed
+type NextState = \S: ConnState -> match <S> {
+    <Disconnected> -> <Connected>
+    <Connected> -> <Closed>
+    <Closed> -> <never>
+}
+fn step<From: ConnState, To: NextState<From>>() -> int { 1 }
+fn bad() -> int {
+    step<Closed, Closed>()
+    --           ^ E0306
+}
+
+-- @case closed_type_set_invalid_transition_rejected_e0306 compile-fail E0306
+type Disconnected
+type Connected
+type Closed
+type ConnState = Disconnected | Connected | Closed
+type NextState = \S: ConnState -> match <S> {
+    <Disconnected> -> <Connected>
+    <Connected> -> <Closed>
+    <Closed> -> <never>
+}
+fn step<From: ConnState, To: NextState<From>>() -> int { 1 }
+fn bad() -> int {
+    step<Disconnected, Closed>()
+    --                 ^ E0306
+}
+
+-- @case closed_type_set_adt_domain_bound_rejected_e0306 compile-fail E0306
+type Disconnected
+type Connected
+type ConnState = Disconnected | Connected
+type Conn<S: ConnState>(int)
+type Bad = Conn<int>
+--              ^ E0306
+
+-- @case closed_type_set_forbidden_in_let_annotation_e0318 compile-fail E0318
+fn bad() -> () {
+    let _x: Orderable = 1
+    --      ^ E0318
+}
+
+-- @case closed_type_set_forbidden_in_param_e0318 compile-fail E0318
+fn bad(_x: Orderable) -> () {}
+--         ^ E0318
+
+-- @case closed_type_set_forbidden_in_return_e0318 compile-fail E0318
+fn bad() -> Orderable { 1 }
+--          ^ E0318
+
+-- @case closed_type_set_forbidden_in_array_elem_e0318 compile-fail E0318
+type Bad = []Orderable
+--           ^ E0318
+
+-- @case closed_type_set_cyclic_alias_rejected_e0313 compile-fail E0313
+type A = int | B
+-- ^ E0313
+type B = A | str

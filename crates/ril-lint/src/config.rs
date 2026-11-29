@@ -86,11 +86,45 @@ impl FromStr for LintLevel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProofPlacement {
+    #[default]
+    Signature,
+    WhereMulti,
+    Any,
+}
+
+impl ProofPlacement {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Signature => "signature",
+            Self::WhereMulti => "where_multi",
+            Self::Any => "any",
+        }
+    }
+}
+
+impl FromStr for ProofPlacement {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "signature" => Ok(Self::Signature),
+            "where_multi" => Ok(Self::WhereMulti),
+            "any" => Ok(Self::Any),
+            _ => Err(()),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct LintOptions {
     pub max_args: usize,
     pub max_nesting: usize,
     pub max_lines: usize,
+    #[serde(default)]
+    pub proof_placement: ProofPlacement,
 }
 
 impl Default for LintOptions {
@@ -99,6 +133,7 @@ impl Default for LintOptions {
             max_args: 7,
             max_nesting: 5,
             max_lines: 100,
+            proof_placement: ProofPlacement::Signature,
         }
     }
 }

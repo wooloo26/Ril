@@ -191,6 +191,7 @@ impl Checker<'_> {
         local.inferred_return = None;
         local.return_scope = Some(self.ast(env.file).expr(body).span);
         local.return_proofs.clear();
+        local.exit_where_proofs.clear();
         local.active_handler_return_proofs = None;
         let pending_cb_proofs = std::mem::take(&mut local.pending_closure_param_proofs);
         let pending_handler = local.pending_handler_proofs.take();
@@ -199,14 +200,12 @@ impl Checker<'_> {
         let mut parameters = Vec::new();
         let mut closure_param_ids: Vec<Option<ril_hir::DefinitionId>> = Vec::new();
         for (index, item) in params.iter().enumerate() {
-            for &guard in &item.guards {
-                if self.hir.is_static_proof_guard(env.file, guard) {
-                    self.error(
-                        Code::E0534,
-                        self.ast(env.file).expr(guard).span,
-                        "anonymous closure parameters cannot carry static proofs",
-                    );
-                }
+            for guard in &item.guards {
+                self.error(
+                    Code::E0534,
+                    guard.span,
+                    "anonymous closure parameters cannot carry static proofs",
+                );
             }
             if item.is_meta {
                 self.declare_meta_key(&mut local, item);
@@ -250,7 +249,6 @@ impl Checker<'_> {
                                 if let Some(e) = opt {
                                     if let Some(v) = self.eval_callee_guard_arg(
                                         env,
-                                        &mut scratch,
                                         p.def_file,
                                         *e,
                                         &p.formal_to_caller,

@@ -160,7 +160,7 @@ impl Checker<'_> {
                     Ty::Callable(_) => "Fn",
                     Ty::Draft(_) => "Derived",
                     Ty::Range => "Range",
-                    Ty::TypeValue(_) | Ty::Mode => "Meta",
+                    Ty::TypeValue(_) | Ty::Domain(_) | Ty::Mode => "Meta",
                     Ty::Adt(adt) => match adt.kind {
                         AdtKind::Sum => "Sum",
                         AdtKind::OpaqueSum => "OpaqueSum",

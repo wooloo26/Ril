@@ -5,7 +5,7 @@
 linear type Token(int)
 fn drop_tok(t: Token) -> int { inner(t) }
 fn div_shift(a: int, d |> NonZero, k |> Nat) -> int { (a / d) << k }
-fn lower_bound(xs: []int, target: int) -> int |> Between<0, len(xs)> {
+fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
     var lo = 0
     var hi = len(xs)
     while lo < hi {
@@ -541,12 +541,13 @@ fn main() -> () {
 }
 
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
-type ValidSpan = \s: .{ lo: int, hi: int } -> if s.lo <= s.hi { <()> } else { <never> }
+type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
+type WindowLen = \xs: []int, a: int, b: int -> len(xs) == b - a
 type Port(int) |> Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 
-fn get_key(m: [str: int], k: str |> In<m>) -> int { m[k] }
-fn slice_window(xs: []int, a: int, b: int |> AtLeast<a>) -> new []int |> Len<b - a> {
+fn get_key(m: [str: int], k |> In<m>) -> int { m[k] }
+fn slice_window(xs: []int, a: int, b |> AtLeast<a>) -> new []int |> WindowLen<a, b> {
     if 0 <= a && b <= len(xs) {
         xs[a..b]
     } else {
@@ -635,9 +636,10 @@ fn main() -> () {
 }
 
 -- @case effect_op_dbm_static_proof_roundtrip run-pass backend=both
+type Below = \x: int, hi: int -> 0 <= x && x < hi
 eff Rand {
-    fn next_below(hi: Positive) -> int |> Between<0, hi - 1>
-    ctl ask_below(hi: Positive) -> int |> Between<0, hi - 1>
+    fn next_below(hi |> Positive) -> int |> Below<hi>
+    ctl ask_below(hi |> Positive) -> int |> Below<hi>
 }
 
 fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> new (T, T) {

@@ -14,6 +14,26 @@ impl Parser<'_> {
         self.type_expr(false)
     }
 
+    pub(super) fn type_set(&mut self, pattern: bool) -> Result<TypeId> {
+        let first = self.type_expr(pattern)?;
+        self.layout();
+        self.continue_lines(|tok| tok == "|");
+        if !self.is("|") {
+            return Ok(first);
+        }
+        let start = self.ast.ty(first).span;
+        let mut members = vec![first];
+        while self.eat("|") {
+            self.skip_lines();
+            members.push(self.type_expr(pattern)?);
+            self.layout();
+            self.continue_lines(|tok| tok == "|");
+        }
+        Ok(self
+            .ast
+            .add_ty(start.join(self.last), Type::TypeSet(members)))
+    }
+
     pub(super) fn type_expr(&mut self, pattern: bool) -> Result<TypeId> {
         self.nested(|p| p.type_inner(pattern))
     }

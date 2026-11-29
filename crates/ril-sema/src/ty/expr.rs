@@ -474,7 +474,13 @@ impl Checker<'_> {
                 }
                 Ty::Map(Box::new(key), Box::new(member))
             }
-            Expr::Quote(ty) => Ty::TypeValue(Some(Box::new(self.type_expr(env, *ty)))),
+            Expr::Quote(ty) => {
+                let prev = env.allow_domain;
+                env.allow_domain = true;
+                let inner = self.type_expr(env, *ty);
+                env.allow_domain = prev;
+                Ty::TypeValue(Some(Box::new(inner)))
+            }
             Expr::Meta(inner) => {
                 if env.phase != Phase::Runtime {
                     self.error(
@@ -1091,6 +1097,13 @@ impl Checker<'_> {
             if matches!(def.kind, DefinitionKind::Variant(_)) {
                 return self.variant(env, id, expected, path.span);
             }
+            if !called
+                && env.phase == Phase::TypeEval
+                && def.kind == DefinitionKind::Type
+                && self.is_bool_proof_tf(id)
+            {
+                return self.check_inline_bool_tf_call(env, id, path);
+            }
             let ty = self.def_type(env, id, path.span, called);
             substitute(&ty, &env.generics)
         } else {
@@ -1099,6 +1112,115 @@ impl Checker<'_> {
             }
             Ty::Unknown
         }
+    }
+
+    fn check_inline_bool_tf_call(
+        &mut self,
+        env: &mut Env,
+        id: DefinitionId,
+        path: &syntax::Path,
+    ) -> Ty {
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return Ty::Bool;
+        };
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Ty::Bool;
+        };
+        let syntax::TypeDefinition::Function(tf_params, _) = &decl.definition else {
+            return Ty::Bool;
+        };
+        let tf_params = tf_params.clone();
+        let angle_args: Vec<syntax::GenericArg> = path
+            .segments
+            .last()
+            .map(|s| s.arguments.clone())
+            .unwrap_or_default();
+        let (type_params, subject_opt, trailing_params) =
+            super::forms::partition_type_fn_params(&tf_params);
+        let Some(subject_param) = subject_opt else {
+            // Pure type-parameter bool type function (e.g. `IsInt<T>`).
+            let _ = self.type_arguments(env, id, &tf_params, &angle_args, path.span);
+            return Ty::Bool;
+        };
+        let mut value_params = Vec::with_capacity(1 + trailing_params.len());
+        value_params.push(subject_param);
+        value_params.extend(trailing_params.iter());
+
+        let mut tf_env = Env::new(def_file, def_scope);
+        tf_env.phase = Phase::TypeEval;
+        tf_env.caller_scope = Some(env.effective_scope());
+        tf_env.error_span = Some(path.span);
+
+        let value_arg_count = angle_args.len().min(value_params.len());
+        let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
+        if explicit_type_args.len() > type_params.len() {
+            self.error(
+                Code::E0340,
+                path.span,
+                "too many arguments for static proof",
+            );
+        }
+        let mut subst = std::collections::HashMap::new();
+        let mut type_param_ids = Vec::new();
+        for (idx, tp) in type_params.iter().enumerate() {
+            let Some(pid) = self.resolve(tp.name.span) else {
+                continue;
+            };
+            let gv = if let Some(arg) = explicit_type_args.get(idx) {
+                self.generic_argument(env, tp, arg, path.span)
+            } else {
+                super::GenericValue::Type(self.fresh())
+            };
+            subst.insert(pid, gv.clone());
+            tf_env.generics.insert(pid, gv);
+            type_param_ids.push((idx, pid));
+        }
+        for (idx, param) in value_params.iter().enumerate() {
+            if let Some(arg) = angle_args.get(idx) {
+                let syntax::GenericArg::Value(arg_expr) = arg else {
+                    self.error(
+                        Code::E0314,
+                        path.span,
+                        "expected value argument for static proof parameter",
+                    );
+                    continue;
+                };
+                let param_ty = self
+                    .value_generic_param_type(&mut tf_env, param)
+                    .unwrap_or(Ty::Unknown);
+                let expected_arg = substitute(&param_ty, &subst);
+                let _ = self.expect(env, *arg_expr, &expected_arg);
+            } else if param.default.is_none() {
+                self.error(
+                    Code::E0314,
+                    path.span,
+                    "missing required static proof argument",
+                );
+            }
+        }
+        for (idx, pid) in type_param_ids {
+            let Some(tp) = type_params.get(idx) else {
+                continue;
+            };
+            if let Some(super::GenericValue::Type(actual)) = subst.get(&pid) {
+                let actual = self.normalize(actual);
+                tf_env
+                    .generics
+                    .insert(pid, super::GenericValue::Type(actual.clone()));
+                if !matches!(actual, Ty::Infer(_) | Ty::Unknown) {
+                    self.validate_static_checks(
+                        &mut tf_env,
+                        tp,
+                        &super::GenericValue::Type(actual),
+                        path.span,
+                    );
+                }
+            }
+        }
+        Ty::Bool
     }
 
     fn unary(&mut self, env: &mut Env, op: &syntax::Name, value: ExprId) -> Ty {

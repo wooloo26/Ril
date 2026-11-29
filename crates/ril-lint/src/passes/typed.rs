@@ -1,6 +1,6 @@
 //! TypedProgram lint pass: type-aware correctness, idiom, and performance rules.
 
-use ril_hir::{DefinitionId, DefinitionKind, GuardKind, Intrinsic};
+use ril_hir::{DefinitionId, DefinitionKind, Intrinsic};
 use ril_sema::ty::{Callable, Ty, TypedProgram};
 use ril_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
@@ -11,7 +11,7 @@ use ril_syntax::syntax::{
     StringPart, Transfer, Type, TypeDefinition,
 };
 
-use crate::{LintContext, registry};
+use crate::{LintContext, ProofPlacement, registry};
 
 pub fn run(ctx: &mut LintContext<'_>) {
     let Some(typed) = ctx.typed else {
@@ -63,12 +63,18 @@ fn walk_stmt(
                 fun,
                 fn_callable.map(|v| &**v),
             );
+            check_proof_placement(ctx, typed, ast, src, fun);
             for &h in &fun.helpers {
                 walk_stmt(ctx, typed, file_id, ast, src, h, false, false);
             }
             if let Some(body) = fun.body {
                 check_needless_return(ctx, file_id, ast, src, body);
                 walk_expr(ctx, typed, file_id, ast, src, body, false, fn_fallible);
+            }
+        }
+        StmtKind::Effect { operations, .. } => {
+            for &op in operations {
+                walk_stmt(ctx, typed, file_id, ast, src, op, false, false);
             }
         }
         StmtKind::Sub { items, .. } => {
@@ -1429,13 +1435,13 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
         return false;
     };
     if subject.bound.is_empty() {
-        return false;
-    }
-    if let [only] = subject.bound.as_slice()
-        && let Type::Named(path) = &file.ast.ty(*only).value
-        && matches!(path.segments.as_slice(), [seg] if seg.name.value == "bool")
-    {
-        return false;
+        return subject
+            .guards
+            .first()
+            .and_then(|g| typed.hir.resolve_static_proof_guard(g))
+            .is_some_and(|inner| {
+                inner != tf_id && static_proof_uniquely_determines_subject(typed, inner)
+            });
     }
     if type_params.is_empty() {
         return true;
@@ -1489,49 +1495,23 @@ fn check_redundant_proof_base_types(
         if param.is_meta {
             continue;
         }
-        let Some(&first_guard) = param.guards.first() else {
+        let Some(first_guard) = param.guards.first() else {
             continue;
         };
-        if let Some(ty_id) = param.ty
-            && is_static_proof_type_node(typed, file_id, ty_id)
-        {
+        let Some(ty_id) = param.ty else {
             continue;
-        }
-        let GuardKind::StaticProof(tf_id) = typed.hir.classify_guard(file_id, first_guard) else {
+        };
+        let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
             continue;
         };
         if !static_proof_uniquely_determines_subject(typed, tf_id) {
             continue;
         }
-        let guard_span = ast.expr(first_guard).span;
+        let guard_span = first_guard.span;
         let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
             continue;
         };
-        if let Some(ty_id) = param.ty {
-            let ty_span = ast.ty(ty_id).span;
-            let full_span = Span::new(file_id, ty_span.start, guard_span.end);
-            let fix = Fix {
-                id: format!(
-                    "redundant_proof_base_type:{}:{}",
-                    file_id.0, full_span.start
-                ),
-                title: format!("Simplify to `{guard_txt}`"),
-                safety: FixSafety::Safe,
-                kind: FixKind::Lint,
-                is_preferred: true,
-                is_organize_imports: false,
-                edits: vec![TextEdit::new(full_span, guard_txt.to_owned())],
-                delta: None,
-            };
-            ctx.report(
-                &registry::REDUNDANT_PROOF_BASE_TYPE,
-                full_span,
-                format!(
-                    "redundant base type before `|> {guard_txt}`; write `{guard_txt}` directly"
-                ),
-            )
-            .with_fix(fix);
-        } else if let Some(name) = &param.name {
+        if let Some(name) = &param.name {
             let replace_span = Span::new(file_id, name.span.end, guard_span.end);
             let full_span = Span::new(file_id, name.span.start, guard_span.end);
             let fix = Fix {
@@ -1539,46 +1519,55 @@ fn check_redundant_proof_base_types(
                     "redundant_proof_base_type:{}:{}",
                     file_id.0, full_span.start
                 ),
-                title: format!("Rewrite as `{}: {guard_txt}`", name.value),
+                title: format!("Simplify to `{} |> {guard_txt}`", name.value),
                 safety: FixSafety::Safe,
                 kind: FixKind::Lint,
                 is_preferred: true,
                 is_organize_imports: false,
-                edits: vec![TextEdit::new(replace_span, format!(": {guard_txt}"))],
+                edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
                 delta: None,
             };
             ctx.report(
                 &registry::REDUNDANT_PROOF_BASE_TYPE,
                 full_span,
                 format!(
-                    "prefer `{}: {guard_txt}` over `{} |> {guard_txt}`",
-                    name.value, name.value
+                    "redundant base type before `|> {guard_txt}`; write `{} |> {guard_txt}` directly",
+                    name.value
                 ),
             )
             .with_fix(fix);
+        } else {
+            let ty_span = ast.ty(ty_id).span;
+            let full_span = Span::new(file_id, ty_span.start, guard_span.end);
+            ctx.report(
+                &registry::REDUNDANT_PROOF_BASE_TYPE,
+                full_span,
+                format!("redundant base type before `|> {guard_txt}`"),
+            );
         }
     }
 
     // Check return type (skip `?T |> Proof` and `!<T, E> |> Proof` payload proofs).
-    let Some(&first_ret_guard) = fun.signature.guards.first() else {
+    let Some(first_ret_guard) = fun.signature.guards.first() else {
         return;
     };
-    let ret_ty_node = ast.ty(fun.signature.result);
-    if matches!(ret_ty_node.value, Type::Option(_) | Type::Result(_, _))
-        || is_static_proof_type_node(typed, file_id, fun.signature.result)
-    {
+    let Some(ret_ty_id) = fun.signature.result else {
+        return;
+    };
+    let ret_ty_node = ast.ty(ret_ty_id);
+    if matches!(ret_ty_node.value, Type::Option(_) | Type::Result(_, _)) {
         return;
     }
     if callable.is_some_and(|c| c.result.is_option(&typed.hir) || c.result.is_result(&typed.hir)) {
         return;
     }
-    let GuardKind::StaticProof(tf_id) = typed.hir.classify_guard(file_id, first_ret_guard) else {
+    let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_ret_guard) else {
         return;
     };
     if !static_proof_uniquely_determines_subject(typed, tf_id) {
         return;
     }
-    let guard_span = ast.expr(first_ret_guard).span;
+    let guard_span = first_ret_guard.span;
     let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
         return;
     };
@@ -1588,51 +1577,226 @@ fn check_redundant_proof_base_types(
             "redundant_proof_base_type:{}:{}",
             file_id.0, full_span.start
         ),
-        title: format!("Simplify return type to `{guard_txt}`"),
+        title: format!("Simplify return type to `|> {guard_txt}`"),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
         is_preferred: true,
         is_organize_imports: false,
-        edits: vec![TextEdit::new(full_span, guard_txt.to_owned())],
+        edits: vec![TextEdit::new(full_span, format!("|> {guard_txt}"))],
         delta: None,
     };
     ctx.report(
         &registry::REDUNDANT_PROOF_BASE_TYPE,
         full_span,
-        format!("redundant return base type before `|> {guard_txt}`; write `{guard_txt}` directly"),
+        format!(
+            "redundant return base type before `|> {guard_txt}`; write `|> {guard_txt}` directly"
+        ),
     )
     .with_fix(fix);
 }
 
-fn is_static_proof_type_node(
-    typed: &ril_sema::ty::TypedProgram,
-    file_id: FileId,
-    ty_id: ril_syntax::syntax::TypeId,
+fn expr_references_other_param(
+    ast: &Ast,
+    typed: &TypedProgram,
+    expr_id: ExprId,
+    param_defs: &std::collections::HashMap<DefinitionId, &str>,
+    this_param: DefinitionId,
 ) -> bool {
-    let ast = &typed.hir.file(file_id).ast;
-    let Type::Named(path) = &ast.ty(ty_id).value else {
-        return false;
-    };
-    let Some(def_id) = typed
-        .hir
-        .resolve(path.span)
-        .and_then(ril_hir::Resolution::definition)
-    else {
-        return false;
-    };
-    let def = typed.hir.definition(def_id);
-    if def.kind != ril_hir::DefinitionKind::Type {
-        return false;
+    match &ast.expr(expr_id).value {
+        Expr::Path(path) => typed
+            .hir
+            .resolve(path.span)
+            .and_then(ril_hir::Resolution::definition)
+            .is_some_and(|def| def != this_param && param_defs.contains_key(&def)),
+        Expr::Member { base, .. } => {
+            expr_references_other_param(ast, typed, *base, param_defs, this_param)
+        }
+        Expr::Unary { value, .. } => {
+            expr_references_other_param(ast, typed, *value, param_defs, this_param)
+        }
+        _ => false,
     }
-    let Some(stmt) = def.stmt else {
-        return false;
-    };
-    let def_file = def.name.span.file;
-    let StmtKind::Type(decl) = &typed.hir.file(def_file).ast.stmt(stmt).value.kind else {
-        return false;
-    };
-    matches!(
-        decl.definition,
-        ril_syntax::syntax::TypeDefinition::Function(_, _)
-    )
+}
+
+fn check_proof_placement(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    fun: &Function,
+) {
+    if !ctx.may_fire(&registry::PROOF_PLACEMENT) {
+        return;
+    }
+    let mode = ctx.config.options.proof_placement;
+    if mode == ProofPlacement::Any {
+        return;
+    }
+    let param_defs: std::collections::HashMap<DefinitionId, &str> = fun
+        .signature
+        .params
+        .iter()
+        .filter_map(|p| {
+            let name = p.name.as_ref()?;
+            let def_id = typed
+                .hir
+                .definitions()
+                .find(|(_, d)| d.name.span == name.span)
+                .map(|(id, _)| id)?;
+            Some((def_id, name.value.as_str()))
+        })
+        .collect();
+
+    match mode {
+        ProofPlacement::Signature => {
+            if fun.signature.where_proofs.is_empty() {
+                return;
+            }
+            let non_inline_where_count = fun
+                .signature
+                .where_proofs
+                .iter()
+                .filter(|wp| !wp.inline)
+                .count();
+            for wp in &fun.signature.where_proofs {
+                if wp.inline {
+                    continue;
+                }
+                if wp.is_exit {
+                    if fun.helpers.is_empty() && non_inline_where_count == 1 {
+                        let proof_txt = src
+                            .get(wp.path.span.start..wp.path.span.end)
+                            .unwrap_or("...");
+                        ctx.report(
+                            &registry::PROOF_PLACEMENT,
+                            wp.span,
+                            format!(
+                                "single exit proof belongs inline after the return type under `proof_placement = \"signature\"`; write `-> ... {proof_txt}`"
+                            ),
+                        );
+                    }
+                    continue;
+                }
+                let Some(last_seg) = wp.path.segments.last() else {
+                    continue;
+                };
+                let Some(ril_syntax::syntax::GenericArg::Value(first_arg)) =
+                    last_seg.arguments.first()
+                else {
+                    continue;
+                };
+                let Expr::Path(arg_path) = &ast.expr(*first_arg).value else {
+                    continue;
+                };
+                let Some(arg_def) = typed
+                    .hir
+                    .resolve(arg_path.span)
+                    .and_then(ril_hir::Resolution::definition)
+                else {
+                    continue;
+                };
+                let Some(&param_name) = param_defs.get(&arg_def) else {
+                    continue;
+                };
+                let proof_name = &last_seg.name.value;
+                let rest_args: Vec<&str> = last_seg
+                    .arguments
+                    .iter()
+                    .skip(1)
+                    .filter_map(|arg| match arg {
+                        ril_syntax::syntax::GenericArg::Value(e) => {
+                            let sp = ast.expr(*e).span;
+                            src.get(sp.start..sp.end)
+                        }
+                        ril_syntax::syntax::GenericArg::Type(t) => {
+                            let sp = ast.ty(*t).span;
+                            src.get(sp.start..sp.end)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let suggested = if rest_args.is_empty() {
+                    format!("{param_name} |> {proof_name}")
+                } else {
+                    format!("{param_name} |> {proof_name}<{}>", rest_args.join(", "))
+                };
+                ctx.report(
+                    &registry::PROOF_PLACEMENT,
+                    wp.span,
+                    format!(
+                        "precondition on parameter `{param_name}` belongs on the parameter under `proof_placement = \"signature\"`; write `{suggested}`"
+                    ),
+                );
+            }
+        }
+        ProofPlacement::WhereMulti => {
+            for param in &fun.signature.params {
+                let Some(name) = &param.name else {
+                    continue;
+                };
+                let Some(this_def) = typed
+                    .hir
+                    .definitions()
+                    .find(|(_, d)| d.name.span == name.span)
+                    .map(|(id, _)| id)
+                else {
+                    continue;
+                };
+                for guard in &param.guards {
+                    let Some(last_seg) = guard.segments.last() else {
+                        continue;
+                    };
+                    let refs_other = last_seg.arguments.iter().any(|arg| match arg {
+                        ril_syntax::syntax::GenericArg::Value(expr_id) => {
+                            expr_references_other_param(ast, typed, *expr_id, &param_defs, this_def)
+                        }
+                        _ => false,
+                    });
+                    if refs_other {
+                        let proof_name = &last_seg.name.value;
+                        let args_txt: Vec<&str> = last_seg
+                            .arguments
+                            .iter()
+                            .filter_map(|arg| match arg {
+                                ril_syntax::syntax::GenericArg::Value(e) => {
+                                    let sp = ast.expr(*e).span;
+                                    src.get(sp.start..sp.end)
+                                }
+                                ril_syntax::syntax::GenericArg::Type(t) => {
+                                    let sp = ast.ty(*t).span;
+                                    src.get(sp.start..sp.end)
+                                }
+                                _ => None,
+                            })
+                            .collect();
+                        let suggested =
+                            format!("{proof_name}<{}, {}>", name.value, args_txt.join(", "));
+                        ctx.report(
+                            &registry::PROOF_PLACEMENT,
+                            guard.span,
+                            format!(
+                                "multi-parameter proof on `{}` belongs in `where` under `proof_placement = \"where_multi\"`; write `where {suggested}`",
+                                name.value
+                            ),
+                        );
+                    }
+                }
+            }
+            for wp in &fun.signature.where_proofs {
+                if wp.is_exit && wp.inline {
+                    let proof_txt = src
+                        .get(wp.path.span.start..wp.path.span.end)
+                        .unwrap_or("...");
+                    ctx.report(
+                        &registry::PROOF_PLACEMENT,
+                        wp.span,
+                        format!(
+                            "return-independent exit proof belongs in `where` under `proof_placement = \"where_multi\"`; write `where -> {proof_txt}`"
+                        ),
+                    );
+                }
+            }
+        }
+        ProofPlacement::Any => {}
+    }
 }

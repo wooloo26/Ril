@@ -802,13 +802,17 @@ fn format_pipe_signature(
                     .as_ref()
                     .map_or_else(|| format!("arg{}", i + 2), |n| n.value.clone());
                 let mode_str = mode_prefix_str(p.mode);
-                let ty_text =
-                    p.ty.and_then(|t| {
-                        file.source_text()
-                            .get(file.ast.ty(t).span.start..file.ast.ty(t).span.end)
-                    })
-                    .unwrap_or("_");
-                let mut display = format!("{mode_str}{name}: {ty_text}");
+                let mut display = if let Some(t) = p.ty {
+                    let ty_text = file
+                        .source_text()
+                        .get(file.ast.ty(t).span.start..file.ast.ty(t).span.end)
+                        .unwrap_or("_");
+                    format!("{mode_str}{name}: {ty_text}")
+                } else if !p.guards.is_empty() {
+                    format!("{mode_str}{name}")
+                } else {
+                    format!("{mode_str}{name}: _")
+                };
                 append_guards_str(&mut display, file, &p.guards);
                 ParamBrief {
                     snippet_placeholder: if mode_str.is_empty() {
@@ -820,13 +824,19 @@ fn format_pipe_signature(
                 }
             })
             .collect();
-        let ret_span = file.ast.ty(fun.signature.result).span;
-        let ret_text = file
-            .source_text()
-            .get(ret_span.start..ret_span.end)
-            .unwrap_or("_");
-        let mut ret_display = format!("{}{ret_text}", mode_prefix_str(fun.signature.result_mode));
+        let mut ret_display = if let Some(res) = fun.signature.result {
+            let ret_span = file.ast.ty(res).span;
+            let ret_text = file
+                .source_text()
+                .get(ret_span.start..ret_span.end)
+                .unwrap_or("_");
+            format!("{}{ret_text}", mode_prefix_str(fun.signature.result_mode))
+        } else {
+            mode_prefix_str(fun.signature.result_mode).to_owned()
+        };
         append_guards_str(&mut ret_display, file, &fun.signature.guards);
+        append_inline_exit_proofs_str(&mut ret_display, file, &fun.signature.where_proofs);
+        let ret_display = ret_display.trim_start().to_owned();
         let stmt_span = def
             .stmt
             .map(|s| file.ast.stmt(s).span)
@@ -846,17 +856,30 @@ fn format_pipe_signature(
     (Vec::new(), "_".into(), format!("fn {}", cand.call_path))
 }
 
-fn append_guards_str(
-    out: &mut String,
-    file: &ril_hir::File,
-    guards: &[ril_syntax::syntax::ExprId],
-) {
-    for &guard in guards {
-        let span = file.ast.expr(guard).span;
+fn append_guards_str(out: &mut String, file: &ril_hir::File, guards: &[ril_syntax::syntax::Path]) {
+    for guard in guards {
+        let span = guard.span;
         if let Some(raw) = file.source_text().get(span.start..span.end) {
             let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if !compact.is_empty() {
                 out.push_str(" |> ");
+                out.push_str(&compact);
+            }
+        }
+    }
+}
+
+fn append_inline_exit_proofs_str(
+    out: &mut String,
+    file: &ril_hir::File,
+    where_proofs: &[ril_syntax::syntax::WhereProof],
+) {
+    for wp in where_proofs.iter().filter(|wp| wp.inline) {
+        let span = wp.path.span;
+        if let Some(raw) = file.source_text().get(span.start..span.end) {
+            let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !compact.is_empty() {
+                out.push(' ');
                 out.push_str(&compact);
             }
         }
@@ -1002,8 +1025,24 @@ fn ast_type_matches_concrete(
     actual: &Ty,
     hir: &Program,
 ) -> bool {
+    ast_type_matches_concrete_depth(file, ast_ty, actual, hir, 0)
+}
+
+fn ast_type_matches_concrete_depth(
+    file: &ril_hir::File,
+    ast_ty: &AstType,
+    actual: &Ty,
+    hir: &Program,
+    depth: usize,
+) -> bool {
+    if depth > 8 {
+        return false;
+    }
     match ast_ty {
         AstType::Unit => matches!(actual, Ty::Unit),
+        AstType::TypeSet(members) => members.iter().any(|&m| {
+            ast_type_matches_concrete_depth(file, &file.ast.ty(m).value, actual, hir, depth + 1)
+        }),
         AstType::Named(path) => {
             let name = path.segments.last().map_or("", |s| s.name.value.as_str());
             match name {
@@ -1015,14 +1054,35 @@ fn ast_type_matches_concrete(
                 "never" => matches!(actual, Ty::Never),
                 "Derived" => matches!(actual, Ty::Draft(_)),
                 "Range" => matches!(actual, Ty::Range),
-                _ => match actual {
-                    Ty::Adt(adt) => hir.definition(adt.definition).name.value == name,
-                    _ => false,
-                },
+                _ => {
+                    if let Some(Resolution::Definition(def_id)) = hir.resolve(path.span) {
+                        let def = hir.definition(def_id);
+                        if let Some(stmt_id) = def.stmt {
+                            let def_file = hir.file(def.name.span.file);
+                            if let StmtKind::Type(decl) = &def_file.ast.stmt(stmt_id).value.kind
+                                && decl.kind == ril_syntax::syntax::TypeKind::Alias
+                                && let ril_syntax::syntax::TypeDefinition::Data(rhs) =
+                                    decl.definition
+                            {
+                                return ast_type_matches_concrete_depth(
+                                    def_file,
+                                    &def_file.ast.ty(rhs).value,
+                                    actual,
+                                    hir,
+                                    depth + 1,
+                                );
+                            }
+                        }
+                    }
+                    match actual {
+                        Ty::Adt(adt) => hir.definition(adt.definition).name.value == name,
+                        _ => false,
+                    }
+                }
             }
         }
         AstType::Array(_, elem) => {
-            matches!(actual, Ty::Array(m) if ast_type_matches_concrete(file, &file.ast.ty(*elem).value, &m.ty, hir))
+            matches!(actual, Ty::Array(m) if ast_type_matches_concrete_depth(file, &file.ast.ty(*elem).value, &m.ty, hir, depth + 1))
         }
         _ => false,
     }
@@ -1242,24 +1302,34 @@ pub(crate) fn callable_params_for_sig_help(
                 .name
                 .as_ref()
                 .map_or_else(|| format!("arg{}", i + 1), |n| n.value.clone());
-            let ty_text =
-                p.ty.and_then(|t| {
-                    file.source_text()
-                        .get(file.ast.ty(t).span.start..file.ast.ty(t).span.end)
-                })
-                .unwrap_or("_");
-            let mut s = format!("{mode}{name}: {ty_text}");
+            let mut s = if let Some(t) = p.ty {
+                let ty_text = file
+                    .source_text()
+                    .get(file.ast.ty(t).span.start..file.ast.ty(t).span.end)
+                    .unwrap_or("_");
+                format!("{mode}{name}: {ty_text}")
+            } else if !p.guards.is_empty() {
+                format!("{mode}{name}")
+            } else {
+                format!("{mode}{name}: _")
+            };
             append_guards_str(&mut s, file, &p.guards);
             s
         })
         .collect();
-    let ret_span = file.ast.ty(fun.signature.result).span;
-    let ret_text = file
-        .source_text()
-        .get(ret_span.start..ret_span.end)
-        .unwrap_or("_");
-    let mut ret = format!("{}{ret_text}", mode_prefix_str(fun.signature.result_mode));
+    let mut ret = if let Some(res) = fun.signature.result {
+        let ret_span = file.ast.ty(res).span;
+        let ret_text = file
+            .source_text()
+            .get(ret_span.start..ret_span.end)
+            .unwrap_or("_");
+        format!("{}{ret_text}", mode_prefix_str(fun.signature.result_mode))
+    } else {
+        mode_prefix_str(fun.signature.result_mode).to_owned()
+    };
     append_guards_str(&mut ret, file, &fun.signature.guards);
+    append_inline_exit_proofs_str(&mut ret, file, &fun.signature.where_proofs);
+    let ret = ret.trim_start().to_owned();
     let label = format!("fn {}({}) -> {ret}", def.name.value, params.join(", "));
     Some((label, params, ret))
 }

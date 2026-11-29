@@ -328,11 +328,20 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
         }
     }
 
-    // 2. Walk every file & function body (including stdlib so stdlib combinators have exact facts).
+    // 2. Walk every file & reachable function body (including reachable stdlib so stdlib combinators have exact facts).
+    let reachable_stdlib = program
+        .hir
+        .all_stdlib_embedded()
+        .then(|| program.hir.reachable_stdlib_defs());
     let mut all_fns = Vec::new();
     for file in program.hir.files() {
         let user_file = !program.hir.is_stdlib_file(file.id);
-        collector.walk_items(file.id, &file.ast.items, user_file, &mut all_fns);
+        let filter = if user_file {
+            None
+        } else {
+            reachable_stdlib.as_ref()
+        };
+        collector.walk_items(file.id, &file.ast.items, user_file, filter, &mut all_fns);
     }
 
     // 3. Tarjan SCC on direct call graph -> seed Recursion (MayDiverge) + StackOverflow (MayAbort).
@@ -714,6 +723,7 @@ impl<'a> Collector<'a> {
         file: FileId,
         items: &[StmtId],
         user_file: bool,
+        reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
         all_fns: &mut Vec<DefinitionId>,
     ) {
         for &stmt_id in items {
@@ -721,12 +731,17 @@ impl<'a> Collector<'a> {
             match &stmt.value.kind {
                 StmtKind::Function(function) => {
                     if let Some(def_id) = self.resolve_def(function.name.span) {
+                        if function.body.is_some()
+                            && reachable_stdlib.is_some_and(|set| !set.contains(&def_id))
+                        {
+                            continue;
+                        }
                         all_fns.push(def_id);
                         self.walk_function(file, def_id, function, user_file, all_fns);
                     }
                 }
                 StmtKind::Sub { items, .. } => {
-                    self.walk_items(file, items, user_file, all_fns);
+                    self.walk_items(file, items, user_file, reachable_stdlib, all_fns);
                 }
                 _ => {}
             }
@@ -744,7 +759,7 @@ impl<'a> Collector<'a> {
         let owner = Owner::Fn(def_id);
 
         // Walk `where` helpers attached to the function first so helper functions are registered.
-        self.walk_items(file, &function.helpers, user_file, all_fns);
+        self.walk_items(file, &function.helpers, user_file, None, all_fns);
 
         // Bodyless stdlib primitives: seed exact runtime failure/termination traits.
         if function.body.is_none() {
@@ -809,11 +824,6 @@ impl<'a> Collector<'a> {
             user_file,
         };
 
-        for &guard in &function.signature.guards {
-            if !self.program.hir.is_static_proof_guard(ctx.file, guard) {
-                self.walk_expr(&mut ctx, guard, all_fns);
-            }
-        }
         if let Some(body) = function.body {
             self.walk_expr(&mut ctx, body, all_fns);
         }
@@ -827,7 +837,7 @@ impl<'a> Collector<'a> {
         block_span: Span,
         all_fns: &mut Vec<DefinitionId>,
     ) {
-        self.walk_items(ctx.file, helpers, ctx.user_file, all_fns);
+        self.walk_items(ctx.file, helpers, ctx.user_file, None, all_fns);
         let saved_post_defers = ctx.active_post_defers.len();
         let saved_handlers = ctx.handlers.len();
         let saved_closures = ctx.local_closures.clone();
@@ -844,7 +854,7 @@ impl<'a> Collector<'a> {
                     }
                 }
                 StmtKind::Sub { items, .. } => {
-                    self.walk_items(ctx.file, items, ctx.user_file, all_fns);
+                    self.walk_items(ctx.file, items, ctx.user_file, None, all_fns);
                 }
                 StmtKind::Binding {
                     pattern,

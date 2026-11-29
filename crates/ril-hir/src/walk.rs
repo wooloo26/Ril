@@ -160,8 +160,8 @@ impl Walk<'_> {
                             self.exposure = Visibility::Private;
                         }
                         self.ty(*ty);
-                        for &guard in &decl.guards {
-                            self.guard(guard);
+                        for guard in &decl.guards {
+                            self.path(guard);
                         }
                     }
                     TypeDefinition::Sum(variants) => {
@@ -232,12 +232,16 @@ impl Walk<'_> {
             StmtKind::Binding {
                 pattern,
                 ty,
+                guards,
                 value,
                 fallback,
                 ..
             } => {
                 if let Some(ty) = ty {
                     self.ty(*ty);
+                }
+                for guard in guards {
+                    self.path(guard);
                 }
                 self.exposure = Visibility::Private;
                 if let Some(value) = value {
@@ -338,9 +342,14 @@ impl Walk<'_> {
             self.parameter(parameter);
         }
         self.obligations(&signature.obligations);
-        self.ty(signature.result);
-        for &guard in &signature.guards {
-            self.guard(guard);
+        if let Some(result) = signature.result {
+            self.ty(result);
+        }
+        for guard in &signature.guards {
+            self.path(guard);
+        }
+        for wp in &signature.where_proofs {
+            self.path(&wp.path);
         }
         for source in &signature.result_sources {
             self.resolve_name(source);
@@ -351,43 +360,11 @@ impl Walk<'_> {
         if let Some(ty) = parameter.ty {
             self.ty(ty);
         }
-        for &guard in &parameter.guards {
-            self.guard(guard);
+        for guard in &parameter.guards {
+            self.path(guard);
         }
         if let Some(value) = parameter.default {
             self.expr(value);
-        }
-    }
-
-    fn guard(&mut self, expression: ExprId) {
-        let is_pascal_head = {
-            let mut node = self.ast.expr(expression);
-            if let Expr::Unary { op, value } = &node.value
-                && op.value == "ref"
-            {
-                node = self.ast.expr(*value);
-            }
-            if let Expr::Call { callee, .. } = &node.value {
-                node = self.ast.expr(*callee);
-            }
-            if let Expr::Path(path) = &node.value {
-                path.segments.last().is_some_and(|seg| {
-                    seg.name
-                        .value
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c.is_ascii_uppercase())
-                })
-            } else {
-                false
-            }
-        };
-        if is_pascal_head {
-            self.expr(expression);
-        } else {
-            let previous = std::mem::replace(&mut self.exposure, Visibility::Private);
-            self.expr(expression);
-            self.exposure = previous;
         }
     }
 
@@ -918,6 +895,11 @@ impl Walk<'_> {
                 self.ty(*base);
                 self.member(field);
             }
+            Type::TypeSet(members) => {
+                for &m in members {
+                    self.ty(m);
+                }
+            }
             Type::Unit
             | Type::TupleAny
             | Type::PatternWildcard
@@ -1041,6 +1023,11 @@ impl Walk<'_> {
             Type::Result(ok, err) => {
                 self.ty_pattern(*ok, alias, seen);
                 self.ty_pattern(*err, alias, seen);
+            }
+            Type::TypeSet(members) => {
+                for &m in members {
+                    self.ty_pattern(m, alias, seen);
+                }
             }
             Type::Option(id) => self.ty_pattern(*id, alias, seen),
             Type::Record { fields, tail } => {

@@ -202,25 +202,44 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                     .insert_manifest_entry(key, &level_str)
                     .map_err(|e| format!("ril.toml:{}: {e}", line_no + 1))?;
             }
-            "lint.options" => {
-                let num = value.parse::<usize>().map_err(|_| {
-                    format!(
-                        "ril.toml:{}: expected non-negative integer for `lint.options.{key}`",
-                        line_no + 1
-                    )
-                })?;
-                match key {
-                    "max_args" => manifest.lint.options.max_args = num,
-                    "max_nesting" => manifest.lint.options.max_nesting = num,
-                    "max_lines" => manifest.lint.options.max_lines = num,
-                    _ => {
-                        return Err(format!(
-                            "ril.toml:{}: unknown lint option `{key}`",
+            "lint.options" => match key {
+                "max_args" | "max_nesting" | "max_lines" => {
+                    let num = value.parse::<usize>().map_err(|_| {
+                        format!(
+                            "ril.toml:{}: expected non-negative integer for `lint.options.{key}`",
                             line_no + 1
-                        ));
+                        )
+                    })?;
+                    match key {
+                        "max_args" => manifest.lint.options.max_args = num,
+                        "max_nesting" => manifest.lint.options.max_nesting = num,
+                        "max_lines" => manifest.lint.options.max_lines = num,
+                        _ => {}
                     }
                 }
-            }
+                "proof_placement" => {
+                    let mode_str = unquote_toml_string(value).ok_or_else(|| {
+                        format!(
+                            "ril.toml:{}: expected string (\"signature\"|\"where_multi\"|\"any\") for `lint.options.proof_placement`",
+                            line_no + 1
+                        )
+                    })?;
+                    manifest.lint.options.proof_placement = mode_str
+                        .parse::<ril_lint::ProofPlacement>()
+                        .map_err(|()| {
+                            format!(
+                                "ril.toml:{}: invalid `lint.options.proof_placement` `{mode_str}` (expected `signature`, `where_multi`, or `any`)",
+                                line_no + 1
+                            )
+                        })?;
+                }
+                _ => {
+                    return Err(format!(
+                        "ril.toml:{}: unknown lint option `{key}`",
+                        line_no + 1
+                    ));
+                }
+            },
             _ => {}
         }
     }
@@ -471,4 +490,33 @@ pub fn load_package_with_paths(
         package.insert(path, data);
     }
     Ok((package, disk_paths))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_manifest;
+
+    #[test]
+    fn parse_manifest_supports_proof_placement_options() {
+        let m = parse_manifest(
+            "[package]\nname = \"demo\"\n[lint.options]\nmax_args = 5\nproof_placement = \"where_multi\"\n",
+        )
+        .expect("valid manifest");
+        assert_eq!(m.lint.options.max_args, 5);
+        assert_eq!(
+            m.lint.options.proof_placement,
+            ril_lint::ProofPlacement::WhereMulti
+        );
+
+        let m_any =
+            parse_manifest("[lint.options]\nproof_placement = \"any\"\n").expect("valid any mode");
+        assert_eq!(
+            m_any.lint.options.proof_placement,
+            ril_lint::ProofPlacement::Any
+        );
+
+        let err = parse_manifest("[lint.options]\nproof_placement = \"bogus\"\n")
+            .expect_err("invalid mode should fail");
+        assert!(err.contains("proof_placement"), "got: {err}");
+    }
 }

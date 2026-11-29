@@ -38,6 +38,11 @@ impl Analyzer<'_> {
                     self.shadow_type(ctx, ledger, *ty);
                 }
             }
+            Type::TypeSet(members) => {
+                for &ty in members {
+                    self.shadow_type(ctx, ledger, ty);
+                }
+            }
             Type::Record { fields, .. } => {
                 for field in fields {
                     self.shadow_type(ctx, ledger, field.ty);
@@ -47,7 +52,9 @@ impl Analyzer<'_> {
                 for ty in call.params.iter().filter_map(|param| param.ty) {
                     self.shadow_type(ctx, ledger, ty);
                 }
-                self.shadow_type(ctx, ledger, call.result);
+                if let Some(res) = call.result {
+                    self.shadow_type(ctx, ledger, res);
+                }
             }
             _ => {}
         }
@@ -975,7 +982,6 @@ impl Analyzer<'_> {
         }
         if !ctx.return_guards.is_empty() {
             let guards = ctx.return_guards.clone();
-            self.check_guard_args(ctx, ledger, &guards);
             self.check_return_static_proof_liveness(ctx, ledger, &guards);
         }
         self.storage_exit(ctx, ledger);

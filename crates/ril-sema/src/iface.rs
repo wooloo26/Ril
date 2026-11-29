@@ -621,9 +621,9 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
                     if let TypeDefinition::Data(ty) = decl.definition {
                         let ty_span = ast.ty(ty).span;
                         replacements.push((ty_span, "sealed"));
-                        if let Some(&last_guard) = decl.guards.last() {
+                        if let Some(last_guard) = decl.guards.last() {
                             let stmt_span = ast.stmt(item).span;
-                            let guard_end = ast.expr(last_guard).span.end.min(stmt_span.end);
+                            let guard_end = last_guard.span.end.min(stmt_span.end);
                             // Strip trailing `|> ...` guards after the closing `)` of `opaque type Name(T)`.
                             if guard_end > ty_span.end {
                                 replacements.push((
@@ -700,12 +700,20 @@ fn generics(program: &TypedProgram, ast: &Ast, params: &[GenericParam]) -> Vec<G
     params
         .iter()
         .map(|param| {
-            let mut bounds: Vec<_> = param
-                .bound
-                .iter()
-                .map(|&ty| type_shape(program, ast, ty))
-                .collect();
+            let mut bounds = Vec::new();
+            for &ty in &param.bound {
+                match program.types.get(&ast.ty(ty).span) {
+                    Some(Ty::Domain(members)) => {
+                        for m in members {
+                            bounds.push(m.qualified_display(&program.hir).to_string());
+                        }
+                    }
+                    Some(Ty::Never) => {}
+                    _ => bounds.push(type_shape(program, ast, ty)),
+                }
+            }
             bounds.sort();
+            bounds.dedup();
             let default = param.default.as_ref().map(|default| match default {
                 GenericArg::Type(ty) => fingerprint(program, ast.ty(*ty).span),
                 GenericArg::Value(expr) => fingerprint(program, ast.expr(*expr).span),

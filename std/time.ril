@@ -1,13 +1,13 @@
 -- Standard Time module: monotonic clock and thread sleep primitives plus simple helpers.
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
-pub fn now_ms() @io -> int |> Nat
+pub fn now_ms() @io -> |> Nat
 
 -- Blocks the current thread for at least `ms` milliseconds (`@io`).
-pub fn sleep_ms(ms: Nat) @io -> ()
+pub fn sleep_ms(ms |> Nat) @io -> ()
 
 -- Blocks the current thread for at least `secs` seconds (`@io`).
-pub fn sleep_secs(secs: Nat) @io -> () {
+pub fn sleep_secs(secs |> Nat) @io -> () {
     let ms = secs * 1000
     if ms >= 0 {
         sleep_ms(ms)
@@ -15,7 +15,7 @@ pub fn sleep_secs(secs: Nat) @io -> () {
 }
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@io`).
-pub fn elapsed_ms(since_ms: Nat) @io -> int |> Nat {
+pub fn elapsed_ms(since_ms |> Nat) @io -> |> Nat {
     let diff = now_ms() - since_ms
     if diff < 0 {
         0

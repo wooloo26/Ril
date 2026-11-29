@@ -30,7 +30,7 @@ fn receive_cells() -> () {
 -- New containers preserve the sources of nested shared objects.
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
-type HasRows = \s: Shelf -> if len(s.rows) > 0 { <()> } else { <never> }
+type HasRows = \s: Shelf -> len(s.rows) > 0
 
 fn shared_shelf(^mut cell: Cell) &^mut &return(^mut cell) -> new Shelf |> HasRows {
     Shelf.{ rows: [^mut cell] }
@@ -133,9 +133,9 @@ fn log_and_close() -> new !<str, str> {
 -- Zero-cost static proofs, immutable type-level invariants, proved map indexing,
 -- exact slice length conservation, and DBM-proved branch exhaustiveness.
 type Port(int) |> Between<1, 65535>
-type MinLen = \xs: T, n: int, T |> LenTarget -> if len(xs) >= n { <()> } else { <never> }
+type MinLen = \xs: T, n: int, T |> LenTarget -> len(xs) >= n
 
-fn lookup_port(cfg: [str: Port], key: In<cfg>) -> Positive {
+fn lookup_port(cfg: [str: Port], key |> In<cfg>) -> |> Positive {
     let p = cfg[key]                        -- Proved present by 'In<cfg>'
     inner(p)                                -- Proved > 0 by 'Port' invariant
 }

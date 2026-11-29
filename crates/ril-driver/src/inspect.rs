@@ -881,8 +881,8 @@ pub fn format_expanded_signature(
         if let Some((file, fun)) = ast_fun
             && let Some(ast_param) = fun.signature.params.get(i)
         {
-            for &guard in &ast_param.guards {
-                if let Some(text) = compact_expr_source(file, guard) {
+            for guard in &ast_param.guards {
+                if let Some(text) = compact_span_source(file, guard.span) {
                     out.push_str(" |> ");
                     out.push_str(&text);
                 }
@@ -932,8 +932,8 @@ pub fn format_expanded_signature(
     }
     out.push_str(&callable.result.display(&typed.hir).to_string());
     if let Some((file, fun)) = ast_fun {
-        for &guard in &fun.signature.guards {
-            if let Some(text) = compact_expr_source(file, guard) {
+        for guard in &fun.signature.guards {
+            if let Some(text) = compact_span_source(file, guard.span) {
                 out.push_str(" |> ");
                 out.push_str(&text);
             }
@@ -942,8 +942,7 @@ pub fn format_expanded_signature(
     Some(out)
 }
 
-fn compact_expr_source(file: &ril_hir::File, expr: ril_syntax::syntax::ExprId) -> Option<String> {
-    let span = file.ast.expr(expr).span;
+fn compact_span_source(file: &ril_hir::File, span: ril_source::span::Span) -> Option<String> {
     let raw = file.source_text().get(span.start..span.end)?;
     let compact: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     (!compact.is_empty()).then_some(compact)

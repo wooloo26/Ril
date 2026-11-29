@@ -23,30 +23,39 @@ impl Checker<'_> {
         let ty = match &node.value {
             Type::Named(path) => self.named_type(env, path),
             Type::Unit => Ty::Unit,
-            Type::Tuple(items) => Ty::Tuple(
-                items
-                    .iter()
-                    .map(|(mode, ty)| {
-                        let member = self.member(env, mode, *ty);
-                        if mode.variable || mode.mode != Mode::Plain || mode.mode_path.is_some() {
-                            self.error(
-                                Code::E0356,
-                                self.ast(env.file).ty(*ty).span,
-                                "tuple elements cannot carry member storage modes",
-                            );
-                        }
-                        member
-                    })
-                    .collect(),
-            ),
+            Type::Tuple(items) => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let out = Ty::Tuple(
+                    items
+                        .iter()
+                        .map(|(mode, ty)| {
+                            let member = self.member(env, mode, *ty);
+                            if mode.variable || mode.mode != Mode::Plain || mode.mode_path.is_some()
+                            {
+                                self.error(
+                                    Code::E0356,
+                                    self.ast(env.file).ty(*ty).span,
+                                    "tuple elements cannot carry member storage modes",
+                                );
+                            }
+                            member
+                        })
+                        .collect(),
+                );
+                env.allow_domain = prev_domain;
+                out
+            }
             Type::Array(mode, item) => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
                 let member = self.member(env, mode, *item);
+                env.allow_domain = prev_domain;
                 if member.mode.variable {
                     self.error(Code::E0356, node.span, "array elements cannot be var");
                 }
                 Ty::Array(Box::new(member))
             }
             Type::Map(key, mode, item) => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
                 let key = self.type_expr(env, *key);
                 if !self.eligible_key(env, &key, &mut HashSet::new()) {
                     self.error(
@@ -56,21 +65,27 @@ impl Checker<'_> {
                     );
                 }
                 let member = self.member(env, mode, *item);
+                env.allow_domain = prev_domain;
                 if member.mode.variable {
                     self.error(Code::E0356, node.span, "map elements cannot be var");
                 }
                 Ty::Map(Box::new(key), Box::new(member))
             }
             Type::Result(ok, err) => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
                 let ok = self.type_expr(env, *ok);
                 let err = self.type_expr(env, *err);
+                env.allow_domain = prev_domain;
                 self.make_result(ok, err)
             }
             Type::Option(item) => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
                 let item = self.type_expr(env, *item);
+                env.allow_domain = prev_domain;
                 self.make_option(item)
             }
             Type::Record { fields, tail } => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
                 let mut map = BTreeMap::new();
                 let nominal = env.nominal_fields == Some(node.span);
                 for field in fields {
@@ -147,10 +162,14 @@ impl Checker<'_> {
                         ),
                     }
                 }
+                env.allow_domain = prev_domain;
                 Ty::Record(map, open)
             }
             Type::Callable(signature) => {
-                Ty::Callable(Arc::new(self.callable(env, signature, false)))
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let out = Ty::Callable(Arc::new(self.callable(env, signature, false)));
+                env.allow_domain = prev_domain;
+                out
             }
             Type::TypeOf(expr) => {
                 let mut shadow = env.clone();
@@ -176,6 +195,20 @@ impl Checker<'_> {
             Type::Project { base, field } => {
                 let ty = self.type_expr(env, *base);
                 self.project(env, field, &ty, node.span, true)
+            }
+            Type::TypeSet(members) => {
+                if !env.allow_domain {
+                    self.error(
+                        Code::E0318,
+                        node.span,
+                        "closed type set is only valid as a generic domain bound or compile-time type value",
+                    );
+                    Ty::Unknown
+                } else {
+                    let evaluated: Vec<Ty> =
+                        members.iter().map(|&m| self.type_expr(env, m)).collect();
+                    Ty::make_domain(self.hir, evaluated)
+                }
             }
             Type::Mapped {
                 storage,
@@ -418,6 +451,20 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         };
+        if matches!(decl.definition, TypeDefinition::Function(_, _)) && self.is_bool_proof_tf(id) {
+            self.error(
+                Code::E0306,
+                path.span,
+                format!(
+                    "static proof '{}' cannot be used as a type; attach it with '|> {}'",
+                    last.name.value, last.name.value
+                ),
+            );
+            return Ty::Unknown;
+        }
+        let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
+            return Ty::Unknown;
+        };
         let params = if let TypeDefinition::Function(params, _) = &decl.definition {
             params.as_slice()
         } else {
@@ -431,8 +478,17 @@ impl Checker<'_> {
                     self.error(Code::E0313, path.span, "cyclic transparent type alias");
                     return Ty::Unknown;
                 }
+                local.allow_domain = true;
                 let ty = self.type_expr(&mut local, *body);
                 self.resolving.remove(&id);
+                if matches!(ty, Ty::Domain(_)) && !env.allow_domain {
+                    self.error(
+                        Code::E0318,
+                        path.span,
+                        "closed type set is only valid as a generic domain bound or compile-time type value",
+                    );
+                    return Ty::Unknown;
+                }
                 ty
             }
             TypeDefinition::Function(_, body) => {
@@ -465,12 +521,23 @@ impl Checker<'_> {
                 } else {
                     match self.evaluate_static(&local, *body) {
                         Err(crate::ty::eval::Signal::Dependent(_)) if has_unresolved => None,
-                        other => self.finish_eval(call_span, other, true),
+                        other => self.finish_eval_unrecorded(call_span, other, true),
                     }
                 };
                 self.stack.pop();
                 match value {
-                    Some(Value::Type(ty)) => *ty,
+                    Some(Value::Type(ty)) => {
+                        if matches!(*ty, Ty::Domain(_)) && !env.allow_domain {
+                            self.error(
+                                Code::E0318,
+                                path.span,
+                                "closed type set is only valid as a generic domain bound or compile-time type value",
+                            );
+                            Ty::Unknown
+                        } else {
+                            *ty
+                        }
+                    }
                     Some(_) => {
                         self.error(
                             Code::E0306,

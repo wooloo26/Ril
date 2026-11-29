@@ -152,8 +152,11 @@ fn function_depth(function: &DefinitionCheck) -> usize {
 // The base point for recursive calls has no finite normal execution. Each pass
 // adds the continuations justified by the previous pass and repeats the ordinary
 // ledger transfer, so sites following a call see the stabilized values.
-pub(super) fn solve_recursive_storage(program: &TypedProgram) -> Analyzer<'_> {
-    let discovery = collect(program, BTreeMap::new(), BTreeMap::new());
+pub(super) fn solve_recursive_storage<'a>(
+    program: &'a TypedProgram,
+    reachable_stdlib: Option<&std::collections::HashSet<ril_hir::DefinitionId>>,
+) -> Analyzer<'a> {
+    let discovery = collect(program, reachable_stdlib, BTreeMap::new(), BTreeMap::new());
     let mut targets = discovery.recursive_calls.clone();
     if targets.is_empty() {
         return discovery;
@@ -178,7 +181,7 @@ pub(super) fn solve_recursive_storage(program: &TypedProgram) -> Analyzer<'_> {
             .unwrap_or_default()
             .saturating_add(targets.len());
         loop {
-            let pass = collect(program, summaries.clone(), reads);
+            let pass = collect(program, reachable_stdlib, summaries.clone(), reads);
             reads = pass.storage_read_sites.clone();
             let old_len = targets.len();
             targets.extend(pass.recursive_calls.iter().copied());

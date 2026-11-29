@@ -181,12 +181,13 @@ impl<'src, 'a> Printer<'src, 'a> {
                 storage,
                 pattern,
                 ty,
+                guards,
                 value,
                 fallback,
                 is_meta,
             } => {
                 let d = self.print_binding(
-                    vis, &storage, pattern, ty, value, fallback, is_meta, stmt_span,
+                    vis, &storage, pattern, ty, &guards, value, fallback, is_meta, stmt_span,
                 );
                 parts.push(d);
             }
@@ -365,21 +366,31 @@ impl<'src, 'a> Printer<'src, 'a> {
             .generics
             .last()
             .map_or(fun.name.span.end, |g| g.name.span.end);
+        let has_sig_where =
+            !fun.helpers.is_empty() || fun.signature.where_proofs.iter().any(|wp| !wp.inline);
         let sig_doc = self.print_signature_parts(
             &fun.signature,
             params_start,
             is_eff_op,
-            fun.body.is_some() && fun.helpers.is_empty(),
+            fun.body.is_some() && !has_sig_where,
         );
         header_prefix.push(sig_doc);
 
         let mut parts = vec![self.arena.group_concat(&header_prefix)];
 
-        if !fun.helpers.is_empty() {
-            let where_start = fun
-                .helpers
-                .first()
-                .map_or(stmt_span.end, |&h| self.ast.stmt(h).span.start);
+        if has_sig_where {
+            let first_helper_start = fun.helpers.first().map(|&h| self.ast.stmt(h).span.start);
+            let first_proof_start = fun
+                .signature
+                .where_proofs
+                .iter()
+                .find(|p| !p.inline)
+                .map(|p| p.span.start);
+            let where_start = match (first_helper_start, first_proof_start) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => stmt_span.end,
+            };
             let body_start = fun
                 .body
                 .map_or(stmt_span.end, |b| self.ast.expr(b).span.start);
@@ -391,10 +402,45 @@ impl<'src, 'a> Printer<'src, 'a> {
                 parts.push(leading_where);
             }
             parts.push(self.arena.text("where"));
+            let mut where_items: Vec<(usize, DocId)> = Vec::new();
+            for &h in &fun.helpers {
+                where_items.push((self.ast.stmt(h).span.start, self.print_stmt(h)));
+            }
+            for wp in fun.signature.where_proofs.iter().filter(|wp| !wp.inline) {
+                let path_doc = self.print_path(&wp.path);
+                let doc = if wp.is_exit {
+                    let arrow = self.arena.text("-> ");
+                    self.arena.concat(&[arrow, path_doc])
+                } else {
+                    path_doc
+                };
+                where_items.push((wp.span.start, doc));
+            }
+            where_items.sort_by_key(|(start, _)| *start);
+            let mut body_parts = Vec::new();
+            for (idx, (item_start, item_doc)) in where_items.into_iter().enumerate() {
+                if idx > 0 {
+                    body_parts.push(self.arena.hard_line());
+                }
+                let (leading, had) =
+                    self.comments
+                        .emit_leading(&mut self.arena, item_start, idx > 0);
+                if had {
+                    body_parts.push(leading);
+                }
+                body_parts.push(item_doc);
+            }
+            let (dangling, had_d) = self
+                .comments
+                .emit_dangling(&mut self.arena, body_start, false);
+            if had_d {
+                body_parts.push(self.arena.hard_line());
+                body_parts.push(dangling);
+            }
             let hl = self.arena.hard_line();
-            let helpers_doc = self.print_stmt_list(&fun.helpers, where_start, body_start, true);
-            let block_helpers = self.arena.concat(&[hl, helpers_doc]);
-            parts.push(self.arena.indent(block_helpers));
+            let items_doc = self.arena.concat(&body_parts);
+            let block_where = self.arena.concat(&[hl, items_doc]);
+            parts.push(self.arena.indent(block_where));
         }
 
         if let Some(body_id) = fun.body {
@@ -402,7 +448,7 @@ impl<'src, 'a> Printer<'src, 'a> {
             let (leading_body, had_lb) =
                 self.comments
                     .emit_leading(&mut self.arena, body_span.start, false);
-            if !fun.helpers.is_empty() || had_lb {
+            if has_sig_where || had_lb {
                 parts.push(self.arena.hard_line());
                 if had_lb {
                     parts.push(leading_body);
@@ -457,23 +503,31 @@ impl<'src, 'a> Printer<'src, 'a> {
             tail_parts.push(self.print_return_mode(sig.result_mode, &sig.result_sources));
             tail_parts.push(self.arena.text(" "));
         }
-        let ret_ty = self.print_type(sig.result);
-        tail_parts.push(ret_ty);
+        if let Some(result) = sig.result {
+            let ret_ty = self.print_type(result);
+            tail_parts.push(ret_ty);
+        }
 
-        for &guard in &sig.guards {
-            let g_span = self.ast.expr(guard).span;
+        for (idx, guard) in sig.guards.iter().enumerate() {
+            let g_span = guard.span;
             let (leading, had) = self
                 .comments
                 .emit_leading(&mut self.arena, g_span.start, false);
             if had {
                 tail_parts.push(self.arena.hard_line());
                 tail_parts.push(leading);
-            } else {
+            } else if sig.result.is_some() || idx > 0 {
                 tail_parts.push(self.arena.line());
             }
             tail_parts.push(self.arena.text("|> "));
-            let g_doc = self.print_expr(guard);
+            let g_doc = self.print_path(guard);
             tail_parts.push(g_doc);
+        }
+
+        for wp in sig.where_proofs.iter().filter(|wp| wp.inline) {
+            tail_parts.push(self.arena.text(" "));
+            let wp_doc = self.print_path(&wp.path);
+            tail_parts.push(wp_doc);
         }
 
         let tail_inner = self.arena.concat(&tail_parts);
@@ -635,9 +689,9 @@ impl<'src, 'a> Printer<'src, 'a> {
             }
             parts.push(self.print_type(ty));
         }
-        for &guard in &p.guards {
+        for guard in &p.guards {
             parts.push(self.arena.text(" |> "));
-            parts.push(self.print_expr(guard));
+            parts.push(self.print_path(guard));
         }
         if let Some(def) = p.default {
             parts.push(self.arena.text(" = "));
@@ -881,10 +935,10 @@ impl<'src, 'a> Printer<'src, 'a> {
 
         if !decl.guards.is_empty() {
             let mut guard_parts = Vec::new();
-            for &guard in &decl.guards {
+            for guard in &decl.guards {
                 guard_parts.push(self.arena.line());
                 guard_parts.push(self.arena.text("|> "));
-                guard_parts.push(self.print_expr(guard));
+                guard_parts.push(self.print_path(guard));
             }
             let g_concat = self.arena.concat(&guard_parts);
             let g_indent = self.arena.indent(g_concat);
@@ -1193,6 +1247,7 @@ impl<'src, 'a> Printer<'src, 'a> {
         storage: &Storage,
         pattern: PatternId,
         ty: Option<TypeId>,
+        guards: &[Path],
         value: Option<ExprId>,
         fallback: Option<ExprId>,
         is_meta: bool,
@@ -1215,6 +1270,10 @@ impl<'src, 'a> Printer<'src, 'a> {
         if let Some(ty_id) = ty {
             parts.push(self.arena.text(": "));
             parts.push(self.print_type(ty_id));
+        }
+        for guard in guards {
+            parts.push(self.arena.text(" |> "));
+            parts.push(self.print_path(guard));
         }
         if let Some(val_id) = value {
             parts.push(self.arena.text(" = "));
@@ -1481,6 +1540,16 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let dot = self.arena.text(".");
                 let m = self.print_member(&field);
                 self.arena.concat(&[b, dot, m])
+            }
+            Type::TypeSet(members) => {
+                let mut parts = Vec::new();
+                for (i, m) in members.into_iter().enumerate() {
+                    if i > 0 {
+                        parts.push(self.arena.text(" | "));
+                    }
+                    parts.push(self.print_type(m));
+                }
+                self.arena.concat(&parts)
             }
         };
 

@@ -35,7 +35,7 @@ impl Parser<'_> {
             }
             "<" => {
                 self.open("<", ">", Layout::List)?;
-                let ty = self.type_expr(true)?;
+                let ty = self.type_set(true)?;
                 self.skip_lines();
                 self.close(">")?;
                 Pattern::Type(ty)

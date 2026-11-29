@@ -5,7 +5,7 @@ use ril_source::{
     diag::{Code, Diagnostic},
     span::Span,
 };
-use ril_syntax::syntax::{Expr, ExprId, MatchArm, PatternId};
+use ril_syntax::syntax::{ExprId, MatchArm, PatternId};
 
 use super::{
     GenericValue, Ty, TypedProgram, Value,
@@ -46,7 +46,7 @@ pub(super) struct StaticMatch {
 
 pub(super) struct StaticBinding {
     pub name: Option<DefinitionId>,
-    pub guards: Vec<ExprId>,
+    pub guards: Vec<ril_syntax::syntax::Path>,
     pub input: StaticInput,
 }
 
@@ -485,26 +485,13 @@ impl Checker<'_> {
     pub(super) fn check_meta_input(
         &mut self,
         env: &mut Env,
-        guards: &[ExprId],
+        guards: &[ril_syntax::syntax::Path],
         input: &Value,
         span: Span,
     ) {
         let input_gv = GenericValue::Data(input.clone());
-        for &guard in guards {
-            let node = self.ast(env.file).expr(guard);
-            match &node.value {
-                Expr::Path(path) => {
-                    self.apply_static_check(env, path, &input_gv, span);
-                }
-                Expr::Call { callee, args } => {
-                    let args = args.clone();
-                    if let Expr::Path(path) = &self.ast(env.file).expr(*callee).value {
-                        let path = path.clone();
-                        self.apply_static_check_with_value_args(env, &path, &input_gv, &args, span);
-                    }
-                }
-                _ => {}
-            }
+        for guard in guards {
+            self.apply_static_check(env, guard, &input_gv, span);
         }
     }
 }

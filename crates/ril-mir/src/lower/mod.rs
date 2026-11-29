@@ -381,177 +381,164 @@ impl<'a> Lowering<'a> {
 
     fn function(&mut self, work: Work) -> Result<Function> {
         let mut tail_resume_k = None;
-        let (kind_tag, fn_span, file, name, body, params, guards, captures, types, statics) =
-            match work {
-                Work::Constructor(id, arity) => {
-                    let def = self.typed.hir.definition(id);
-                    (
-                        "ctor",
-                        def.name.span,
-                        def.name.span.file,
-                        self.typed.hir.export_name(id),
-                        NativeBody::Constructor(&def.name.value, arity),
-                        &[][..],
-                        Vec::new(),
-                        Vec::new(),
-                        BTreeMap::new(),
-                        BTreeMap::new(),
-                    )
-                }
-                Work::Primitive(id, symbol, arity) => {
-                    let def = self.typed.hir.definition(id);
-                    (
-                        "prim",
-                        def.name.span,
-                        def.name.span.file,
-                        self.typed.hir.export_name(id),
-                        NativeBody::Primitive(symbol, arity),
-                        &[][..],
-                        Vec::new(),
-                        Vec::new(),
-                        BTreeMap::new(),
-                        BTreeMap::new(),
-                    )
-                }
-                Work::Named(id, types, captures, statics) => {
-                    let f = self.declaration(id).ok_or_else(|| {
-                        Diagnostic::unsupported("missing native function definition")
-                    })?;
-                    let body = if let Some(body) = f.body {
-                        NativeBody::Expression(body)
-                    } else {
-                        return Err(Diagnostic::unsupported(format!(
-                            "native code for {} is required",
-                            self.typed.hir.export_name(id)
-                        )));
-                    };
-                    (
-                        "fn",
-                        f.name.span,
-                        f.name.span.file,
-                        self.typed.hir.export_name(id),
-                        body,
-                        f.signature.params.as_slice(),
-                        f.signature
-                            .guards
-                            .iter()
-                            .copied()
-                            .filter(|&g| !self.typed.hir.is_static_proof_guard(f.name.span.file, g))
-                            .collect(),
-                        captures,
-                        types,
-                        statics,
-                    )
-                }
-                Work::Closure {
-                    file,
-                    syntax,
+        let (kind_tag, fn_span, file, name, body, params, captures, types, statics) = match work {
+            Work::Constructor(id, arity) => {
+                let def = self.typed.hir.definition(id);
+                (
+                    "ctor",
+                    def.name.span,
+                    def.name.span.file,
+                    self.typed.hir.export_name(id),
+                    NativeBody::Constructor(&def.name.value, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
+            Work::Primitive(id, symbol, arity) => {
+                let def = self.typed.hir.definition(id);
+                (
+                    "prim",
+                    def.name.span,
+                    def.name.span.file,
+                    self.typed.hir.export_name(id),
+                    NativeBody::Primitive(symbol, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
+            Work::Named(id, types, captures, statics) => {
+                let f = self
+                    .declaration(id)
+                    .ok_or_else(|| Diagnostic::unsupported("missing native function definition"))?;
+                let body = if let Some(body) = f.body {
+                    NativeBody::Expression(body)
+                } else {
+                    return Err(Diagnostic::unsupported(format!(
+                        "native code for {} is required",
+                        self.typed.hir.export_name(id)
+                    )));
+                };
+                (
+                    "fn",
+                    f.name.span,
+                    f.name.span.file,
+                    self.typed.hir.export_name(id),
+                    body,
+                    f.signature.params.as_slice(),
                     captures,
                     types,
                     statics,
-                    tail_resume_k: tr_k,
-                } => {
-                    tail_resume_k = tr_k;
-                    let ast = &self.typed.hir.file(file).ast;
-                    let node = ast.expr(syntax);
-                    let (body, params) = match &node.value {
-                        Expr::Closure { params, body, .. } => {
-                            (NativeBody::Expression(*body), params.as_slice())
-                        }
-                        Expr::Accessor(path) => (NativeBody::Accessor(path), &[][..]),
-                        _ => return Err(Diagnostic::unsupported("invalid closure body")),
-                    };
-                    let tag = if tr_k.is_some() {
-                        "tail_ctl_closure"
-                    } else {
-                        "closure"
-                    };
-                    (
-                        tag,
-                        node.span,
-                        file,
-                        format!(
-                            "{}:{tag}@{}",
-                            self.typed.hir.file(file).path.display(),
-                            node.span.start
-                        ),
-                        body,
-                        params,
-                        Vec::new(),
-                        captures,
-                        types,
-                        statics,
-                    )
-                }
-                Work::DeferThunk {
+                )
+            }
+            Work::Closure {
+                file,
+                syntax,
+                captures,
+                types,
+                statics,
+                tail_resume_k: tr_k,
+            } => {
+                tail_resume_k = tr_k;
+                let ast = &self.typed.hir.file(file).ast;
+                let node = ast.expr(syntax);
+                let (body, params) = match &node.value {
+                    Expr::Closure { params, body, .. } => {
+                        (NativeBody::Expression(*body), params.as_slice())
+                    }
+                    Expr::Accessor(path) => (NativeBody::Accessor(path), &[][..]),
+                    _ => return Err(Diagnostic::unsupported("invalid closure body")),
+                };
+                let tag = if tr_k.is_some() {
+                    "tail_ctl_closure"
+                } else {
+                    "closure"
+                };
+                (
+                    tag,
+                    node.span,
                     file,
-                    syntax,
+                    format!(
+                        "{}:{tag}@{}",
+                        self.typed.hir.file(file).path.display(),
+                        node.span.start
+                    ),
+                    body,
+                    params,
                     captures,
                     types,
                     statics,
-                } => {
-                    let span = self.typed.hir.file(file).ast.expr(syntax).span;
-                    (
-                        "defer",
-                        span,
-                        file,
-                        format!(
-                            "{}:defer@{}",
-                            self.typed.hir.file(file).path.display(),
-                            span.start
-                        ),
-                        NativeBody::Expression(syntax),
-                        &[][..],
-                        Vec::new(),
-                        captures,
-                        types,
-                        statics,
-                    )
-                }
-                Work::StmtThunk {
-                    file,
-                    statements,
-                    span,
-                    captures,
-                    types,
-                    statics,
-                } => (
-                    "ctl_body",
+                )
+            }
+            Work::DeferThunk {
+                file,
+                syntax,
+                captures,
+                types,
+                statics,
+            } => {
+                let span = self.typed.hir.file(file).ast.expr(syntax).span;
+                (
+                    "defer",
                     span,
                     file,
                     format!(
-                        "{}:ctl_body@{}",
+                        "{}:defer@{}",
                         self.typed.hir.file(file).path.display(),
                         span.start
                     ),
-                    NativeBody::Statements(statements),
+                    NativeBody::Expression(syntax),
                     &[][..],
-                    Vec::new(),
                     captures,
                     types,
                     statics,
+                )
+            }
+            Work::StmtThunk {
+                file,
+                statements,
+                span,
+                captures,
+                types,
+                statics,
+            } => (
+                "ctl_body",
+                span,
+                file,
+                format!(
+                    "{}:ctl_body@{}",
+                    self.typed.hir.file(file).path.display(),
+                    span.start
                 ),
-                Work::CtlArmAdapter {
+                NativeBody::Statements(statements),
+                &[][..],
+                captures,
+                types,
+                statics,
+            ),
+            Work::CtlArmAdapter {
+                op_arity,
+                abort_k_first,
+                omit_k,
+            } => (
+                "ctl_arm",
+                Span::new(FileId::BUILTIN, 0, 0),
+                self.typed.hir.entry,
+                format!("ctl_arm_adapter_{op_arity}_{abort_k_first}_{omit_k}"),
+                NativeBody::CtlArmAdapter {
                     op_arity,
                     abort_k_first,
                     omit_k,
-                } => (
-                    "ctl_arm",
-                    Span::new(FileId::BUILTIN, 0, 0),
-                    self.typed.hir.entry,
-                    format!("ctl_arm_adapter_{op_arity}_{abort_k_first}_{omit_k}"),
-                    NativeBody::CtlArmAdapter {
-                        op_arity,
-                        abort_k_first,
-                        omit_k,
-                    },
-                    &[][..],
-                    Vec::new(),
-                    Vec::new(),
-                    BTreeMap::new(),
-                    BTreeMap::new(),
-                ),
-            };
+                },
+                &[][..],
+                Vec::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+        };
         let params: Vec<_> = params.iter().filter(|param| !param.is_meta).collect();
         let arity = match body {
             NativeBody::Accessor(_) => 1,
@@ -582,8 +569,6 @@ impl<'a> Lowering<'a> {
             loops: Vec::new(),
             types,
             statics,
-            guards,
-            running_guard: false,
             tail_resume_k,
         };
         let entry = builder.block(arity);
@@ -605,13 +590,6 @@ impl<'a> Lowering<'a> {
                 builder.bind(pattern, value)?;
             } else if let Some(name) = &param.name {
                 builder.bind_name(name, value);
-            }
-        }
-        for (param, value) in params.iter().zip(builder.params(entry)) {
-            for &guard in &param.guards {
-                if !builder.global.typed.hir.is_static_proof_guard(file, guard) {
-                    builder.run_guard(guard, value)?;
-                }
             }
         }
         let result = match body {
@@ -689,8 +667,6 @@ struct Builder<'b, 'a> {
     loops: Vec<Loop>,
     types: BTreeMap<DefinitionId, Ty>,
     statics: BTreeMap<DefinitionId, Value>,
-    guards: Vec<ExprId>,
-    running_guard: bool,
     tail_resume_k: Option<DefinitionId>,
 }
 

@@ -19,9 +19,9 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 | Provenance & `new` | `new` marks unbound newly constructed `SharedObject` graphs (plus exiting-scope promotion of pinned `let mut` locals and `new` parameters at block/function exit); targets choose access modes for `new` subgraphs while nested existing sources retain their authority and aliases |
 | Value vs. shared object | `bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, and `.ril` nominal/opaque wrappers over value types copy by value; records, nonempty tuples, collections, sums, and wrappers over shared objects have automatically reclaimed object identity |
 | Records & constructors | Anonymous records and record type aliases attach `.{...}` (`Alias.{ id: 1 }`); sum variants are default-qualified (`Shape::Rect(10.0, 20.0)`; prelude `Ok(42)`, `Some(x)`) with tight `(...)`; payload nominal/opaque types wrap via tight `::(...)` (`UserId::(42)`, `User::(.{ id: 1 })`) |
-| Type forms | `type A = B` is a transparent type alias; `type A` / `type A(B)` is an erased nominal type; `opaque type A(B)` seals representation outside its defining file or `sub`; `[opaque] linear type` marks must-consume linear types; non-linear payload nominal/opaque types admit immutable static proof invariants (`type Port(int) \|> Between<1, 65535>`) |
+| Type forms | `type A = B` is a transparent type alias (or named closed type set `type Orderable = int \| f64 \| str \| bytes`); `type A` / `type A(B)` is an erased nominal type; `opaque type A(B)` seals representation outside its defining file or `sub`; `[opaque] linear type` marks must-consume linear types; non-linear payload nominal/opaque types admit immutable static proof invariants (`type Port(int) \|> Between<1, 65535>`) |
 | Reachable authority use | `var` requires slot replacement, `mut` requires writable use, `^mut` parameters require surviving retention, and named effect/state clauses must be minimal (`E0527`, `E0529`, `E0626`) |
-| `where`, checks & guards | Braceless `where` hoists helper declarations (`type`, `fn`, `meta fn`, block `eff`); `\|>` runs compile-time static checks on generic parameters, zero-cost Type-Function static proofs (`\|> PascalCase`) on parameters/returns/nominal-opaque types, and pure fallible runtime signature guards (`\|> snake_case`) on parameters/returns |
+| `where` & static proofs | Braceless `where` hoists helper declarations (`type`, `fn`, `meta fn`, block `eff`); `\|>` runs zero-cost compile-time static checks and `bool`-returning Type-Function static proofs on generic parameters, function parameters/returns, immutable `let` bindings, and nominal/opaque types |
 | Purity, effects & defects | Purity excludes outward effects and non-pure state obligations; `eff` separates direct `fn` ops from one-shot algebraic `ctl` ops, `@io` is the built-in system effect, and defects unwind active `defer` statements LIFO |
 
 ### Ril at a Glance
@@ -751,16 +751,16 @@ close_conn(dial(open_raw(), 3))
 
 | Form | Syntax | Identity & representation |
 | :--- | :--- | :--- |
-| Type alias | `type Point = .{ x: f64, y: f64 }` | Transparently equivalent to target (`E0313` cycles; forbids `meta(...)` `E0708` and defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }` |
-| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Point(int, int)`<br>`type Port(int) \|> Between<1, 65535>`<br>`type Req(.{ k: str })` | Compile-time erased distinct type (`E0305` distinct identity; `E0313` direct cycles); inherits value vs. `SharedObject` classification from its payload (`Marker` erases to `()`). Unit nominals stand alone (`Marker::()` fails `E0338`); payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Point::(1, 2)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`). `Name::(x)` and `inner(w)` are mode- and provenance-preserving inverses. Optional trailing `\|> Guard` static proof invariants on non-linear payload nominals/opaques require deeply immutable payloads (`E0356`; forbidden on aliases, sums, units, and `linear` types, `E0120`), are verified at every `Name::(...)` construction (`E0323`), auto-seed into the static prover on consumption, forbid `derive` (`E0536`) and `inner(mut ...)`/`inner(^mut ...)` (`E0406`), and disable defining-scope implicit coercion on `opaque` invariant types. Public non-opaque invariants are bidirectional (invariant) across `.rili` interfaces (`E0552`); `opaque` invariants stay sealed |
+| Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Orderable = int \| f64 \| str \| bytes` | Transparently equivalent to target (`E0313` cycles; forbids `meta(...)` `E0708` and defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }`. A top-level alias whose RHS is a closed type set (`A \| B`) names a compile-time generic domain usable only in generic bounds, quoted `<A \| B>` type values, and `meta match` patterns (`E0318` in storage, parameter, return, or compound-type positions) |
+| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Point(int, int)`<br>`type Port(int) \|> Between<1, 65535>`<br>`type Req(.{ k: str })` | Compile-time erased distinct type (`E0305` distinct identity; `E0313` direct cycles); inherits value vs. `SharedObject` classification from its payload (`Marker` erases to `()`). Unit nominals stand alone (`Marker::()` fails `E0338`); payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Point::(1, 2)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`). `Name::(x)` and `inner(w)` are mode- and provenance-preserving inverses. Optional trailing `\|> Proof` static proof invariants on non-linear payload nominals/opaques require deeply immutable payloads (`E0356`; forbidden on aliases, sums, units, and `linear` types, `E0120`), are verified at every `Name::(...)` construction (`E0323`), auto-seed into the static prover on consumption, forbid `derive` (`E0536`) and `inner(mut ...)`/`inner(^mut ...)` (`E0406`), and disable defining-scope implicit coercion on `opaque` invariant types. Public non-opaque invariants are bidirectional (invariant) across `.rili` interfaces (`E0552`); `opaque` invariants stay sealed |
 | Opaque type | `opaque type Token(str)`<br>`opaque type Conn(.{ fd: int })` | Erased wrapper interconvertible with its representation inside its exact defining file or `sub` (`<Token> != <str>`; implicit coercion disabled when the opaque type declares static invariants), sealed outside including parent/child `sub`s (`E0301`, `E0308`). Inherits value vs. `SharedObject` and must-consume status across interfaces; wrapping a must-consume payload requires `opaque linear type` (`E0625`). Bodyless `opaque type` requires a registered built-in (`E0902`) |
-| Linear type | `linear type Ticket(int)`<br>`opaque linear type File(.{ fd: int, var pos: int })` | Contextual `linear` modifier (`[Visibility] ["opaque"] ["linear"] "type"`; forbids `=` aliases and reversed `linear opaque type`, `E0120`) marks nominal wrappers, unit nominals, opaque types, and sums as **must-consume** (`E0625` if unconsumed, `E0549` on double/post-consume use). Admits pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters, `for ref`/`for mut` container traversal, and plain root consumption; forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`). Direct linear returns omit `-> new` (`-> File`); `SharedObject` wrappers over linear types keep `-> new` (`-> new !<File, IoErr>`) |
+| Linear type | `linear type Ticket(int)`<br>`opaque linear type File(.{ fd: int, var pos: int })` | Contextual `linear` modifier (`[Visibility] ["opaque"] ["linear"] "type"`; forbids `=` aliases and reversed `linear opaque type`, `E0120`) marks nominal wrappers, unit nominals, opaque types, and sums as **must-consume** (`E0625` if unconsumed, `E0549` on double/post-consume use). Admits pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters, `for ref`/`for mut` container traversal, and plain root consumption; forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`). Direct linear returns omit `-> new` (`-> File`); `SharedObject` wrappers over linear types keep `-> new` (`-> new !<File, IoErr>`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer must-consume status unless referenced by a variant payload |
 | Sum type | `type Res<T, E> { Ok(T); Err(E) }` | Closed or extensible (`..`) variant type (`opaque` seals construction, widening, and matching outside defining scope, `E0308`; `linear` marks every variant must-consume) |
 
 ```ebnf
-TypeDecl        ::= TypeDeclHead "=" ( TypeExpression | TypeFunctionExpr )
-NominalTypeDecl ::= ( TypeDeclHead | LinearTypeHead ) [ "(" NominalPayloadType ")" { SignatureGuard } ]
-OpaqueTypeDecl  ::= OpaqueTypeHead [ "(" NominalPayloadType ")" { SignatureGuard } ]
+TypeDecl        ::= TypeDeclHead "=" ( TypeSetKind | TypeExpression | TypeFunctionExpr )
+NominalTypeDecl ::= ( TypeDeclHead | LinearTypeHead ) [ "(" NominalPayloadType ")" { StaticProof } ]
+OpaqueTypeDecl  ::= OpaqueTypeHead [ "(" NominalPayloadType ")" { StaticProof } ]
 NominalPayloadType ::= TypeExpression { "," TypeExpression } [ "," ]
 TypeDeclHead    ::= { MetaAttr } [ Visibility ] "type" PascalCase [ GenericParams ]
 LinearTypeHead  ::= { MetaAttr } [ Visibility ] "linear" "type" PascalCase [ GenericParams ]
@@ -987,10 +987,11 @@ Declarations admit abstract type parameters (`T`), compile-time value parameters
 
 ```ril
 fn add<T: int | f64>(a: T, b: T) -> T { a + b }
-assert(add(2, 3) == 5 && add(1.5, 0.5) == 2.0)
+fn min_ord<T: Orderable>(a: T, b: T) -> T { if a < b { a } else { b } }
+assert(add(2, 3) == 5 && add(1.5, 0.5) == 2.0 && min_ord("b", "a") == "a")
 
-type Positive = \n: int -> if n > 0 { <()> } else { <never> }
-type AtLeast  = \n: int, lo: int -> if n >= lo { <()> } else { <never> }
+type Positive = \n: int -> n > 0
+type AtLeast  = \n: int, lo: int -> n >= lo
 type Chunk<T = int, cap: int |> Positive |> AtLeast<1> = 64, M: FieldMode = mut> = .{ M data: []T }
 type DefaultChunk = Chunk<>
 type FrozenChunk  = Chunk<int, 1, let>          -- OK: 'let' selects plain immutable member mode
@@ -1000,21 +1001,21 @@ type FrozenChunk  = Chunk<int, 1, let>          -- OK: 'let' selects plain immut
 -- Rejected generic declarations and arguments:
 type WrongCheck = \n: int -> <str>
 type Checked<n: int |> WrongCheck> = int
--- type BadCheck = Checked<1>                   -- Error [E0306]: static value check returns <str>, not <()>/<never>
+-- type BadCheck = Checked<1>                   -- Error [E0306]: static value check must return 'bool'
 -- type BadOrder<T = int, U> = (T, U)           -- Error [E0316]: non-trailing generic default
 -- fn bad_fn_def<T = int>(x: T) -> T { x }      -- Error [E0317]: generic defaults prohibited on functions
 -- type BadGenFwd<A = B, B = int> = (A, B)      -- Error [E0320]: forward generic default reference 'B'
 -- type BadChunk = Chunk<int, 0>                -- Error [E0323]: fails static check 'Positive'
 -- type BadKind = Chunk<int, str>               -- Error [E0323]: type supplied to static value parameter
--- type BadUnion = int | str                    -- Error [E0318]: untagged union cannot be a storage type
+-- let bad_union: Orderable = 1                 -- Error [E0318]: closed type set cannot be a runtime/storage type
 -- type BadArity = Option<int, str>             -- Error [E0340]: generic arity mismatch
 -- let bad_empty = []                           -- Error [E0344]: element type undetermined
 -- fn dyn_cap(n: int) -> () { let _: Chunk<int, n> = .{ data: [] } } -- Error [E0814]: non-static value argument
 ```
 
-- **Closed type sets (`T: int | f64`)**: Every member is checked at definition time (`E0301`), each call instantiates `T` to one concrete type (`E0306`), and `match <T>` over all members is exhaustive (`E0304` on redundant `_`). Bare untagged unions or literal types fail `E0318`.
-- **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff $T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$ (`E0301`, `E0306`).
-- **Static value checks (`cap: int |> Positive`)**: Runs after kind checking and substitution; accepts `<()>`, rejects `<never>` (`E0323`), and fails `E0306` on any other type value. `KeyOf<T>` (`val |> KeyOf<T>` $\equiv$ `KeyOf<val, T>`) validates field keys of `T`.
+- **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (`E0304` on redundant `_`). Closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using a closed type set in runtime storage, parameter, return, or compound-type positions fails `E0318`.
+- **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$) (`E0301`, `E0306`).
+- **Static value checks (`cap: int |> Positive`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `KeyOf<T>` (`val |> KeyOf<T>` $\equiv$ `KeyOf<val, T>`) validates field keys of `T`.
 - **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; write `typeof e`). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Reflect::FieldMode` re-exports prelude `FieldMode`.
 
 ```ebnf
@@ -1022,12 +1023,12 @@ GenericParams         ::= "<" GenericParamDecl { "," GenericParamDecl } [ "," ] 
 GenericParamDecl      ::= TypeParamDecl | StaticValueParamDecl | ModeParamDecl
 TypeParamDecl         ::= PascalCase [ TypeConstraint ] [ "=" TypeExpression ]
 TypeConstraint        ::= [ ":" TypeKind ] { "|>" PipelineConstraint }
-TypeKind              ::= TypeSetKind | "Type" | RecordConstraint
+TypeKind              ::= TypeSetKind | TypeReference | "Type" | RecordConstraint
 TypeSetKind           ::= TypeSetMember "|" TypeSetMember { "|" TypeSetMember }
 TypeSetMember         ::= PrimitiveType | TypeReference | ResultType | "?" TypeSetMember
                         | TupleType | ArrayType | MapType | RecordType
 PipelineConstraint    ::= QualifiedName [ GenericArgs ]
-StaticValueParamDecl  ::= ValueName ":" TypeExpression { "|>" PipelineConstraint } [ "=" Expression ]
+StaticValueParamDecl  ::= ValueName ( ":" TypeExpression { "|>" PipelineConstraint } | "|>" PipelineConstraint { "|>" PipelineConstraint } ) [ "=" Expression ]
 RecordConstraint      ::= ".{" RecordConstraintField { "," RecordConstraintField } "," RecordTail [ "," ] "}"
                         | ".{" RecordTail [ "," ] "}"
 RecordConstraintField ::= [ RecordFieldMode ] FieldLabel ":" TypeExpression
@@ -1252,7 +1253,7 @@ assert(len(out.first) == 0 && out.second.v == 2 && a.v == 9)
 | `var ref x = e` | Reassignable | Read-only live view (`E0520`) | Eligible source whose scope encloses `x` (`ref expr` or `ref` view on replacement; `E0357`, `E0531`, `E0543`, `E0604`) |
 
 ```ebnf
-LetDecl               ::= [ Visibility ] "let" UnmodifiedPattern [ ":" TypeExpression ] "=" Expression
+LetDecl               ::= [ Visibility ] "let" UnmodifiedPattern [ ":" TypeExpression ] { StaticProof } "=" Expression
 LetMutDecl            ::= "let" "mut" UnmodifiedPattern [ ":" TypeExpression ] "=" Expression
 SharedMutDecl         ::= "let" "^mut" UnmodifiedPattern [ ":" TypeExpression ] "=" Expression
                         | "var" "^mut" ( ValueName | Wildcard ) [ ":" TypeExpression ] "=" Expression
@@ -1266,7 +1267,7 @@ ModePreservingBinding ::= "let" "via" UnmodifiedPattern [ ":" TypeExpression ] "
 #### Reachable Authority Use
 
 Every declared mutable slot, writable binding, shared-authority marker, and mutable parameter must have a statically reachable use after literal dead-branch pruning (`E0527: UnusedAuthorityError`).
-- Code after `never` transfers, literal `if false` / `while false`, `typeof(...)`, signature guards, and circular recursive self-forwarding do not count; `meta let` platform branches remain checked.
+- Code after `never` transfers, literal `if false` / `while false`, `typeof(...)`, and circular recursive self-forwarding do not count; `meta let` platform branches remain checked.
 
 | Declared authority | Required reachable use (`E0527` when absent) |
 | :--- | :--- |
@@ -1625,7 +1626,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
 - **Arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`)**:
   - Defined exclusively on `(int, int) -> int` and `(f64, f64) -> f64` (`E0327` on `str`, `bytes`, or `bool`; strings combine via interpolation `"{a}{b}"`).
   - Integer `/` truncates toward zero and `%` satisfies `(a / b) * b + (a % b) == a`.
-  - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, static proof Type Functions (`d |> NonZero`, `d |> Positive`), `if`/`while`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`), or runtime signature guards.
+  - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, static proof Type Functions (`d |> NonZero`, `d |> Positive`), or `if`/`while`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`).
   - Explicit numeric conversions, parsing, and proved integer helpers live in `Numeric`: `Numeric::to_f64(n: int) -> f64`, `Numeric::to_int_exact(x: f64) -> new ?int`, `Numeric::to_int_trunc(x: f64) -> new ?int`, `Numeric::parse_int(text: str) -> new ?int`, `Numeric::parse_f64(text: str) -> new ?f64`, `Numeric::cmp(a: int, b: int) -> new Ordering`, `Numeric::pow(base: int, exp: int |> Nat) -> int`, `Numeric::div_euclid(a: int, b: int |> NonZero) -> int`, `Numeric::rem_euclid(a: int, b: int |> NonZero) -> int |> Nat`, `Numeric::abs(x: int) -> int |> Nat`, `Numeric::min(a: int, b: int) -> int |> AtMost<a> |> AtMost<b>`, `Numeric::max(a: int, b: int) -> int |> AtLeast<a> |> AtLeast<b>`, and `Numeric::clamp(x: int, lo: int, hi: int |> AtLeast<lo>) -> int |> Between<lo, hi>`. Prelude `Math` provides `PI`, `EULER`, IEEE-754 `f64` math primitives (`floor`/`ceil`/`round`/`trunc`/`sqrt`/`pow`/`exp`/`ln`/`sin`/`cos`/`tan`/`atan2`), classification (`is_nan`/`is_infinite`/`is_finite`), `cmp`, and `f64`-specialized `abs`/`min`/`max`/`clamp`.
 - **Bitwise & Shifts (`~`, `&`, `|`, `^`, `<<`, `>>`)**:
   - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
@@ -2057,73 +2058,68 @@ where
 -- fn bad_sig_ref(cb: Cb) -> () { cb() where type Cb = fn() -> () }  -- Error [E0706]: signature references block 'where'
 ```
 
-- **`SignatureWhereClause` (`E0704`, `E0702`, `E0120`)**: Braceless `where` list terminated by `{` (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits `type`, `fn`, and `meta fn` (`eff`/`sub` fail `E0704`; value bindings fail `E0702`). Visible across the signature (`PipelineConstraint`, `SignatureGuard`, types) and body.
-- **Signature confinement (`E0706`, `E0315`)**: Types and guards in the signature must come from `SignatureWhereClause` or an enclosing scope (`E0706` on `BlockWhereClause` references). Non-transparent local `nominal`/`opaque`/sum declarations in `SignatureWhereClause` cannot escape in the signature (`E0315`).
+- **`SignatureWhereClause` (`E0704`, `E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local declarations (`type`, `fn`, `meta fn`; `eff`/`sub` fail `E0704`; value bindings fail `E0702`) as well as scope-level static proofs: entry preconditions (`Proof<args>`) and exit postconditions (`-> Proof<args>`). Bodyless functions and `eff` operations also admit scope-level `where` proofs. Visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
+- **Signature confinement (`E0706`, `E0315`)**: Types and static proofs in the signature must come from `SignatureWhereClause` or an enclosing scope (`E0706` on `BlockWhereClause` references). Non-transparent local `nominal`/`opaque`/sum declarations in `SignatureWhereClause` cannot escape in the signature (`E0315`).
 - **Downward isolation & uniqueness (`E0705`, `E0203`)**: `SignatureWhereClause` cannot reference `BlockWhereClause` (`E0705`); `BlockWhereClause` may reference `SignatureWhereClause`. Duplicate names across both tiers fail `E0203`.
 
-#### Signature Guards
+#### Static Proofs
 
-`SignatureGuard` (`|> [ref] guard(args)`) unifies two lexically distinct forms on `RegularParam` and declaration `ReturnSpec` (`FunctionDecl`, `MetaFnDecl`):
-
-- **Type-Function Static Proofs (`|> PascalCase`, zero runtime cost)**: When `guard` resolves to a Type Function returning `<()>` (accept) or `<never>` (reject) (`E0306` otherwise), the check is erased completely in MIR/codegen and verified statically at call sites (parameters, `E0323` or `E0362` on bounds/membership intrinsics), function exits (returns, after applying active `defer` mutations, `E0323`), and `Name::(...)` construction of non-linear deeply-immutable nominal/opaque invariant types (`type Port(int) |> Between<1, 65535>`, `E0323`). Leading generic type parameters of the Type Function are deduced automatically from the subject and arguments (e.g., `i |> InBounds<xs>`, `k |> In<m>`, `-> new []U |> SameLen<xs>`), and static proof arguments admit pure `len(x)`, field paths, linear `±`, comparisons, boolean connectives, and membership queries (`Map::contains`, `Set::contains`). All-constant call sites run the full static evaluator; symbolic runtime arguments are lowered to NNF difference-logic + boolean predicates and discharged by the DBM prover (`E0306` if outside the decidable fragment). Proof Type Functions whose body ignores the piped subject (such as `Always<cond>`) assert unconditional facts on every exit path (including `None`/`Err` on fallible returns); proof Type Functions over a `bool` subject (such as `Implies<cond>`, `Iff<cond>`, or user-defined boolean proofs) refine caller `if`/`while` branches on truthiness. On `?T` / `!<T, E>` returns, a subject-referencing static proof whose subject matches `T` applies to `Some(v)` / `Ok(v)` payloads and propagates on `?` / `if let` / `match`. Functions with static parameter proofs cannot decay to first-class `CallableType` values (`E0534`; return-only proofs may decay), anonymous closures forbid static proofs (`E0534`), public signatures cannot leak private proof Type Functions (`E0910`), and `.rili` interfaces verify contravariant parameter / covariant return proof compatibility and bidirectional public type-invariant compatibility (`E0552`).
-- **Runtime Signature Guards (`|> snake_case`)**: When `guard` resolves to an ordinary pure fallible `fn`, it executes at runtime on entry/exit and returns `Err` / `None` on failure:
+`StaticProof` (`|> QualifiedName [ GenericArgs ]`) attaches zero-cost compile-time proof obligations backed by `bool`-returning Type Functions (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Static proofs are completely erased in MIR/codegen and apply in five positions: generic parameters, `RegularParam` / `CallableType` parameters, named `FunctionDecl`/`MetaFnDecl` `ReturnSpec`s, immutable `let` bindings (`let x |> Nat = 5`), and non-linear deeply-immutable nominal/opaque type invariants (`type Port(int) |> Between<1, 65535>`).
 
 ```ril
 pub type Span = .{ lo: int, hi: int }
-pub type SpanErr { Inverted; Empty }
+pub type NonEmptySpan = \s: Span -> s.lo < s.hi
+pub type Below = \x: int, hi: int -> 0 <= x && x < hi
 
-pub fn make_span(lo |> ordered(hi), hi: int) -> new !<Span, SpanErr> |> non_empty
-where
-    fn ordered(lo: int, hi: int) -> new !<(), SpanErr> {
-        if lo <= hi { Ok() } else { Err(SpanErr::Inverted) }
-    }
-    fn non_empty(s: Span) -> new !<(), SpanErr> {
-        if s.hi > s.lo { Ok() } else { Err(SpanErr::Empty) }
-    }
-{
-    Ok(Span.{ lo, hi })
+pub fn make_span(lo |> Below<hi>, hi |> Positive) -> new |> NonEmptySpan {
+    Span.{ lo, hi }
 }
 
-fn test_guards() -> () {
-    assert(make_span(2, 5) == Ok(Span.{ lo: 2, hi: 5 }))
-    assert(make_span(5, 2) == Err(SpanErr::Inverted))
-    assert(make_span(3, 3) == Err(SpanErr::Empty))
+fn test_proofs() -> () {
+    let lo |> Nat = 2
+    let hi: int |> Positive = 5
+    let span = make_span(lo, hi)
+    assert(span.hi - span.lo == 3)
 }
-test_guards()
+test_proofs()
 ```
 
 ```ril
--- Rejected signature guards:
--- fn bad_bool_guard(x: int |> pos) -> new ?int where fn pos(n: int) -> bool { n > 0 } { Some(x) } -- Error [E0712]
--- fn bad_ret_guard(x: int |> pos) -> int where fn pos(n: int) -> new ?() { Some() } { x }         -- Error [E0713]
--- fn bad_untyped(x) -> new ?int { Some(x) }                                                       -- Error [E0544]
+-- Rejected static proof forms:
+-- fn bad_colon(n: Nat) -> int { n }                              -- Error [E0306]: use 'n |> Nat', not 'n: Nat'
+-- fn bad_ret() -> Nat { 1 }                                      -- Error [E0306]: use '-> |> Nat', not '-> Nat'
+-- fn bad_arg_expr(hi: int, x |> Between<0, hi - 1>) -> int { x } -- Error [E0306]: '<...>' forbids arithmetic/calls
+-- fn bad_let() -> int { let n |> Nat = -1; n }                   -- Error [E0323]: fails static proof 'Nat'
+-- fn bad_var() -> int { var n |> Nat = 5; n = 6; n }             -- Error [E0120]: 'let |> Proof' requires immutable 'let'
+-- fn bad_untyped(x) -> int { x }                                 -- Error [E0544]: missing parameter type or leading proof
 ```
 
-- **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam` or `MetaParam` with a `SignatureGuard` / `PipelineConstraint` may omit `: TypeExpression`, inferring its type from the first guard/constraint (`E0544` without one; `E0344` if undetermined). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
-- **Pure fallible guard (`E0409`, `E0712`, `E0713`)**: Guards must be pure (`E0409` on `@Eff` or mutable/capturing state) and return `!<(), E>` or `?()` (`E0712`) compatible under `?` with the enclosing function's `!<T, E_out>` or `?T` return type (`E0713`).
-- **Evaluation order (`E0549`, `E0527`)**: Arguments and defaults bind left-to-right; parameter guards then run in declaration order via `(p |> [ref] guard(args))?`. On `Ok(v)` / `Some(v)` return (`Err`/`None` bypasses exit guards), return guards run via `(v |> [ref] guard(args))?`.
-- **`|> ref` & authority**: `|> ref` preserves `new` qualification on `v`; reading an ended `new` parameter in a return guard fails `E0549`, and guards alone do not satisfy `E0527`.
+- **Strict separation of `:` / `->` vs. `|>` (`E0306`, `E0344`, `E0534`)**: `:` and `->` denote ordinary types; placing a `bool` proof Type Function directly in any type position (`x: Nat`, `let x: Nat = 5`, `-> Nat`, `fn() -> Nat`) fails `E0306`. Always introduce static proofs with `|>`. Whenever the leading proof uniquely determines a concrete non-domain subject type, the base type may be omitted uniformly across all five positions: generic value parameters (`<cap |> Positive = 64>`), type-function value parameters (`\n |> Positive -> ...`), function/`eff`/callable parameters (`x |> Nat`, `k |> In<m>`), immutable `let` bindings (`let x |> Nat = 5`), and named/`eff` returns (`-> |> Nat`, `-> new |> NonEmptySpan`). When the subject parameter is an unconstrained/constrained generic or closed type set (e.g., `NonEmpty`, `SameLen`, `T: Orderable`), or a return wraps the subject in `?T`/`!<T, E>`, write the explicit base type (`xs: []int |> NonEmpty`, `-> new ?int |> WithinLen<xs>`); omitting an undetermined base type on a signature/generic parameter fails `E0344` (immutable `let xs |> NonEmpty = [1]` still infers its type from the RHS). `CallableType` returns forbid static proofs (`E0534`).
+- **Pure `<...>` proof arguments (`E0306`)**: Arguments inside `<...>` of a static proof are restricted to types, literals/unit, unary `-` on integer literals or constants, identifier paths, and plain `.field`/`.0` member projections on paths. Arithmetic (`hi - 1`), boolean operators (`x > 0`), and calls (`len(xs)`) are forbidden inside `<...>` (`E0306`); express domain relationships inside named `bool` proof Type Functions (which freely compose via `&&`, `||`, `!`, `if`, `match`, `len`, `Map::contains`, `Set::contains`, 3-variable difference equalities `len(xs) == b - a`, and nested `bool` Type Function calls).
+- **Verification & flow propagation (`E0323`, `E0362`, `E0534`, `E0910`, `E0552`)**: Leading generic type parameters of a proof Type Function are deduced automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> In<m>`, `-> new []U |> SameLen<xs>`). All-constant calls run the full static evaluator; symbolic runtime arguments lower to NNF difference-logic + membership + boolean predicates and are discharged by the DBM prover (`E0306` if outside the decidable fragment). Proofs over a `bool` subject (`\ok: bool, ...`) refine caller `if`/`while` branches on truthiness. On `?T` / `!<T, E>` returns, a subject-referencing return proof matching `T` applies to `Some(v)` / `Ok(v)` payloads and propagates on `?` / `if let` / `match`. Return-independent exit postconditions can be written directly inline on the same line after `ReturnType` (`-> () In<k, m>`, `-> |> Positive NonEmpty<xs>`) or in `SignatureWhereClause` (`where -> In<k, m>`), while scope-level entry preconditions appear in `SignatureWhereClause` (`where NonEmpty<xs>`, useful for `&up(...)`-captured environment invariants, member projections `s.lo`, or multi-parameter relations). Both inline exit proofs and `SignatureWhereClause` proofs apply `bool` Type Functions directly with all value arguments in `<...>` without piping a subject: entry preconditions are verified at call sites and seeded on entry, and exit postconditions are verified unconditionally on every exit path (including `None`/`Err` and `-> ()`) and seeded into the caller after the call. Lint `proof_placement` (configured via `lint.options.proof_placement` = `"signature"` [default] | `"where_multi"` | `"any"`) governs placement style between signature-inline and `where` proofs. Functions with static parameter or entry `where` proofs cannot decay to first-class `CallableType` values (`E0534`; return-only and exit-proof-only functions may decay), anonymous closures forbid static proofs (`E0534`), public signatures cannot leak private proof Type Functions (`E0910`), and `.rili` interfaces verify contravariant entry / covariant exit proof compatibility and bidirectional public type-invariant compatibility (`E0552`).
+- **Immutable `let` proofs (`E0120`, `E0323`)**: `let x |> Proof = expr` and `let x: T |> Proof = expr` verify `Proof` on `expr` and seed the proved facts into the block's DBM environment. Static proofs on `var`, `let mut`, `let ^mut`, `let ref`, `let via`, and `let ... else` bindings are prohibited (`E0120`).
+- **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam`, `MetaParam`, `CallableType` parameter, `StaticValueParamDecl`, `TypeFnParam`, or named `ReturnSpec` with a leading `StaticProof` / `PipelineConstraint` may omit its explicit type (`E0544` if neither type nor proof is written; `E0344` if the leading proof does not uniquely determine a concrete type). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
 
 ```ebnf
 FunctionDecl         ::= { MetaAttr } [ Visibility ] "fn" ValueName [ GenericParams ]
                          "(" [ ParameterList ] ")" ReturnSpec
-                         [ [ SignatureWhereClause ] Block ]
+                         [ SignatureWhereClause ] [ Block ]
 SignatureWhereClause ::= "where" SignatureWhereList
 SignatureWhereList   ::= SignatureWhereItem { Separator SignatureWhereItem } [ Separator ]
-SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl
+SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl | WhereProof
+WhereProof           ::= [ "->" ] QualifiedName [ GenericArgs ]
 ParameterList        ::= Parameter { "," Parameter } [ "," ]
 Parameter            ::= RegularParam | MetaParam
 RegularParam         ::= [ ParameterMode ] ( ValueName | Wildcard )
-                         [ ":" TypeExpression ] { SignatureGuard }
+                         [ ":" TypeExpression ] { StaticProof }
                          [ "=" Expression ]
 MetaParam            ::= "meta" ( ValueName | Wildcard ) [ ":" TypeExpression ]
                          { "|>" PipelineConstraint } [ "=" Expression ]
 ParameterMode        ::= "mut" | "^mut" | "ref" | "new" | "via"
-ReturnSpec           ::= [ EffectAnnot ] [ StateAnnot ] "->" ReturnType { SignatureGuard }
-SignatureGuard       ::= "|>" [ "ref" ] QualifiedName [ GenericArgs ] [ "(" [ GuardArgList ] ")" ]
-GuardArgList         ::= GuardArg { "," GuardArg } [ "," ]
-GuardArg             ::= [ ValueName ":" ] [ "ref" ] Expression
-ReturnType           ::= [ ReturnMode ] TypeExpression
+ReturnSpec           ::= [ EffectAnnot ] [ StateAnnot ] "->" ReturnType { InlineExitProof }
+InlineExitProof      ::= QualifiedName [ GenericArgs ]
+StaticProof          ::= "|>" QualifiedName [ GenericArgs ]
+ReturnType           ::= [ ReturnMode ] ( TypeExpression { StaticProof } | StaticProof { StaticProof } )
 ReturnMode           ::= "new"
                        | "infer"
                        | ( "ref" | "^mut" ) "(" ReturnSources ")"
@@ -2224,7 +2220,7 @@ Under `MatchCallable`, a callable of actual signature $C_{\text{act}}$ matches e
 ```ebnf
 CallableType        ::= ( "fn" | "ctl" ) "(" [ ParameterTypeList ] ")" [ CallableAnnot ] "->" ReturnType
 ParameterTypeList   ::= ParameterTypeItem { "," ParameterTypeItem } [ "," ]
-ParameterTypeItem   ::= [ ParameterMode ] [ ValueName ":" ] TypeExpression
+ParameterTypeItem   ::= [ ParameterMode ] ( ValueName ( ":" TypeExpression { StaticProof } | StaticProof { StaticProof } ) | TypeExpression { StaticProof } )
 CallableAnnot       ::= "@&"
                       | EffectAnnot [ "@" | "@fn" ] [ CallableStateAnnot ]
                       | ( "@" | "@fn" ) [ CallableStateAnnot ]
@@ -2284,7 +2280,7 @@ test_returns()
 ```ril
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
-type HasRows = \s: Shelf -> if len(s.rows) > 0 { <()> } else { <never> }
+type HasRows = \s: Shelf -> len(s.rows) > 0
 
 fn shared_shelf(^mut cell: Cell) &^mut &return(^mut cell) -> new Shelf |> HasRows {
     Shelf.{ rows: [^mut cell] }
@@ -2802,7 +2798,7 @@ assert(ints == [1] && tags == ["a"])
 | `EffectOpDecl` limits (`E0412`, `E0538`, `E0547`, `E0401`, `E0546`) | Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`@fn`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit effect row parameters `<@E>` declared on `eff` are allowed). `ctl` ops additionally forbid call-scoped `ref`/`mut` parameters and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`) |
 | Dynamic stack dispatch | Closures and `where`-local `fn`s do not capture outer `with` handlers; all invoked `@Eff` effects remain in their signatures and dispatch dynamically along the active call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s **parent** stack frame. For `ctl` ops, frames from `H` (inclusive, deep handler) to the `op` call site are captured in `k`; `k(v)` splices that slice onto the resumer's stack |
 | `ctl(...)` typing & `unwind_ctl` (`E0625`, `E0549`, `E0301`) | Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter of type `ctl() @E_res [&S_res] -> R` (when `OpRet ≡ ()`) or `ctl(OpRet) @E_res [&S_res] -> R`. Every `ctl(...)` is **must-consume (`E0625`)**, discharged by invoking `k(...)` once (`E0549` on reuse) or calling `unwind_ctl(k)`. A wildcard `_` continuation parameter runs `unwind_ctl(k)` before the arm body. `unwind_ctl(k)` (`E0301` on non-`ctl(...)`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels |
-| Control-flow & escape (`E0707`, `E0528`, `E0510`, `E0604`) | A `ctl`-bearing `with { ... }` or nested-block statement `with ctl` forbids outer `return`/`break`/`continue`/`?` (`E0707`). At a function's top-level block, `return e`/`?` under statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary with `e` (return signature guards run only when the function returns). Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`/`E0526`). If `k` escapes the `with` boundary, outer captures are checked as escaping captures (forbidding unshared `let mut`, call-scoped `mut`, `var`, and `ref`) |
+| Control-flow & escape (`E0707`, `E0528`, `E0510`, `E0604`) | A `ctl`-bearing `with { ... }` or nested-block statement `with ctl` forbids outer `return`/`break`/`continue`/`?` (`E0707`). At a function's top-level block, `return e`/`?` under statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary with `e`. Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`/`E0526`). If `k` escapes the `with` boundary, outer captures are checked as escaping captures (forbidding unshared `let mut`, call-scoped `mut`, `var`, and `ref`) |
 | Arm compatibility (`E0407`, `E0534`, `E0616`) | Deep handler arms run 0..N times and reject `ctl(...)` (`E0534`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter modes (`E0407`), return mode, and parameter `&^mut`/`&return(...)` exact (`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations |
 | Spreading & labels (`E0620`–`E0622`, `E0313`, `E0612`, `E0618`, `E0626`) | `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, and spliced ops share identity (`E0622` if handled twice in one `with`). Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`). Uncovered effects fail `E0612` (block-local `eff` fails `E0618`); declared effects never exercised on any reachable path fail `E0626` |
 
@@ -2821,7 +2817,7 @@ EffectDecl         ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericPar
 EffectMemberList   ::= EffectMember { Separator EffectMember } [ Separator ]
 EffectMember       ::= EffectSpread | EffectOpDecl
 EffectSpread       ::= ".." TypeReference
-EffectOpDecl       ::= { MetaAttr } ( "fn" | "ctl" ) ValueName "(" [ ParameterTypeList ] ")" [ StateAnnot ] "->" ReturnType
+EffectOpDecl       ::= { MetaAttr } ( "fn" | "ctl" ) ValueName "(" [ ParameterTypeList ] ")" [ StateAnnot ] "->" ReturnType { InlineExitProof } [ SignatureWhereClause ]
 EffectAnnot        ::= EffectClause { EffectClause }
 EffectClause       ::= "@" ( SystemEffect | EffectIdentifier )
 SystemEffect       ::= "io"
@@ -3208,8 +3204,8 @@ fn main() @io -> new !<(), str> {
 ### Prelude Scope
 
 The implicit prelude encloses every compilation unit and inline `sub`:
-- **Types & effects**: Primitive types, `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `FieldMode`, `Derived<T>`, `Scoped<T>`, and `@io`.
-- **Static checks, proofs, patterns & type helpers**: `SharedObject`, `LenTarget`, `InTarget`, `InnerTarget`, `Inner`, `KeyOf`, the static-only type pattern `Nominal<pat>`, and 14 orthogonal static proof Type Functions: `NonZero`, `Nat`, `Positive`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `Len`, `SameLen`, `InBounds`, `In`, `Always`, `Implies`, and `Iff`.
+- **Types & effects**: Primitive types, the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `FieldMode`, `Derived<T>`, `Scoped<T>`, and `@io`.
+- **Static checks, proofs, patterns & type helpers**: `SharedObject`, `LenTarget`, `InTarget`, `InnerTarget`, `Inner`, `KeyOf`, the static-only type pattern `Nominal<pat>`, and 14 `bool`-returning static proof Type Functions: `NonZero`, `Nat`, `Positive`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `Len`, `SameLen`, `AtLeastLen`, `WithinLen`, `InBounds`, `In`, and `TrueAtLeastLen`.
 - **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Reflect` (providing `TypeKind`, `FieldKey`, `RecordTarget`, `type_name`, `type_kind`, `fields`, `sum_tags`, `attrs`, `field_attrs`, `variant_attrs`, `has_default`).
 - **Explicit standard imports**: `use ril/panic`, `use ril/io`, `use ril/file`, `use ril/time`, and `use ril/platform`.
 
@@ -3217,7 +3213,7 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 
 | Built-in | Canonical signature | Phase & specification |
 | :--- | :--- | :--- |
-| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int \|> Nat` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`) |
+| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> \|> Nat` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`) |
 | `inner` | `pub fn inner<W \|> InnerTarget>(via wrapper: W) -> infer Inner<W>` | Dual-phase: unwraps accessible nominal wrapper (or `Derived<W>`, lifting `InnerTarget`/`Inner`) to its payload (`()` for unit nominals; `inner(mut x)` is a scoped path projection usable on `Derived<W>` or as an immediate `mut` path receiver, unable to bind a second unshared `let mut` alias, `E0510`; `E0308` on sealed `opaque`, `E0301` on non-nominals) |
 | `clone` | `pub fn clone<T \|> SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
 | `derive` | `pub fn derive<T \|> SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0308`, `E0607`, `E0616`) |
@@ -3429,7 +3425,7 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0406`** | [`InvalidArgumentModeError`](#parameter-modes-caller-obligations-and-defaults) |
 | **`E0407`** | [`CallableParameterModeMismatchError`](#callable-compatibility) |
 | **`E0408`** | [`InvalidDefaultParameterReferenceError`](#default-parameters-and-named-arguments); [Record Types and Open Record Tails](#record-types-and-open-record-tails) |
-| **`E0409`** | [`ImpureParameterDefaultError`](#default-parameters-and-named-arguments); [Signature Guards](#signature-guards); [Record Types and Open Record Tails](#record-types-and-open-record-tails) |
+| **`E0409`** | [`ImpureParameterDefaultError`](#default-parameters-and-named-arguments); [Record Types and Open Record Tails](#record-types-and-open-record-tails) |
 | **`E0410`** | [`InvalidMutableArgumentTargetError`](#parameter-modes-caller-obligations-and-defaults) |
 | **`E0411`** | [`InvalidNewParameterError`](#parameter-modes-caller-obligations-and-defaults) |
 | **`E0412`** | [`InvalidModeInferencePlacementError`](#access-mode-inference-with-via-and-infer) |
@@ -3461,10 +3457,10 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0537`** | [`LiveCollectionInvalidationError`](#indexing-slicing-and-static-field-projection) |
 | **`E0538`** | [`InvalidStateClauseError`](#state-groups-and-captured-layers) |
 | **`E0543`** | [`UnanchoredRefSourceError`](#subtyping-reception-and-callable-compatibility) |
-| **`E0544`** | [`MissingInferredFunctionAnnotationError`](#mandatory-signature-inference-and-completion); [Signature Guards](#signature-guards) |
+| **`E0544`** | [`MissingInferredFunctionAnnotationError`](#mandatory-signature-inference-and-completion); [Static Proofs](#static-proofs) |
 | **`E0545`** | [`InvalidReturnSourceError`](#return-construction-access-modes-and-sources) |
 | **`E0546`** | [`InvalidNewReturnError`](#return-construction-access-modes-and-sources) |
-| **`E0547`** | [`InvalidOpenEffectOrStatePlacementError`](#closed-and-open-effect-and-state-sets); [Effect Declarations and Handlers](#effect-declarations-and-handlers) |
+| **`E0547`** | [`InvalidOpenEffectOrStatePlacementError`](#closed-open-and-polymorphic-effect-and-state-sets); [Effect Declarations and Handlers](#effect-declarations-and-handlers) |
 | **`E0548`** | [`InvalidNewSourceError`](#parameter-modes-caller-obligations-and-defaults) |
 | **`E0549`** | [`UseAfterNewHandoffError`](#new-qualified-locals-and-mode-preserving-reception) |
 | **`E0550`** | [`RedundantModeViaError`](#inference-domains-and-signature-completion) |
@@ -3504,8 +3500,8 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0708`** | [`InvalidMetadataPlacementError`](#declaration-metadata-attributes) |
 | **`E0710`** | [`IllegalControlTransferInFallbackError`](#pipeline-and-fallible-operators) |
 | **`E0711`** | [`InvalidResultFallbackError`](#pipeline-and-fallible-operators) |
-| **`E0712`** | [`InvalidPropagationOperandError`](#pipeline-and-fallible-operators); [Signature Guards](#signature-guards) |
-| **`E0713`** | [`IncompatiblePropagationTargetError`](#pipeline-and-fallible-operators); [Signature Guards](#signature-guards) |
+| **`E0712`** | [`InvalidPropagationOperandError`](#pipeline-and-fallible-operators) |
+| **`E0713`** | [`IncompatiblePropagationTargetError`](#pipeline-and-fallible-operators) |
 | **`E0714`** | [`InvalidFallbackOperandError`](#pipeline-and-fallible-operators) |
 | **`E0715`** | [`InvalidSafeAccessReceiverError`](#pipeline-and-fallible-operators) |
 | **`E0720`** | [`UnusedFallibleResultError`](#mandatory-inspection-of-fallible-results) |

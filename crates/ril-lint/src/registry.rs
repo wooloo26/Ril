@@ -532,6 +532,15 @@ pub const REDUNDANT_PROOF_BASE_TYPE: LintDescriptor = LintDescriptor {
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
 };
+pub const PROOF_PLACEMENT: LintDescriptor = LintDescriptor {
+    id: "proof_placement",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Static proof placement does not match `lint.options.proof_placement` (`signature`, `where_multi`, or `any`)",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -589,6 +598,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &LARGE_FUNCTION,
     &UNEXPECTED_BEHAVIOR_IN_PUB,
     &REDUNDANT_PROOF_BASE_TYPE,
+    &PROOF_PLACEMENT,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

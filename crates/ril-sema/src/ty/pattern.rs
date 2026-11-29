@@ -947,13 +947,19 @@ impl Checker<'_> {
             }
             Pattern::Type(id) => {
                 let mut local = env.clone();
+                local.allow_domain = true;
                 if let Ty::TypeValue(Some(inner)) = input {
                     if matches!(**inner, Ty::Param(_)) && !self.is_pattern_only_type(env, *id) {
-                        let key = self
-                            .type_expr(&mut local, *id)
-                            .display(self.hir)
-                            .to_string();
-                        (false, HashSet::from([key]))
+                        let ty = self.type_expr(&mut local, *id);
+                        let keys = match self.normalize(&ty) {
+                            Ty::Domain(members) => members
+                                .into_iter()
+                                .map(|m| m.display(self.hir).to_string())
+                                .collect(),
+                            Ty::Never => HashSet::new(),
+                            other => HashSet::from([other.display(self.hir).to_string()]),
+                        };
+                        (false, keys)
                     } else {
                         (false, HashSet::new())
                     }
@@ -993,20 +999,36 @@ impl Checker<'_> {
             return;
         };
         let ast = self.ast(local.file);
+        let expand_type = |checker: &mut Self, env: &mut Env, ty_id: TypeId| -> Vec<Ty> {
+            let prev = env.allow_domain;
+            env.allow_domain = true;
+            let ty = checker.type_expr(env, ty_id);
+            env.allow_domain = prev;
+            match checker.normalize(&ty) {
+                Ty::Domain(members) => members,
+                Ty::Never => Vec::new(),
+                other => vec![other],
+            }
+        };
         let facts: Vec<_> = match &ast.pattern(pattern).value {
             Pattern::Type(ty) if !self.is_pattern_only_type(local, *ty) => {
-                vec![self.type_expr(local, *ty)]
+                expand_type(self, local, *ty)
             }
             Pattern::Type(_) => Vec::new(),
-            Pattern::Or(items) => items
-                .iter()
-                .filter_map(|&item| match ast.pattern(item).value {
-                    Pattern::Type(id) if !self.is_pattern_only_type(local, id) => {
-                        Some(self.type_expr(local, id))
-                    }
-                    _ => None,
-                })
-                .collect(),
+            Pattern::Or(items) => {
+                let ids: Vec<_> = items
+                    .iter()
+                    .filter_map(|&item| match ast.pattern(item).value {
+                        Pattern::Type(id) if !self.is_pattern_only_type(local, id) => Some(id),
+                        _ => None,
+                    })
+                    .collect();
+                let mut out = Vec::new();
+                for id in ids {
+                    out.extend(expand_type(self, local, id));
+                }
+                out
+            }
             _ => local
                 .domains
                 .get(&parameter)
@@ -1025,6 +1047,20 @@ impl Checker<'_> {
         } else if !facts.is_empty() {
             local.domains.insert(parameter, facts);
         }
+        // Re-evaluate dependent generic bounds (e.g. `To: NextState<From>`) after narrowing.
+        if !local.dependent_bounds.is_empty() {
+            let deps = local.dependent_bounds.clone();
+            for (dep_id, bound_ids) in deps {
+                if local.generics.contains_key(&dep_id) {
+                    continue;
+                }
+                if let Some(dom) = self.resolve_domain_bound(local, &bound_ids)
+                    && !dom.iter().any(|t| matches!(t, Ty::Unknown))
+                {
+                    local.domains.insert(dep_id, dom);
+                }
+            }
+        }
     }
 
     pub(super) fn is_pattern_only_type(&self, env: &Env, id: TypeId) -> bool {
@@ -1036,6 +1072,7 @@ impl Checker<'_> {
             | Type::PatternWildcard
             | Type::PatternLiteral(_) => true,
             Type::Option(inner) => self.is_pattern_only_type(env, *inner),
+            Type::TypeSet(members) => members.iter().any(|&m| self.is_pattern_only_type(env, m)),
             Type::Result(ok, err) => {
                 self.is_pattern_only_type(env, *ok) || self.is_pattern_only_type(env, *err)
             }
@@ -1726,7 +1763,32 @@ impl Checker<'_> {
                 }
                 Ok(true)
             }
-            _ => Ok(self.type_expr(env, pattern) == target),
+            (Type::TypeSet(members), _) => {
+                let members = members.clone();
+                for member in members {
+                    let mut attempt = env.clone();
+                    if self.match_type_pattern_inner(&mut attempt, member, &target, strict_eval)? {
+                        *env = attempt;
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            _ => {
+                let prev = env.allow_domain;
+                env.allow_domain = true;
+                let pat_ty = self.type_expr(env, pattern);
+                env.allow_domain = prev;
+                let pat_ty = self.normalize(&pat_ty);
+                match (&pat_ty, &target) {
+                    (Ty::Domain(members), Ty::Domain(_)) => {
+                        Ok(pat_ty == target
+                            || members.len() == 1 && members.first() == Some(&target))
+                    }
+                    (Ty::Domain(members), _) => Ok(members.iter().any(|m| m == &target)),
+                    _ => Ok(pat_ty == target),
+                }
+            }
         }
     }
 

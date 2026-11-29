@@ -225,6 +225,17 @@ impl Checker<'_> {
         result: Eval,
         required: bool,
     ) -> Option<Value> {
+        let value = self.finish_eval_unrecorded(span, result, required)?;
+        self.static_values.insert(span, value.clone());
+        Some(value)
+    }
+
+    pub(in crate::ty) fn finish_eval_unrecorded(
+        &mut self,
+        span: Span,
+        result: Eval,
+        required: bool,
+    ) -> Option<Value> {
         match result {
             Ok(value) | Err(Signal::Return(value)) => {
                 if value.contains_closure() {
@@ -237,7 +248,6 @@ impl Checker<'_> {
                     }
                     return None;
                 }
-                self.static_values.insert(span, value.clone());
                 Some(value)
             }
             Err(Signal::Dependent(span)) => {

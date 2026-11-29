@@ -76,7 +76,7 @@ pub fn cmp(a: int, b: int) -> new Ordering {
 }
 
 -- Raises `base` to the non-negative integer power `exp` (`pow(0, 0) == 1`).
-pub fn pow(base: int, exp: Nat) -> int {
+pub fn pow(base: int, exp |> Nat) -> int {
     var result = 1
     var factor = base
     var e = exp
@@ -93,7 +93,7 @@ pub fn pow(base: int, exp: Nat) -> int {
 }
 
 -- Returns the non-negative absolute value of `x`.
-pub fn abs(x: int) -> Nat {
+pub fn abs(x: int) -> |> Nat {
     if x < 0 {
         -x
     } else {
@@ -102,7 +102,7 @@ pub fn abs(x: int) -> Nat {
 }
 
 -- Euclidean division satisfying `a == div_euclid(a, b) * b + rem_euclid(a, b)`.
-pub fn div_euclid(a: int, b: NonZero) -> int {
+pub fn div_euclid(a: int, b |> NonZero) -> int {
     let q = a / b
     let r = a % b
     if r < 0 {
@@ -117,7 +117,7 @@ pub fn div_euclid(a: int, b: NonZero) -> int {
 }
 
 -- Euclidean remainder satisfying `0 <= rem_euclid(a, b) < abs(b)`.
-pub fn rem_euclid(a: int, b: NonZero) -> Nat {
+pub fn rem_euclid(a: int, b |> NonZero) -> |> Nat {
     let r = a % b
     if r < 0 {
         let adjusted = r + abs(b)
@@ -132,7 +132,7 @@ pub fn rem_euclid(a: int, b: NonZero) -> Nat {
 }
 
 -- Returns the smaller of `a` and `b`.
-pub fn min(a: int, b: int) -> AtMost<a> |> AtMost<b> {
+pub fn min(a: int, b: int) -> |> AtMost<a> |> AtMost<b> {
     if a < b {
         a
     } else {
@@ -141,7 +141,7 @@ pub fn min(a: int, b: int) -> AtMost<a> |> AtMost<b> {
 }
 
 -- Returns the larger of `a` and `b`.
-pub fn max(a: int, b: int) -> AtLeast<a> |> AtLeast<b> {
+pub fn max(a: int, b: int) -> |> AtLeast<a> |> AtLeast<b> {
     if a > b {
         a
     } else {
@@ -150,7 +150,7 @@ pub fn max(a: int, b: int) -> AtLeast<a> |> AtLeast<b> {
 }
 
 -- Restricts `x` to the inclusive range `[lo, hi]`.
-pub fn clamp(x: int, lo: int, hi: AtLeast<lo>) -> Between<lo, hi> {
+pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> |> Between<lo, hi> {
     if x < lo {
         lo
     } else if x > hi {

@@ -7,7 +7,7 @@ use ril_source::span::Span;
 
 use super::{
     BlockId, Builder, DraftOp, Instruction, IntBinOp, IntLowering, Loop, ManagedInt, Register,
-    Result, Target, Terminator, Work,
+    Result, Terminator,
 };
 
 impl Builder<'_, '_> {
@@ -937,81 +937,7 @@ impl Builder<'_, '_> {
 
     pub(super) fn return_value(&mut self, value: Register) -> Result<()> {
         self.unwind_scopes_to(0);
-        if !self.running_guard && !self.guards.is_empty() {
-            self.run_exit_guards(value)?;
-        }
         self.terminate(Terminator::Return(value));
-        Ok(())
-    }
-
-    fn run_exit_guards(&mut self, value: Register) -> Result<()> {
-        let check_some = self.block(0);
-        let good = self.block(0);
-        let done = self.block(0);
-        let ok = self.string("Ok");
-        let some = self.string("Some");
-        let ok = self.runtime("ril_rt_is_tag", vec![value, ok]);
-        self.terminate(Terminator::Branch {
-            condition: ok,
-            yes: good,
-            no: check_some,
-        });
-        self.current = Some(check_some);
-        let some = self.runtime("ril_rt_is_tag", vec![value, some]);
-        self.terminate(Terminator::Branch {
-            condition: some,
-            yes: good,
-            no: done,
-        });
-        self.current = Some(good);
-        let zero = self.integer("0");
-        let input = self.runtime("ril_rt_load", vec![value, zero]);
-        for guard in self.guards.clone() {
-            self.run_guard(guard, input)?;
-        }
-        self.terminate(Terminator::Jump(done, Vec::new()));
-        self.current = Some(done);
-        Ok(())
-    }
-
-    pub(super) fn run_guard(&mut self, guard: ExprId, value: Register) -> Result<()> {
-        let ast = self.ast();
-        let mut node = ast.expr(guard);
-        if let Expr::Unary { op, value } = &node.value
-            && op.value == "ref"
-        {
-            node = ast.expr(*value);
-        }
-        let (callee, args) = if let Expr::Call { callee, args } = &node.value {
-            (ast.expr(*callee), args.as_slice())
-        } else {
-            (node, &[][..])
-        };
-        let Expr::Path(path) = &callee.value else {
-            return Err(self.unsupported(node.span, "signature guard expression"));
-        };
-        let id = self
-            .global
-            .resolve(path.span)
-            .ok_or_else(|| self.unsupported(node.span, "signature guard target"))?;
-        let mut arguments = vec![value];
-        for argument in args {
-            arguments.push(self.expr(argument.value)?);
-        }
-        let captures = self.named_captures(id);
-        let environment = (!captures.is_empty()).then(|| self.environment(&captures));
-        let (types, statics) = self.project_callee_env(id, node.span, Default::default());
-        let function = self.global.queue(Work::Named(id, types, captures, statics));
-        let target = environment.map_or(Target::Function(function), |environment| {
-            Target::FunctionWithEnv {
-                function,
-                environment,
-            }
-        });
-        let output = self.invoke(target, arguments, false);
-        let prior = std::mem::replace(&mut self.running_guard, true);
-        self.propagate(output)?;
-        self.running_guard = prior;
         Ok(())
     }
 

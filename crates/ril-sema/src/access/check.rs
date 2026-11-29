@@ -134,7 +134,7 @@ struct Context {
     returns: Vec<Span>,
     declared_contained: Vec<(Access, Span)>,
     return_values: Vec<Datum>,
-    return_guards: Vec<ExprId>,
+    return_guards: Vec<ril_syntax::syntax::Path>,
     loop_owner: Option<Span>,
     reachable: bool,
     shadow: bool,
@@ -316,11 +316,12 @@ struct Analyzer<'a> {
     generic_linear_calls: Vec<(DefinitionId, Span)>,
 }
 
-fn collect(
-    program: &TypedProgram,
+fn collect<'a>(
+    program: &'a TypedProgram,
+    reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
     storage_read_sites: BTreeMap<storage::ReadSite, usize>,
-) -> Analyzer<'_> {
+) -> Analyzer<'a> {
     let mut analyzer = Analyzer {
         program,
         diagnostics: Vec::new(),
@@ -359,9 +360,21 @@ fn collect(
     };
     analyzer.load_interface_calls();
     for file in program.hir.files() {
+        let is_pruned_stdlib = reachable_stdlib.is_some() && program.hir.is_stdlib_file(file.id);
         let mut ledger = Ledger::default();
         let mut context = Context::new(Span::new(file.id, 0, 0));
         for &item in &file.ast.items {
+            if is_pruned_stdlib
+                && let StmtKind::Function(fun) = &file.ast.stmt(item).value.kind
+                && fun.body.is_some()
+                && let Some(fn_id) = program
+                    .hir
+                    .resolve(fun.name.span)
+                    .and_then(Resolution::definition)
+                && reachable_stdlib.is_some_and(|set| !set.contains(&fn_id))
+            {
+                continue;
+            }
             analyzer.statement(&mut context, &mut ledger, item, false);
         }
         analyzer.check_results(&ledger, &BTreeSet::new());
@@ -374,7 +387,17 @@ pub(super) fn analyze_with_mode(
     program: &TypedProgram,
     mode: super::AnalysisMode,
 ) -> (Analysis, Vec<Diagnostic>) {
-    let mut analyzer = storage::solve_recursive_storage(program);
+    analyze_with_mode_impl(program, mode, true)
+}
+
+fn analyze_with_mode_impl(
+    program: &TypedProgram,
+    mode: super::AnalysisMode,
+    prune_unreachable_stdlib: bool,
+) -> (Analysis, Vec<Diagnostic>) {
+    let reachable_stdlib = (prune_unreachable_stdlib && program.hir.all_stdlib_embedded())
+        .then(|| program.hir.reachable_stdlib_defs());
+    let mut analyzer = storage::solve_recursive_storage(program, reachable_stdlib.as_ref());
     analyzer.link_higher_order_calls();
     analyzer.check_snapshot_calls();
     let facts = horn::solve(&analyzer.rules);
@@ -686,4 +709,28 @@ fn is_assignment(token: &str) -> bool {
         token,
         "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
     )
+}
+
+#[cfg(test)]
+mod stdlib_verification_tests {
+    use super::*;
+
+    #[test]
+    fn all_embedded_stdlib_modules_pass_full_type_and_access_checks() {
+        let path = std::path::PathBuf::from("__ril_stdlib_full_check__.ril");
+        let id = FileId::from_path(&path);
+        let source = ril_source::span::SourceFile::from_bytes(id, path, b"")
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = ril_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast = ril_syntax::parser::parse(&source, &tokens, ril_syntax::parser::FileKind::Module)
+            .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = ril_hir::File::new(source, ril_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            ril_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        let typed = crate::ty::check_full_stdlib(hir, None)
+            .unwrap_or_else(|e| panic!("stdlib typecheck failed: {e:?}"));
+        let (_analysis, diags) =
+            analyze_with_mode_impl(&typed, crate::access::AnalysisMode::Check, false);
+        assert!(diags.is_empty(), "stdlib access check failed: {diags:?}");
+    }
 }

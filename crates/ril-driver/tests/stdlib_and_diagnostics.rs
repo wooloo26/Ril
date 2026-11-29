@@ -600,14 +600,9 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
             Code::E0409,
         ),
         (
-            "fn in_range(v: int, lo: int, hi: int) -> ?() { if v >= lo && v <= hi { Some(()) } else { None } }\nfn f(x: int |> in_range(0, \"bad\")) -> ?int { Some(x) }\nfn main() -> () {}\n",
+            "fn in_range(v: int, lo: int, hi: int) -> ?() { if v >= lo && v <= hi { Some(()) } else { None } }\nfn f(x: int |> in_range) -> ?int { Some(x) }\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
-        ),
-        (
-            "fn in_range(v: int, lo: int, hi: int) -> ?() { if v >= lo && v <= hi { Some(()) } else { None } }\nfn f(x: int |> in_range(0)) -> ?int { Some(x) }\nfn main() -> () {}\n",
-            Stage::Type,
-            Code::E0314,
+            Code::E0306,
         ),
         (
             "use ril/panic\nfn main() -> () { let _ = Panic::recover(42) }\n",

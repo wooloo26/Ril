@@ -74,6 +74,7 @@ impl Checker<'_> {
             Expr::Meta(inner) => self.evaluate(env, slots, *inner, fuel),
             Expr::Quote(ty) => {
                 let mut quoted = env.clone();
+                quoted.allow_domain = true;
                 quoted.generics.extend(
                     slots
                         .locals
@@ -520,7 +521,116 @@ impl Checker<'_> {
         let id = self
             .resolve(path.span)
             .ok_or_else(|| nonstatic(path.span))?;
+        if env.phase == crate::ty::check::Phase::TypeEval
+            && self.hir.definition(id).kind == DefinitionKind::Type
+            && self.is_bool_proof_tf_readonly(id)
+        {
+            return self.eval_bool_type_fn(env, slots, id, path, fuel);
+        }
         self.eval_def(env, slots, id, path.span, fuel)
+    }
+
+    fn eval_bool_type_fn(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        id: DefinitionId,
+        path: &syntax::Path,
+        fuel: &mut Budget,
+    ) -> Eval {
+        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+            return Err(Signal::Error(
+                Code::E0811,
+                path.span,
+                "static proof exceeded the evaluation budget",
+            ));
+        }
+        let def = self.hir.definition(id);
+        let stmt = def.stmt.ok_or_else(|| nonstatic(path.span))?;
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Err(nonstatic(path.span));
+        };
+        let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
+            return Err(nonstatic(path.span));
+        };
+        let tf_params = tf_params.clone();
+        let tf_body = *tf_body;
+        let angle_args: Vec<syntax::GenericArg> = path
+            .segments
+            .last()
+            .map(|s| s.arguments.clone())
+            .unwrap_or_default();
+        let mut local = Env::new(def_file, def_scope);
+        local.phase = crate::ty::check::Phase::TypeEval;
+        local.caller_scope = Some(env.effective_scope());
+        local.error_span = Some(env.error_span.unwrap_or(path.span));
+        local.domains = env.domains.clone();
+
+        let (type_params, subject_opt, trailing_params) =
+            crate::ty::forms::partition_type_fn_params(&tf_params);
+        let mut value_params: Vec<&syntax::GenericParam> = Vec::new();
+        if let Some(subject) = subject_opt {
+            value_params.push(subject);
+            value_params.extend(trailing_params.iter());
+        }
+        let mut bound_values: Vec<(&syntax::GenericParam, GenericValue)> = Vec::new();
+        if !value_params.is_empty() {
+            for (idx, param) in value_params.iter().enumerate() {
+                let val = if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.get(idx) {
+                    self.evaluate(env, slots, *arg_expr, fuel)?
+                } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
+                    self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
+                } else {
+                    return Err(nonstatic(path.span));
+                };
+                let gv = GenericValue::Data(val);
+                if let Some(pid) = self.resolve(param.name.span) {
+                    local.generics.insert(pid, gv.clone());
+                }
+                bound_values.push((param, gv));
+            }
+            let explicit_type_args = angle_args.get(value_params.len()..).unwrap_or(&[]);
+            for (idx, tp) in type_params.iter().enumerate() {
+                if let Some(pid) = self.resolve(tp.name.span) {
+                    let gv = if let Some(arg) = explicit_type_args.get(idx) {
+                        self.generic_argument(env, tp, arg, path.span)
+                    } else {
+                        GenericValue::Type(crate::ty::Ty::Unknown)
+                    };
+                    local.generics.insert(pid, gv);
+                }
+            }
+        } else {
+            for (idx, tp) in tf_params.iter().enumerate() {
+                if let Some(pid) = self.resolve(tp.name.span) {
+                    let gv = if let Some(arg) = angle_args.get(idx) {
+                        self.generic_argument(env, tp, arg, path.span)
+                    } else if let Some(default) = &tp.default {
+                        self.generic_argument(&mut local, tp, default, path.span)
+                    } else {
+                        return Err(nonstatic(path.span));
+                    };
+                    local.generics.insert(pid, gv);
+                }
+            }
+        }
+        let diags_before = self.diagnostics.len();
+        for (param, val) in bound_values {
+            self.validate_static_checks(&mut local, param, &val, path.span);
+        }
+        if self.diagnostics.len() > diags_before {
+            self.diagnostics.truncate(diags_before);
+            return Ok(Value::Bool(false));
+        }
+        self.stack.push(id);
+        let result = self.evaluate(&mut local, &mut Frame::default(), tf_body, fuel);
+        self.stack.pop();
+        match result {
+            Ok(v) | Err(Signal::Return(v)) => Ok(v),
+            Err(sig) => Err(sig),
+        }
     }
 
     fn eval_def(
