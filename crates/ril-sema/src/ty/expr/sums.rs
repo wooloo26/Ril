@@ -31,7 +31,7 @@ impl<'a> Checker<'a> {
         if actual.definition == target.definition {
             return actual.arguments == target.arguments;
         }
-        if (target.kind == AdtKind::OpaqueSum && env.scope != target.defining_scope)
+        if (target.kind == AdtKind::OpaqueSum && !target.is_transparent_in(self.hir, env.scope))
             || !active.insert(target.definition)
         {
             return false;

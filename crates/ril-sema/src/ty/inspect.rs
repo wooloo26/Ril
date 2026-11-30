@@ -208,7 +208,7 @@ impl Builder<'_, '_> {
                     .clone();
                 match adt.kind {
                     AdtKind::Opaque | AdtKind::OpaqueSum
-                        if adt.defining_scope != self.env.scope =>
+                        if !adt.is_transparent_in(self.checker.hir, self.env.scope) =>
                     {
                         Node::Redacted(format!("<{name}>"))
                     }

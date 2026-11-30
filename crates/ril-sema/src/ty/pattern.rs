@@ -430,7 +430,7 @@ impl Checker<'_> {
         match (name, ty) {
             (_, Ty::Adt(adt))
                 if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && adt.defining_scope != env.scope =>
+                    && !adt.is_transparent_in(self.hir, env.scope) =>
             {
                 self.error(Code::E0308, span, "opaque representation is sealed");
                 Vec::new()
@@ -449,6 +449,7 @@ impl Checker<'_> {
                     let parent_adt = Ty::Adt(std::sync::Arc::new(super::Adt {
                         definition: parent,
                         kind: AdtKind::Sum,
+                        pkg_opaque: false,
                         is_linear: parent_is_linear,
                         defining_scope: parent_def.scope,
                         visibility: parent_def.visibility,
@@ -520,7 +521,7 @@ impl Checker<'_> {
         match ty {
             Ty::Adt(adt)
                 if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && adt.defining_scope != env.scope =>
+                    && !adt.is_transparent_in(self.hir, env.scope) =>
             {
                 self.error(Code::E0308, span, "opaque representation is sealed");
                 Vec::new()
@@ -846,11 +847,11 @@ impl Checker<'_> {
     ) {
         let input_sealed = matches!(
             normalized,
-            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && env.scope != adt.defining_scope
+            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.scope)
         );
         let subset_sealed = matches!(
             subset,
-            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && env.scope != adt.defining_scope
+            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.scope)
         );
         if input_sealed || subset_sealed {
             self.error(Code::E0308, span, "opaque representation is sealed");
@@ -897,7 +898,9 @@ impl Checker<'_> {
                 if parts.is_none()
                     && let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path)
                 {
-                    if subset.kind == AdtKind::OpaqueSum && env.scope != subset.defining_scope {
+                    if subset.kind == AdtKind::OpaqueSum
+                        && !subset.is_transparent_in(self.hir, env.scope)
+                    {
                         return (false, HashSet::new());
                     }
                     return (false, self.sum_variants(&subset).into_keys().collect());
@@ -1683,7 +1686,8 @@ impl Checker<'_> {
                     return Ok(false);
                 };
                 let accessible = adt.kind == AdtKind::Nominal
-                    || (adt.kind == AdtKind::Opaque && adt.defining_scope == env.effective_scope());
+                    || (adt.kind == AdtKind::Opaque
+                        && adt.is_transparent_in(self.hir, env.effective_scope()));
                 if !accessible {
                     return Ok(false);
                 }
@@ -1714,7 +1718,7 @@ impl Checker<'_> {
                 };
                 let accessible = adt.kind == AdtKind::Sum
                     || (adt.kind == AdtKind::OpaqueSum
-                        && adt.defining_scope == env.effective_scope());
+                        && adt.is_transparent_in(self.hir, env.effective_scope()));
                 if !accessible {
                     return Ok(false);
                 }
@@ -2031,7 +2035,9 @@ impl Checker<'_> {
                     let subset_match = if let Some(tags) = self.subset_tags.get(&node.span) {
                         Some(tags.contains(tag))
                     } else if let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path) {
-                        if subset.kind == AdtKind::OpaqueSum && env.scope != subset.defining_scope {
+                        if subset.kind == AdtKind::OpaqueSum
+                            && !subset.is_transparent_in(self.hir, env.scope)
+                        {
                             Some(false)
                         } else {
                             Some(self.sum_variants(&subset).contains_key(tag))
@@ -2068,7 +2074,8 @@ impl Checker<'_> {
                 let matched = if let Some(tags) = self.subset_tags.get(&node.span) {
                     tags.contains(tag)
                 } else if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
-                    (subset.kind != AdtKind::OpaqueSum || env.scope == subset.defining_scope)
+                    (subset.kind != AdtKind::OpaqueSum
+                        || subset.is_transparent_in(self.hir, env.scope))
                         && self.sum_variants(&subset).contains_key(tag)
                 } else {
                     false

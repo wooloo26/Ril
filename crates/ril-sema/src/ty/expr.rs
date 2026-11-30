@@ -1713,7 +1713,7 @@ impl Checker<'_> {
         let mut current = actual.clone();
         while let Ty::Adt(adt) = &current {
             if adt.kind == AdtKind::Opaque
-                && adt.defining_scope == env.scope
+                && adt.is_transparent_in(self.hir, env.scope)
                 && let Some(rep) = self.representation(env, adt)
             {
                 current = rep;

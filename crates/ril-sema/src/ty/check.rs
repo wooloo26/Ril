@@ -893,7 +893,7 @@ impl<'a> Checker<'a> {
         let inner_ty = match target {
             Ty::Adt(adt)
                 if adt.kind == super::AdtKind::Opaque
-                    && adt.defining_scope != env.effective_scope() =>
+                    && !adt.is_transparent_in(self.hir, env.effective_scope()) =>
             {
                 self.error(Code::E0308, span, "opaque representation is sealed");
                 Ty::Unknown
@@ -1082,7 +1082,7 @@ impl<'a> Checker<'a> {
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Opaque
-                    && adt.defining_scope == env.scope
+                    && adt.is_transparent_in(self.hir, env.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -1090,7 +1090,7 @@ impl<'a> Checker<'a> {
             }
             (_, Ty::Adt(adt))
                 if adt.kind == AdtKind::Opaque
-                    && adt.defining_scope == env.scope
+                    && adt.is_transparent_in(self.hir, env.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -1158,7 +1158,7 @@ impl<'a> Checker<'a> {
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Opaque
-                    && adt.defining_scope == env.scope
+                    && adt.is_transparent_in(self.hir, env.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -1166,7 +1166,7 @@ impl<'a> Checker<'a> {
             }
             (_, Ty::Adt(adt))
                 if adt.kind == AdtKind::Opaque
-                    && adt.defining_scope == env.scope
+                    && adt.is_transparent_in(self.hir, env.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)

@@ -208,6 +208,7 @@ impl Interface {
                             let self_adt = crate::ty::Adt {
                                 definition: id,
                                 kind: adt_kind,
+                                pkg_opaque: decl.pkg_opaque,
                                 is_linear: decl.is_linear,
                                 defining_scope: def.scope,
                                 visibility: def.visibility,

@@ -34,9 +34,11 @@ pub type Orderable = int | f64 | str | bytes
 -- the original snapshot; cannot escape the `derive` closure (`E0607`).
 pub opaque type Derived<T>
 
+-- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
+-- Supports `len` and `for` iteration in insertion order; operations live in `ril/set`.
+pub opaque(pkg) type Set<T>([T: ()])
+
 pkg meta fn compile_error_code(code: str, message: str) -> never
-pkg meta fn is_set<T>(target: Type<T>) -> bool
-pkg meta fn set_elem<T>(target: Type<T>) -> Type
 
 -- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, maps,
 -- and `Derived<T>` wrapping any of them.
@@ -45,15 +47,10 @@ pub type LenTarget = \T -> match <T> {
         let _ = <LenTarget<Payload>>
         <T>
     }
-    <str> | <bytes> -> <T>
+    <str> | <bytes> | <Set<_>> -> <T>
     <[]_> -> <T>
     <[_: _]> -> <T>
-    _ ->
-        if is_set(<T>) {
-            <T>
-        } else {
-            compile_error_code("E0301", "len requires text, bytes, or a collection")
-        }
+    _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
 }
 
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,

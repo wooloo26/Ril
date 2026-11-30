@@ -184,7 +184,7 @@ impl Checker<'_> {
             expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
         };
         if let Some(Ty::Adt(adt)) = &data {
-            if adt.kind == AdtKind::Opaque && adt.defining_scope != env.scope {
+            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.scope) {
                 self.error(Code::E0308, span, "opaque type construction is sealed");
                 return Ty::Unknown;
             }

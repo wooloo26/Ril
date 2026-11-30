@@ -822,7 +822,11 @@ impl<'src, 'a> Printer<'src, 'a> {
     fn print_type_decl(&mut self, vis: DocId, decl: &TypeDecl, stmt_span: Span) -> DocId {
         let mut parts = vec![vis];
         if decl.kind == TypeKind::Opaque {
-            parts.push(self.arena.text("opaque "));
+            if decl.pkg_opaque {
+                parts.push(self.arena.text("opaque(pkg) "));
+            } else {
+                parts.push(self.arena.text("opaque "));
+            }
         }
         if decl.is_linear {
             parts.push(self.arena.text("linear "));

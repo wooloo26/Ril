@@ -4668,7 +4668,8 @@ impl Checker<'_> {
         let norm = self.normalize(ty);
         match norm {
             Ty::Adt(adt) => {
-                if adt.kind == super::AdtKind::Opaque && adt.defining_scope != env.scope {
+                if adt.kind == super::AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.scope)
+                {
                     return;
                 }
                 let rep = if matches!(adt.kind, super::AdtKind::Nominal | super::AdtKind::Opaque) {

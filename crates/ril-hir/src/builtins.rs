@@ -74,7 +74,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Access", Access, None),
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),
-        ptype("Set", "Set", Set, None),
+        ptype("Core", "Set", Set, None),
     ]
 };
 
@@ -105,8 +105,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(CompileErrorCode),
         ),
-        prim("Core", "is_set", Static, None, Some(MetaIsSet)),
-        prim("Core", "set_elem", Static, None, Some(MetaSetElem)),
         prim(
             "Platform",
             "target_os",

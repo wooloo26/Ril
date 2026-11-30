@@ -287,10 +287,25 @@ impl Ty {
 pub struct Adt {
     pub definition: DefinitionId,
     pub kind: AdtKind,
+    pub pkg_opaque: bool,
     pub is_linear: bool,
     pub defining_scope: ScopeId,
     pub visibility: Visibility,
     pub arguments: Vec<GenericValue>,
+}
+
+impl Adt {
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
+    }
+
+    pub fn is_transparent_in(&self, hir: &Program, scope: ScopeId) -> bool {
+        if !self.is_opaque() {
+            return true;
+        }
+        self.defining_scope == scope
+            || (self.pkg_opaque && hir.same_package(self.defining_scope, scope))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

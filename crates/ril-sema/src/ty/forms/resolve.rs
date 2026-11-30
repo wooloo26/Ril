@@ -582,6 +582,7 @@ impl Checker<'_> {
         Ty::Adt(Arc::new(Adt {
             definition: id,
             kind,
+            pkg_opaque: decl.pkg_opaque,
             is_linear: decl.is_linear,
             defining_scope: def.scope,
             visibility: def.visibility,
@@ -595,12 +596,19 @@ impl Checker<'_> {
         };
         let def = self.hir.definition(definition);
         let adt_kind = match kind {
-            StdType::PanicReport => AdtKind::Opaque,
+            StdType::PanicReport | StdType::Set => AdtKind::Opaque,
             _ => AdtKind::Sum,
         };
+        let pkg_opaque = def.stmt.is_some_and(|stmt| {
+            matches!(
+                &self.ast(def.name.span.file).stmt(stmt).value.kind,
+                StmtKind::Type(decl) if decl.pkg_opaque
+            )
+        });
         Ty::Adt(Arc::new(Adt {
             definition,
             kind: adt_kind,
+            pkg_opaque,
             is_linear: false,
             defining_scope: def.scope,
             visibility: def.visibility,
@@ -655,7 +663,7 @@ impl Checker<'_> {
         let Ty::Adt(value) = &adt else {
             return Ty::Unknown;
         };
-        if value.kind == AdtKind::OpaqueSum && env.scope != value.defining_scope {
+        if value.kind == AdtKind::OpaqueSum && !value.is_transparent_in(self.hir, env.scope) {
             self.error(Code::E0308, span, "opaque sum constructors are sealed");
             return Ty::Unknown;
         }

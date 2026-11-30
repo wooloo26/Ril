@@ -46,7 +46,9 @@ impl Checker<'_> {
                 if parts.is_none()
                     && let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path)
                 {
-                    if subset.kind == AdtKind::OpaqueSum && env.scope != subset.defining_scope {
+                    if subset.kind == AdtKind::OpaqueSum
+                        && !subset.is_transparent_in(self.hir, env.scope)
+                    {
                         return Or(Vec::new());
                     }
                     return Or(self
@@ -91,7 +93,9 @@ impl Checker<'_> {
                 .collect()),
             Pattern::Subset { ty, .. } => {
                 if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
-                    if subset.kind == AdtKind::OpaqueSum && env.scope != subset.defining_scope {
+                    if subset.kind == AdtKind::OpaqueSum
+                        && !subset.is_transparent_in(self.hir, env.scope)
+                    {
                         return Or(Vec::new());
                     }
                     Or(self
@@ -258,7 +262,8 @@ impl Checker<'_> {
             }
             Ty::Adt(adt)
                 if adt.kind == AdtKind::Nominal
-                    || (adt.kind == AdtKind::Opaque && adt.defining_scope == env.scope) =>
+                    || (adt.kind == AdtKind::Opaque
+                        && adt.is_transparent_in(self.hir, env.scope)) =>
             {
                 let name = self.hir.definition(adt.definition).name.value.clone();
                 if self.hir.unit_constructor(adt.definition) {

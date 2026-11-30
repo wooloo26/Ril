@@ -1372,7 +1372,9 @@ impl Checker<'_> {
         }
         if let Ty::Adt(adt) = &ty {
             match adt.kind {
-                AdtKind::Opaque | AdtKind::OpaqueSum if adt.defining_scope != env.scope => {
+                AdtKind::Opaque | AdtKind::OpaqueSum
+                    if !adt.is_transparent_in(self.hir, env.scope) =>
+                {
                     self.error(Code::E0308, span, "opaque representation is sealed");
                     return Ty::Unknown;
                 }
@@ -1513,7 +1515,7 @@ impl Checker<'_> {
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Nominal
                     || adt.kind == AdtKind::Opaque
-                        && adt.defining_scope == env.effective_scope() =>
+                        && adt.is_transparent_in(self.hir, env.effective_scope()) =>
             {
                 self.representation(env, &adt)
                     .is_some_and(|ty| self.has_key(env, &ty, key))

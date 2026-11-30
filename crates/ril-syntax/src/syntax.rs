@@ -320,6 +320,7 @@ pub enum TypeKind {
 pub struct TypeDecl {
     pub name: Name,
     pub kind: TypeKind,
+    pub pkg_opaque: bool,
     pub is_linear: bool,
     pub is_proof: bool,
     pub generics: Vec<GenericParam>,

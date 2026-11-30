@@ -242,7 +242,11 @@ impl Walk<'_> {
                 match &decl.definition {
                     TypeDefinition::Data(ty) => {
                         if decl.kind == TypeKind::Opaque {
-                            self.exposure = Visibility::Private;
+                            self.exposure = if decl.pkg_opaque {
+                                self.exposure.min(Visibility::Package)
+                            } else {
+                                Visibility::Private
+                            };
                         }
                         self.ty(*ty);
                         for guard in &decl.guards {
@@ -251,7 +255,11 @@ impl Walk<'_> {
                     }
                     TypeDefinition::Sum(variants) => {
                         if decl.kind == TypeKind::Opaque {
-                            self.exposure = Visibility::Private;
+                            self.exposure = if decl.pkg_opaque {
+                                self.exposure.min(Visibility::Package)
+                            } else {
+                                Visibility::Private
+                            };
                         }
                         for variant in variants {
                             match variant {

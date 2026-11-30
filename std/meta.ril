@@ -2,7 +2,7 @@
 -- structural introspection, declaration metadata, and static diagnostics.
 -- Layer 1 of the standard library DAG.
 
-use ril/core::(Derived, compile_error_code, is_set, set_elem)
+use ril/core::(Derived, Set, compile_error_code)
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {
@@ -129,12 +129,8 @@ pub type SharedObject = \T ->
 pub type InKey = \C -> match <C> {
     <Derived<let Payload>> -> <InKey<Payload>>
     <[let Key: _]> -> <Key>
-    _ ->
-        if is_set(<C>) {
-            set_elem(<C>)
-        } else {
-            compile_error_code("E0301", "In requires a map or Set")
-        }
+    <Set<let Elem>> -> <Elem>
+    _ -> compile_error_code("E0301", "In requires a map or Set")
 }
 
 -- Static check accepting types that support `In`: maps, `Set<T>`, and `Derived<T>` wrapping any of them.
@@ -149,16 +145,13 @@ pub type InTarget = \C, K -> match <C> {
         } else {
             compile_error_code("E0301", "In key type does not match map key type")
         }
-    _ ->
-        if is_set(<C>) {
-            if set_elem(<C>) == <K> {
-                <C>
-            } else {
-                compile_error_code("E0301", "In key type does not match Set element type")
-            }
+    <Set<let Elem>> ->
+        if <Elem> == <K> {
+            <C>
         } else {
-            compile_error_code("E0301", "In requires a map or Set")
+            compile_error_code("E0301", "In key type does not match Set element type")
         }
+    _ -> compile_error_code("E0301", "In requires a map or Set")
 }
 
 -- Returns the coarse compile-time `TypeKind` classification of `target`.

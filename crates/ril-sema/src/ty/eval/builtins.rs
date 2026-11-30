@@ -123,31 +123,6 @@ impl Checker<'_> {
             )),
             ("is_non_nan", [Value::F64(bits)]) => Ok(Value::Bool(!f64::from_bits(*bits).is_nan())),
             ("is_finite", [Value::F64(bits)]) => Ok(Value::Bool(f64::from_bits(*bits).is_finite())),
-            ("is_set", [Value::Type(ty)]) => {
-                let target = self.normalize(ty);
-                match &target {
-                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                        Err(Signal::Dependent(span))
-                    }
-                    _ => Ok(Value::Bool(target.is_set(self.hir))),
-                }
-            }
-            ("set_elem", [Value::Type(ty)]) => {
-                let target = self.normalize(ty);
-                match &target {
-                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                        Err(Signal::Dependent(span))
-                    }
-                    _ => match target.as_set(self.hir) {
-                        Some(elem) => Ok(Value::Type(Box::new(elem.clone()))),
-                        None => Err(Signal::Error(
-                            Code::E0301,
-                            span,
-                            "set_elem requires a Set type",
-                        )),
-                    },
-                }
-            }
             ("len", [Value::Array(items)]) => Ok(integer(items.len())),
             ("len", [Value::Map(items)]) => Ok(integer(items.len())),
             ("len", [Value::Str(str)]) => Ok(integer(str.chars().count())),
@@ -214,7 +189,8 @@ impl Checker<'_> {
             }
             ("sum_tags", [Value::Type(ty)]) => match self.normalize(ty) {
                 Ty::Adt(adt) => {
-                    if adt.kind == AdtKind::OpaqueSum && adt.defining_scope != env.effective_scope()
+                    if adt.kind == AdtKind::OpaqueSum
+                        && !adt.is_transparent_in(self.hir, env.effective_scope())
                     {
                         return Err(Signal::Error(
                             Code::E0308,
@@ -335,7 +311,7 @@ impl Checker<'_> {
             return Ok(Some((local, node.value.attrs.clone())));
         };
         if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-            && adt.defining_scope != env.effective_scope()
+            && !adt.is_transparent_in(self.hir, env.effective_scope())
         {
             return Err(Signal::Error(
                 Code::E0308,
@@ -408,7 +384,7 @@ impl Checker<'_> {
         let mut cur = original.clone();
         while let Ty::Adt(adt) = &cur {
             if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                && adt.defining_scope != env.effective_scope()
+                && !adt.is_transparent_in(self.hir, env.effective_scope())
             {
                 return Err(Signal::Error(
                     Code::E0308,
@@ -529,7 +505,7 @@ impl Checker<'_> {
             ));
         };
         if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-            && adt.defining_scope != env.effective_scope()
+            && !adt.is_transparent_in(self.hir, env.effective_scope())
         {
             return Err(Signal::Error(
                 Code::E0308,

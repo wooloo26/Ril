@@ -60,8 +60,6 @@ pub enum Intrinsic {
     HasKey,
     Pre,
     ProofLen,
-    MetaIsSet,
-    MetaSetElem,
     FloatIsNonNaN,
     FloatIsFinite,
     AllInBounds,
@@ -128,8 +126,6 @@ impl Intrinsic {
                 | HasKey
                 | Pre
                 | ProofLen
-                | MetaIsSet
-                | MetaSetElem
                 | FloatIsNonNaN
                 | FloatIsFinite
                 | AllInBounds
@@ -790,7 +786,13 @@ impl Program {
             let merged = match (existing.target, entry.target) {
                 (Target::Module(module), Target::Def(def))
                 | (Target::Def(def), Target::Module(module))
-                    if self.definition(def).scope == module
+                    if (self.definition(def).scope == module
+                        || self.scope(module).names.get(&name.value).is_some_and(|e| {
+                            matches!(
+                                e.target,
+                                Target::Def(id) | Target::TypeAndModule(id, _) if id == def
+                            )
+                        }))
                         && matches!(
                             self.definition(def).kind,
                             DefinitionKind::Type | DefinitionKind::Primitive(_)

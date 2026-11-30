@@ -1,12 +1,9 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
 use ril/core::(None, len)
+pub use ril/core::Set
 use ril/map
 use ril/proof::(Len, SameLen)
-
--- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
--- Supports `len` and `for` iteration in insertion order.
-pub opaque type Set<T>([T: ()])
 
 -- Creates a new empty `Set<T>`.
 pub fn empty<T>() -> new Set<T> |> Len<0> {

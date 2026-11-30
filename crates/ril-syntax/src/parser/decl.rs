@@ -152,18 +152,29 @@ impl Parser<'_> {
         if proof {
             self.bump();
         }
-        let third_text = self
-            .tokens
-            .get(self.pos + 2)
-            .map_or("", |tok| tok.text(self.file));
-        let is_opaque_type = !proof
-            && self.is("opaque")
-            && (self.next_text() == "type"
-                || (self.next_text() == "linear" && third_text == "type"));
+        let peek = |offset: usize| {
+            self.tokens
+                .get(self.pos + offset)
+                .map_or("", |tok| tok.text(self.file))
+        };
+        let opaque_modifier_end = if !proof && self.is("opaque") {
+            if peek(1) == "(" && peek(3) == ")" {
+                Some(4)
+            } else {
+                Some(1)
+            }
+        } else {
+            None
+        };
+        let is_opaque_type = opaque_modifier_end.is_some_and(|after| {
+            peek(after) == "type" || (peek(after) == "linear" && peek(after + 1) == "type")
+        });
         let is_linear_type = !proof
             && self.is("linear")
-            && (self.next_text() == "type"
-                || (self.next_text() == "opaque" && third_text == "type"));
+            && (peek(1) == "type"
+                || (peek(1) == "opaque"
+                    && (peek(2) == "type"
+                        || (peek(2) == "(" && peek(4) == ")" && peek(5) == "type"))));
         let declaration = matches!(self.text(), "fn" | "type" | "eff" | "sub")
             || is_opaque_type
             || is_linear_type;
@@ -213,25 +224,44 @@ impl Parser<'_> {
                 }
                 StmtKind::Function(Box::new(self.function(meta, proof, false, false)?))
             }
-            "type" => StmtKind::Type(Box::new(self.type_decl(false, false, proof)?)),
-            "opaque" if self.next_text() == "type" => {
+            "type" => StmtKind::Type(Box::new(self.type_decl(false, false, false, proof)?)),
+            "opaque" if is_opaque_type => {
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true, false, false)?))
-            }
-            "opaque" if self.next_text() == "linear" && third_text == "type" => {
-                self.bump();
-                self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true, true, false)?))
+                let pkg_opaque = if self.is("(") {
+                    if !self.tight("(") {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "'opaque(pkg)' requires tightly attached parentheses",
+                        ));
+                    }
+                    self.open("(", ")", Layout::List)?;
+                    if !self.eat("pkg") {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.current().span,
+                            "opaque scope modifier only supports 'opaque(pkg)'",
+                        ));
+                    }
+                    self.close(")")?;
+                    true
+                } else {
+                    false
+                };
+                let is_linear = self.eat("linear");
+                StmtKind::Type(Box::new(
+                    self.type_decl(true, pkg_opaque, is_linear, false)?,
+                ))
             }
             "linear" if self.next_text() == "type" => {
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(false, true, false)?))
+                StmtKind::Type(Box::new(self.type_decl(false, false, true, false)?))
             }
-            "linear" if self.next_text() == "opaque" && third_text == "type" => {
+            "linear" if is_linear_type => {
                 return Err(self.error(
                     Code::E0120,
                     start,
-                    "write 'opaque linear type' rather than 'linear opaque type'",
+                    "write 'opaque [ (pkg) ] linear type' rather than 'linear opaque type'",
                 ));
             }
             "sub" => {
@@ -767,7 +797,13 @@ impl Parser<'_> {
         Ok(obligations)
     }
 
-    fn type_decl(&mut self, opaque: bool, is_linear: bool, is_proof: bool) -> Result<TypeDecl> {
+    fn type_decl(
+        &mut self,
+        opaque: bool,
+        pkg_opaque: bool,
+        is_linear: bool,
+        is_proof: bool,
+    ) -> Result<TypeDecl> {
         self.require("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let generics = self.generics()?;
@@ -997,6 +1033,13 @@ impl Parser<'_> {
         } else if matches!(self.current().kind, Kind::Newline | Kind::Eof)
             || matches!(self.text(), ";" | "}")
         {
+            if pkg_opaque {
+                return Err(self.error(
+                    Code::E0120,
+                    name.span,
+                    "bodyless opaque type cannot use 'opaque(pkg)'",
+                ));
+            }
             let kind = if opaque {
                 TypeKind::Opaque
             } else {
@@ -1013,6 +1056,7 @@ impl Parser<'_> {
         Ok(TypeDecl {
             name,
             kind,
+            pkg_opaque,
             is_linear,
             is_proof,
             generics,

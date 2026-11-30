@@ -1551,7 +1551,7 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        if adt.kind == AdtKind::Opaque && adt.defining_scope != env.scope {
+        if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.scope) {
             for arg in args {
                 self.expr(env, arg.value, None);
             }

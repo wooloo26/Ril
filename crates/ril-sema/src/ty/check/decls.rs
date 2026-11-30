@@ -149,17 +149,15 @@ impl Checker<'_> {
         local.mode_scope = Some(call.has_via_inputs() || env.mode_scope == Some(true));
         let span = fun.name.span;
         if fun.is_meta {
-            if self.hir.intrinsic(id) != Some(ril_hir::Intrinsic::MetaSetElem) {
-                if call.result.contains_type_value() {
-                    self.error(Code::E0812, span, "meta fn cannot return a type value");
-                }
-                if !self.meta_exportable(&local, &call.result, &mut HashSet::new()) {
-                    self.error(
-                        Code::E0816,
-                        span,
-                        "meta fn cannot export a callable or resource",
-                    );
-                }
+            if call.result.contains_type_value() {
+                self.error(Code::E0812, span, "meta fn cannot return a type value");
+            }
+            if !self.meta_exportable(&local, &call.result, &mut HashSet::new()) {
+                self.error(
+                    Code::E0816,
+                    span,
+                    "meta fn cannot export a callable or resource",
+                );
             }
             if call.open_effects
                 || call.direct_open_effects

@@ -70,7 +70,8 @@ pub(super) fn carries_result(program: &TypedProgram, scope: ril_hir::ScopeId, ty
                 .any(|member| visit(program, scope, &member.ty, active)),
             Ty::Adt(adt) if active.insert(adt.definition) => {
                 let visible = adt.kind == crate::ty::AdtKind::Nominal
-                    || adt.kind == crate::ty::AdtKind::Opaque && adt.defining_scope == scope;
+                    || (adt.kind == crate::ty::AdtKind::Opaque
+                        && adt.is_transparent_in(&program.hir, scope));
                 let result = visible
                     && program
                         .nominal_layout(adt)
@@ -190,7 +191,8 @@ impl BoundaryResults<'_> {
             }
             Ty::Adt(adt) => {
                 let visible = adt.kind == crate::ty::AdtKind::Nominal
-                    || adt.kind == crate::ty::AdtKind::Opaque && adt.defining_scope == self.scope;
+                    || (adt.kind == crate::ty::AdtKind::Opaque
+                        && adt.is_transparent_in(&self.program.hir, self.scope));
                 if !visible {
                     return value;
                 }
