@@ -161,6 +161,13 @@ impl Checker<'_> {
                     span,
                     "runtime primitive in static evaluation",
                 )),
+                DefinitionKind::Primitive(PrimitivePhase::Both) if env.phase == Phase::Proof => {
+                    Err(Signal::Error(
+                        Code::E0810,
+                        span,
+                        "runtime primitive cannot be called in proof context",
+                    ))
+                }
                 DefinitionKind::Primitive(PrimitivePhase::Proof)
                     if !matches!(env.phase, Phase::Proof | Phase::TypeEval) =>
                 {
@@ -367,11 +374,11 @@ impl Checker<'_> {
                     {
                         return result;
                     }
-                    if self.hir.primitive_module(id) == Some("Reflect")
+                    if self.hir.primitive_module(id) == Some("Meta")
                         && matches!(name, "type_attrs" | "field_attrs" | "sum_attrs")
                     {
                         self.eval_metadata(env, path, &ordered, span)
-                    } else if self.hir.primitive_module(id) == Some("Reflect")
+                    } else if self.hir.primitive_module(id) == Some("Meta")
                         && name == "default_value"
                     {
                         self.eval_default_value(env, &ordered, span, fuel)
@@ -401,7 +408,7 @@ impl Checker<'_> {
                 }
                 DefinitionKind::Function => {
                     if self.hir.is_stdlib_file(def.name.span.file)
-                        && self.hir.primitive_module(id) == Some("Prelude")
+                        && self.hir.primitive_module(id) == Some("Core")
                         && name == "assert"
                     {
                         fuel.step(span)?;
@@ -561,7 +568,10 @@ impl Checker<'_> {
                 "proof fn in meta evaluation",
             ));
         }
-        if !fun.is_meta && !fun.is_proof && !self.hir.is_stdlib_file(def.name.span.file) {
+        if !fun.is_meta
+            && !fun.is_proof
+            && (env.phase == Phase::Proof || !self.hir.is_stdlib_file(def.name.span.file))
+        {
             return Err(Signal::Error(
                 Code::E0810,
                 span,

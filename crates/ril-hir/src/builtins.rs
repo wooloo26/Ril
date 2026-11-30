@@ -65,15 +65,15 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
     use PrimitivePhase::Runtime;
     use StdType::*;
     &[
-        ptype("Prelude", "Option", Option, None),
-        ptype("Prelude", "Result", Result, None),
+        ptype("Core", "Option", Option, None),
+        ptype("Core", "Result", Result, None),
         ptype("Panic", "Report", PanicReport, None),
         ptype("Panic", "Error", PanicError, None),
-        ptype("Prelude", "Derived", Derived, Some(Runtime)),
-        ptype("Prelude", "KeyOf", KeyOf, None),
-        ptype("Reflect", "Access", Access, None),
-        ptype("Reflect", "Slot", Slot, None),
-        ptype("Reflect", "Field", Field, None),
+        ptype("Core", "Derived", Derived, Some(Runtime)),
+        ptype("Meta", "KeyOf", KeyOf, None),
+        ptype("Meta", "Access", Access, None),
+        ptype("Meta", "Slot", Slot, None),
+        ptype("Meta", "Field", Field, None),
         ptype("Set", "Set", Set, None),
     ]
 };
@@ -86,12 +86,12 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     use Intrinsic::*;
     use PrimitivePhase::{Both, Proof, Runtime, Static};
     &[
-        // Prelude
-        prim("Prelude", "len", Both, Some("ril_rt_len"), Some(Len)),
+        // Core & Prelude
+        prim("Core", "len", Both, Some("ril_rt_len"), Some(Len)),
         prim("Prelude", "clone", Both, Some("ril_rt_clone"), Some(Clone)),
         prim("Prelude", "derive", Both, None, Some(Derive)),
         prim(
-            "Prelude",
+            "Core",
             "unwind_ctl",
             Runtime,
             Some("ril_rt_abort_ctl"),
@@ -99,12 +99,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim("Panic", "recover", Runtime, None, Some(RecoverPanic)),
         prim(
-            "Prelude",
+            "Core",
             "compile_error_code",
             Static,
             None,
             Some(CompileErrorCode),
         ),
+        prim("Core", "is_set", Static, None, Some(MetaIsSet)),
+        prim("Core", "set_elem", Static, None, Some(MetaSetElem)),
         prim(
             "Platform",
             "target_os",
@@ -119,24 +121,14 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(PlatformTargetArch),
         ),
-        prim("Prelude", "has_key", Proof, None, Some(HasKey)),
-        prim("Prelude", "pre", Proof, None, Some(Pre)),
-        prim(
-            "Prelude",
-            "float_is_non_nan",
-            Proof,
-            None,
-            Some(FloatIsNonNaN),
-        ),
-        prim(
-            "Prelude",
-            "float_is_finite",
-            Proof,
-            None,
-            Some(FloatIsFinite),
-        ),
-        prim("Prelude", "all_in_bounds", Proof, None, Some(AllInBounds)),
-        prim("Prelude", "panic", Both, Some("ril_rt_panic"), Some(Panic)),
+        // Proof
+        prim("Proof", "len", Proof, None, Some(ProofLen)),
+        prim("Proof", "has", Proof, None, Some(HasKey)),
+        prim("Proof", "pre", Proof, None, Some(Pre)),
+        prim("Proof", "is_non_nan", Proof, None, Some(FloatIsNonNaN)),
+        prim("Proof", "is_finite", Proof, None, Some(FloatIsFinite)),
+        prim("Proof", "all_in_bounds", Proof, None, Some(AllInBounds)),
+        prim("Core", "panic", Both, Some("ril_rt_panic"), Some(Panic)),
         // Io / File
         prim("Io", "print", Runtime, Some("ril_rt_print"), Some(Print)),
         prim(
@@ -357,44 +349,26 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("ril_rt_bytes_from_array"),
             Some(BytesFromArray),
         ),
-        // Reflect
-        prim("Reflect", "type_name", Static, None, Some(TypeName)),
+        // Meta
+        prim("Meta", "type_name", Static, None, Some(TypeName)),
+        prim("Meta", "field_keys", Static, None, Some(ReflectFieldKeys)),
+        prim("Meta", "fields", Static, None, Some(Fields)),
+        prim("Meta", "tuple_len", Static, None, Some(ReflectTupleLen)),
+        prim("Meta", "sum_tags", Static, None, Some(SumTags)),
+        prim("Meta", "is_opaque", Static, None, Some(ReflectIsOpaque)),
         prim(
-            "Reflect",
-            "field_keys",
-            Static,
-            None,
-            Some(ReflectFieldKeys),
-        ),
-        prim("Reflect", "fields", Static, None, Some(Fields)),
-        prim("Reflect", "tuple_len", Static, None, Some(ReflectTupleLen)),
-        prim("Reflect", "sum_tags", Static, None, Some(SumTags)),
-        prim("Reflect", "is_opaque", Static, None, Some(ReflectIsOpaque)),
-        prim(
-            "Reflect",
+            "Meta",
             "is_opaque_shared_object",
             Static,
             None,
             Some(ReflectIsOpaqueSharedObject),
         ),
-        prim("Reflect", "is_linear", Static, None, Some(ReflectIsLinear)),
+        prim("Meta", "is_linear", Static, None, Some(ReflectIsLinear)),
+        prim("Meta", "type_attrs", Static, None, Some(ReflectTypeAttrs)),
+        prim("Meta", "field_attrs", Static, None, Some(ReflectFieldAttrs)),
+        prim("Meta", "sum_attrs", Static, None, Some(ReflectSumAttrs)),
         prim(
-            "Reflect",
-            "type_attrs",
-            Static,
-            None,
-            Some(ReflectTypeAttrs),
-        ),
-        prim(
-            "Reflect",
-            "field_attrs",
-            Static,
-            None,
-            Some(ReflectFieldAttrs),
-        ),
-        prim("Reflect", "sum_attrs", Static, None, Some(ReflectSumAttrs)),
-        prim(
-            "Reflect",
+            "Meta",
             "default_value",
             Static,
             None,
@@ -421,6 +395,24 @@ pub(super) struct StdModule {
 }
 
 const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
+    (
+        "Core",
+        "ril/core",
+        "ril/std/core.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/core.ril")),
+    ),
+    (
+        "Meta",
+        "ril/meta",
+        "ril/std/meta.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/meta.ril")),
+    ),
+    (
+        "Proof",
+        "ril/proof",
+        "ril/std/proof.ril",
+        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/proof.ril")),
+    ),
     (
         "Prelude",
         "ril/prelude",
@@ -468,15 +460,6 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         "ril/bytes",
         "ril/std/bytes.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/bytes.ril")),
-    ),
-    (
-        "Reflect",
-        "ril/reflect",
-        "ril/std/reflect.ril",
-        include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../std/reflect.ril"
-        )),
     ),
     (
         "Io",

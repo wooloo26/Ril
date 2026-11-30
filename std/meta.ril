@@ -1,5 +1,22 @@
--- Standard Reflect module: orthogonal compile-time type classification, storage modes,
--- structural introspection, and declaration metadata.
+-- Standard Meta module: orthogonal compile-time type classification, storage modes,
+-- structural introspection, declaration metadata, and static diagnostics.
+-- Layer 1 of the standard library DAG.
+
+use ril/core::(Derived, compile_error_code, is_set, set_elem)
+
+-- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
+pub meta fn compile_error(message: str) -> never {
+    compile_error_code("E0832", message)
+}
+
+meta fn str_contains(xs: []str, target: str) -> bool {
+    for xs as item {
+        if item == target {
+            return true
+        }
+    }
+    false
+}
 
 -- Value access mode of a collection element or record field.
 pub type Access {
@@ -15,7 +32,7 @@ pub type Slot {
     Var
 }
 
--- Structural descriptor of a single record field returned by `Reflect::fields`.
+-- Structural descriptor of a single record field returned by `Meta::fields`.
 pub type Field = .{
     key: str,
     slot: Slot,
@@ -23,7 +40,7 @@ pub type Field = .{
     has_default: bool,
 }
 
--- Scope-invariant structural classification of any Ril type, returned by `Reflect::type_kind`.
+-- Scope-invariant structural classification of any Ril type, returned by `Meta::type_kind`.
 -- Transparent aliases normalize first; all `opaque` types report `Opaque` regardless of caller scope.
 pub type TypeKind {
     -- Copy-by-value scalar primitive (`bool`, `int`, `f64`, `str`, `bytes`).
@@ -96,6 +113,52 @@ pub meta fn is_shared_object<T>(target: Type<T>) -> bool {
         <_::(let Payload)> -> is_shared_object(<Payload>)
         _ -> false
     }
+}
+
+-- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
+-- arrays, maps, sums, shared-backed opaque types, and nominal wrappers over them).
+-- Rejects value types, callables, `Derived<T>`, and static meta types.
+pub type SharedObject = \T ->
+    if is_shared_object(<T>) {
+        <T>
+    } else {
+        compile_error_code("E0301", "type does not satisfy SharedObject")
+    }
+
+-- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
+pub type InKey = \C -> match <C> {
+    <Derived<let Payload>> -> <InKey<Payload>>
+    <[let Key: _]> -> <Key>
+    _ ->
+        if is_set(<C>) {
+            set_elem(<C>)
+        } else {
+            compile_error_code("E0301", "In requires a map or Set")
+        }
+}
+
+-- Static check accepting types that support `In`: maps, `Set<T>`, and `Derived<T>` wrapping any of them.
+pub type InTarget = \C, K -> match <C> {
+    <Derived<let Payload>> -> {
+        let _ = <InTarget<Payload, K>>
+        <C>
+    }
+    <[let Key: _]> ->
+        if <Key> == <K> {
+            <C>
+        } else {
+            compile_error_code("E0301", "In key type does not match map key type")
+        }
+    _ ->
+        if is_set(<C>) {
+            if set_elem(<C>) == <K> {
+                <C>
+            } else {
+                compile_error_code("E0301", "In key type does not match Set element type")
+            }
+        } else {
+            compile_error_code("E0301", "In requires a map or Set")
+        }
 }
 
 -- Returns the coarse compile-time `TypeKind` classification of `target`.
@@ -200,6 +263,15 @@ pub type FieldKey = \T -> match <T> {
         }
 }
 
+-- Static value check verifying that `key` is a valid field label (`str`) or tuple index
+-- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.
+pub proof type KeyOf = \key: FieldKey<T>, T -> match <T> {
+    <.{ .. }> -> str_contains(field_keys(<T>), key)
+    <(..)> -> key >= 0 && key < tuple_len(<T>)
+    <_::(let Payload)> -> KeyOf<key, Payload>
+    _ -> false
+}
+
 -- Returns the canonical display name of `target` as a compile-time `str`.
 pub meta fn type_name<T>(target: Type<T>) -> str
 
@@ -208,7 +280,7 @@ pub meta fn type_name<T>(target: Type<T>) -> str
 --
 -- ```ril
 -- type Point(.{ x: int, var y: int })
--- meta let KEYS = Reflect::field_keys(<Point>) -- ["x", "y"]
+-- meta let KEYS = Meta::field_keys(<Point>) -- ["x", "y"]
 -- ```
 pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str
 
@@ -217,14 +289,14 @@ pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str
 --
 -- ```ril
 -- type Point(.{ x: int, var y: int })
--- meta let FIELDS = Reflect::fields(<Point>)
+-- meta let FIELDS = Meta::fields(<Point>)
 -- ```
 pub meta fn fields<T |> RecordTarget>(target: Type<T>) -> []Field
 
 -- Returns the number of elements in an accessible tuple type (`0` for `()`).
 --
 -- ```ril
--- meta let ARITY = Reflect::tuple_len(<(int, str, bool)>) -- 3
+-- meta let ARITY = Meta::tuple_len(<(int, str, bool)>) -- 3
 -- ```
 pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
 
@@ -232,12 +304,12 @@ pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
 --
 -- ```ril
 -- type Shape { Circle(f64); Rect(f64, f64); Origin }
--- meta let TAGS = Reflect::sum_tags(<Shape>) -- ["Circle", "Origin", "Rect"]
+-- meta let TAGS = Meta::sum_tags(<Shape>) -- ["Circle", "Origin", "Rect"]
 -- ```
 pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str
 
 -- Static value check verifying that `variant` is a declared variant tag of sum type `T` (`E0323`).
-pub proof type VariantOf = \variant: str, T |> SumTarget -> Array::contains(sum_tags(<T>), variant)
+pub proof type VariantOf = \variant: str, T |> SumTarget -> str_contains(sum_tags(<T>), variant)
 
 -- Returns all type-level metadata attributes of type `A` attached to declared type `target`
 -- in source order.
@@ -246,7 +318,7 @@ pub proof type VariantOf = \variant: str, T |> SumTarget -> Array::contains(sum_
 -- type Doc(str)
 -- meta(Doc::("user"))
 -- type User(.{ id: int })
--- meta let DOCS = Reflect::type_attrs(<User>, <Doc>)
+-- meta let DOCS = Meta::type_attrs(<User>, <Doc>)
 -- ```
 pub meta fn type_attrs<T |> DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A
 
@@ -256,7 +328,7 @@ pub meta fn type_attrs<T |> DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -
 -- ```ril
 -- type Tag(str)
 -- type User(.{ meta(Tag::("pk")) id: int })
--- meta let TAGS = Reflect::field_attrs(<User>, "id", <Tag>)
+-- meta let TAGS = Meta::field_attrs(<User>, "id", <Tag>)
 -- ```
 pub meta fn field_attrs<
     T |> NominalRecordTarget,
@@ -272,7 +344,7 @@ pub meta fn field_attrs<
 -- ```ril
 -- type Code(int)
 -- type Status { meta(Code::(200)) Ok; meta(Code::(404)) Missing }
--- meta let CODES = Reflect::sum_attrs(<Status>, "Ok", <Code>)
+-- meta let CODES = Meta::sum_attrs(<Status>, "Ok", <Code>)
 -- ```
 pub meta fn sum_attrs<
     T |> SumTarget,
@@ -303,8 +375,8 @@ pub meta fn has_default<
 --
 -- ```ril
 -- type Config(.{ host: str, port: int = 8080 })
--- meta let PORT = Reflect::default_value(<Config>, "port") -- Some(8080)
--- meta let HOST = Reflect::default_value(<Config>, "host") -- None
+-- meta let PORT = Meta::default_value(<Config>, "port") -- Some(8080)
+-- meta let HOST = Meta::default_value(<Config>, "host") -- None
 -- ```
 pub meta fn default_value<
     T |> NominalRecordTarget,

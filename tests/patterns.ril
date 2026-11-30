@@ -122,7 +122,7 @@ type AliasAccount = Account
 type Failure { ..Network; ..Account; Other }
 fn status(value: Failure) -> int {
     match value {
-        Network as net -> match net { Network::Offline -> 1; Network::Timeout(status) -> status }
+        Network as net -> match net { Network::Offline -> 1; Network::Timeout(code) -> code }
         Account -> 2
         Failure::Other -> 3
     }

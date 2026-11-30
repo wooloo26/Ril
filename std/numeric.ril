@@ -1,5 +1,7 @@
 -- Standard Numeric module: numeric conversions, parsing, and proved integer helpers.
 
+use ril/core::(None, Ordering, Some, len)
+use ril/proof::(AtLeast, AtMost, Between, Nat, NonZero)
 use ril/string
 
 -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).

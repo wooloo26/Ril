@@ -1,0 +1,90 @@
+-- Standard Proof module: erased proof-stage symbolic primitives and standard proof predicates.
+-- Layer 2 of the standard library DAG.
+
+use ril/core::LenTarget
+use ril/meta::InKey
+
+-- Proof-stage symbolic length of a string, bytes, array, map, `Set<T>`, or `Derived<T>`.
+pub proof fn len<T |> LenTarget>(item: T) -> int
+
+-- Proof-stage operator referring to a parameter's call-entry state in postconditions.
+pub proof fn pre<T>(x: T) -> T
+
+-- Proof-stage membership predicate for maps and `Set<T>`.
+pub proof fn has<C>(c: C, key: InKey<C>) -> bool
+
+-- Proof-stage predicate asserting `x` is not IEEE-754 NaN.
+pub proof fn is_non_nan(x: f64) -> bool
+
+-- Proof-stage predicate asserting `x` is finite (neither NaN nor ±Infinity).
+pub proof fn is_finite(x: f64) -> bool
+
+-- Proof-stage predicate asserting every element `i` of `idxs` satisfies `0 <= i && i < Proof::len(target)`.
+pub proof fn all_in_bounds<T |> LenTarget>(idxs: []int, target: T) -> bool
+
+-- Static proof that `n != 0`.
+pub proof type NonZero = \n: int -> n != 0
+
+-- Static proof that `n >= 0`.
+pub proof type Nat = \n: int -> n >= 0
+
+-- Static proof that `n > 0`.
+pub proof type Positive = \n: int -> n > 0
+
+-- Static proof that `n >= lo`.
+pub proof type AtLeast = \n: int, lo: int -> n >= lo
+
+-- Static proof that `n <= hi`.
+pub proof type AtMost = \n: int, hi: int -> n <= hi
+
+-- Static proof that `lo <= n && n <= hi`.
+pub proof type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
+
+-- Static proof that `Proof::len(xs) > 0`.
+pub proof type NonEmpty = \xs: T, T |> LenTarget -> len(xs) > 0
+
+-- Static proof that `Proof::len(xs) == n`.
+pub proof type Len = \xs: T, n: int, T |> LenTarget -> len(xs) == n
+
+-- Static proof that `Proof::len(xs) == Proof::len(ys)`.
+pub proof type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> len(xs) == len(ys)
+
+-- Static proof that `0 <= i && i < Proof::len(xs)`.
+pub proof type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < len(xs)
+
+-- Static proof that `0 <= i && i <= Proof::len(xs)`.
+pub proof type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= len(xs)
+
+-- Static proof that `key` is a present member of map or `Set` `c`.
+pub proof type In = \key: InKey<C>, c: C, C -> has(c, key)
+
+-- Static proof that `x` is not IEEE-754 NaN.
+pub proof type NonNaN = \x: f64 -> is_non_nan(x)
+
+-- Static proof that `x` is finite (neither NaN nor ±Infinity).
+pub proof type Finite = \x: f64 -> is_finite(x)
+
+-- Static proof that `x` is non-NaN and non-zero.
+pub proof type NonZeroF = \x: f64 -> is_non_nan(x) && x != 0.0
+
+-- Static proof that `x` is finite and strictly positive (`x > 0.0`).
+pub proof type PositiveF = \x: f64 -> is_finite(x) && x > 0.0
+
+-- Static proof that `x` is finite and non-negative (`x >= 0.0`).
+pub proof type NonNegF = \x: f64 -> is_finite(x) && x >= 0.0
+
+-- Static proof that `x` is finite and satisfies `lo <= x && x <= hi`.
+pub proof type BetweenF = \x: f64, lo: f64, hi: f64 -> is_finite(x) && x >= lo && x <= hi
+
+-- Static proof that `x` is finite and in the unit interval `[0.0, 1.0]`.
+pub proof type UnitInterval = \x: f64 -> BetweenF<x, 0.0, 1.0>
+
+-- Static proof that every element `i` of `idxs` satisfies `0 <= i && i < Proof::len(target)`.
+pub proof type AllInBounds = \idxs: []int, target: T, T |> LenTarget -> all_in_bounds(idxs, target)
+
+-- Static proof that `Proof::len(a) >= Proof::len(b)`.
+pub proof type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> len(a) >= len(b)
+
+-- Static proof on a `bool` value that `Proof::len(a) >= Proof::len(b)` holds whenever the value is `true`.
+pub proof type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
+    if ok { AtLeastLen<a, b> } else { true }

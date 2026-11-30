@@ -11,12 +11,12 @@ fn incremental_reuses_unchanged_files_and_invalidates_on_source_edit() {
     let compiler = Driver.incremental(CompileOptions::default());
     let mut pkg = VirtualPackage::new(Unit::Bin);
     pkg.insert(
-        PathBuf::from("pkg/math.ril"),
+        PathBuf::from("pkg/calc.ril"),
         b"pub fn add(a: int, b: int) -> int { a + b }\n".to_vec(),
     );
     pkg.insert(
         pkg.entry.clone(),
-        b"use pkg/math\nfn main() -> () { let _ = Math::add(1, 2) }\n".to_vec(),
+        b"use pkg/calc\nfn main() -> () { let _ = Calc::add(1, 2) }\n".to_vec(),
     );
 
     // Cold run: parses both files, type/access/mir misses.
@@ -38,18 +38,18 @@ fn incremental_reuses_unchanged_files_and_invalidates_on_source_edit() {
     assert_eq!(stats.type_misses, 0);
     assert_eq!(stats.access_misses, 0);
 
-    // Edit pkg/main.ril only -> pkg/math.ril hits parse cache; downstream recomputes.
+    // Edit pkg/main.ril only -> pkg/calc.ril hits parse cache; downstream recomputes.
     compiler.reset_stats();
     pkg.insert(
         pkg.entry.clone(),
-        b"use pkg/math\nfn main() -> () { let _ = Math::add(3, 4) }\n".to_vec(),
+        b"use pkg/calc\nfn main() -> () { let _ = Calc::add(3, 4) }\n".to_vec(),
     );
     let third = compiler.check(&pkg, Stage::Access);
     assert!(third.result.diagnostics.is_empty());
     let stats = compiler.stats().unwrap();
     assert_eq!(
         stats.parse_hits, 1,
-        "unchanged pkg/math.ril should hit parse cache"
+        "unchanged pkg/calc.ril should hit parse cache"
     );
     assert_eq!(stats.parse_misses, 1, "edited pkg/main.ril should re-parse");
     assert_eq!(stats.type_misses, 1);
@@ -58,7 +58,7 @@ fn incremental_reuses_unchanged_files_and_invalidates_on_source_edit() {
     // Introduce a type error in pkg/main.ril -> invalidated and error reported.
     pkg.insert(
         pkg.entry.clone(),
-        b"use pkg/math\nfn main() -> () { let _ = Math::add(3, \"bad\") }\n".to_vec(),
+        b"use pkg/calc\nfn main() -> () { let _ = Calc::add(3, \"bad\") }\n".to_vec(),
     );
     let fourth = compiler.check(&pkg, Stage::Access);
     assert!(

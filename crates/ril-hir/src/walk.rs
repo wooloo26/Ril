@@ -59,6 +59,9 @@ struct Frame {
     bound: BTreeMap<String, DefinitionId>,
     future: BTreeMap<String, DefinitionId>,
     imported: BTreeMap<String, Target>,
+    /// True for synthetic label frames (`Type::Record` field defaults and `Type::Callable` param names)
+    /// which are field/parameter labels rather than value bindings shadowing outer/prelude names.
+    synthetic_labels: bool,
 }
 
 struct SignatureBarrier {
@@ -105,6 +108,95 @@ impl Walk<'_> {
         }
     }
 
+    /// Checks whether declaring or importing `name` violates Ril's shadowing rule:
+    /// only inner local variables (`DefinitionKind::Local`) may shadow outer local variables;
+    /// all other shadowing (declarations, imports, prelude, module items) fails `E0203`.
+    fn check_shadowing(&mut self, name: &Name, kind: DefinitionKind, is_import: bool) -> bool {
+        if matches!(kind, DefinitionKind::Variant(_)) && !is_import {
+            return true;
+        }
+        if matches!(name.value.as_str(), "Type" | "Super") {
+            self.report(
+                Code::E0203,
+                name.span,
+                format!("duplicate or protected name {}", name.value),
+            );
+            return false;
+        }
+        let Some(current) = self.frames.last() else {
+            return true;
+        };
+        if current.bound.contains_key(&name.value)
+            || current.future.contains_key(&name.value)
+            || current.imported.contains_key(&name.value)
+        {
+            self.report(
+                Code::E0203,
+                name.span,
+                format!("duplicate or protected name {}", name.value),
+            );
+            return false;
+        }
+        if current.synthetic_labels {
+            return true;
+        }
+        let is_local_var = !is_import && kind == DefinitionKind::Local;
+        // Check enclosing frames.
+        for outer in self.frames.iter().rev().skip(1) {
+            if outer.synthetic_labels {
+                continue;
+            }
+            if outer.imported.contains_key(&name.value) {
+                self.report(
+                    Code::E0203,
+                    name.span,
+                    format!("name {} shadows an outer import", name.value),
+                );
+                return false;
+            }
+            if let Some(&id) = outer
+                .bound
+                .get(&name.value)
+                .or_else(|| outer.future.get(&name.value))
+            {
+                let outer_is_local = self.program.definition(id).kind == DefinitionKind::Local;
+                if !(is_local_var && outer_is_local) {
+                    self.report(
+                        Code::E0203,
+                        name.span,
+                        format!("name {} shadows an outer declaration", name.value),
+                    );
+                    return false;
+                }
+            }
+        }
+        // Check enclosing module/`sub` scope.
+        if self
+            .program
+            .scope(self.scope)
+            .names
+            .contains_key(&name.value)
+        {
+            self.report(
+                Code::E0203,
+                name.span,
+                format!("name {} shadows a module declaration", name.value),
+            );
+            return false;
+        }
+        // Check ambient prelude for non-stdlib files.
+        let file = self.program.scope(self.scope).file;
+        if !self.program.is_stdlib_file(file) && self.program.is_prelude_public_name(&name.value) {
+            self.report(
+                Code::E0203,
+                name.span,
+                format!("name {} shadows a prelude binding", name.value),
+            );
+            return false;
+        }
+        true
+    }
+
     fn declare(
         &mut self,
         name: &Name,
@@ -119,18 +211,11 @@ impl Walk<'_> {
             .program
             .new_def(self.scope, name.clone(), kind, stmt, Visibility::Private);
         if name.value != "_"
+            && !self.frames.is_empty()
+            && self.check_shadowing(name, kind, false)
             && let Some(frame) = self.frames.last_mut()
         {
-            if matches!(name.value.as_str(), "Type" | "Super")
-                || frame.bound.contains_key(&name.value)
-                || frame.future.contains_key(&name.value)
-            {
-                self.report(
-                    Code::E0203,
-                    name.span,
-                    format!("duplicate or protected name {}", name.value),
-                );
-            } else if defer {
+            if defer {
                 frame.future.insert(name.value.clone(), id);
             } else {
                 frame.bound.insert(name.value.clone(), id);
@@ -869,7 +954,10 @@ impl Walk<'_> {
             Type::Record { fields, tail } => {
                 let defaults = fields.iter().any(|field| field.default.is_some());
                 if defaults {
-                    self.frames.push(Frame::default());
+                    self.frames.push(Frame {
+                        synthetic_labels: true,
+                        ..Frame::default()
+                    });
                     for field in fields {
                         if !self
                             .frames
@@ -920,7 +1008,10 @@ impl Walk<'_> {
                 self.frames.pop();
             }
             Type::Callable(signature) => {
-                self.frames.push(Frame::default());
+                self.frames.push(Frame {
+                    synthetic_labels: true,
+                    ..Frame::default()
+                });
                 for parameter in &signature.params {
                     if let Some(name) = &parameter.name {
                         self.declare(name, DefinitionKind::Local, None, false);
@@ -1495,23 +1586,19 @@ impl Walk<'_> {
                 }
             }
         }
-        if let Some(frame) = self.frames.last_mut() {
+        if !self.frames.is_empty() {
             for (name, target) in entries {
-                if frame.bound.contains_key(&name.value) || frame.imported.contains_key(&name.value)
-                {
-                    self.errors.push(Diagnostic::error(
-                        Code::E0203,
-                        name.span,
-                        format!("duplicate local binding {}", name.value),
-                    ));
+                if !self.check_shadowing(&name, DefinitionKind::Local, true) {
                     continue;
                 }
-                match target {
-                    Target::Def(def) => {
-                        frame.bound.insert(name.value, def);
-                    }
-                    other => {
-                        frame.imported.insert(name.value, other);
+                if let Some(frame) = self.frames.last_mut() {
+                    match target {
+                        Target::Def(def) => {
+                            frame.bound.insert(name.value, def);
+                        }
+                        other => {
+                            frame.imported.insert(name.value, other);
+                        }
                     }
                 }
             }

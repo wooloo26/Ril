@@ -118,9 +118,36 @@ impl Checker<'_> {
                 })
             }
             ("panic", _) => Err(defect(span, "static evaluation panicked")),
-            ("has_key", [Value::Map(entries), key]) => Ok(Value::Bool(
+            ("has", [Value::Map(entries), key]) => Ok(Value::Bool(
                 entries.iter().any(|(stored, _)| ieee_equal(stored, key)),
             )),
+            ("is_non_nan", [Value::F64(bits)]) => Ok(Value::Bool(!f64::from_bits(*bits).is_nan())),
+            ("is_finite", [Value::F64(bits)]) => Ok(Value::Bool(f64::from_bits(*bits).is_finite())),
+            ("is_set", [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match &target {
+                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                        Err(Signal::Dependent(span))
+                    }
+                    _ => Ok(Value::Bool(target.is_set(self.hir))),
+                }
+            }
+            ("set_elem", [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match &target {
+                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                        Err(Signal::Dependent(span))
+                    }
+                    _ => match target.as_set(self.hir) {
+                        Some(elem) => Ok(Value::Type(Box::new(elem.clone()))),
+                        None => Err(Signal::Error(
+                            Code::E0301,
+                            span,
+                            "set_elem requires a Set type",
+                        )),
+                    },
+                }
+            }
             ("len", [Value::Array(items)]) => Ok(integer(items.len())),
             ("len", [Value::Map(items)]) => Ok(integer(items.len())),
             ("len", [Value::Str(str)]) => Ok(integer(str.chars().count())),

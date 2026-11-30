@@ -46,6 +46,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         effect_params: BTreeMap::new(),
         effect_spreads: BTreeMap::new(),
         package_edges: BTreeMap::new(),
+        module_edges: BTreeMap::new(),
         pending_operations: Vec::new(),
         std_types: BTreeMap::new(),
         std_type_ids: HashMap::new(),
@@ -119,6 +120,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
     }
     program.attach_stdlib(&mut imports, &mut errors);
     program.load_imports(imports, &mut errors);
+    program.check_prelude_collisions(&mut errors);
     if errors.is_empty() || partial {
         walk::check(&mut program, &mut errors);
         program.check_package_cycles(&mut errors);
@@ -451,5 +453,59 @@ impl Program {
                 "invalid executable entry signature",
             ));
         }
+    }
+
+    pub(super) fn check_prelude_collisions(&self, errors: &mut Vec<Diagnostic>) {
+        for (idx, scope) in self.scopes.iter().enumerate() {
+            let scope_id = ScopeId(idx);
+            let is_module_or_sub = self.roots.values().any(|&r| r == scope_id)
+                || self.namespace_owner.contains_key(&scope_id);
+            if scope_id == self.prelude
+                || self.is_stdlib_file(scope.file)
+                || scope.file == FileId::BUILTIN
+                || !is_module_or_sub
+            {
+                continue;
+            }
+            for (name, entry) in &scope.names {
+                if !self.is_prelude_public_name(name) {
+                    continue;
+                }
+                // Allow re-importing the exact same target that prelude already exposes.
+                if let Some(prelude_entry) = self.scope(self.prelude).names.get(name) {
+                    let same_target = match (entry.target, prelude_entry.target) {
+                        (Target::Def(a), Target::Def(b)) => a == b,
+                        (Target::Module(a), Target::Module(b)) => a == b,
+                        (Target::TypeAndModule(da, ma), Target::TypeAndModule(db, mb)) => {
+                            da == db && ma == mb
+                        }
+                        _ => false,
+                    };
+                    if same_target {
+                        continue;
+                    }
+                }
+                let span = match entry.target {
+                    Target::Def(id) | Target::TypeAndModule(id, _) => self.definition(id).name.span,
+                    Target::Module(target_scope) => Span::new(scope.file, 0, 0)
+                        .min_or(self.scope(target_scope).file, scope.file),
+                };
+                errors.push(Diagnostic::error(
+                    Code::E0203,
+                    span,
+                    format!("name {name} shadows a prelude binding"),
+                ));
+            }
+        }
+    }
+}
+
+trait SpanFallback {
+    fn min_or(self, _other: FileId, fallback: FileId) -> Span;
+}
+
+impl SpanFallback for Span {
+    fn min_or(self, _other: FileId, fallback: FileId) -> Span {
+        Span::new(fallback, 0, 0)
     }
 }

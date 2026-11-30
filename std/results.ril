@@ -1,6 +1,7 @@
 -- Standard Results module: pure `E0720`-native combinators for `Result<T, E>` (`!<T, E>`).
 
 use ril/array
+use ril/core::(Err, None, Ok, Some)
 
 -- Applies `f` to the `Ok` payload of `res`, leaving `Err` unchanged.
 --

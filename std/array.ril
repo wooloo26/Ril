@@ -1,6 +1,12 @@
 -- Standard Array module: compiler primitives plus self-hosted Ril combinators.
 
-use ril/numeric
+use ril/core
+use ril/core::(Err, None, Ok, Orderable, Ordering, Some)
+use ril/proof::(AtMost, InBounds, Len, Nat, SameLen, WithinLen)
+
+fn min_int(a: int, b: int) -> |> AtMost<a> |> AtMost<b> {
+    if a <= b { a } else { b }
+}
 
 -- Appends `item` to the end of `xs` in place.
 pub fn push<T>(mut xs: [via]T, via item: T) -> ()
@@ -12,7 +18,7 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 -- Removes and returns the first element of `xs`, or `None` if empty.
 -- Supports destructive extraction from arrays holding must-consume values.
 pub fn pop_front<T>(mut xs: [via]T) -> new ?T {
-    if len(ref xs) == 0 {
+    if Core::len(ref xs) == 0 {
         None
     } else {
         Some(remove(mut xs, 0))
@@ -36,7 +42,7 @@ pub fn first<T>(via xs: []T) &return(xs) -> new ?T {
 
 -- Returns the last element of `xs`, or `None` if empty.
 pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
-    let n = len(xs)
+    let n = Core::len(xs)
     if n == 0 {
         None
     } else {
@@ -55,14 +61,14 @@ pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> Len<count>
 
 -- Removes every element from `xs` in place.
 pub fn clear<T>(mut xs: [via]T) -> () {
-    for 0..len(ref xs) as _ {
+    for 0..Core::len(ref xs) as _ {
         let _ = pop(mut xs)
     }
 }
 
 -- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
 pub fn reverse<T>(mut xs: [via]T) -> () {
-    let n = len(ref xs)
+    let n = Core::len(ref xs)
     var i = 0
     var j = n - 1
     while i < j {
@@ -73,21 +79,21 @@ pub fn reverse<T>(mut xs: [via]T) -> () {
 }
 
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
-    let n = len(ref xs)
+    let n = Core::len(ref xs)
     let mut done: []bool = repeat(false, n)
     var start = 0
     var cur = -1
     while start < n {
         if cur < 0 {
-            if start < len(ref done) && !done[start] {
+            if start < Core::len(ref done) && !done[start] {
                 cur = start
             } else {
                 start += 1
             }
-        } else if cur < n && cur < len(ref done) && cur < len(ref perm) && !done[cur] {
+        } else if cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) && !done[cur] {
             done[cur] = true
             let next = perm[cur]
-            if next >= 0 && next < n && next < len(ref done) && !done[next] {
+            if next >= 0 && next < n && next < Core::len(ref done) && !done[next] {
                 swap(mut xs, cur, next)
                 cur = next
             } else {
@@ -110,7 +116,7 @@ fn merge_order_run<
     mid |> Nat,
     right |> Nat,
 ) -> () {
-    if mid <= left || right <= mid || right > len(ref order) {
+    if mid <= left || right <= mid || right > Core::len(ref order) {
         return ()
     }
     let mut merged: []int = []
@@ -120,7 +126,7 @@ fn merge_order_run<
         let take_right = if i < mid && j < right {
             let ia = order[i]
             let ib = order[j]
-            if ia >= 0 && ia < len(ref xs) && ib >= 0 && ib < len(ref xs) {
+            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
                 let a = xs[ia]
                 let b = xs[ib]
                 meta if <T> == <f64> {
@@ -142,8 +148,8 @@ fn merge_order_run<
             i += 1
         }
     }
-    for 0..len(ref merged) as k {
-        if left + k < len(ref order) {
+    for 0..Core::len(ref merged) as k {
+        if left + k < Core::len(ref order) {
             order[left + k] = merged[k]
         }
     }
@@ -159,17 +165,18 @@ fn merge_order_run_by<
     right |> Nat,
     via cmp: fn(T, T) @& -> Ordering,
 ) -> () {
-    if mid <= left || right <= mid || right > len(ref order) {
+    if mid <= left || right <= mid || right > Core::len(ref order) {
         return ()
     }
     let mut merged: []int = []
     var i = left
     var j = mid
     for 0..(right - left) as _ {
-        let take_right = if i < mid && i < len(ref order) && j < right && j < len(ref order) {
+        let take_right = if i < mid && i < Core::len(ref order) && j < right &&
+            j < Core::len(ref order) {
             let ia = order[i]
             let ib = order[j]
-            if ia >= 0 && ia < len(ref xs) && ib >= 0 && ib < len(ref xs) {
+            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
                 cmp(xs[ia], xs[ib]) == Ordering::Greater
             } else {
                 false
@@ -177,16 +184,16 @@ fn merge_order_run_by<
         } else {
             i >= mid
         }
-        if take_right && j < right && j < len(ref order) {
+        if take_right && j < right && j < Core::len(ref order) {
             push(mut merged, order[j])
             j += 1
-        } else if i < mid && i < len(ref order) {
+        } else if i < mid && i < Core::len(ref order) {
             push(mut merged, order[i])
             i += 1
         }
     }
-    for 0..len(ref merged) as k {
-        if left + k < len(ref order) {
+    for 0..Core::len(ref merged) as k {
+        if left + k < Core::len(ref order) {
             order[left + k] = merged[k]
         }
     }
@@ -194,7 +201,7 @@ fn merge_order_run_by<
 
 -- Sorts `xs` in ascending order in place (stable O(n log n) merge sort; `f64` `NaN` sorts last).
 pub fn sort<T: Orderable>(mut xs: []T) -> () {
-    let n = len(ref xs)
+    let n = Core::len(ref xs)
     if n <= 1 {
         return ()
     }
@@ -206,8 +213,8 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
     var left = 0
     while width < n {
         if left >= 0 && left < n {
-            let mid = Numeric::min(left + width, n)
-            let right = Numeric::min(left + width * 2, n)
+            let mid = min_int(left + width, n)
+            let right = min_int(left + width * 2, n)
             if mid >= 0 && right >= 0 {
                 merge_order_run(ref xs, mut order, left, mid, right)
             }
@@ -222,7 +229,7 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
 
 -- Sorts `xs` in place using comparator `cmp` (stable O(n log n) merge sort).
 pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
-    let n = len(ref xs)
+    let n = Core::len(ref xs)
     if n <= 1 {
         return ()
     }
@@ -234,8 +241,8 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
     var left = 0
     while width < n {
         if left >= 0 && left < n {
-            let mid = Numeric::min(left + width, n)
-            let right = Numeric::min(left + width * 2, n)
+            let mid = min_int(left + width, n)
+            let right = min_int(left + width * 2, n)
             if mid >= 0 && right >= 0 {
                 merge_order_run_by(ref xs, mut order, left, mid, right, cmp)
             }
@@ -262,7 +269,7 @@ pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
 pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
     var i = 0
     for via xs as x {
-        if x == target && i < len(xs) {
+        if x == target && i < Core::len(xs) {
             return Some(i)
         }
         i += 1
@@ -276,7 +283,7 @@ pub fn binary_search_by<
     T,
 >(xs: []T, via cmp: fn(T) @& -> Ordering) -> new !<int, int> |> InBounds<xs> {
     var lo = 0
-    var hi = len(xs)
+    var hi = Core::len(xs)
     while lo < hi {
         let mid = lo + (hi - lo) / 2
         match cmp(xs[mid]) {
@@ -340,7 +347,7 @@ pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
 
 -- Pairs corresponding elements of `a` and `b` up to the shorter length.
 pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
-    let n = Numeric::min(len(a), len(b))
+    let n = min_int(Core::len(a), Core::len(b))
     let mut out: [](A, B) = []
     for 0..n as i {
         push(mut out, (a[i], b[i]))

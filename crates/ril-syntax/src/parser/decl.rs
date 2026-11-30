@@ -1274,7 +1274,7 @@ impl Parser<'_> {
             let mut segments = vec![root];
             while self.eat("/") {
                 let token = self.current();
-                if token.kind == Kind::Word(Word::Primitive) {
+                if matches!(token.kind, Kind::Word(Word::Primitive | Word::Keyword)) {
                     self.bump();
                     segments.push(self.owned(token));
                 } else {

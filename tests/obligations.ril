@@ -169,11 +169,11 @@ fn value(ok: bool) -> new !<int, str> {
     if ok { Ok(1) } else { Err("failure") }
 }
 fn total(ok: bool) -> new !<int, str> {
-    var total = 0
+    var acc = 0
     for 0..3 as i {
-        total += value(ok)?
+        acc += value(ok)?
     }
-    Ok(total)
+    Ok(acc)
 }
 
 -- @case spread_effect_operation_identity_is_shared compile-fail E0622
@@ -800,7 +800,7 @@ fn ok(mut xs: []int, i: int) @io -> () {
 }
 
 -- @case proved_bounds_and_witnesses_compile_pass compile-pass
-fn safe_work(xs: []int, d |> NonZero, k |> Nat) -> int {
+fn safe_work(xs: []int, d |> Proof::NonZero, k |> Proof::Nat) -> int {
     var total = 0
     for 0..len(xs) as i {
         total += xs[i]
@@ -811,14 +811,14 @@ fn safe_work(xs: []int, d |> NonZero, k |> Nat) -> int {
 }
 
 -- @case static_proof_proves_nonzero_and_bounds compile-pass
-fn avg_checked(xs: []int, months |> Positive) -> int {
+fn avg_checked(xs: []int, months |> Proof::Positive) -> int {
     var sum = 0
     for xs as x { sum += x }
     sum / months
 }
 
 -- @case static_proof_lower_bound_and_insert_sorted compile-pass
-fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
+fn lower_bound(xs: []int, target: int) -> int |> Proof::WithinLen<xs> {
     var lo = 0
     var hi = len(xs)
     while lo < hi {
@@ -838,7 +838,7 @@ fn insert_sorted(mut xs: []int, value: int) -> () {
 }
 
 -- @case static_proof_fallible_return_and_binary_search compile-pass
-fn binary_search(xs: []int, target: int) -> new ?int |> InBounds<xs> {
+fn binary_search(xs: []int, target: int) -> new ?int |> Proof::InBounds<xs> {
     var lo = 0
     var hi = len(xs)
     while lo < hi {
@@ -878,40 +878,40 @@ fn head_or_zero(xs: []int) -> int {
 }
 
 -- @case static_proof_unproved_call_arg_is_e0323 compile-fail E0323
-fn div_nz(a: int, b |> NonZero) -> int { a / b }
+fn div_nz(a: int, b |> Proof::NonZero) -> int { a / b }
 fn bad(a: int, b: int) -> int {
     div_nz(a, b)
     -- ^ E0323
 }
 
 -- @case static_proof_unproved_return_is_e0323 compile-fail E0323
-fn bad_nat(x: int) -> int |> Nat {
+fn bad_nat(x: int) -> int |> Proof::Nat {
     x
     -- ^ E0323
 }
 
 -- @case static_proof_defer_mutation_invalidates_return_proof compile-fail E0323
-fn bad_defer(mut xs: []int |> NonEmpty) -> int |> InBounds<xs> {
+fn bad_defer(mut xs: []int |> Proof::NonEmpty) -> int |> Proof::InBounds<xs> {
     defer Array::clear(mut xs)
     0
     -- ^ E0323
 }
 
 -- @case static_proof_param_fn_unrefined_target_is_e0534 compile-fail E0534
-fn div_nz(a: int, b |> NonZero) -> int { a / b }
+fn div_nz(a: int, b |> Proof::NonZero) -> int { a / b }
 fn bad() -> fn(int, int) -> int {
     -- ^ E0534
     div_nz
 }
 
 -- @case static_proof_return_only_fn_first_class_decay_is_allowed compile-pass
-fn always_pos() -> int |> Positive { 1 }
+fn always_pos() -> int |> Proof::Positive { 1 }
 fn ok() -> fn() -> int { always_pos }
 
 -- @case static_proof_closure_param_unrefined_target_is_e0534 compile-fail E0534
 fn bad() -> fn(int) -> int {
     -- ^ E0534
-    \x |> NonZero -> 10 / x
+    \x |> Proof::NonZero -> 10 / x
 }
 
 -- @case static_proof_private_type_fn_leak_is_e0910 compile-fail E0910
@@ -926,7 +926,7 @@ fn bad_swap(mut xs: []int, i: int) -> () {
 }
 
 -- @case proved_map_in_and_direct_indexing compile-pass
-fn lookup_proved(m: [str: int], k: str |> In<m>) -> int {
+fn lookup_proved(m: [str: int], k: str |> Proof::In<m>) -> int {
     m[k]
 }
 
@@ -961,7 +961,7 @@ fn mutate_proved_map(mut m: [str: int], k: str) -> int {
     total
 }
 
-fn set_in_proof(s: Set<str>, x: str |> In<s>) -> bool {
+fn set_in_proof(s: Set<str>, x: str |> Proof::In<s>) -> bool {
     Set::contains(s, x)
 }
 
@@ -999,7 +999,7 @@ fn bad_pop(mut m: [str: int]) -> int {
 }
 
 -- @case set_remove_invalidates_in_proof compile-fail E0323
-fn need_in(s: Set<str>, x: str |> In<s>) -> bool { Set::contains(s, x) }
+fn need_in(s: Set<str>, x: str |> Proof::In<s>) -> bool { Set::contains(s, x) }
 fn bad_set(mut s: Set<str>, x: str) -> bool {
     Set::insert(mut s, x)
     let _ = Set::remove(mut s, x)
@@ -1008,7 +1008,7 @@ fn bad_set(mut s: Set<str>, x: str) -> bool {
 }
 
 -- @case dbm_unsat_match_if_block_and_let_irrefutable compile-pass
-type HttpClass(int) |> Between<100, 599>
+type HttpClass(int) |> Proof::Between<100, 599>
 
 fn classify_http(c: HttpClass) -> str {
     match c::_ {
@@ -1037,16 +1037,16 @@ fn sign_block_tail(x: int) -> int {
 }
 
 fn irrefutable_nonempty_and_in(
-    xs: []int |> NonEmpty,
+    xs: []int |> Proof::NonEmpty,
     m: [str: int],
-    k |> In<m>,
+    k |> Proof::In<m>,
 ) -> int {
     let [head, ..] = xs
     let v = m[k]
     head + v
 }
 
-fn bitwise_and_shift_bounds(v |> Between<0, 65535>, raw: bytes) -> |> Between<0, 255> {
+fn bitwise_and_shift_bounds(v |> Proof::Between<0, 65535>, raw: bytes) -> |> Proof::Between<0, 255> {
     let hi = (v >> 8) & 0xFF
     let lo = v & 0xFF
     if len(raw) > 0 {
@@ -1070,7 +1070,7 @@ fn nan_guard(x: f64) -> int {
 
 -- @case named_bool_proof_predicates_compile_pass compile-pass
 proof type ValidSliceFlag = \ok: bool, lo: int, hi: int, xs: []int ->
-    ok == (lo >= 0 && lo <= hi && hi <= len(xs))
+    ok == (lo >= 0 && lo <= hi && hi <= Proof::len(xs))
 proof type ImpliesPos = \ok: bool, x: int -> !ok || x > 0
 
 fn is_valid_slice(lo: int, hi: int, xs: []int) -> |> ValidSliceFlag<lo, hi, xs> {
@@ -1083,7 +1083,7 @@ fn is_pos_strict(x: int) -> |> ImpliesPos<x> {
 
 fn ensure_key(mut m: [str: int], k: str) -> ()
 where
-    -> In<k, m>
+    -> Proof::In<k, m>
 {
     if !Map::contains(ref m, k) {
         m[k] = 0
@@ -1137,7 +1137,7 @@ fn use_when_false(x: int) -> int {
 -- @case exit_where_proof_on_fallible_return_must_hold_on_none_e0323 compile-fail E0323
 fn bad_exit_where_on_none(xs: []int) -> new ?int
 where
-    -> NonEmpty<xs>
+    -> Proof::NonEmpty<xs>
 {
     if len(xs) > 0 {
         Some(xs[0])
@@ -1150,7 +1150,7 @@ where
 -- @case entry_where_proof_seeds_and_checks compile-pass
 fn take_with_nonempty(x: int, xs: []int) -> int
 where
-    NonEmpty<xs>
+    Proof::NonEmpty<xs>
 {
     x + xs[0]
 }
@@ -1166,8 +1166,8 @@ fn call_take_with_nonempty(xs: []int) -> int {
 -- @case hof_callback_static_proof_compile_pass compile-pass
 fn map_indexed<T, R>(
     xs: []T,
-    via f: fn(i |> InBounds<xs>, x: T) @& -> R,
-) -> new []R |> SameLen<xs> {
+    via f: fn(i |> Proof::InBounds<xs>, x: T) @& -> R,
+) -> new []R |> Proof::SameLen<xs> {
     let mut out: []R = []
     for 0..len(xs) as i {
         Array::push(mut out, f(i, xs[i]))
@@ -1175,20 +1175,20 @@ fn map_indexed<T, R>(
     out
 }
 
-fn add_same_len(xs: []int, ys: []int |> SameLen<xs>) -> new []int |> SameLen<xs> {
+fn add_same_len(xs: []int, ys: []int |> Proof::SameLen<xs>) -> new []int |> Proof::SameLen<xs> {
     map_indexed(xs, \i, x -> x + ys[i])
 }
 
 -- @case hof_callback_unproved_call_is_e0323 compile-fail E0323
-fn bad_hof(xs: []int, f: fn(i |> InBounds<xs>) -> int) -> int {
+fn bad_hof(xs: []int, f: fn(i |> Proof::InBounds<xs>) -> int) -> int {
     f(0)
     -- ^ E0323
 }
 
 -- @case exact_slice_length_conservation compile-pass
-proof type DiffLen = \s: []int, a: int, b: int -> len(s) == b - a
+proof type DiffLen = \s: []int, a: int, b: int -> Proof::len(s) == b - a
 
-fn takes_len(xs: []int, n: int, s: []int |> Len<n>) -> int {
+fn takes_len(xs: []int, n: int, s: []int |> Proof::Len<n>) -> int {
     len(xs) + len(s)
 }
 
@@ -1196,11 +1196,11 @@ fn takes_diff_len(a: int, b: int, s: []int |> DiffLen<a, b>) -> int {
     a + b + len(s)
 }
 
-fn takes_same(a: []int, b: []int |> SameLen<a>) -> int {
+fn takes_same(a: []int, b: []int |> Proof::SameLen<a>) -> int {
     len(a) + len(b)
 }
 
-fn slice_conservation(xs: []int, ys: []int |> SameLen<xs>, a: int, b: int) -> int {
+fn slice_conservation(xs: []int, ys: []int |> Proof::SameLen<xs>, a: int, b: int) -> int {
     var total = 0
     if 0 <= a && a <= b && b <= len(xs) {
         let s1 = xs[a..b]
@@ -1224,11 +1224,11 @@ fn slice_conservation(xs: []int, ys: []int |> SameLen<xs>, a: int, b: int) -> in
 proof type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
 proof type Ordered = \p: (int, int) -> p.0 <= p.1
 
-type Port(int) |> Between<1, 65535>
+type Port(int) |> Proof::Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 type Pair(int, int) |> Ordered
-type NonEmptyList<T>([]T) |> NonEmpty
-opaque type NonZeroId(int) |> NonZero
+type NonEmptyList<T>([]T) |> Proof::NonEmpty
+opaque type NonZeroId(int) |> Proof::NonZero
 
 fn make_nz(x: int) -> new ?NonZeroId {
     if x != 0 { Some(NonZeroId::(x)) } else { None }
@@ -1255,7 +1255,7 @@ fn replace_whole_span_in_derive(h: Holder) -> Holder {
 }
 
 -- @case type_invariant_const_violation_is_e0323 compile-fail E0323
-type Port(int) |> Between<1, 65535>
+type Port(int) |> Proof::Between<1, 65535>
 fn bad() -> Port {
     Port::(0)
     -- ^ E0323
@@ -1278,7 +1278,7 @@ fn bad() -> Pair {
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
-opaque type Port(int) |> Between<1, 65535>
+opaque type Port(int) |> Proof::Between<1, 65535>
 fn forge(x: int) -> Port { x }
 -- ^ E0301
 
@@ -1327,18 +1327,18 @@ fn bad(h: Holder) -> Holder {
 }
 
 -- @case type_invariant_forbids_raw_mut_is_e0406 compile-fail E0406
-type NonEmptyList([]int) |> NonEmpty
+type NonEmptyList([]int) |> Proof::NonEmpty
 fn bad(mut xs: NonEmptyList) -> () {
     let _ = Array::pop(mut xs::_)
     -- ^ E0406
 }
 
 -- @case type_invariant_on_alias_is_e0120 compile-fail E0120
-type BadAlias = int |> Positive
+type BadAlias = int |> Proof::Positive
 -- ^ E0120
 
 -- @case type_invariant_on_linear_is_e0120 compile-fail E0120
-linear type BadLinear(int) |> Positive
+linear type BadLinear(int) |> Proof::Positive
 -- ^ E0120
 
 -- @case soundness_short_circuit_rhs_mutation_invalidates_div compile-fail E0361
@@ -1372,7 +1372,7 @@ fn bad() -> () {
 }
 
 -- @case soundness_map_insert_updates_length compile-fail E0323
-fn needs_len1(m: [str: int] |> Len<1>) -> int { len(m) }
+fn needs_len1(m: [str: int] |> Proof::Len<1>) -> int { len(m) }
 fn bad() -> int {
     let mut m: [str: int] = ["a": 1]
     m["b"] = 2
@@ -1383,14 +1383,14 @@ fn bad() -> int {
 -- @case angle_bracket_proof_style_and_comparisons compile-pass
 proof type InRangeFlag = \ok: bool, x: int, lo: int, hi: int -> ok == (x >= lo && x <= hi)
 
-fn get_explicit(xs: []int, i |> InBounds<xs, []int>) -> int { xs[i] }
-fn lookup_explicit(m: [str: int], k |> In<m, [str: int]>) -> int { m[k] }
+fn get_explicit(xs: []int, i |> Proof::InBounds<xs, []int>) -> int { xs[i] }
+fn lookup_explicit(m: [str: int], k |> Proof::In<m, [str: int]>) -> int { m[k] }
 fn in_range_cmp(x: int, lo: int, hi: int) -> |> InRangeFlag<x, lo, hi> {
     x >= lo && x <= hi
 }
 fn push_nonempty(mut xs: []int, v: int) -> ()
 where
-    -> NonEmpty<xs>
+    -> Proof::NonEmpty<xs>
 {
     Array::push(mut xs, v)
 }
@@ -1412,14 +1412,14 @@ fn caller(xs: []int, m: [str: int], k: str) -> int {
 }
 
 -- @case paren_static_proof_guard_is_e0120 compile-fail E0120 stage=parse
-fn bad_paren_proof(xs: []int, i: int |> InBounds(xs)) -> int {
+fn bad_paren_proof(xs: []int, i: int |> Proof::InBounds(xs)) -> int {
     --                                          ^ E0120
     xs[i]
 }
 
 -- @case effect_fn_handler_violating_return_proof_rejected_e0323 compile-fail E0323
 type Below = \x: int, hi: int -> 0 <= x && x < hi
-eff Rand { fn next_below(hi |> Positive) -> int |> Below<hi> }
+eff Rand { fn next_below(hi |> Proof::Positive) -> int |> Below<hi> }
 fn bad() -> int {
     with Rand::next_below = \_hi -> -1
     --                              ^ E0323
@@ -1428,7 +1428,7 @@ fn bad() -> int {
 
 -- @case effect_ctl_handler_violating_resume_proof_rejected_e0323 compile-fail E0323
 type Below = \x: int, hi: int -> 0 <= x && x < hi
-eff Ask { ctl below(hi |> Positive) -> int |> Below<hi> }
+eff Ask { ctl below(hi |> Proof::Positive) -> int |> Below<hi> }
 fn bad() -> int {
     with ctl Ask::below = \hi, k -> k(hi)
     --                                ^ E0323
@@ -1546,9 +1546,9 @@ fn bad<@E>(_cb: fn() @E -> ()) @E -> () {}
 -- ^ E0626
 
 -- @case nested_bool_proof_tf_composition_compile_pass compile-pass
-proof type PosAtMost = \n: int, hi: int -> Positive<n> && n <= hi
-proof type Absent = \k: str, m: [str: int] -> !In<k, m>
-proof type MatchPos = \n: int -> match Positive<n> { true -> n <= 10; false -> false }
+proof type PosAtMost = \n: int, hi: int -> Proof::Positive<n> && n <= hi
+proof type Absent = \k: str, m: [str: int] -> !Proof::In<k, m>
+proof type MatchPos = \n: int -> match Proof::Positive<n> { true -> n <= 10; false -> false }
 
 fn take_pos_at_most(x |> PosAtMost<10>) -> int { 100 / x }
 fn take_match_pos(x |> MatchPos) -> int { 100 / x }
@@ -1567,13 +1567,13 @@ fn caller(mut m: [str: int]) -> int {
 -- @case angle_proof_arg_allows_pure_expressions_compile_pass compile-pass
 proof type Flag = \ok: bool, c: bool -> ok == c
 meta fn max_idx() -> int { 10 }
-fn ok_len_sub(xs: []int, i |> Between<0, len(xs) - 1>) -> int {
+fn ok_len_sub(xs: []int, i |> Proof::Between<0, Proof::len(xs) - 1>) -> int {
     xs[i]
 }
-fn ok_hi_sub(hi |> Positive, x |> Between<0, hi - 1>) -> int {
+fn ok_hi_sub(hi |> Proof::Positive, x |> Proof::Between<0, hi - 1>) -> int {
     x + hi
 }
-fn ok_meta_expr(x |> Between<0, max_idx() - 1>) -> int {
+fn ok_meta_expr(x |> Proof::Between<0, max_idx() - 1>) -> int {
     x
 }
 fn ok_paren_cmp(x: int) -> bool |> Flag<(x > 0)> {
@@ -1582,7 +1582,7 @@ fn ok_paren_cmp(x: int) -> bool |> Flag<(x > 0)> {
 
 -- @case angle_proof_arg_forbids_runtime_fn_call_is_e0306 compile-fail E0306
 fn runtime_helper(x: int) -> int { x + 1 }
-fn bad(hi: int, x |> Between<0, runtime_helper(hi)>) -> int {
+fn bad(hi: int, x |> Proof::Between<0, runtime_helper(hi)>) -> int {
     --                          ^ E0306
     x
 }
@@ -1596,11 +1596,11 @@ fn bad(x: int) -> int {
 
 -- @case let_binding_static_proof_compile_pass compile-pass
 fn ok(xs: []int) -> int {
-    let n |> Nat = 5
-    let p: int |> Positive = 10
+    let n |> Proof::Nat = 5
+    let p: int |> Proof::Positive = 10
     let div = p / (n + 1)
     if len(xs) > 0 {
-        let i |> InBounds<xs> = 0
+        let i |> Proof::InBounds<xs> = 0
         div + xs[i]
     } else {
         div
@@ -1609,14 +1609,14 @@ fn ok(xs: []int) -> int {
 
 -- @case let_binding_static_proof_violation_is_e0323 compile-fail E0323
 fn bad() -> int {
-    let n |> Nat = -1
+    let n |> Proof::Nat = -1
     --             ^ E0323
     n
 }
 
 -- @case var_binding_forbids_static_proof_is_e0120 compile-fail E0120 stage=parse
 fn bad() -> int {
-    var n |> Nat = 5
+    var n |> Proof::Nat = 5
     --    ^ E0120
     n = 6
     n
@@ -1624,39 +1624,39 @@ fn bad() -> int {
 
 -- @case let_mut_binding_forbids_static_proof_is_e0120 compile-fail E0120 stage=parse
 fn bad() -> int {
-    let mut xs |> NonEmpty = [1]
+    let mut xs |> Proof::NonEmpty = [1]
     --         ^ E0120
     Array::push(mut xs, 2)
     xs[0]
 }
 
 -- @case let_ref_binding_forbids_static_proof_is_e0120 compile-fail E0120 stage=parse
-fn bad(xs: []int |> NonEmpty) -> int {
-    let ref r |> NonEmpty = xs
+fn bad(xs: []int |> Proof::NonEmpty) -> int {
+    let ref r |> Proof::NonEmpty = xs
     --        ^ E0120
     r[0]
 }
 
 -- @case proof_in_param_colon_type_is_e0306 compile-fail E0306
-fn bad(n: Nat) -> int { n }
+fn bad(n: Proof::Nat) -> int { n }
 --        ^ E0306
 
 -- @case proof_in_let_colon_type_is_e0306 compile-fail E0306
 fn bad() -> int {
-    let n: Nat = 5
+    let n: Proof::Nat = 5
     --     ^ E0306
     n
 }
 
 -- @case proof_in_callable_return_shorthand_is_e0306 compile-fail E0306
-fn bad(f: fn() -> Nat) -> int { f() }
+fn bad(f: fn() -> Proof::Nat) -> int { f() }
 --                ^ E0306
 
 -- @case proof_in_callable_return_guard_compile_pass compile-pass
-fn ok(f: fn() -> int |> Positive) -> int { 100 / f() }
+fn ok(f: fn() -> int |> Proof::Positive) -> int { 100 / f() }
 
 -- @case mode_a_tf_param_guard_checked_is_e0323 compile-fail E0323
-proof type BoundedPos = \n: int |> Positive, hi: int -> n <= hi
+proof type BoundedPos = \n: int |> Proof::Positive, hi: int -> n <= hi
 fn need(meta n: int |> BoundedPos<10>) -> int { n }
 fn bad() -> int {
     need(0)
@@ -1736,10 +1736,10 @@ fn workflow() -> int {
 type Span = .{ lo: int, hi: int }
 proof type NonEmptySpan = \s: Span -> s.lo < s.hi
 proof type Below = \x: int, hi: int -> 0 <= x && x < hi
-proof type BoundedPos = \n |> Positive, hi: int -> n <= hi
-type Chunk<cap |> Positive = 64> = .{ size: int }
+proof type BoundedPos = \n |> Proof::Positive, hi: int -> n <= hi
+type Chunk<cap |> Proof::Positive = 64> = .{ size: int }
 
-fn make_span(lo |> Below<hi>, hi |> Positive) -> new |> NonEmptySpan {
+fn make_span(lo |> Below<hi>, hi |> Proof::Positive) -> new |> NonEmptySpan {
     Span.{ lo, hi }
 }
 fn keep_pos(x |> BoundedPos<10>) -> |> BoundedPos<10> { x }
@@ -1750,9 +1750,9 @@ fn starts_slice(text: str, prefix: str) -> str {
         ""
     }
 }
-fn check_unified(xs: []int, ys: []int |> AtLeastLen<xs>) -> int {
+fn check_unified(xs: []int, ys: []int |> Proof::AtLeastLen<xs>) -> int {
     let _c: Chunk<> = .{ size: 64 }
-    let non_empty |> NonEmpty = [1, 2]
+    let non_empty |> Proof::NonEmpty = [1, 2]
     let sp = make_span(1, 4)
     let q = 100 / keep_pos(5)
     let _s = starts_slice("hello", "he")
@@ -1762,11 +1762,11 @@ fn check_unified(xs: []int, ys: []int |> AtLeastLen<xs>) -> int {
 }
 
 -- @case bare_proof_in_named_return_is_e0306 compile-fail E0306
-fn bad() -> Nat { 1 }
+fn bad() -> Proof::Nat { 1 }
 --          ^ E0306
 
 -- @case return_proof_omission_on_polymorphic_proof_is_e0344 compile-fail E0344
-fn bad() -> new |> NonEmpty { [1] }
+fn bad() -> new |> Proof::NonEmpty { [1] }
 --                 ^ E0344
 
 -- @case return_proof_omission_on_closed_set_proof_is_e0344 compile-fail E0344
@@ -1775,33 +1775,33 @@ fn bad() -> |> OrdAny { 1 }
 --             ^ E0344
 
 -- @case generic_value_param_omission_on_polymorphic_proof_is_e0344 compile-fail E0344
-type Bad<xs |> NonEmpty> = int
+type Bad<xs |> Proof::NonEmpty> = int
 --             ^ E0344
 
 -- @case callable_return_pipe_proof_compile_pass compile-pass
-fn ok(f: fn() -> |> Positive) -> int { 100 / f() }
+fn ok(f: fn() -> |> Proof::Positive) -> int { 100 / f() }
 
 -- @case first_class_callable_proofs_table_alpha_and_pre_compile_pass compile-pass
-fn safe_div(a: int, b |> NonZero) -> |> Nat {
+fn safe_div(a: int, b |> Proof::NonZero) -> |> Proof::Nat {
     if a >= 0 && b > 0 { a / b } else { 0 }
 }
-fn always_pos(a: int, b: int) -> |> Positive { 1 }
-type Indexer<T> = fn(xs: []T, i |> InBounds<xs>) -> T
-fn get_int(arr: []int, idx |> InBounds<arr>) -> int { arr[idx] }
+fn always_pos(a: int, b: int) -> |> Proof::Positive { 1 }
+type Indexer<T> = fn(xs: []T, i |> Proof::InBounds<xs>) -> T
+fn get_int(arr: []int, idx |> Proof::InBounds<arr>) -> int { arr[idx] }
 
-fn push_twice(mut xs: []int, a: int, b: int) -> () Len<xs, len(pre(xs)) + 2> {
+fn push_twice(mut xs: []int, a: int, b: int) -> () Proof::Len<xs, Proof::len(Proof::pre(xs)) + 2> {
     Array::push(mut xs, a)
     Array::push(mut xs, b)
 }
 
-fn test_first_class(xs: []int |> NonEmpty, d |> NonZero) -> int {
-    let table: []fn(int, |> NonZero) -> |> Nat = [
+fn test_first_class(xs: []int |> Proof::NonEmpty, d |> Proof::NonZero) -> int {
+    let table: []fn(int, |> Proof::NonZero) -> |> Proof::Nat = [
         safe_div,
         always_pos,
         \a, b -> if a > 0 && b > 0 { a / b } else { 0 },
     ]
-    let inc = \x |> Positive -> x + 1
-    let f: fn(|> Positive) -> |> Nat = inc
+    let inc = \x |> Proof::Positive -> x + 1
+    let f: fn(|> Proof::Positive) -> |> Proof::Nat = inc
     let idx_fn: Indexer<int> = get_int
     let mut ys = [10]
     push_twice(mut ys, 20, 30)
@@ -1817,13 +1817,13 @@ fn outer_env_proofs() -> int {
 where
     fn seed_one() &up(mut xs) -> ()
     where
-        -> NonEmpty<xs>
+        -> Proof::NonEmpty<xs>
     {
         Array::push(mut xs, 42)
     }
     fn read_first() &up(ref xs) -> int
     where
-        NonEmpty<xs>
+        Proof::NonEmpty<xs>
     {
         xs[0]
     }
@@ -1837,7 +1837,7 @@ fn bad_env_proof() -> int {
 where
     fn read_first() &up(xs) -> int
     where
-        NonEmpty<xs>
+        Proof::NonEmpty<xs>
     {
         xs[0]
     }
@@ -1846,7 +1846,7 @@ where
 -- @case where_proof_entry_unrefined_target_is_e0534 compile-fail E0534
 fn need_ne(xs: []int) -> int
 where
-    NonEmpty<xs>
+    Proof::NonEmpty<xs>
 {
     xs[0]
 }
@@ -1858,7 +1858,7 @@ fn bad() -> fn([]int) -> int {
 -- @case where_proof_exit_only_allows_first_class_decay_compile_pass compile-pass
 fn push_one(mut xs: []int) -> ()
 where
-    -> NonEmpty<xs>
+    -> Proof::NonEmpty<xs>
 {
     Array::push(mut xs, 1)
 }
@@ -1868,10 +1868,10 @@ fn ok() -> fn(mut []int) -> () { push_one }
 eff Store {
     fn ensure(mut m: [str: int], k: str) -> ()
     where
-        -> In<k, m>
+        -> Proof::In<k, m>
     fn fetch(m: [str: int], k: str) -> int
     where
-        In<k, m>
+        Proof::In<k, m>
 }
 fn use_store(mut m: [str: int], k: str) @Store -> int {
     Store::ensure(mut m, k)
@@ -1892,16 +1892,16 @@ fn run_store() -> int {
 }
 
 -- @case inline_exit_proof_unit_and_typed_and_pipe_compile_pass compile-pass
-fn ensure_key(mut m: [str: int], k: str) -> () In<k, m> {
+fn ensure_key(mut m: [str: int], k: str) -> () Proof::In<k, m> {
     if !Map::contains(ref m, k) {
         m[k] = 0
     }
 }
-fn push_count(mut xs: []int, v: int) -> |> Positive NonEmpty<xs> {
+fn push_count(mut xs: []int, v: int) -> |> Proof::Positive Proof::NonEmpty<xs> {
     Array::push(mut xs, v)
     len(ref xs)
 }
-fn seed_both(mut xs: []int, mut ys: []int) -> () NonEmpty<xs> NonEmpty<ys> {
+fn seed_both(mut xs: []int, mut ys: []int) -> () Proof::NonEmpty<xs> Proof::NonEmpty<ys> {
     Array::push(mut xs, 1)
     Array::push(mut ys, 2)
 }
@@ -1919,14 +1919,14 @@ fn use_inline_exits() -> int {
 }
 
 -- @case inline_exit_proof_unproved_is_e0323 compile-fail E0323
-fn bad_ensure(mut m: [str: int], k: str) -> () In<k, m> {
+fn bad_ensure(mut m: [str: int], k: str) -> () Proof::In<k, m> {
 --                                                     ^ E0323
     let _ = (ref m, k)
 }
 
 -- @case inline_exit_proof_on_eff_op_compile_pass compile-pass
 eff KvStore {
-    fn ensure(mut m: [str: int], k: str) -> () In<k, m>
+    fn ensure(mut m: [str: int], k: str) -> () Proof::In<k, m>
 }
 fn use_kv(mut m: [str: int], k: str) @KvStore -> int {
     KvStore::ensure(mut m, k)
@@ -1945,7 +1945,7 @@ fn run_kv() -> int {
 }
 
 -- @case inline_exit_proof_on_callable_return_and_where_helpers_compile_pass compile-pass
-fn make_noop_and_seed(mut m: [str: int], k: str) -> fn() -> int In<k, m>
+fn make_noop_and_seed(mut m: [str: int], k: str) -> fn() -> int Proof::In<k, m>
 where
     fn one() -> int { 1 }
 {
@@ -1959,9 +1959,9 @@ fn run_callable_inline() -> int {
 }
 
 -- @case loop_inline_invariant_and_where_proof_rank_compile_pass compile-pass
-fn build_doubled(n |> Nat) -> new []int |> Len<n> {
+fn build_doubled(n |> Proof::Nat) -> new []int |> Proof::Len<n> {
     let mut out: []int = []
-    for 0..n as i Len<out, i> {
+    for 0..n as i Proof::Len<out, i> {
         Array::push(mut out, i * 2)
     }
     out
@@ -1972,9 +1972,9 @@ fn sum_with_rank(xs: []int) -> int {
     var acc = 0
     while i < len(xs)
     where
-        proof type IdxInv = \k: int, a: []int -> 0 <= k && k <= len(a)
+        proof type IdxInv = \k: int, a: []int -> 0 <= k && k <= Proof::len(a)
         IdxInv<i, xs>
-        proof rank len(xs) - i
+        proof rank Proof::len(xs) - i
     {
         acc += xs[i]
         i += 1
@@ -1982,7 +1982,7 @@ fn sum_with_rank(xs: []int) -> int {
     acc
 }
 
-fn gcd_rank(a |> Nat, b |> Nat) -> |> Nat
+fn gcd_rank(a |> Proof::Nat, b |> Proof::Nat) -> |> Proof::Nat
 where
     proof rank b
 {
@@ -1990,16 +1990,16 @@ where
 }
 
 -- @case loop_invariant_entry_violation_is_e0323 compile-fail E0323
-fn bad_entry(n |> Nat) -> () {
+fn bad_entry(n |> Proof::Nat) -> () {
     let mut out = [1]
-    for 0..n as i Len<out, i> {
+    for 0..n as i Proof::Len<out, i> {
         -- ^ E0323
         Array::push(mut out, i)
     }
 }
 
 -- @case recursive_proof_rank_not_decreasing_is_e0323 compile-fail E0323
-fn bad_rec(n |> Nat) -> |> Nat
+fn bad_rec(n |> Proof::Nat) -> |> Proof::Nat
 where
     proof rank n
 {
@@ -2008,7 +2008,7 @@ where
 }
 
 -- @case dual_simplex_lia_general_linear_proofs_compile_pass compile-pass
-proof type HeapChildren = \i: int, xs: []int -> 0 <= i && 2 * i + 2 < len(xs)
+proof type HeapChildren = \i: int, xs: []int -> 0 <= i && 2 * i + 2 < Proof::len(xs)
 proof type SumLe = \a: int, b: int, c: int -> a + b <= c
 proof type ExactMid = \lo: int, hi: int, mid: int -> lo + hi == 2 * mid
 
@@ -2021,16 +2021,16 @@ where
     xs[left] + xs[right]
 }
 
-fn sum_bound_index(xs: []int, a |> Nat, b |> Nat) -> int
+fn sum_bound_index(xs: []int, a |> Proof::Nat, b |> Proof::Nat) -> int
 where
-    SumLe<a, b, len(xs) - 1>
+    SumLe<a, b, Proof::len(xs) - 1>
 {
     xs[a + b]
 }
 
-fn exact_mid_bounds(lo |> Nat, hi: int, mid: int) -> int
+fn exact_mid_bounds(lo |> Proof::Nat, hi: int, mid: int) -> int
 where
-    AtLeast<hi, lo>
+    Proof::AtLeast<hi, lo>
     ExactMid<lo, hi, mid>
 {
     if mid < lo || mid > hi {
@@ -2046,7 +2046,7 @@ fn unreachable_mid() -> never {
 
 -- @case engineering_2d_stride_all_in_bounds_and_f64_proofs_compile_pass compile-pass
 proof type ImageBuf = \buf: []int, w: int, h: int, stride: int ->
-    0 <= w && w <= stride && 0 <= h && h * stride <= len(buf)
+    0 <= w && w <= stride && 0 <= h && h * stride <= Proof::len(buf)
 
 fn sample_image(buf: []int, w: int, h: int, stride: int) -> int
 where
@@ -2062,7 +2062,7 @@ where
     acc
 }
 
-fn rasterize_mesh(verts: []f64, idxs: []int |> AllInBounds<verts>) -> f64 {
+fn rasterize_mesh(verts: []f64, idxs: []int |> Proof::AllInBounds<verts>) -> f64 {
     var sum = 0.0
     for 0..len(idxs) as i {
         let v = idxs[i]
@@ -2071,7 +2071,7 @@ fn rasterize_mesh(verts: []f64, idxs: []int |> AllInBounds<verts>) -> f64 {
     sum
 }
 
-fn lerp(a |> Finite, b |> Finite, t |> UnitInterval) -> f64 {
+fn lerp(a |> Proof::Finite, b |> Proof::Finite, t |> Proof::UnitInterval) -> f64 {
     a + (b - a) * t
 }
 
@@ -2084,11 +2084,19 @@ fn safe_blend(a: f64, b: f64, t: f64) -> f64 {
 }
 
 -- @case f64_unit_interval_violation_is_e0323 compile-fail E0323
-fn need_unit(t |> UnitInterval) -> f64 {
+fn need_unit(t |> Proof::UnitInterval) -> f64 {
     t
 }
 
-fn bad_unit(x |> Finite) -> f64 {
+fn bad_unit(x |> Proof::Finite) -> f64 {
     need_unit(x)
     --        ^ E0323
 }
+
+-- @case runtime_len_in_proof_type_is_e0810 compile-fail E0810
+proof type BadLen = \xs: []int -> len(xs) > 0
+--                                ^ E0810
+
+-- @case runtime_map_contains_in_proof_type_is_e0810 compile-fail E0810
+proof type BadHas = \m: [str: int], k: str -> Map::contains(m, k)
+--                                            ^ E0810

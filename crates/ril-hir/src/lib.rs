@@ -59,6 +59,9 @@ pub enum Intrinsic {
     CompileErrorCode,
     HasKey,
     Pre,
+    ProofLen,
+    MetaIsSet,
+    MetaSetElem,
     FloatIsNonNaN,
     FloatIsFinite,
     AllInBounds,
@@ -123,6 +126,10 @@ impl Intrinsic {
             self,
             Panic
                 | HasKey
+                | Pre
+                | ProofLen
+                | MetaIsSet
+                | MetaSetElem
                 | FloatIsNonNaN
                 | FloatIsFinite
                 | AllInBounds
@@ -341,6 +348,7 @@ pub struct Program {
     effect_params: BTreeMap<DefinitionId, bool>,
     effect_spreads: BTreeMap<DefinitionId, BTreeSet<DefinitionId>>,
     package_edges: BTreeMap<String, Vec<(String, Span)>>,
+    module_edges: BTreeMap<FileId, Vec<(FileId, Span)>>,
     pending_operations: Vec<effects::PendingOperation>,
     std_types: BTreeMap<StdType, DefinitionId>,
     std_type_ids: HashMap<DefinitionId, StdType>,
@@ -913,6 +921,21 @@ impl Program {
                 .or_default()
                 .push((to_pkg, span));
         }
+        let from_file = self.scope(from).file;
+        let to_file = self.scope(to).file;
+        if from_file != to_file && from_file != FileId::BUILTIN && to_file != FileId::BUILTIN {
+            self.module_edges
+                .entry(from_file)
+                .or_default()
+                .push((to_file, span));
+        }
+    }
+
+    pub(crate) fn is_prelude_public_name(&self, name: &str) -> bool {
+        self.scope(self.prelude)
+            .names
+            .get(name)
+            .is_some_and(|e| e.visibility == Visibility::Public)
     }
 
     fn visible(&self, owner: ScopeId, viewer: ScopeId, visibility: Visibility) -> bool {
@@ -924,7 +947,22 @@ impl Program {
 
     fn lookup_prelude(&self, caller: ScopeId, name: &Name) -> Result<Target, Diagnostic> {
         let scope = self.prelude;
+        let caller_file = self.scope(caller).file;
+        let stdlib_only_builtins = self.is_stdlib_file(caller_file) && caller != scope;
         if let Some(entry) = self.scope(scope).names.get(&name.value) {
+            if stdlib_only_builtins {
+                let is_builtin_prim = matches!(
+                    entry.target,
+                    Target::Def(id) if self.definition(id).name.span.file == FileId::BUILTIN
+                );
+                if !is_builtin_prim {
+                    return Err(Diagnostic::error(
+                        Code::E0204,
+                        name.span,
+                        format!("cannot resolve {}", name.value),
+                    ));
+                }
+            }
             let target = match entry.target {
                 Target::Module(target) if self.is_same_or_ancestor(target, caller) => {
                     return Err(Diagnostic::error(

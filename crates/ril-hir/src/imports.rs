@@ -111,6 +111,55 @@ impl Program {
                 dfs(pkg, &self.package_edges, &mut colors, &mut reported, errors);
             }
         }
+
+        // File-level module DAG cycle check (covers intra-package modules & stdlib).
+        fn dfs_file(
+            program: &Program,
+            node: ril_source::span::FileId,
+            edges: &BTreeMap<ril_source::span::FileId, Vec<(ril_source::span::FileId, Span)>>,
+            colors: &mut BTreeMap<ril_source::span::FileId, Color>,
+            reported: &mut BTreeSet<(ril_source::span::FileId, ril_source::span::FileId)>,
+            errors: &mut Vec<Diagnostic>,
+        ) {
+            colors.insert(node, Color::Visiting);
+            if let Some(neighbors) = edges.get(&node) {
+                for &(next, span) in neighbors {
+                    match colors.get(&next).copied() {
+                        Some(Color::Visiting) => {
+                            if reported.insert((node, next)) {
+                                let from_name = program.file(node).path.display();
+                                let to_name = program.file(next).path.display();
+                                errors.push(Diagnostic::error(
+                                    Code::E0208,
+                                    span,
+                                    format!(
+                                        "cyclic module dependency involving {from_name} and {to_name}"
+                                    ),
+                                ));
+                            }
+                        }
+                        None => dfs_file(program, next, edges, colors, reported, errors),
+                        Some(Color::Done) => {}
+                    }
+                }
+            }
+            colors.insert(node, Color::Done);
+        }
+
+        let mut file_colors = BTreeMap::new();
+        let mut file_reported = BTreeSet::new();
+        for &file in self.module_edges.keys() {
+            if !file_colors.contains_key(&file) {
+                dfs_file(
+                    self,
+                    file,
+                    &self.module_edges,
+                    &mut file_colors,
+                    &mut file_reported,
+                    errors,
+                );
+            }
+        }
     }
 
     fn import_targets(
@@ -166,7 +215,11 @@ impl Program {
                             .map(|entry| entry.visibility);
                         (target, vis)
                     }
-                    Err(_) if import.file.is_none() && index == 0 => {
+                    Err(_)
+                        if import.file.is_none()
+                            && index == 0
+                            && !self.is_stdlib_file(self.scope(scope).file) =>
+                    {
                         let target = self.lookup(scope, self.prelude, part, Code::E0209)?;
                         let vis = self
                             .scope(self.prelude)

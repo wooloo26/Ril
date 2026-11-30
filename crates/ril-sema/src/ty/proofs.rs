@@ -1211,10 +1211,7 @@ impl Checker<'_> {
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
-                    if (matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::HasKey | Intrinsic::MapContains)
-                    ) || self.is_set_stdlib_callee(id, "contains"))
+                    if self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
                         && let [c_arg, k_arg] = args.as_slice()
                         && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
                         && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
@@ -1389,7 +1386,7 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Len)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::ProofLen)
                     && let [arg] = args.as_slice()
                     && let Some(p) = self.lower_tf_place(file, arg.value, locals)
                 {
@@ -3014,8 +3011,10 @@ impl Checker<'_> {
                             offset: 0,
                         });
                     }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                        && let [arg] = args.as_slice()
+                    if matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::Len | Intrinsic::ProofLen)
+                    ) && let [arg] = args.as_slice()
                     {
                         if let Expr::Call {
                             callee: inner_callee,
@@ -5236,7 +5235,9 @@ impl Checker<'_> {
         let mut ok = true;
         for comp in comps {
             let comp_span = self.ast(env.file).expr(comp).span;
-            let ty = self.expr(&mut env.clone(), comp, None);
+            let mut rank_env = env.clone();
+            rank_env.phase = Phase::Proof;
+            let ty = self.expr(&mut rank_env, comp, None);
             let norm = self.normalize(&ty);
             if matches!(norm, Ty::Int) {
                 let snap = env.refinements.dbm.fresh_temp();

@@ -1,5 +1,7 @@
 -- Standard Time module: monotonic clock and thread sleep primitives plus simple helpers.
 
+use ril/proof::Nat
+
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
 pub fn now_ms() @io -> |> Nat
 

@@ -973,8 +973,8 @@ fn create(low |> Below<high>, high: int) -> new Span |> NonEmptySpan {
 }
 
 fn main() @io -> () {
-    let low |> Nat = 2
-    let high: int |> Positive = 5
+    let low |> Proof::Nat = 2
+    let high: int |> Proof::Positive = 5
     let span = create(low, high)
     Io::println("{span.high}")
 }
@@ -1044,7 +1044,7 @@ type Account { Invalid }
 type Failure { ..Network; ..Account; Other }
 fn status(value: Failure) -> int {
     match value {
-        Network as net -> match net { Network::Offline -> 1; Network::Timeout(status) -> status }
+        Network as net -> match net { Network::Offline -> 1; Network::Timeout(code) -> code }
         Account -> 2
         Failure::Other -> 3
     }
@@ -1060,7 +1060,7 @@ type Role(str)
 meta(Role::("admin"))
 type Request(.{ email: str })
 fn main() -> () {
-    let roles = meta Reflect::type_attrs(<Request>, <Role>)
+    let roles = meta Meta::type_attrs(<Request>, <Role>)
     assert(len(roles) == 1 && roles[0]::_ == "admin")
 }
 
@@ -1122,16 +1122,16 @@ fn batch(flag: bool) -> new [str: !<int, str>] {
     if flag { ["one": Ok(1), "skip": Err("bad"), "two": Ok(2)] } else { [:] }
 }
 fn total(flag: bool) -> int {
-    var total = 0
+    var acc = 0
     for batch(flag) as (_, value) {
-        match value { Ok(n) -> { total += n }; Err(_) -> continue }
+        match value { Ok(n) -> { acc += n }; Err(_) -> continue }
     }
-    total
+    acc
 }
 fn main() -> () { assert(total(true) == 3 && total(false) == 0) }
 
 -- @case static_coordinate_specializes_generic_getter run-pass backend=both
-fn read<T: .{ .. }>(via item: T, meta key: str |> KeyOf<T>) -> infer T.(key) {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
     item.(key)
 }
 fn main() -> () {
@@ -1203,10 +1203,10 @@ fn accumulate(meta n: int) -> int {
 fn main() -> () { assert(accumulate(5) == 15) }
 
 -- @case guarded_static_coordinate_keeps_its_dependent_return_through_a_call run-pass backend=both
-fn read<T: .{ .. }>(via item: T, meta key: str |> KeyOf<T>) -> infer T.(key) {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
     item.(key)
 }
-fn relay<T: .{ .. }>(via item: T, meta key: str |> KeyOf<T>) -> infer T.(key) {
+fn relay<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
     read(item, key)
 }
 fn main() -> () {
@@ -1427,8 +1427,8 @@ fn main() -> () {
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
     pub opaque linear type File(.{ path: str, var written: int })
-    pub fn open(path: str) -> new !<File, str> {
-        Ok(File::(.{ path, written: 0 }))
+    pub fn open(p: str) -> new !<File, str> {
+        Ok(File::(.{ path: p, written: 0 }))
     }
     pub fn path(ref f: File) -> str { f::_.path }
     pub fn write(mut f: File, n: int) -> () {
@@ -1450,10 +1450,10 @@ sub Net {
     pub type Disconnected
     pub type Connected
     pub opaque linear type Conn<S>(.{ id: int, var sent: int })
-    pub fn create(id: int) -> Conn<Disconnected> { Conn::(.{ id, sent: 0 }) }
+    pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
-        let Conn::(.{ id, sent }) = c
-        Conn::(.{ id, sent })
+        let Conn::(.{ id: conn_id, sent }) = c
+        Conn::(.{ id: conn_id, sent })
     }
     pub fn id(ref c: Conn<Connected>) -> int { c::_.id }
     pub fn send(mut c: Conn<Connected>, n: int) -> () {
@@ -1687,7 +1687,7 @@ fn main() -> () {
     assert(String::to_ascii_lower("Ril-Lang 2026!") == "ril-lang 2026!")
     assert(String::to_ascii_upper("Ril-Lang 2026!") == "RIL-LANG 2026!")
 
-    -- DBM proof check on String::index_of (`Between<0, len(text)>`)
+    -- DBM proof check on String::index_of (`Proof::Between<0, Proof::len(text)>`)
     let kv = "host=localhost"
     if let Some(eq) = String::index_of(kv, "=") {
         assert(kv[..eq] == "host")

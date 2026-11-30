@@ -408,7 +408,7 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
         type Config(.{ host: str = "localhost", port: int = 8080 })
         meta let DEFAULT_CFG = Config::(.{ port: 9000 })
 
-        fn shared_only<T |> SharedObject>(v: T) -> T { v }
+        fn shared_only<T |> Meta::SharedObject>(v: T) -> T { v }
 
         fn narrow_and(x: ?int) -> bool { x != None && x > 5 }
         fn narrow_or(x: ?int) -> bool { x == None || x > 5 }
@@ -473,7 +473,7 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
             Code::E0340,
         ),
         (
-            "fn f<T |> SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
+            "fn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
             Code::E0301,
         ),
         ("fn main() -> () { let _ = 1::_ }\n", Code::E0301),
@@ -664,8 +664,8 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
             _ -> <.{}>
         }
         type CirclePayload = Shape.("Circle")
-        type Dict<K, A: Reflect::Access, V> = [K: A V]
-        type FieldRec<S: Reflect::Slot, A: Reflect::Access, V> = .{ S A item: V }
+        type Dict<K, A: Meta::Access, V> = [K: A V]
+        type FieldRec<S: Meta::Slot, A: Meta::Access, V> = .{ S A item: V }
 
         fn main() @io -> () {
             -- Self-hosted LenTarget in std/prelude.ril
@@ -680,33 +680,33 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
             let kv: UnwrapBox<[str: int]> = ("k", 7)
             let rest: DropHost<.{ host: str, port: int }> = .{ port: 80 }
             let r: CirclePayload = 3.5
-            let d: Dict<str, Reflect::Access::Immut, int> = ["x": 1]
-            let fr: FieldRec<Reflect::Slot::Let, Reflect::Access::Immut, int> = .{ item: 5 }
+            let d: Dict<str, Meta::Access::Immut, int> = ["x": 1]
+            let fr: FieldRec<Meta::Slot::Let, Meta::Access::Immut, int> = .{ item: 5 }
             assert(b == "unboxed" && s == 99 && kv.0 == "k" && kv.1 == 7 && rest.port == 80)
             assert(r == 3.5 && d?["x"] == Some(1) && fr.item == 5)
 
-            -- Runtime static folding of Reflect::{type_name, field_keys, fields, tuple_len, sum_tags, type_kind, has_default, default_value}
-            assert(meta Reflect::type_name(<int>) == "int")
-            assert(meta Reflect::tuple_len(<()>) == 0)
-            assert(meta Reflect::tuple_len(<Pair>) == 2)
-            assert(meta Reflect::field_keys(<Config>) == ["host", "port"])
-            assert(len(meta Reflect::fields(<Config>)) == 2)
-            assert(len(meta Reflect::sum_tags(<Shape>)) == 3)
-            assert(meta Reflect::type_kind(<int>) == Reflect::TypeKind::Primitive)
-            assert(meta Reflect::type_kind(<()>) == Reflect::TypeKind::Unit)
-            assert(meta Reflect::type_kind(<(int, str)>) == Reflect::TypeKind::Tuple)
-            assert(meta Reflect::type_kind(<Shape>) == Reflect::TypeKind::Sum)
-            assert(meta Reflect::type_kind(<Set<int>>) == Reflect::TypeKind::Opaque)
-            assert(meta Reflect::is_shared_object(<Set<int>>))
-            assert(meta Reflect::is_opaque_shared_object(<Set<int>>))
-            assert(meta Reflect::type_kind(<Panic::Report>) == Reflect::TypeKind::Opaque)
-            assert(!meta Reflect::is_shared_object(<Panic::Report>))
-            assert(!meta Reflect::is_opaque_shared_object(<Panic::Report>))
-            assert(meta Reflect::type_kind(<Type<int>>) == Reflect::TypeKind::Meta)
-            assert(meta Reflect::has_default(<Config>, "host"))
-            assert(!meta Reflect::has_default(<Config>, "port"))
-            assert(meta Reflect::default_value(<Config>, "host") == Some("localhost"))
-            assert(meta Reflect::default_value(<Config>, "port") == None)
+            -- Runtime static folding of Meta::{type_name, field_keys, fields, tuple_len, sum_tags, type_kind, has_default, default_value}
+            assert(meta Meta::type_name(<int>) == "int")
+            assert(meta Meta::tuple_len(<()>) == 0)
+            assert(meta Meta::tuple_len(<Pair>) == 2)
+            assert(meta Meta::field_keys(<Config>) == ["host", "port"])
+            assert(len(meta Meta::fields(<Config>)) == 2)
+            assert(len(meta Meta::sum_tags(<Shape>)) == 3)
+            assert(meta Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
+            assert(meta Meta::type_kind(<()>) == Meta::TypeKind::Unit)
+            assert(meta Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
+            assert(meta Meta::type_kind(<Shape>) == Meta::TypeKind::Sum)
+            assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Opaque)
+            assert(meta Meta::is_shared_object(<Set<int>>))
+            assert(meta Meta::is_opaque_shared_object(<Set<int>>))
+            assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Opaque)
+            assert(!meta Meta::is_shared_object(<Panic::Report>))
+            assert(!meta Meta::is_opaque_shared_object(<Panic::Report>))
+            assert(meta Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
+            assert(meta Meta::has_default(<Config>, "host"))
+            assert(!meta Meta::has_default(<Config>, "port"))
+            assert(meta Meta::default_value(<Config>, "host") == Some("localhost"))
+            assert(meta Meta::default_value(<Config>, "port") == None)
 
             -- for xs as mut x
             let mut boxes: [mut].{ var n: int } = [.{ var n: 1 }, .{ var n: 2 }]
@@ -792,57 +792,57 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
             Code::E0344,
         ),
         (
-            "meta let BAD = Reflect::sum_tags(<int>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::sum_tags(<int>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type Cfg(.{ host: str = \"a\" })\nmeta let BAD = Reflect::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
+            "type Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),
         (
-            "meta let BAD = Reflect::type_attrs(<int>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::type_attrs(<int>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "meta let BAD = Reflect::type_attrs(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::type_attrs(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "meta let BAD = Reflect::field_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::field_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "meta let BAD = Reflect::default_value(<.{ a: int }>, \"a\")\nfn main() -> () {}\n",
+            "meta let BAD = Meta::default_value(<.{ a: int }>, \"a\")\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "meta let BAD = Reflect::fields(<(int, str)>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::fields(<(int, str)>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "meta let BAD = Reflect::field_keys(<int>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::field_keys(<int>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "meta let BAD = Reflect::tuple_len(<.{ a: int }>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::tuple_len(<.{ a: int }>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "type Color { Red; Blue }\nmeta let BAD = Reflect::sum_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
+            "type Color { Red; Blue }\nmeta let BAD = Meta::sum_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0323,
         ),
         (
-            "meta let BAD = Reflect::is_opaque_shared_object(<int>)\nfn main() -> () {}\n",
+            "meta let BAD = Meta::is_opaque_shared_object(<int>)\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -976,7 +976,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
     let compile_err_src = concat!(
         "type MustBeInt = \\T -> match <T> {\n",
         "    <int> -> <int>\n",
-        "    _ -> compile_error(\"expected int type\")\n",
+        "    _ -> Meta::compile_error(\"expected int type\")\n",
         "}\n",
         "type Bad = MustBeInt<str>\n",
         "fn main() -> () {}\n",
@@ -1026,17 +1026,17 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             Code::E0301,
         ),
         (
-            "fn main() -> () { let _ = meta Reflect::fields(<int>) }\n",
+            "fn main() -> () { let _ = meta Meta::fields(<int>) }\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "fn main() -> () { let _ = Reflect::fields(<int>) }\n",
+            "fn main() -> () { let _ = Meta::fields(<int>) }\n",
             Stage::Type,
             Code::E0810,
         ),
         (
-            "fn main() -> () { let _ = Reflect::type_name(<int>) }\n",
+            "fn main() -> () { let _ = Meta::type_name(<int>) }\n",
             Stage::Type,
             Code::E0810,
         ),
@@ -1081,12 +1081,12 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             Code::E0301,
         ),
         (
-            "type BadKey = Reflect::FieldKey<int>\nfn main() -> () {}\n",
+            "type BadKey = Meta::FieldKey<int>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "type BadKeyOf = KeyOf<.{ a: int }>\nfn main() -> () {}\n",
+            "type BadKeyOf = Meta::KeyOf<.{ a: int }>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0306,
         ),
@@ -1096,32 +1096,32 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             Code::E0308,
         ),
         (
-            "sub Secret { pub opaque type Hidden(.{ x: int }) }\ntype K = Reflect::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            "sub Secret { pub opaque type Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "opaque type LocalInt(int)\ntype K = Reflect::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            "opaque type LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "sub Secret { pub opaque type Hook(fn() -> ()) }\nfn f<T |> SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub opaque type Hook(fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type Marker\nfn f<T |> SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
+            "type Marker\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "type UserId(int)\nfn f<T |> SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            "type UserId(int)\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
             Stage::Type,
             Code::E0301,
         ),
         (
-            "use ril/panic\nfn f<T |> SharedObject>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
+            "use ril/panic\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -1158,15 +1158,15 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         type Shape { Circle(f64); Rect(f64, f64); Origin }
 
         fn unwrap_box<T>(b: Box<T>) -> Box<T>::_ { b::_ }
-        fn check_shared<T |> SharedObject>(x: T) -> T { x }
+        fn check_shared<T |> Meta::SharedObject>(x: T) -> T { x }
         fn check_len<T |> LenTarget>(via x: T) -> int { len(x) }
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
-            meta assert(Reflect::type_kind(<Option<T>>) == Reflect::TypeKind::Sum)
-            meta assert(Reflect::type_kind(<Set<T>>) == Reflect::TypeKind::Opaque)
-            meta assert(Reflect::is_shared_object(<Set<T>>))
+            meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
+            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Opaque)
+            meta assert(Meta::is_shared_object(<Set<T>>))
             meta if <T> == <str> {
-                meta compile_error("unreachable str branch")
+                meta Meta::compile_error("unreachable str branch")
             } else {
                 meta {
                     var sum = 0
@@ -1223,29 +1223,29 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         meta let _ = assert(<HasCircle<Option<int>>> == <never>)
 
         -- 100% self-hosted TypeKind + 4 irreducible primitives
-        meta let _ = assert(Reflect::type_kind(<int>) == Reflect::TypeKind::Primitive)
-        meta let _ = assert(Reflect::type_kind(<()>) == Reflect::TypeKind::Unit)
-        meta let _ = assert(Reflect::type_kind(<never>) == Reflect::TypeKind::Never)
-        meta let _ = assert(Reflect::type_kind(<(int, str)>) == Reflect::TypeKind::Tuple)
-        meta let _ = assert(Reflect::type_kind(<.{ a: int }>) == Reflect::TypeKind::Record)
-        meta let _ = assert(Reflect::type_kind(<[]int>) == Reflect::TypeKind::Array)
-        meta let _ = assert(Reflect::type_kind(<[str: int]>) == Reflect::TypeKind::Map)
-        meta let _ = assert(Reflect::type_kind(<Option<int>>) == Reflect::TypeKind::Sum)
-        meta let _ = assert(Reflect::type_kind(<UserId>) == Reflect::TypeKind::Nominal)
-        meta let _ = assert(Reflect::type_kind(<LocalRec>) == Reflect::TypeKind::Opaque)
-        meta let _ = assert(Reflect::type_kind(<Secret::HiddenShared>) == Reflect::TypeKind::Opaque)
-        meta let _ = assert(Reflect::type_kind(<Secret::HiddenValue>) == Reflect::TypeKind::Opaque)
-        meta let _ = assert(Reflect::type_kind(<Secret::Hook>) == Reflect::TypeKind::Opaque)
-        meta let _ = assert(Reflect::type_kind(<fn(int) -> int>) == Reflect::TypeKind::Fn)
-        meta let _ = assert(Reflect::type_kind(<Derived<[]int>>) == Reflect::TypeKind::Derived)
-        meta let _ = assert(Reflect::type_kind(<Type<int>>) == Reflect::TypeKind::Meta)
+        meta let _ = assert(Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
+        meta let _ = assert(Meta::type_kind(<()>) == Meta::TypeKind::Unit)
+        meta let _ = assert(Meta::type_kind(<never>) == Meta::TypeKind::Never)
+        meta let _ = assert(Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
+        meta let _ = assert(Meta::type_kind(<.{ a: int }>) == Meta::TypeKind::Record)
+        meta let _ = assert(Meta::type_kind(<[]int>) == Meta::TypeKind::Array)
+        meta let _ = assert(Meta::type_kind(<[str: int]>) == Meta::TypeKind::Map)
+        meta let _ = assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
+        meta let _ = assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
+        meta let _ = assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
+        meta let _ = assert(Meta::type_kind(<Derived<[]int>>) == Meta::TypeKind::Derived)
+        meta let _ = assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
 
-        meta let _ = assert(Reflect::is_opaque(<LocalRec>) && !Reflect::is_hidden(<LocalRec>))
-        meta let _ = assert(Reflect::is_opaque(<Secret::HiddenShared>) && Reflect::is_hidden(<Secret::HiddenShared>))
-        meta let _ = assert(Reflect::is_shared_object(<Secret::HiddenShared>) && !Reflect::is_shared_object(<Secret::HiddenValue>))
-        meta let _ = assert(Reflect::is_opaque_shared_object(<Secret::HiddenShared>) && !Reflect::is_opaque_shared_object(<Secret::HiddenValue>))
-        meta let _ = assert(!Reflect::is_shared_object(<Secret::Hook>))
-        meta let _ = assert(Reflect::is_linear(<Secret::Ticket>) && !Reflect::is_linear(<UserId>))
+        meta let _ = assert(Meta::is_opaque(<LocalRec>) && !Meta::is_hidden(<LocalRec>))
+        meta let _ = assert(Meta::is_opaque(<Secret::HiddenShared>) && Meta::is_hidden(<Secret::HiddenShared>))
+        meta let _ = assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
+        meta let _ = assert(Meta::is_opaque_shared_object(<Secret::HiddenShared>) && !Meta::is_opaque_shared_object(<Secret::HiddenValue>))
+        meta let _ = assert(!Meta::is_shared_object(<Secret::Hook>))
+        meta let _ = assert(Meta::is_linear(<Secret::Ticket>) && !Meta::is_linear(<UserId>))
 
         -- Generalized Derived<T> receiver for third-party opaque container
         sub Custom {
@@ -1260,17 +1260,17 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         }
 
         fn main() @io -> () {
-            -- ::_ projection & Reflect::FieldKey / LenTarget
+            -- ::_ projection & Meta::FieldKey / LenTarget
             let u: UserId::_ = 42
             assert(u == 42)
             assert(unwrap_box(Box::(7)) == 7)
-            let k: Reflect::FieldKey<LocalRec> = "host"
+            let k: Meta::FieldKey<LocalRec> = "host"
             assert(k == "host")
-            let _: Reflect::FieldKey<.{ a: int }> = "a"
-            let _: Reflect::FieldKey<(int, str)> = 0
-            let _: Reflect::FieldKey<()> = 0
+            let _: Meta::FieldKey<.{ a: int }> = "a"
+            let _: Meta::FieldKey<(int, str)> = 0
+            let _: Meta::FieldKey<()> = 0
 
-            -- SharedObject accepts recursive nominals and shared-backed opaques
+            -- Meta::SharedObject accepts recursive nominals and shared-backed opaques
             let node = check_shared(Node::(.{ val: 1, next: None }))
             assert(node::_.val == 1)
             let s = check_shared(Set::from_array([1, 2]))
@@ -1296,9 +1296,9 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             assert(generic_kind(Some(1)) == 10)
             let spaced = meta (1 + 2) * 3
             assert(spaced == 9)
-            let slot = meta Reflect::Slot::Var
-            let acc = meta Reflect::Access::Mut
-            assert(slot == Reflect::Slot::Var && acc == Reflect::Access::Mut)
+            let slot = meta Meta::Slot::Var
+            let acc = meta Meta::Access::Mut
+            assert(slot == Meta::Slot::Var && acc == Meta::Access::Mut)
             Io::println("self-hosted-ok")
         }
     "#;

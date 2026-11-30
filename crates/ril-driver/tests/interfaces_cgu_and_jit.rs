@@ -304,7 +304,7 @@ fn rili_static_proof_variance_and_signature_where_roundtrip() -> Result<(), Stri
     // Baseline with parameter proof, return proof, and SignatureWhere followed by another pub fn.
     let base = build_iface(
         r#"
-pub fn f(x |> Positive) -> int |> Nat
+pub fn f(x |> Proof::Positive) -> int |> Proof::Nat
 where
     type LocalTag = int
 {
@@ -319,7 +319,7 @@ pub fn after_where() -> int { 1 }
     // Weakening param proof (`Positive` -> `Nat`) and strengthening return proof (`Nat` -> `Positive`) is compatible.
     let compat = build_iface(
         r#"
-pub fn f(x |> Nat) -> int |> Positive
+pub fn f(x |> Proof::Nat) -> int |> Proof::Positive
 where
     type LocalTag = int
 {
@@ -336,10 +336,10 @@ pub fn after_where() -> int { 1 }
         base.compare(&compat)
     );
 
-    // Strengthening param proof (`Positive` -> `AtLeast<2>`) breaks compatibility (`E0552`).
+    // Strengthening param proof (`Positive` -> `Proof::AtLeast<2>`) breaks compatibility (`E0552`).
     let stronger_param = build_iface(
         r#"
-pub fn f(x |> AtLeast<2>) -> int |> Nat
+pub fn f(x |> Proof::AtLeast<2>) -> int |> Proof::Nat
 where
     type LocalTag = int
 {
@@ -360,7 +360,7 @@ pub fn after_where() -> int { 1 }
     // Dropping return proof (`Nat` -> none) breaks compatibility (`E0552`).
     let weaker_ret = build_iface(
         r#"
-pub fn f(x |> Positive) -> int
+pub fn f(x |> Proof::Positive) -> int
 where
     type LocalTag = int
 {
@@ -405,18 +405,18 @@ fn type_invariants_check_rili_equivalence_and_opaque_invariants_stay_sealed() ->
 
     let base = build_iface(
         r#"
-pub type Port(int) |> Positive
-pub opaque type Token(int) |> Between<1, 100>
+pub type Port(int) |> Proof::Positive
+pub opaque type Token(int) |> Proof::Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
 
-    // Logically equivalent non-opaque invariant (`Positive` <-> `AtLeast<1>`) AND changing opaque's
+    // Logically equivalent non-opaque invariant (`Positive` <-> `Proof::AtLeast<1>`) AND changing opaque's
     // internal invariant must stay compatible, and opaque change alone must not churn `abi_hash`!
     let equiv = build_iface(
         r#"
-pub type Port(int) |> AtLeast<1>
-pub opaque type Token(int) |> Between<1, 999>
+pub type Port(int) |> Proof::AtLeast<1>
+pub opaque type Token(int) |> Proof::Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -428,8 +428,8 @@ pub fn make_token() -> Token { Token::(42) }
 
     let opaque_only_change = build_iface(
         r#"
-pub type Port(int) |> Positive
-pub opaque type Token(int) |> Between<1, 999>
+pub type Port(int) |> Proof::Positive
+pub opaque type Token(int) |> Proof::Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -438,11 +438,11 @@ pub fn make_token() -> Token { Token::(42) }
         "changing an opaque type's internal invariant must not churn abi_hash"
     );
 
-    // Strengthening a non-opaque type invariant (`Positive` -> `AtLeast<2>`) breaks callers constructing `Port::(1)` (`E0552`).
+    // Strengthening a non-opaque type invariant (`Positive` -> `Proof::AtLeast<2>`) breaks callers constructing `Port::(1)` (`E0552`).
     let stronger = build_iface(
         r#"
-pub type Port(int) |> AtLeast<2>
-pub opaque type Token(int) |> Between<1, 100>
+pub type Port(int) |> Proof::AtLeast<2>
+pub opaque type Token(int) |> Proof::Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -456,8 +456,8 @@ pub fn make_token() -> Token { Token::(42) }
     // Weakening a non-opaque type invariant (`Positive` -> `Nat`) breaks callers unwrapping `p::_` (`E0552`).
     let weaker = build_iface(
         r#"
-pub type Port(int) |> Nat
-pub opaque type Token(int) |> Between<1, 100>
+pub type Port(int) |> Proof::Nat
+pub opaque type Token(int) |> Proof::Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;

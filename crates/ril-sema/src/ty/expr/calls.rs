@@ -562,6 +562,23 @@ impl Checker<'_> {
                                 callee.span,
                                 "runtime primitive called in static or proof computation",
                             );
+                        } else if phase == PrimitivePhase::Both && env.phase == Phase::Proof {
+                            let hint = match self.hir.intrinsic(id) {
+                                Some(ril_hir::Intrinsic::Len) => {
+                                    "; use 'Proof::len' in proof context"
+                                }
+                                Some(ril_hir::Intrinsic::MapContains) => {
+                                    "; use 'Proof::has' in proof context"
+                                }
+                                _ => "",
+                            };
+                            self.error(
+                                Code::E0810,
+                                callee.span,
+                                format!(
+                                    "runtime primitive cannot be called in proof context{hint}"
+                                ),
+                            );
                         } else if phase == PrimitivePhase::Proof
                             && !matches!(env.phase, Phase::Proof | Phase::TypeEval)
                         {
@@ -671,13 +688,32 @@ impl Checker<'_> {
                     if !env.shadow
                         && !self.is_meta_fn(id)
                         && !is_proof
-                        && !is_stdlib
-                        && env.phase != Phase::Runtime
+                        && (env.phase == Phase::Proof
+                            || (!is_stdlib && env.phase != Phase::Runtime))
                     {
+                        let hint = if env.phase == Phase::Proof {
+                            match (
+                                self.hir.primitive_module(id),
+                                self.hir.definition(id).name.value.as_str(),
+                            ) {
+                                (Some("Set"), "contains") => "; use 'Proof::has' in proof context",
+                                (Some("Math"), "is_finite") => {
+                                    "; use 'Proof::is_finite' in proof context"
+                                }
+                                (Some("Math"), "is_nan") => {
+                                    "; use 'Proof::is_non_nan' in proof context"
+                                }
+                                _ => "",
+                            }
+                        } else {
+                            ""
+                        };
                         self.error(
                             Code::E0810,
                             callee.span,
-                            "ordinary runtime fn called in static or proof computation",
+                            format!(
+                                "ordinary runtime fn called in static or proof computation{hint}"
+                            ),
                         );
                     }
                     let args = path
@@ -1151,7 +1187,7 @@ impl Checker<'_> {
             && self
                 .hir
                 .is_stdlib_file(self.hir.definition(id).name.span.file)
-            && self.hir.primitive_module(id) == Some("Prelude")
+            && self.hir.primitive_module(id) == Some("Core")
             && self.hir.definition(id).name.value == "assert"
             && let Some(cond_arg) = args.first()
         {

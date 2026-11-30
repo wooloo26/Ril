@@ -302,7 +302,10 @@ impl Checker<'_> {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::Len) {
+                    if matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::Len | Intrinsic::ProofLen)
+                    ) {
                         return true;
                     }
                     return self
@@ -515,7 +518,10 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Len)
+                    && matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::Len | Intrinsic::ProofLen)
+                    )
                     && let [arg] = args.as_slice()
                 {
                     if let Some(p) = self.resolve_place(env, arg.value) {
@@ -1055,7 +1061,10 @@ impl Checker<'_> {
                 // `len(x)`
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Len)
+                    && matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::Len | Intrinsic::ProofLen)
+                    )
                     && let [arg] = args.as_slice()
                 {
                     self.constrain_len_expr(env, dbm, target, arg.value);
@@ -1518,7 +1527,10 @@ impl Checker<'_> {
         if let Expr::Call { callee, args } = &self.ast(env.file).expr(expr).value
             && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
             && let Some(id) = self.resolve(path.span)
-            && self.hir.intrinsic(id) == Some(Intrinsic::Len)
+            && matches!(
+                self.hir.intrinsic(id),
+                Some(Intrinsic::Len | Intrinsic::ProofLen)
+            )
             && let [arg] = args.as_slice()
             && let Some(p) = self.resolve_place(env, arg.value)
         {

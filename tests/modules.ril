@@ -156,23 +156,23 @@ use pkg/array
 pub fn pop<T>(mut xs: [via]T) -> new ?T
 -- ^ E0902
 
--- @case registered_prelude_unwind_ctl_signature_must_match compile-fail E0909 unit=lib
+-- @case registered_core_unwind_ctl_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use ril/prelude
--- @file ril/prelude.ril
+use ril/core
+-- @file ril/core.ril
 pub fn unwind_ctl(x: int) -> ()
 -- ^ E0909
 
--- @case registered_prelude_primitive_can_be_bodyless compile-pass unit=lib
+-- @case registered_io_primitive_can_be_bodyless compile-pass unit=lib
 -- @file pkg/main.ril
-use ril/prelude
--- @file ril/prelude.ril
-pub fn panic(message: str) -> never
+use ril/io
+-- @file ril/io.ril
+pub fn print(text: str) @io -> ()
 
--- @case registered_prelude_primitive_signature_must_match compile-fail E0909 unit=lib
+-- @case registered_core_primitive_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use ril/prelude
--- @file ril/prelude.ril
+use ril/core
+-- @file ril/core.ril
 pub fn panic(message: int) -> never
 -- ^ E0909
 
@@ -208,12 +208,13 @@ pub fn work() -> int {
     helper()
 }
 
--- @case same_package_mutual_module_imports_allowed compile-pass unit=lib
+-- @case same_package_mutual_module_imports_rejected compile-fail E0208 unit=lib
 -- @file pkg/main.ril
 use pkg/even
 pub fn check(n: int) -> bool { Even::is_even(n) }
 -- @file pkg/even.ril
 use pkg/odd
+-- ^ E0208
 pub fn is_even(n: int) -> bool {
     if n == 0 { true } else { Odd::is_odd(n - 1) }
 }
@@ -244,4 +245,24 @@ pub fn bad() -> new []int {
     Array::push(mut out, 1)
     -- ^ E0204
     out
+}
+
+-- @case top_level_shadowing_prelude_is_e0203 compile-fail E0203 unit=lib
+pub fn len(x: int) -> int { x }
+--     ^ E0203
+
+-- @case local_shadowing_prelude_is_e0203 compile-fail E0203 unit=lib
+pub fn bad() -> int {
+    let len = 1
+    --  ^ E0203
+    len
+}
+
+-- @case local_on_local_shadowing_allowed_compile_pass compile-pass unit=lib
+pub fn ok(x: int) -> int {
+    let r = {
+        let x = x + 1
+        x
+    }
+    r
 }

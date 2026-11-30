@@ -1637,7 +1637,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0361,
                             self.ast(env.file).expr(right).span,
-                            "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> NonZero'",
+                            "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> Proof::NonZero'",
                         );
                     }
                 } else if self.is_proved_nonneg(env, right) {
@@ -1646,7 +1646,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0361,
                         self.ast(env.file).expr(right).span,
-                        "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Nat'",
+                        "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Proof::Nat'",
                     );
                 }
             }

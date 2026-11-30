@@ -1,0 +1,90 @@
+-- Standard Core module: irreducible language-coupled types and primitives.
+-- Layer 0 of the standard library DAG (zero imports).
+
+-- Optional value representing either `Some(value)` or absence (`None`).
+-- Written with shorthand syntax `?T`.
+pub type Option<T> {
+    Some(T)
+    None
+}
+
+pub use Option::(Some, None)
+
+-- Fallible result representing either success (`Ok(value)`) or error (`Err(error)`).
+-- Written with shorthand syntax `!<T, E>` and must be inspected, handled, or propagated (`E0720`).
+pub type Result<T, E> {
+    Ok(T)
+    Err(E)
+}
+
+pub use Result::(Ok, Err)
+
+-- Three-way total ordering result used by comparison functions and `Array::sort_by` / `Array::binary_search_by`.
+pub type Ordering {
+    Less
+    Equal
+    Greater
+}
+
+-- Closed type set of built-in totally ordered primitive types.
+pub type Orderable = int | f64 | str | bytes
+
+-- Confined mutable handle to a `SharedObject` snapshot inside a `derive` callback.
+-- Permits path-targeted field, tuple-slot, collection, and variant updates without mutating
+-- the original snapshot; cannot escape the `derive` closure (`E0607`).
+pub opaque type Derived<T>
+
+pkg meta fn compile_error_code(code: str, message: str) -> never
+pkg meta fn is_set<T>(target: Type<T>) -> bool
+pkg meta fn set_elem<T>(target: Type<T>) -> Type
+
+-- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, maps,
+-- and `Derived<T>` wrapping any of them.
+pub type LenTarget = \T -> match <T> {
+    <Derived<let Payload>> -> {
+        let _ = <LenTarget<Payload>>
+        <T>
+    }
+    <str> | <bytes> -> <T>
+    <[]_> -> <T>
+    <[_: _]> -> <T>
+    _ ->
+        if is_set(<T>) {
+            <T>
+        } else {
+            compile_error_code("E0301", "len requires text, bytes, or a collection")
+        }
+}
+
+-- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
+-- or element/entry count for arrays, maps, `Set<T>`, and `Derived` collections.
+-- Accepts plain or `ref` access on collections (`E0401` on `ref str` / `ref bytes`).
+pub fn len<T |> LenTarget>(via item: T) -> int
+
+-- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
+-- suspended frames and running their registered `defer` cleanups in LIFO order.
+--
+-- ```ril
+-- eff Pause { ctl pause() -> () }
+-- fn run() -> str {
+--     with ctl Pause::pause = \k -> {
+--         unwind_ctl(k)
+--         "aborted"
+--     }
+--     Pause::pause()
+--     "done"
+-- }
+-- ```
+pub fn unwind_ctl<T>(k: T) -> ()
+
+-- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
+-- with `E0831`) and never completes normally.
+pub fn panic(message: str) -> never
+
+-- Dual-phase assertion that calls `panic(message)` (or fails static evaluation with `E0830`)
+-- when `condition` is `false`.
+pub fn assert(condition: bool, message: str = "assertion failed") -> () {
+    if !condition {
+        panic(message)
+    }
+}

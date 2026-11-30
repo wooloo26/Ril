@@ -448,12 +448,17 @@ impl Checker<'_> {
             return Ty::Unknown;
         };
         if matches!(decl.definition, TypeDefinition::Function(_, _)) && self.is_bool_proof_tf(id) {
+            let full_name = path
+                .segments
+                .iter()
+                .map(|s| s.name.value.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
             self.error(
                 Code::E0306,
                 path.span,
                 format!(
-                    "static proof '{}' cannot be used as a type; attach it with '|> {}'",
-                    last.name.value, last.name.value
+                    "static proof '{full_name}' cannot be used as a type; attach it with '|> {full_name}'"
                 ),
             );
             return Ty::Unknown;

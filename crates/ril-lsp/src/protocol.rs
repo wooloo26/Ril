@@ -220,7 +220,7 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
             signature: "primitive type never",
             detail: "built-in bottom type",
             kind: 7,
-            doc: "Uninhabited bottom type for expressions that never complete normally (`panic`, `compile_error`, `return`, `break`, `continue`, or infinite loops without a targeting `break`). Coerces to any expected type.",
+            doc: "Uninhabited bottom type for expressions that never complete normally (`panic`, `Meta::compile_error`, `return`, `break`, `continue`, or infinite loops without a targeting `break`). Coerces to any expected type.",
         },
         "Type" => BuiltinDoc {
             signature: "primitive type Type<T>",

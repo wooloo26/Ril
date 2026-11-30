@@ -3373,8 +3373,8 @@ opaque type Bad(.{ k: ctl() -> () })
 -- @case linear_scoped_access_file_and_typestate_pool compile-pass
 sub Fs {
     pub opaque linear type File(.{ path: str, var written: int })
-    pub fn open(path: str) -> new !<File, str> {
-        Ok(File::(.{ path, written: 0 }))
+    pub fn open(p: str) -> new !<File, str> {
+        Ok(File::(.{ path: p, written: 0 }))
     }
     pub fn path(ref f: File) -> str { f::_.path }
     pub fn write(mut f: File, n: int) -> () {
@@ -3390,12 +3390,12 @@ sub Net {
     pub type Disconnected
     pub type Connected
     pub opaque linear type Conn<S>(.{ id: int, var sent: int })
-    pub fn create(id: int) -> Conn<Disconnected> {
-        Conn::(.{ id, sent: 0 })
+    pub fn create(conn_id: int) -> Conn<Disconnected> {
+        Conn::(.{ id: conn_id, sent: 0 })
     }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
-        let Conn::(.{ id, sent }) = c
-        Conn::(.{ id, sent })
+        let Conn::(.{ id: conn_id, sent }) = c
+        Conn::(.{ id: conn_id, sent })
     }
     pub fn id(ref c: Conn<Connected>) -> int { c::_.id }
     pub fn send(mut c: Conn<Connected>, n: int) -> () {

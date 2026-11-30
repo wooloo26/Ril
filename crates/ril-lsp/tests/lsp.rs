@@ -169,7 +169,7 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
     let root_uri = format!("file://{}", repo_root.display());
     let main_uri = format!("file://{}", main_path.display());
 
-    // Find exact 0-based (line, col) of `Math::square` and `Array::at` and `Array::map`.
+    // Find exact 0-based (line, col) of `Calc::square` and `Array::at` and `Array::map`.
     let locate = |needle: &str| -> Result<(usize, usize), String> {
         for (line_idx, line) in main_text.lines().enumerate() {
             if let Some(col) = line.find(needle) {
@@ -180,7 +180,7 @@ fn lsp_real_workspace_cross_file_and_stdlib_definition() -> Result<(), String> {
             "needle {needle:?} not found in examples/hello/src/main.ril"
         ))
     };
-    let (sq_line, sq_col) = locate("Math::square")?;
+    let (sq_line, sq_col) = locate("Calc::square")?;
     let (at_line, at_col) = locate("Array::push")?;
     let (map_line, map_col) = locate("Array::map")?;
 
@@ -299,7 +299,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let source = concat!(
         "use ril/panic\n",
         "type Rec(.{ a: int })\n",
-        "type S = SharedObject<Rec>\n",
+        "type S = Meta::SharedObject<Rec>\n",
         "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
         "    let _ = len(t)\n",
         "    let fallback = match y {\n",
@@ -391,12 +391,12 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     );
 
     for (idx, label, expected_suffix) in [
-        (2, "Option", "std/prelude.ril"),
-        (3, "Result", "std/prelude.ril"),
+        (2, "Option", "std/core.ril"),
+        (3, "Result", "std/core.ril"),
         (4, "Panic::Error", "std/panic.ril"),
-        (5, "len", "std/prelude.ril"),
-        (6, "SharedObject", "std/prelude.ril"),
-        (7, "LenTarget", "std/prelude.ril"),
+        (5, "len", "std/core.ril"),
+        (6, "SharedObject", "std/meta.ril"),
+        (7, "LenTarget", "std/core.ril"),
     ] {
         let uri = frames
             .get(idx)

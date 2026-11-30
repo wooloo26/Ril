@@ -1,5 +1,7 @@
 -- Standard Options module: pure pipeline combinators for `Option<T>` (`?T`).
 
+use ril/core::(Err, None, Ok, Some)
+
 -- Applies `f` to the inner value of `opt`, returning `None` if `opt` is `None`.
 --
 -- ```ril

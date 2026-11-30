@@ -79,18 +79,18 @@ fn bad(x: .{ known: int }) -> int { x.unknown }
 
 -- @case default_arguments compile-pass
 fn add(a: int, b: int = a + 1) -> int { a + b }
-let a = add(1)
-let b = add(b: 1, a: 2)
-let c = add(1, b: 2)
+let r1 = add(1)
+let r2 = add(b: 1, a: 2)
+let r3 = add(1, b: 2)
 
 -- @case duplicate_argument compile-fail E0325
 fn add(a: int, b: int = 1) -> int { a + b }
-let a = add(1, a: 1)
+let r1 = add(1, a: 1)
 -- ^ E0325
 
 -- @case unknown_argument compile-fail E0339
 fn add(a: int, b: int = 1) -> int { a + b }
-let a = add(1, c: 1)
+let r1 = add(1, c: 1)
 -- ^ E0339
 
 -- @case expression_not_callable compile-fail E0338
@@ -500,9 +500,9 @@ pub use Secret::Hidden
 
 -- @case prelude_enum_variant_import_works compile-pass
 use Ordering::(Less, Equal, Greater)
-use Reflect::Slot::(Let, Var)
-use Reflect::Access::(Immut, Mut)
-fn check(o: Ordering, s: Reflect::Slot, a: Reflect::Access) -> bool {
+use Meta::Slot::(Let, Var)
+use Meta::Access::(Immut, Mut)
+fn check(o: Ordering, s: Meta::Slot, a: Meta::Access) -> bool {
     let ok_ord = match o {
         Less -> true
         Equal -> false

@@ -30,7 +30,7 @@ fn map_plus_one(xs: []int) -> new []int {
     Array::map(xs, \x -> x + 1)
 }
 
-fn safe_div(a: int, b |> NonZero) -> int {
+fn safe_div(a: int, b |> Proof::NonZero) -> int {
     a / b
 }
 
@@ -266,9 +266,9 @@ fn cross_package_behavior_propagates_via_rili_without_changing_abi_hash() {
     let compiler = Driver.with_options(CompileOptions::default());
 
     let mut lib_v1 = VirtualPackage::new(Unit::Lib);
-    lib_v1.entry = Path::new("pkg/math.ril").into();
+    lib_v1.entry = Path::new("pkg/calc.ril").into();
     lib_v1.insert(
-        Path::new("pkg/math.ril").into(),
+        Path::new("pkg/calc.ril").into(),
         b"pub fn compute(a: int, b: int) -> int { a + b }\n".to_vec(),
     );
     let iface_v1 = compiler.interface(&lib_v1).expect("iface v1");
@@ -278,9 +278,9 @@ fn cross_package_behavior_propagates_via_rili_without_changing_abi_hash() {
     );
 
     let mut lib_v2 = VirtualPackage::new(Unit::Lib);
-    lib_v2.entry = Path::new("pkg/math.ril").into();
+    lib_v2.entry = Path::new("pkg/calc.ril").into();
     lib_v2.insert(
-        Path::new("pkg/math.ril").into(),
+        Path::new("pkg/calc.ril").into(),
         b"pub fn compute(a: int, b: int) -> int { if b == 0 { panic(\"zero\") } else { a / b } }\n"
             .to_vec(),
     );
@@ -303,10 +303,10 @@ fn cross_package_behavior_propagates_via_rili_without_changing_abi_hash() {
     // Downstream consumer importing `.rili` sees `may_panic` from `lib_v2`!
     let encoded = iface_v2.encode().expect("encode v2 .rili");
     let mut app = VirtualPackage::new(Unit::Bin);
-    app.insert(Path::new("dep/math.rili").into(), encoded);
+    app.insert(Path::new("dep/calc.rili").into(), encoded);
     app.insert(
         app.entry.clone(),
-        b"use dep/math\nfn use_dep(x: int) -> int { Math::compute(x, 0) }\nfn main() -> () { let _ = use_dep(1) }\n".to_vec(),
+        b"use dep/calc\nfn use_dep(x: int) -> int { Calc::compute(x, 0) }\nfn main() -> () { let _ = use_dep(1) }\n".to_vec(),
     );
     let report = compiler.inspect_package(&app, &InspectQuery::default());
     let out: Value = serde_json::from_str(&report.to_json(false)).unwrap();
@@ -330,7 +330,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
     pkg.insert(
         pkg.entry.clone(),
         br#"
-type HttpClass(int) |> Between<100, 599>
+type HttpClass(int) |> Proof::Between<100, 599>
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
     let base = match c::_ {

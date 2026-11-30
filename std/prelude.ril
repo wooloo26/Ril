@@ -1,198 +1,34 @@
--- Standard Prelude module: implicit ambient scope for every Ril compilation unit.
+-- Standard Prelude module: top-level ambient facade for every Ril compilation unit.
+-- Layer 6 of the standard library DAG.
 
 pub use ril/array
 pub use ril/bytes
+pub use ril/core::(
+    Derived,
+    LenTarget,
+    None,
+    Ok,
+    Option,
+    Orderable,
+    Ordering,
+    Result,
+    Some,
+    Err,
+    assert,
+    len,
+    panic,
+    unwind_ctl,
+)
 pub use ril/map
 pub use ril/math
+pub use ril/meta
 pub use ril/numeric
 pub use ril/options
-pub use ril/reflect
+pub use ril/proof
 pub use ril/results
 pub use ril/set
 pub use ril/set::Set
 pub use ril/string
-
--- Optional value representing either `Some(value)` or absence (`None`).
--- Written with shorthand syntax `?T`.
-pub type Option<T> {
-    Some(T)
-    None
-}
-
-pub use Option::(Some, None)
-
--- Fallible result representing either success (`Ok(value)`) or error (`Err(error)`).
--- Written with shorthand syntax `!<T, E>` and must be inspected, handled, or propagated (`E0720`).
-pub type Result<T, E> {
-    Ok(T)
-    Err(E)
-}
-
-pub use Result::(Ok, Err)
-
--- Three-way total ordering result used by comparison functions and `Array::sort_by` / `Array::binary_search_by`.
-pub type Ordering {
-    Less
-    Equal
-    Greater
-}
-
--- Closed type set of built-in totally ordered primitive types.
-pub type Orderable = int | f64 | str | bytes
-
--- Confined mutable handle to a `SharedObject` snapshot inside a `derive` callback.
--- Permits path-targeted field, tuple-slot, collection, and variant updates without mutating
--- the original snapshot; cannot escape the `derive` closure (`E0607`).
-pub opaque type Derived<T>
-
--- Static value check verifying that `key` is a valid field label (`str`) or tuple index
--- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.
-pub proof type KeyOf = \key: Reflect::FieldKey<T>, T -> match <T> {
-    <.{ .. }> -> Array::contains(Reflect::field_keys(<T>), key)
-    <(..)> -> key >= 0 && key < Reflect::tuple_len(<T>)
-    <_::(let Payload)> -> KeyOf<key, Payload>
-    _ -> false
-}
-
-pkg meta fn compile_error_code(code: str, message: str) -> never
-
--- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
-pub meta fn compile_error(message: str) -> never {
-    compile_error_code("E0832", message)
-}
-
--- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, maps,
--- and `Derived<T>` wrapping any of them.
-pub type LenTarget = \T -> match <T> {
-    <Derived<let Payload>> -> {
-        let _ = <LenTarget<Payload>>
-        <T>
-    }
-    <str> | <bytes> | <Set<_>> -> <T>
-    <[]_> -> <T>
-    <[_: _]> -> <T>
-    _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
-}
-
--- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
--- arrays, maps, sums, shared-backed opaque types, and nominal wrappers over them).
--- Rejects value types, callables, `Derived<T>`, and static meta types.
-pub type SharedObject = \T ->
-    if Reflect::is_shared_object(<T>) {
-        <T>
-    } else {
-        compile_error_code("E0301", "type does not satisfy SharedObject")
-    }
-
--- Static proof that `n != 0`.
-pub proof type NonZero = \n: int -> n != 0
-
--- Static proof that `n >= 0`.
-pub proof type Nat = \n: int -> n >= 0
-
--- Static proof that `n > 0`.
-pub proof type Positive = \n: int -> n > 0
-
--- Static proof that `n >= lo`.
-pub proof type AtLeast = \n: int, lo: int -> n >= lo
-
--- Static proof that `n <= hi`.
-pub proof type AtMost = \n: int, hi: int -> n <= hi
-
--- Static proof that `lo <= n && n <= hi`.
-pub proof type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
-
--- Static proof that `len(xs) > 0`.
-pub proof type NonEmpty = \xs: T, T |> LenTarget -> len(xs) > 0
-
--- Static proof that `len(xs) == n`.
-pub proof type Len = \xs: T, n: int, T |> LenTarget -> len(xs) == n
-
--- Static proof that `len(xs) == len(ys)`.
-pub proof type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> len(xs) == len(ys)
-
--- Static proof that `0 <= i && i < len(xs)`.
-pub proof type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < len(xs)
-
--- Static proof that `0 <= i && i <= len(xs)`.
-pub proof type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= len(xs)
-
--- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
-pub type InKey = \C -> match <C> {
-    <Derived<let Payload>> -> <InKey<Payload>>
-    <Set<let Elem>> -> <Elem>
-    <[let Key: _]> -> <Key>
-    _ -> compile_error_code("E0301", "In requires a map or Set")
-}
-
--- Static check accepting types that support `In`: maps, `Set<T>`, and `Derived<T>` wrapping any of them.
-pub type InTarget = \C, K -> match <C> {
-    <Derived<let Payload>> -> {
-        let _ = <InTarget<Payload, K>>
-        <C>
-    }
-    <Set<let Elem>> ->
-        if <Elem> == <K> {
-            <C>
-        } else {
-            compile_error_code("E0301", "In key type does not match Set element type")
-        }
-    <[let Key: _]> ->
-        if <Key> == <K> {
-            <C>
-        } else {
-            compile_error_code("E0301", "In key type does not match map key type")
-        }
-    _ -> compile_error_code("E0301", "In requires a map or Set")
-}
-
-pkg proof fn has_key<C>(c: C, key: InKey<C>) -> bool
-
--- Proof-stage operator referring to a parameter's call-entry state in postconditions.
-pub proof fn pre<T>(x: T) -> T
-
-pkg proof fn float_is_non_nan(x: f64) -> bool
-pkg proof fn float_is_finite(x: f64) -> bool
-pkg proof fn all_in_bounds<T |> LenTarget>(idxs: []int, target: T) -> bool
-
--- Static proof that `key` is a present member of map or `Set` `c`.
-pub proof type In = \key: InKey<C>, c: C, C -> has_key(c, key)
-
--- Static proof that `x` is not IEEE-754 NaN.
-pub proof type NonNaN = \x: f64 -> float_is_non_nan(x)
-
--- Static proof that `x` is finite (neither NaN nor ±Infinity).
-pub proof type Finite = \x: f64 -> float_is_finite(x)
-
--- Static proof that `x` is non-NaN and non-zero.
-pub proof type NonZeroF = \x: f64 -> float_is_non_nan(x) && x != 0.0
-
--- Static proof that `x` is finite and strictly positive (`x > 0.0`).
-pub proof type PositiveF = \x: f64 -> float_is_finite(x) && x > 0.0
-
--- Static proof that `x` is finite and non-negative (`x >= 0.0`).
-pub proof type NonNegF = \x: f64 -> float_is_finite(x) && x >= 0.0
-
--- Static proof that `x` is finite and satisfies `lo <= x && x <= hi`.
-pub proof type BetweenF = \x: f64, lo: f64, hi: f64 -> float_is_finite(x) && x >= lo && x <= hi
-
--- Static proof that `x` is finite and in the unit interval `[0.0, 1.0]`.
-pub proof type UnitInterval = \x: f64 -> BetweenF<x, 0.0, 1.0>
-
--- Static proof that every element `i` of `idxs` satisfies `0 <= i && i < len(target)`.
-pub proof type AllInBounds = \idxs: []int, target: T, T |> LenTarget -> all_in_bounds(idxs, target)
-
--- Static proof that `len(a) >= len(b)`.
-pub proof type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> len(a) >= len(b)
-
--- Static proof on a `bool` value that `len(a) >= len(b)` holds whenever the value is `true`.
-pub proof type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
-    if ok { AtLeastLen<a, b> } else { true }
-
--- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
--- or element/entry count for arrays, maps, `Set<T>`, and `Derived` collections.
--- Accepts plain or `ref` access on collections (`E0401` on `ref str` / `ref bytes`).
-pub fn len<T |> LenTarget>(via item: T) -> |> Nat
 
 -- Dual-phase deep copy of a clonable `SharedObject` graph into an isolated `new T`,
 -- preserving internal aliases and cycles. Rejects value roots, callables, and graphs
@@ -203,7 +39,7 @@ pub fn len<T |> LenTarget>(via item: T) -> |> Nat
 -- let mut copy = clone(base)
 -- Array::push(mut copy, 4) -- base remains [1, 2, 3]
 -- ```
-pub fn clone<T |> SharedObject>(via value: T) -> new T
+pub fn clone<T |> Meta::SharedObject>(via value: T) -> new T
 
 -- Dual-phase functional update on an immutable `SharedObject` snapshot via a confined
 -- `mut Derived<T>` handle. Leaves `base` unchanged and returns the updated snapshot.
@@ -215,32 +51,4 @@ pub fn clone<T |> SharedObject>(via value: T) -> new T
 --     Array::push(mut d.tags, "ril")
 -- })
 -- ```
-pub fn derive<T |> SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T
-
--- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
--- suspended frames and running their registered `defer` cleanups in LIFO order.
---
--- ```ril
--- eff Pause { ctl pause() -> () }
--- fn run() -> str {
---     with ctl Pause::pause = \k -> {
---         unwind_ctl(k)
---         "aborted"
---     }
---     Pause::pause()
---     "done"
--- }
--- ```
-pub fn unwind_ctl<T>(k: T) -> ()
-
--- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
--- with `E0831`) and never completes normally.
-pub fn panic(message: str) -> never
-
--- Dual-phase assertion that calls `panic(message)` (or fails static evaluation with `E0830`)
--- when `condition` is `false`.
-pub fn assert(condition: bool, message: str = "assertion failed") -> () {
-    if !condition {
-        panic(message)
-    }
-}
+pub fn derive<T |> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T

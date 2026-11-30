@@ -192,9 +192,7 @@ impl Checker<'_> {
                     match def.kind {
                         ril_hir::DefinitionKind::Primitive(phase) => matches!(
                             phase,
-                            ril_hir::PrimitivePhase::Static
-                                | ril_hir::PrimitivePhase::Proof
-                                | ril_hir::PrimitivePhase::Both
+                            ril_hir::PrimitivePhase::Static | ril_hir::PrimitivePhase::Proof
                         ),
                         ril_hir::DefinitionKind::Function => {
                             self.is_meta_fn(id) || self.is_proof_fn(id)
@@ -208,7 +206,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0306,
                         callee_expr.span,
-                        "only meta fn, proof fn, or dual-phase built-ins may be called in static proof arguments",
+                        "only meta fn or proof fn may be called in static proof arguments",
                     );
                     return false;
                 }

@@ -232,9 +232,9 @@ fn freeze(new source: Snapshot::Shelf) -> new Snapshot::Out {{ Snapshot::Out::Fr
 fn run() -> int {{
     let mut live = Snapshot::Cell.{{ count: 1 }}
     live.count += 1
-    let count = {call_expr}
+    let cnt = {call_expr}
     live.count += 8
-    count + live.count
+    cnt + live.count
 }}"
             );
             let mut client = VirtualPackage::new(Unit::Lib);
@@ -441,15 +441,15 @@ pub type Controls = .{ ^mut select: Writer, ^mut store: Writer }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn make_private() -> Leaf { freeze }
-fn make_with_private(make: fn(Leaf) -> Leaf) -> Leaf { make(freeze) }
+fn make_with_private(mk: fn(Leaf) -> Leaf) -> Leaf { mk(freeze) }
 pub fn make() -> Leaf { freeze }
 pub fn factory() -> fn() -> Leaf { make_private }
 pub fn factory_with() -> fn(fn(Leaf) -> Leaf) -> Leaf { make_with_private }
 pub fn read() -> Leaf { count }
 pub fn nested() -> .{ actions: []Leaf } { let fixed = .{ actions: [freeze] }; fixed }
 pub fn identity(action: Leaf) -> Leaf { action }
-pub fn from_callback(make: fn() -> Leaf) -> Leaf { make() }
-pub fn from_callback_with(make: fn(Leaf) -> Leaf) -> Leaf { make(freeze) }
+pub fn from_callback(mk: fn() -> Leaf) -> Leaf { mk() }
+pub fn from_callback_with(mk: fn(Leaf) -> Leaf) -> Leaf { mk(freeze) }
 pub fn install(mut slot: Slot) -> () { slot.action = freeze }
 pub fn append(mut actions: []Leaf) -> () { Array::push(mut actions, freeze) }
 pub fn appender(^mut actions: []Leaf) &capture &^mut &return(^mut actions) -> new Writer {
@@ -462,57 +462,57 @@ pub fn repeat(mut action: Writer, times: int) -> () {
 pub fn maybe_invoke(mut action: Writer, condition: bool) -> () {
     if condition { action() }
 }
-pub fn reset(mut slot: Slot, install: fn(mut Slot) -> ()) -> () {
-    install(mut slot)
+pub fn reset(mut slot: Slot, setup: fn(mut Slot) -> ()) -> () {
+    setup(mut slot)
     slot.action = count
 }
-pub fn reset_then_install(mut slot: Slot, install: fn(mut Slot) -> ()) -> () {
+pub fn reset_then_install(mut slot: Slot, setup: fn(mut Slot) -> ()) -> () {
     slot.action = count
-    install(mut slot)
+    setup(mut slot)
 }
-pub fn read_after(mut slot: Slot, install: fn(mut Slot) -> ()) -> Leaf {
-    install(mut slot)
+pub fn read_after(mut slot: Slot, setup: fn(mut Slot) -> ()) -> Leaf {
+    setup(mut slot)
     slot.action
 }
-pub fn read_before(mut slot: Slot, install: fn(mut Slot) -> ()) -> Leaf {
+pub fn read_before(mut slot: Slot, setup: fn(mut Slot) -> ()) -> Leaf {
     let saved = slot.action
-    install(mut slot)
+    setup(mut slot)
     saved
 }
-pub fn read_between(mut slot: Slot, install: fn(mut Slot) -> ()) -> Leaf {
-    install(mut slot)
+pub fn read_between(mut slot: Slot, setup: fn(mut Slot) -> ()) -> Leaf {
+    setup(mut slot)
     let saved = slot.action
     slot.action = count
     saved
 }
-pub fn destructure_after(mut slot: Slot, install: fn(mut Slot) -> ()) -> Leaf {
-    install(mut slot)
+pub fn destructure_after(mut slot: Slot, setup: fn(mut Slot) -> ()) -> Leaf {
+    setup(mut slot)
     let .{ action } = slot
     action
 }
-pub fn read_either(mut slot: Slot, install: fn(mut Slot) -> (), flag: bool) -> Leaf {
+pub fn read_either(mut slot: Slot, setup: fn(mut Slot) -> (), flag: bool) -> Leaf {
     let saved = slot.action
-    install(mut slot)
+    setup(mut slot)
     if flag { saved } else { slot.action }
 }
-pub fn array_after(mut actions: []Leaf, install: fn(mut []Leaf) -> ()) -> Leaf {
-    install(mut actions)
+pub fn array_after(mut actions: []Leaf, setup: fn(mut []Leaf) -> ()) -> Leaf {
+    setup(mut actions)
     if len(ref actions) > 1 { actions[1] } else { count }
 }
-pub fn slice_after(mut actions: []Leaf, install: fn(mut []Leaf) -> ()) -> Leaf {
-    install(mut actions)
+pub fn slice_after(mut actions: []Leaf, setup: fn(mut []Leaf) -> ()) -> Leaf {
+    setup(mut actions)
     if len(ref actions) >= 2 {
         let selected = actions[1..2]
         selected[0]
     } else { count }
 }
-pub fn rest_after(mut actions: []Leaf, install: fn(mut []Leaf) -> ()) -> Leaf {
-    install(mut actions)
+pub fn rest_after(mut actions: []Leaf, setup: fn(mut []Leaf) -> ()) -> Leaf {
+    setup(mut actions)
     let [_, ..selected] = actions else { panic("missing first") }
     if len(selected) > 0 { selected[0] } else { count }
 }
 pub fn make_reader() -> ReadAfter {
-    \mut slot: Slot, install: fn(mut Slot) -> () -> { install(mut slot); slot.action }
+    \mut slot: Slot, setup: fn(mut Slot) -> () -> { setup(mut slot); slot.action }
 }
 pub fn copy_to(^mut slot: Slot, action: Leaf) &capture &^mut &return(^mut slot, action) -> new Writer {
     \-> { slot.action = action }

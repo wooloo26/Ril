@@ -126,13 +126,13 @@ meta let _ = assert(len("αβ") == 2 && len(bytes"\xFF\0") == 2)
 -- @case static_value_checks_run_with_trailing_arguments compile-pass
 proof type Positive = \n: int -> n > 0
 proof type AtLeast = \n: int, lo: int -> n >= lo
-type Buffer<capacity: int |> Positive |> AtLeast<4> = 8> = .{ size: int }
+type Buffer<capacity: int |> Proof::Positive |> Proof::AtLeast<4> = 8> = .{ size: int }
 type Explicit = Buffer<4>
 type Default = Buffer<>
 
 -- @case static_value_check_rejects_invalid_argument compile-fail E0323
 proof type Positive = \n: int -> n > 0
-type Buffer<capacity: int |> Positive> = .{ size: int }
+type Buffer<capacity: int |> Proof::Positive> = .{ size: int }
 type Invalid = Buffer<0>
 -- ^ E0323
 
@@ -154,9 +154,9 @@ meta(Role::("admin"), "ignored", Role::("writer"))
 type Request(.{ meta(Role::("private")) email: str })
 type ApiError { meta(Role::("log")) Missing; Unused }
 type NestedError { ..ApiError; Bad }
-meta let ROLES = Reflect::type_attrs(<Request>, <Role>)
-meta let FIELD_ROLES = Reflect::field_attrs(<Request>, "email", <Role>)
-meta let VARIANT_ROLES = Reflect::sum_attrs(<NestedError>, "Missing", <Role>)
+meta let ROLES = Meta::type_attrs(<Request>, <Role>)
+meta let FIELD_ROLES = Meta::field_attrs(<Request>, "email", <Role>)
+meta let VARIANT_ROLES = Meta::sum_attrs(<NestedError>, "Missing", <Role>)
 meta let _ = assert(ROLES == [Role::("admin"), Role::("writer")])
 meta let _ = assert(FIELD_ROLES == [Role::("private")])
 meta let _ = assert(VARIANT_ROLES == [Role::("log")])
@@ -168,7 +168,7 @@ type Request(.{ email: str })
 
 -- @case field_metadata_requires_a_valid_key compile-fail E0323
 type Request(.{ email: str })
-meta let INVALID = Reflect::field_attrs(<Request>, "unknown", <str>)
+meta let INVALID = Meta::field_attrs(<Request>, "unknown", <str>)
 -- ^ E0323
 
 -- @case static_map_updates_use_structural_keys_and_ordered_operands compile-pass
@@ -183,14 +183,14 @@ meta fn evaluate() -> int {
 meta let _ = assert(evaluate() == 12)
 
 -- @case meta_key_specializes_projection_and_rejects_unknown_coordinate compile-fail E0323
-fn read<T: .{ .. }>(via item: T, meta key: str |> KeyOf<T>) -> infer T.(key) {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
     item.(key)
 }
 fn bad() -> int { read(.{ size: 2 }, "missing") }
 -- ^ E0323
 
 -- @case projection_meta_argument_must_be_static compile-fail E0814
-fn read<T: .{ .. }>(via item: T, meta key: str |> KeyOf<T>) -> infer T.(key) {
+fn read<T: .{ .. }>(via item: T, meta key: str |> Meta::KeyOf<T>) -> infer T.(key) {
     item.(key)
 }
 fn bad(key: str) -> int { read(.{ size: 2 }, key) }
@@ -198,7 +198,7 @@ fn bad(key: str) -> int { read(.{ size: 2 }, key) }
 
 -- @case mapped_record_reads_static_locals_and_preserves_member_modes compile-pass
 type Select = \T: .{ .. }, keys: []str -> {
-    let chosen = Reflect::fields(<T>) |> Array::filter(\f -> Array::contains(keys, f.key))
+    let chosen = Meta::fields(<T>) |> Array::filter(\f -> Array::contains(keys, f.key))
     <.{ f.slot f.access [chosen as f]: T.(f.key) }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
@@ -251,7 +251,7 @@ meta let CHECK = assert(check_payloads())
 
 -- @case forwarded_static_guard_fails_at_type_checking compile-fail E0323
 proof type Positive = \n: int -> n > 0
-fn positive(meta n: int |> Positive) -> int { n }
+fn positive(meta n: int |> Proof::Positive) -> int { n }
 fn relay(meta n: int) -> int {
     positive(n - 1)
     -- ^ E0323
@@ -429,7 +429,7 @@ eff Clock { fn now() -> int }
 
 type ReturnOf = \F -> match <F> {
     <fn(..) @& -> let R> -> <R>
-    _ -> compile_error("expected fn callable")
+    _ -> Meta::compile_error("expected fn callable")
 }
 
 type ClockReturnOf = \F -> match <F> {
@@ -464,17 +464,17 @@ type IsDirectThunk = \F -> match <F> {
 }
 
 type JoinOut = \T: .{ .. } -> {
-    let keys = Reflect::field_keys(<T>)
+    let keys = Meta::field_keys(<T>)
     <.{ [keys as k]: ReturnOf<T.(k)> }>
 }
 
 type OkOf = \F -> match <F> {
     <fn(..) @& -> !<let OkT, _>> -> <OkT>
-    _ -> compile_error("expected fallible thunk")
+    _ -> Meta::compile_error("expected fallible thunk")
 }
 
 type TryJoinOut = \T: .{ .. } -> {
-    let keys = Reflect::field_keys(<T>)
+    let keys = Meta::field_keys(<T>)
     <.{ [keys as k]: OkOf<T.(k)> }>
 }
 
@@ -533,7 +533,7 @@ meta let _ = assert(<RecordHasId<.{ mut id: []int }>> == <bool>)
 -- @case callable_type_pattern_compile_error_on_non_callable compile-fail E0832
 type ReturnOf = \F -> match <F> {
     <fn(..) @& -> let R> -> <R>
-    _ -> compile_error("expected fn callable")
+    _ -> Meta::compile_error("expected fn callable")
 }
 type Bad = ReturnOf<int>
 -- ^ E0832
