@@ -300,8 +300,8 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
         "use ril/panic\n",
         "type Rec(.{ a: int })\n",
         "type S = SharedObject<Rec>\n",
-        "fn check<T |> InnerTarget>(t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
-        "    let _ = t\n",
+        "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
+        "    let _ = len(t)\n",
         "    let fallback = match y {\n",
         "        Ok(n) -> n\n",
         "        Err(_) -> 0\n",
@@ -326,7 +326,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let (panic_line, panic_col) = locate("Error")?;
     let (len_line, len_col) = locate("len(")?;
     let (so_line, so_col) = locate("SharedObject")?;
-    let (inner_line, inner_col) = locate("InnerTarget")?;
+    let (lt_line, lt_col) = locate("LenTarget")?;
 
     let mut input = Vec::new();
     input.extend(frame_lsp(&json!({
@@ -348,7 +348,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
         (4, (panic_line, panic_col)),
         (5, (len_line, len_col)),
         (6, (so_line, so_col)),
-        (7, (inner_line, inner_col)),
+        (7, (lt_line, lt_col)),
     ] {
         input.extend(frame_lsp(&json!({
             "jsonrpc": "2.0",
@@ -396,7 +396,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
         (4, "Panic::Error", "std/panic.ril"),
         (5, "len", "std/prelude.ril"),
         (6, "SharedObject", "std/prelude.ril"),
-        (7, "InnerTarget", "std/prelude.ril"),
+        (7, "LenTarget", "std/prelude.ril"),
     ] {
         let uri = frames
             .get(idx)

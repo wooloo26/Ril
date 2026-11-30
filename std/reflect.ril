@@ -1,42 +1,50 @@
--- Standard Reflect module: compile-time type classification, shape, attribute, and default introspection.
+-- Standard Reflect module: orthogonal compile-time type classification, storage modes,
+-- structural introspection, and declaration metadata.
 
--- Storage and access mode of a record or tuple field reported by `Reflect::fields`.
-pub type FieldMode {
-    Let
-    Var
+-- Value access mode of a collection element or record field.
+pub type Access {
+    Immut
+    Ref
     Mut
     SharedMut
-    Ref
-    VarMut
-    VarSharedMut
-    VarRef
 }
 
--- Coarse compile-time classification of any Ril type, returned by `Reflect::type_kind`.
--- Transparent aliases normalize to their underlying type; `opaque` types report
--- `OpaqueValue`, `OpaqueShared`, `OpaqueSum`, or `Opaque` regardless of caller scope.
+-- Slot replaceability mode of a record field.
+pub type Slot {
+    Let
+    Var
+}
+
+-- Structural descriptor of a single record field returned by `Reflect::fields`.
+pub type Field = .{
+    key: str,
+    slot: Slot,
+    access: Access,
+    has_default: bool,
+}
+
+-- Scope-invariant structural classification of any Ril type, returned by `Reflect::type_kind`.
+-- Transparent aliases normalize first; all `opaque` types report `Opaque` regardless of caller scope.
 pub type TypeKind {
-    -- Copy-by-value primitive (`bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`).
-    Value
+    -- Copy-by-value scalar primitive (`bool`, `int`, `f64`, `str`, `bytes`).
+    Primitive
+    -- Zero-information unit type `()`.
+    Unit
+    -- Uninhabited bottom type `never`.
+    Never
     -- Structural record type `.{ ... }`.
     Record
     -- Nonempty tuple type `(A, B, ...)`.
     Tuple
-    -- Dynamic array type `[M]T`.
+    -- Dynamic array type `[A]T`.
     Array
-    -- Ordered map type `[K: M V]`.
+    -- Ordered map type `[K: A V]`.
     Map
     -- Transparent sum type.
     Sum
     -- Transparent nominal wrapper or unit nominal type.
     Nominal
-    -- `.ril` `opaque` type wrapping a copy-by-value representation.
-    OpaqueValue
-    -- `.ril` `opaque` type wrapping a shared-object representation (for example `Set<T>`).
-    OpaqueShared
-    -- `.ril` `opaque` sum type.
-    OpaqueSum
-    -- `.ril` `opaque` type wrapping a non-data handle (callable or `Derived`).
+    -- Any `opaque` type (nominal or sum), regardless of caller scope.
     Opaque
     -- Function type `fn(...) -> ...`.
     Fn
@@ -44,111 +52,263 @@ pub type TypeKind {
     Ctl
     -- Confined functional-update handle `Derived<T>` inside `derive`.
     Derived
-    -- Half-open or closed integer range type.
-    Range
-    -- Static-only type (`Type`, `Type<T>`, or `FieldMode`).
+    -- Purely static type (`Type`, `Type<T>`, or closed type set).
     Meta
 }
 
-meta fn raw_type_kind<T>(target: Type<T>) -> TypeKind
+-- Reports whether `target` is declared `opaque` (scope-invariant).
+pub meta fn is_opaque<T>(target: Type<T>) -> bool
+
+-- Static check accepting any `opaque` type (nominal or sum, sealed or in-scope).
+pub type OpaqueTarget = \T ->
+    if is_opaque(<T>) {
+        <T>
+    } else {
+        compile_error_code("E0301", "expected an opaque type")
+    }
+
+-- Reports whether an `opaque` type's underlying representation is a GC-managed `SharedObject`.
+pub meta fn is_opaque_shared_object<T |> OpaqueTarget>(target: Type<T>) -> bool
+
+-- Reports whether `target` is must-consume linear (scope-invariant, works across sealed `opaque`).
+pub meta fn is_linear<T>(target: Type<T>) -> bool
+
+-- Reports whether `target` is an `opaque` type whose representation is hidden at the caller's scope.
+-- Purely self-hosted over `is_opaque` and structural type patterns.
+pub meta fn is_hidden<T>(target: Type<T>) -> bool {
+    if !is_opaque(target) {
+        return false
+    }
+    match target {
+        <_::(_)> | <_::{ .. }> -> false
+        _ -> true
+    }
+}
+
+-- Reports whether `target` is a GC-managed `SharedObject` (scope-invariant).
+-- Purely self-hosted over structural type patterns with `is_opaque_shared_object` for `opaque` types.
+pub meta fn is_shared_object<T>(target: Type<T>) -> bool {
+    if is_opaque(target) {
+        return is_opaque_shared_object(target)
+    }
+    match target {
+        <.{ .. }> | <(..)> | <[]_> | <[_: _]> | <_::{ .. }> -> true
+        <_::(let Payload)> -> is_shared_object(<Payload>)
+        _ -> false
+    }
+}
 
 -- Returns the coarse compile-time `TypeKind` classification of `target`.
--- Matches structural, primitive, `Derived`, and transparent `Nominal` forms in Ril
--- before falling back to the compiler for sums, opaque types, and callables.
+-- Purely self-hosted over `is_opaque` and structural type patterns.
 pub meta fn type_kind<T>(target: Type<T>) -> TypeKind {
+    if is_opaque(target) {
+        return TypeKind::Opaque
+    }
     match target {
-        <bool> | <int> | <f64> | <str> | <bytes> | <()> | <never> -> TypeKind::Value
+        <bool> | <int> | <f64> | <str> | <bytes> -> TypeKind::Primitive
+        <()> -> TypeKind::Unit
+        <never> -> TypeKind::Never
         <.{ .. }> -> TypeKind::Record
         <(..)> -> TypeKind::Tuple
         <[]_> -> TypeKind::Array
         <[_: _]> -> TypeKind::Map
+        <fn(..) @& -> _> -> TypeKind::Fn
+        <ctl(..) @& -> _> -> TypeKind::Ctl
         <Derived<_>> -> TypeKind::Derived
-        <Type<_>> | <Type> | <FieldMode> -> TypeKind::Meta
-        <Nominal<_>> -> TypeKind::Nominal
-        _ -> raw_type_kind(target)
+        <Type> | <Type<_>> -> TypeKind::Meta
+        <_::(_)> -> TypeKind::Nominal
+        <_::{ .. }> -> TypeKind::Sum
+        _ -> TypeKind::Meta
     }
 }
 
--- Computes the field coordinate type of `T` (`str` for records, `int` for tuples and `()`).
--- Fails with `E0308` on sealed opaque types and `E0358` otherwise.
-pub type FieldKey = \T -> match <T> {
-    <.{ .. }> -> <str>
-    <(..)> | <()> -> <int>
-    <Nominal<let Payload>> -> <FieldKey<Payload>>
-    _ -> match type_kind(<T>) {
-        TypeKind::OpaqueValue | TypeKind::OpaqueShared | TypeKind::OpaqueSum | TypeKind::Opaque ->
-            compile_error_code("E0308", "opaque representation is sealed")
-        _ -> compile_error_code("E0358", "FieldKey requires a record or tuple type")
+-- Static check accepting declared nominal, `opaque`, or sum types (targets that may carry `meta(...)`).
+pub type DeclaredTarget = \T ->
+    if is_opaque(<T>) {
+        <T>
+    } else {
+        match <T> {
+            <_::(_)> | <_::{ .. }> -> <T>
+            _ -> compile_error_code("E0301", "expected a declared nominal, opaque, or sum type")
+        }
     }
-}
 
--- Static check accepting accessible record types (and transparent nominal wrappers over them).
--- Fails `E0308` on sealed opaque types and `E0358` on non-records.
+-- Static check accepting accessible structural records or nominal/in-scope opaque wrappers over records.
 pub type RecordTarget = \T -> match <T> {
     <.{ .. }> -> <T>
-    <Nominal<let Payload>> -> {
+    <_::(let Payload)> -> {
         let _ = <RecordTarget<Payload>>
         <T>
     }
-    _ -> match type_kind(<T>) {
-        TypeKind::OpaqueValue | TypeKind::OpaqueShared | TypeKind::OpaqueSum | TypeKind::Opaque ->
+    _ ->
+        if is_hidden(<T>) {
             compile_error_code("E0308", "opaque representation is sealed")
-        _ -> compile_error_code("E0358", "Reflect::has_default requires a record type")
+        } else {
+            compile_error_code("E0358", "requires an accessible record type")
+        }
+}
+
+-- Static check accepting accessible nominal or in-scope `opaque` record types (the sole types whose
+-- root fields may declare `meta(...)` attributes or `= default` values).
+pub type NominalRecordTarget = \T -> match <T> {
+    <_::(.{ .. })> -> <T>
+    _ ->
+        if is_hidden(<T>) {
+            compile_error_code("E0308", "opaque representation is sealed")
+        } else {
+            compile_error_code("E0358", "requires an accessible nominal record type")
+        }
+}
+
+-- Static check accepting `()`, nonempty tuples, or accessible nominal/in-scope opaque wrappers over tuples.
+pub type TupleTarget = \T -> match <T> {
+    <()> | <(..)> -> <T>
+    <_::(let Payload)> -> {
+        let _ = <TupleTarget<Payload>>
+        <T>
     }
+    _ ->
+        if is_hidden(<T>) {
+            compile_error_code("E0308", "opaque representation is sealed")
+        } else {
+            compile_error_code("E0358", "requires an accessible tuple type")
+        }
+}
+
+-- Static check accepting accessible sum types (`E0308` on hidden opaque sums, `E0301` on non-sums).
+pub type SumTarget = \T -> match <T> {
+    <_::{ .. }> -> <T>
+    _ ->
+        if is_hidden(<T>) {
+            compile_error_code("E0308", "opaque representation is sealed")
+        } else {
+            compile_error_code("E0301", "requires an accessible sum type")
+        }
+}
+
+-- Computes the field coordinate type of `T` (`str` for records, `int` for tuples and `()`).
+-- Fails with `E0308` on hidden opaque types and `E0358` otherwise.
+pub type FieldKey = \T -> match <T> {
+    <.{ .. }> -> <str>
+    <(..)> | <()> -> <int>
+    <_::(let Payload)> -> <FieldKey<Payload>>
+    _ ->
+        if is_hidden(<T>) {
+            compile_error_code("E0308", "opaque representation is sealed")
+        } else {
+            compile_error_code("E0358", "FieldKey requires a record or tuple type")
+        }
 }
 
 -- Returns the canonical display name of `target` as a compile-time `str`.
 pub meta fn type_name<T>(target: Type<T>) -> str
 
--- Enumerates `(FieldMode, FieldKey<T>)` pairs for an accessible record or tuple type.
--- Record fields are returned in UTF-8 byte order (`str` keys); tuple slots are returned
--- in ascending index order (`int` keys, `[]` for `()`). Fails `E0358` on other types and
--- `E0308` when sealed.
+-- Enumerates the field names of an accessible record type in UTF-8 byte order without
+-- allocating `Field` descriptors.
 --
 -- ```ril
 -- type Point(.{ x: int, var y: int })
--- meta let FIELDS = Reflect::fields(<Point>) -- [(FieldMode::Let, "x"), (FieldMode::Var, "y")]
+-- meta let KEYS = Reflect::field_keys(<Point>) -- ["x", "y"]
 -- ```
-pub meta fn fields<T>(target: Type<T>) -> [](FieldMode, FieldKey<T>)
+pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str
 
--- Enumerates the deduplicated variant tag names of a closed accessible sum type in
--- UTF-8 byte order. Fails `E0301` on non-sums and `E0308` on sealed or open (`..`) sums.
+-- Enumerates `Field` descriptors (`key`, `slot`, `access`, `has_default`) for an accessible
+-- record type in UTF-8 byte order.
+--
+-- ```ril
+-- type Point(.{ x: int, var y: int })
+-- meta let FIELDS = Reflect::fields(<Point>)
+-- ```
+pub meta fn fields<T |> RecordTarget>(target: Type<T>) -> []Field
+
+-- Returns the number of elements in an accessible tuple type (`0` for `()`).
+--
+-- ```ril
+-- meta let ARITY = Reflect::tuple_len(<(int, str, bool)>) -- 3
+-- ```
+pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
+
+-- Enumerates the deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
 --
 -- ```ril
 -- type Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let TAGS = Reflect::sum_tags(<Shape>) -- ["Circle", "Origin", "Rect"]
 -- ```
-pub meta fn sum_tags<T>(target: Type<T>) -> []str
+pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str
 
--- Returns all type-level metadata attributes of type `A` attached to `target` in source order.
+-- Static value check verifying that `variant` is a declared variant tag of sum type `T` (`E0323`).
+pub type VariantOf = \variant: str, T |> SumTarget -> Array::contains(sum_tags(<T>), variant)
+
+-- Returns all type-level metadata attributes of type `A` attached to declared type `target`
+-- in source order.
 --
 -- ```ril
 -- type Doc(str)
 -- meta(Doc::("user"))
 -- type User(.{ id: int })
--- meta let DOCS = Reflect::attrs(<User>, <Doc>)
+-- meta let DOCS = Reflect::type_attrs(<User>, <Doc>)
 -- ```
-pub meta fn attrs<T, A>(target: Type<T>, attr: Type<A>) -> []A
+pub meta fn type_attrs<T |> DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A
 
--- Returns all field-level metadata attributes of type `A` attached to `key` on record `target`.
--- Requires `key` to satisfy `KeyOf<T>`.
+-- Returns all field-level metadata attributes of type `A` attached to root field `key`
+-- on nominal/opaque record `target`.
 --
 -- ```ril
 -- type Tag(str)
 -- type User(.{ meta(Tag::("pk")) id: int })
 -- meta let TAGS = Reflect::field_attrs(<User>, "id", <Tag>)
 -- ```
-pub meta fn field_attrs<T, A>(target: Type<T>, meta key: str |> KeyOf<T>, attr: Type<A>) -> []A
+pub meta fn field_attrs<
+    T |> NominalRecordTarget,
+    A,
+>(
+    target: Type<T>,
+    meta key: str |> KeyOf<T>,
+    attr: Type<A>,
+) -> []A
 
 -- Returns all variant-level metadata attributes of type `A` attached to `variant` on sum `target`.
 --
 -- ```ril
 -- type Code(int)
 -- type Status { meta(Code::(200)) Ok; meta(Code::(404)) Missing }
--- meta let CODES = Reflect::variant_attrs(<Status>, "Ok", <Code>)
+-- meta let CODES = Reflect::sum_attrs(<Status>, "Ok", <Code>)
 -- ```
-pub meta fn variant_attrs<T, A>(target: Type<T>, meta variant: str, attr: Type<A>) -> []A
+pub meta fn sum_attrs<
+    T |> SumTarget,
+    A,
+>(
+    target: Type<T>,
+    meta variant: str |> VariantOf<T>,
+    attr: Type<A>,
+) -> []A
 
--- Reports whether field `key` on record `target` declares a default value.
--- Requires `key` to satisfy `KeyOf<T>`.
-pub meta fn has_default<T |> RecordTarget>(target: Type<T>, meta key: str |> KeyOf<T>) -> bool
+-- Reports whether root field `key` on nominal/opaque record `target` declares a default value.
+pub meta fn has_default<
+    T |> NominalRecordTarget,
+>(
+    target: Type<T>,
+    meta key: str |> KeyOf<T>,
+) -> bool {
+    for fields(target) as f {
+        if f.key == key {
+            return f.has_default
+        }
+    }
+    false
+}
+
+-- Evaluates and returns the static default value of root field `key` on nominal/opaque record
+-- `target`, returning `None` if no default is declared.
+--
+-- ```ril
+-- type Config(.{ host: str, port: int = 8080 })
+-- meta let PORT = Reflect::default_value(<Config>, "port") -- Some(8080)
+-- meta let HOST = Reflect::default_value(<Config>, "host") -- None
+-- ```
+pub meta fn default_value<
+    T |> NominalRecordTarget,
+>(
+    target: Type<T>,
+    meta key: str |> KeyOf<T>,
+) -> ?T.(key)

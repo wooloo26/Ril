@@ -63,11 +63,9 @@ pub enum Ty {
     Record(BTreeMap<String, Member>, bool),
     Array(Box<Member>),
     Map(Box<Ty>, Box<Member>),
-    Range,
     Callable(Arc<Callable>),
     TypeValue(Option<Box<Ty>>),
     Domain(Vec<Ty>),
-    Mode,
     Draft(Box<Ty>),
 }
 
@@ -355,7 +353,6 @@ impl EffectRow {
 pub enum GenericValue {
     Type(Ty),
     Data(Value),
-    Mode(MemberMode),
     Effects(EffectRow),
 }
 
@@ -953,8 +950,6 @@ impl fmt::Display for Display<'_> {
             Ty::Str => f.write_str("str"),
             Ty::Bytes => f.write_str("bytes"),
             Ty::Never => f.write_str("never"),
-            Ty::Range => f.write_str("Range"),
-            Ty::Mode => f.write_str("FieldMode"),
             Ty::Infer(_) | Ty::Unknown => f.write_str("_"),
             Ty::Param(id) => f.write_str(&self.hir.definition(*id).name.value),
             Ty::Projection(base, key) => write!(
@@ -982,7 +977,6 @@ impl fmt::Display for Display<'_> {
                         match arg {
                             GenericValue::Type(ty) => write!(f, "{}", show(ty))?,
                             GenericValue::Data(value) => f.write_str(&render(value))?,
-                            GenericValue::Mode(mode) => f.write_str(mode_name(*mode))?,
                             GenericValue::Effects(row) => {
                                 let mut parts = Vec::new();
                                 for eff in &row.concrete {

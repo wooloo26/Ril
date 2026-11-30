@@ -547,7 +547,7 @@ Records (`.{...}`), nonempty tuples `(A, B)`, arrays `[M]T`, maps `[K: M V]`, `S
 
 ### Record Types and Open Record Tails
 
-Record types, values, patterns, and mapped types uniformly use `.{...}`. Record fields may carry slot/access `FieldMode` modifiers (`var`, `mut`, `^mut`, `ref`, `var mut`, `var ^mut`, `var ref`), inferred `via` modes, or a static `FieldMode` expression `M` (`E0356`).
+Record types, values, patterns, and mapped types uniformly use `.{...}`. Record fields may carry orthogonal `Slot` (`var`) and `Access` (`mut`, `^mut`, `ref`) modifiers (`var`, `mut`, `^mut`, `ref`, `var mut`, `var ^mut`, `var ref`), inferred `via` modes, or static `Slot`/`Access` expressions (`S A`, `S`, `A`, `E0356`).
 
 ```ril
 type WithId<R> = .{ id: int, ..R }
@@ -558,7 +558,7 @@ fn get_id(item: .{ id: int, .. }) -> int { item.id }
 let cfg = ServerCfg::(.{ host: "ril.dev" })
 assert(get_id(.{ id: 7, active: true }) == 7)
 assert(cfg.port == 8080 && cfg.retries == 3)
-assert(get_id(inner(cfg) |> \_ -> .{ id: 1 }) == 1)
+assert(get_id(cfg::_ |> \_ -> .{ id: 1 }) == 1)
 ```
 
 ```ril
@@ -581,7 +581,7 @@ assert(get_id(inner(cfg) |> \_ -> .{ id: 1 }) == 1)
 ```
 
 - **Closed records**: Exact field set, order irrelevant (`E0210` duplicate, `E0307` missing, `E0302` unexpected, `E0336` unknown field read, `E0324` dynamic `rec[k]`).
-- **Open record tails (`..R` / `..`)**: Opens structural records (row polymorphism) in generic constraints, aliases, or direct callable parameters (`E0306` on non-record/nominal—unwrap via `inner`/`Inner<T>`; `E0212` on label overlap; `E0357` on mode mismatch). Anonymous `..` is permitted only in generic constraints and direct callable parameters (and transparent aliases expanded there); concrete storage and return types require closed records or explicit generic tail parameters (`E0344`).
+- **Open record tails (`..R` / `..`)**: Opens structural records (row polymorphism) in generic constraints, aliases, or direct callable parameters (`E0306` on non-record/nominal—unwrap via `::_`; `E0212` on label overlap; `E0357` on mode mismatch). Anonymous `..` is permitted only in generic constraints and direct callable parameters (and transparent aliases expanded there); concrete storage and return types require closed records or explicit generic tail parameters (`E0344`).
 - **Root field defaults (`= expr`)**:
   - Allowed only on root fields of `NominalTypeDecl` / `OpaqueTypeDecl` records (`E0359` on aliases, nested/anonymous/parameter/sum records). Root fields of nominal/opaque records also admit `meta(...)` attributes.
   - Allowed only on plain or `var` fields—forbids `mut`/`^mut`/`ref`/`via` and parametric `StorageModeExpression` (`E0404`), self/forward references (`E0408`), and impure expressions (`E0409`).
@@ -592,10 +592,10 @@ RecordType      ::= ".{" [ RecordFieldList ] "}"
 RecordFieldList ::= RecordTail
                   | RecordField { "," RecordField } [ "," RecordTail ] [ "," ]
 RecordField     ::= { MetaAttr } [ RecordFieldMode ] FieldLabel ":" TypeExpression [ "=" Expression ]
-RecordFieldMode ::= FieldMode | "via" | StorageModeExpression
+RecordFieldMode ::= MemberMode | "via" | [ StorageModeExpression ] StorageModeExpression | "var" StorageModeExpression | StorageModeExpression ( "mut" | "^mut" | "ref" )
 FieldLabel      ::= ValueName
 RecordTail      ::= ".." [ PascalCase ]
-FieldMode       ::= "var" [ "mut" | "^mut" | "ref" ]
+MemberMode      ::= "var" [ "mut" | "^mut" | "ref" ]
                   | "mut" | "^mut" | "ref"
 ```
 
@@ -617,7 +617,7 @@ assert(xs[0] == 10 && table?["ok"] == Some(200) && pair.1 == "one")
 -- type BadElem = [var][]int           -- Error [E0356]: element mode forbids 'var'
 ```
 
-- **Element modes (`E0356`)**: Unmarked `[]T` / `[K: V]` hold deeply immutable elements. Element modes admit `mut`, `^mut`, `ref`, `via`, or a static `FieldMode` expression without `var` (`E0356`). Must-consume linear values (`ctl(...)` continuations, user-defined `[opaque] linear type`s, and composites transitively containing them) live in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) with destructive extraction (`match`, `let`, `while let`, `Array::pop`, `Array::pop_front`, `Array::remove`, `Map::replace`, `Map::remove`, `Map::pop_entry`) while forbidding `var` (`E0532`), member access modes (`E0356`), non-destructive indexing/plain iteration (`xs[i]`, `m?[k]`, plain `for`, `E0548`), `Array::clear`/`Map::clear` and `Map::insert` overwrite (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections additionally support non-consuming `for ref` and `for mut` traversal and linear-safe `Map::contains` / `Map::keys`.
+- **Element modes (`E0356`)**: Unmarked `[]T` / `[K: V]` hold deeply immutable elements. Element modes admit `mut`, `^mut`, `ref`, `via`, or a static `Access` expression (`E0356`; `var` / `Slot` is forbidden on collection elements). Must-consume linear values (`ctl(...)` continuations, user-defined `[opaque] linear type`s, and composites transitively containing them) live in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) with destructive extraction (`match`, `let`, `while let`, `Array::pop`, `Array::pop_front`, `Array::remove`, `Map::replace`, `Map::remove`, `Map::pop_entry`) while forbidding `var` (`E0532`), member access modes (`E0356`), non-destructive indexing/plain iteration (`xs[i]`, `m?[k]`, plain `for`, `E0548`), `Array::clear`/`Map::clear` and `Map::insert` overwrite (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections additionally support non-consuming `for ref` and `for mut` traversal and linear-safe `Map::contains` / `Map::keys`.
 - **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `for` over `m` / `Map::keys(m)`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. Iteration (`for`) and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
 - **Tuples (`E0312`)**: Zero-element `()` or $\ge 2$ elements `(A, B)`. `(T)` is grouping. Tuple slots are immutable.
 
@@ -658,7 +658,6 @@ assert(opt == Some(99) && res == Ok(42))
 
 - **Scoping, construction & sugars**: Sum variants are default-qualified (`Shape::Origin`, `Shape::Circle(5.0)`), residing only in their defining sum's namespace unless explicitly imported via `use` (module- or block-level; prelude exports `Some`, `None`, `Ok`, and `Err`). Unit variants stand alone (`None`, `Shape::Origin`; `Shape::Origin()` fails `E0338`). Payload variants use tight `(...)` (`Ok(42)`, `Ok()`, `Shape::Rect(10.0, 20.0)`; `Some::(42)` fails `E0338`, named labels fail `E0339`, `mut` args fail `E0406`), and bare payload-variant names act as first-class callables `fn(Payload) -> Sum` (`42 |> Ok`, `5.0 |> Shape::Circle`). `?T` ≡ `Option<T>`; `!<T, E>` ≡ `Result<T, E>`.
 - **Payload modes**: Single-payload constructors (`Some(ref x)`, `Some(^mut x)`) restrict the outer sum's authority to the payload's mode (`E0522`/`E0510` on unshared `mut`/`[mut]Sum`). Multi-arg tuple payloads (`Pair(a, b)`) have immutable slots (`E0535` on `ref`/`^mut`).
-- **Extensible sums (`..`)**: Trailing `..` marks a sum open to future variants outside its defining `pkg`, requiring a `_` wildcard arm in `match` expressions outside that package (`E0303`).
 
 ```ebnf
 SumTypeDecl        ::= ( TypeDeclHead | LinearTypeHead | OpaqueTypeHead ) "{" [ VariantDeclList ] "}"
@@ -666,7 +665,6 @@ VariantDeclList    ::= VariantDeclItem { Separator VariantDeclItem } [ Separator
 VariantDeclItem    ::= VariantSpread | VariantDecl
 VariantSpread      ::= ".." TypeReference
 VariantDecl        ::= { MetaAttr } PascalCase [ "(" [ VariantPayloadType ] ")" ]
-                     | ".."
 VariantPayloadType ::= TypeExpression { "," TypeExpression } [ "," ]
 ```
 
@@ -722,12 +720,12 @@ pub fn dial(new c: Conn<Disconnected>, fd: int) -> new Conn<Connected> {
     Conn::(.{ fd: c.fd + fd + 1 })
 }
 pub fn close_conn(new _c: Conn<Connected>) -> () {}
-pub fn port_div(n: int, p: Port) -> int { n / inner(p) } -- Proved non-zero by 'Port' invariant
+pub fn port_div(n: int, p: Port) -> int { n / p::_ } -- Proved non-zero by 'Port' invariant
 
 let uid = UserId::(42)
 let pt = Point::(3, 4)
 let port = Port::(8080)
-assert(inner(uid) == 42 && inner(pt) == (3, 4) && inner(Disconnected) == () && port_div(16160, port) == 2)
+assert(uid::_ == 42 && pt::_ == (3, 4) && Disconnected::_ == () && port_div(16160, port) == 2)
 close_conn(dial(open_raw(), 3))
 ```
 
@@ -752,10 +750,10 @@ close_conn(dial(open_raw(), 3))
 | Form | Syntax | Identity & representation |
 | :--- | :--- | :--- |
 | Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Orderable = int \| f64 \| str \| bytes` | Transparently equivalent to target (`E0313` cycles; forbids `meta(...)` `E0708` and defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }`. A top-level alias whose RHS is a closed type set (`A \| B`) names a compile-time generic domain usable only in generic bounds, quoted `<A \| B>` type values, and `meta match` patterns (`E0318` in storage, parameter, return, or compound-type positions) |
-| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Point(int, int)`<br>`type Port(int) \|> Between<1, 65535>`<br>`type Req(.{ k: str })` | Compile-time erased distinct type (`E0305` distinct identity; `E0313` direct cycles); inherits value vs. `SharedObject` classification from its payload (`Marker` erases to `()`). Unit nominals stand alone (`Marker::()` fails `E0338`); payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Point::(1, 2)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`). `Name::(x)` and `inner(w)` are mode- and provenance-preserving inverses. Optional trailing `\|> Proof` static proof invariants on non-linear payload nominals/opaques require deeply immutable payloads (`E0356`; forbidden on aliases, sums, units, and `linear` types, `E0120`), are verified at every `Name::(...)` construction (`E0323`), auto-seed into the static prover on consumption, forbid `derive` (`E0536`) and `inner(mut ...)`/`inner(^mut ...)` (`E0406`), and disable defining-scope implicit coercion on `opaque` invariant types. Public non-opaque invariants are bidirectional (invariant) across `.rili` interfaces (`E0552`); `opaque` invariants stay sealed |
+| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Point(int, int)`<br>`type Port(int) \|> Between<1, 65535>`<br>`type Req(.{ k: str })` | Compile-time erased distinct type (`E0305` distinct identity; `E0313` direct cycles); inherits value vs. `SharedObject` classification from its payload (`Marker` erases to `()`). Unit nominals stand alone (`Marker::()` fails `E0338`); payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Point::(1, 2)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`). Postfix `::_` unwraps both values/places (`w::_`, `Marker::_`, `d::_.0 = 9`, `mut bag::_`) and types (`UserId::_`, `Box<T>::_`, `Derived<W>::_` -> `Derived<W::_>`) as the mode- and provenance-preserving inverse of `Name::(...)` (`E0308` on sealed `opaque`, `E0301` on non-nominals, `E0510` on binding a second unshared `let mut` alias). Optional trailing `\|> Proof` static proof invariants on non-linear payload nominals/opaques require deeply immutable payloads (`E0356`; forbidden on aliases, sums, units, and `linear` types, `E0120`), are verified at every `Name::(...)` construction (`E0323`), auto-seed into the static prover on consumption, forbid `derive` (`E0536`) and mutable `::_` (`mut x::_`/`^mut x::_`, `E0406`), and disable defining-scope implicit coercion on `opaque` invariant types. Public non-opaque invariants are bidirectional (invariant) across `.rili` interfaces (`E0552`); `opaque` invariants stay sealed |
 | Opaque type | `opaque type Token(str)`<br>`opaque type Conn(.{ fd: int })` | Erased wrapper interconvertible with its representation inside its exact defining file or `sub` (`<Token> != <str>`; implicit coercion disabled when the opaque type declares static invariants), sealed outside including parent/child `sub`s (`E0301`, `E0308`). Inherits value vs. `SharedObject` and must-consume status across interfaces; wrapping a must-consume payload requires `opaque linear type` (`E0625`). Bodyless `opaque type` requires a registered built-in (`E0902`) |
 | Linear type | `linear type Ticket(int)`<br>`opaque linear type File(.{ fd: int, var pos: int })` | Contextual `linear` modifier (`[Visibility] ["opaque"] ["linear"] "type"`; forbids `=` aliases and reversed `linear opaque type`, `E0120`) marks nominal wrappers, unit nominals, opaque types, and sums as **must-consume** (`E0625` if unconsumed, `E0549` on double/post-consume use). Admits pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters, `for ref`/`for mut` container traversal, and plain root consumption; forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`). Direct linear returns omit `-> new` (`-> File`); `SharedObject` wrappers over linear types keep `-> new` (`-> new !<File, IoErr>`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer must-consume status unless referenced by a variant payload |
-| Sum type | `type Res<T, E> { Ok(T); Err(E) }` | Closed or extensible (`..`) variant type (`opaque` seals construction, widening, and matching outside defining scope, `E0308`; `linear` marks every variant must-consume) |
+| Sum type | `type Res<T, E> { Ok(T); Err(E) }` | Closed variant type (`opaque` seals construction, widening, and matching outside defining scope, `E0308`; `linear` marks every variant must-consume) |
 
 ```ebnf
 TypeDecl        ::= TypeDeclHead "=" ( TypeSetKind | TypeExpression | TypeFunctionExpr )
@@ -968,22 +966,22 @@ assert((h0.f)(3) == 4 && (h1.f)(3) == 30 && h1.tag == "v2")
 
 | `derive` rule | Requirement |
 | :--- | :--- |
-| Root eligibility (`E0536`, `E0308`) | `base` must be an immutable `SharedObject` (including accessible nominal and in-scope `opaque` shared objects; sealed `opaque` fails `E0308`; value types and live `mut`/`^mut`/`ref` roots fail `E0536`) |
-| `Derived<T>` path operations | Confined `mut Derived<T>` paths permit `d.field = v` (regardless of `var`), tuple-slot updates `d.0 = v`, `mut` collection operations (`d.tags \|> mut Array::push(...)`), `inner(mut d)` on accessible nominal types, and `match d { Tag(mut p) -> ... }` in-place variant updates |
+| Root eligibility (`E0536`) | `base` must be an immutable, non-linear, invariant-free `SharedObject` (including accessible nominal types and sealed third-party `opaque` shared-object containers; value types, callables, linear types, invariant types, and live `mut`/`^mut`/`ref` roots fail `E0536`) |
+| `Derived<T>` path operations | Confined `mut Derived<T>` paths permit `d.field = v` (regardless of `var`), tuple-slot updates `d.0 = v`, `d::_` projection on accessible nominal types (`E0308` on sealed `opaque`), `match d { Tag(mut p) -> ... }` in-place variant updates, and calling any eligible call-scoped `mut`/`ref` function (including stdlib collections and third-party `opaque` container methods) |
 | `Derived<T>` confinement (`E0607`, `E0616`) | `Derived<T>` handles, derived `ref`/`mut` paths, and capturing closures cannot escape the `derive` closure (`E0607`); outer `ctl` effects are prohibited by `derive`'s `@fn` callback contract (`E0616`; locally handled `ctl` is permitted) |
-| Inserted values (`E0535`) | Assigned values must be deeply immutable or newly allocated inside the `derive` closure and free of surviving outside writers (`E0535`) |
+| Inserted values (`E0535`) | Values assigned to `d` or passed alongside `mut d` to a mutating callee must be deeply immutable or newly allocated inside the `derive` closure and free of surviving outside writers (`E0535`) |
 | Fixed shape (`E0336`, `E0312`) | Preserves record fields, tuple arity, and active sum tags of `T`; forwards the `derive` closure's effects and outer state obligations |
 
 ```ril
 type Bag([]int)
 let t2 = (1, "a") |> derive \mut d -> { d.0 = 2 }
-let b2 = Bag::([1, 2]) |> derive \mut d -> { inner(mut d) |> mut Array::push(3) }
-assert(t2 == (2, "a") && inner(b2) == [1, 2, 3])
+let b2 = Bag::([1, 2]) |> derive \mut d -> { d::_ |> mut Array::push(3) }
+assert(t2 == (2, "a") && b2::_ == [1, 2, 3])
 ```
 
 ### Generic Parameters, Defaults, and Static Kinds
 
-Declarations admit abstract type parameters (`T`), compile-time value parameters (`cap: int`), and field-mode parameters (`M: FieldMode`). Type declarations (`type`, `opaque type`, `TypeFunctionExpr`) admit trailing generic defaults (`E0316` non-trailing, `E0320` forward reference; prohibited on `fn`/`meta fn`, `E0317`).
+Declarations admit abstract type parameters (`T`), compile-time value parameters (`cap: int`), and storage/access mode parameters (`S: Reflect::Slot`, `A: Reflect::Access`). Type declarations (`type`, `opaque type`, `TypeFunctionExpr`) admit trailing generic defaults (`E0316` non-trailing, `E0320` forward reference; prohibited on `fn`/`meta fn`, `E0317`).
 
 ```ril
 fn add<T: int | f64>(a: T, b: T) -> T { a + b }
@@ -992,9 +990,9 @@ assert(add(2, 3) == 5 && add(1.5, 0.5) == 2.0 && min_ord("b", "a") == "a")
 
 type Positive = \n: int -> n > 0
 type AtLeast  = \n: int, lo: int -> n >= lo
-type Chunk<T = int, cap: int |> Positive |> AtLeast<1> = 64, M: FieldMode = mut> = .{ M data: []T }
+type Chunk<T = int, cap: int |> Positive |> AtLeast<1> = 64, A: Reflect::Access = mut> = .{ A data: []T }
 type DefaultChunk = Chunk<>
-type FrozenChunk  = Chunk<int, 1, let>          -- OK: 'let' selects plain immutable member mode
+type FrozenChunk  = Chunk<int, 1, Reflect::Access::Immut> -- OK: 'Reflect::Access::Immut' (or 'let') selects plain immutable member access
 ```
 
 ```ril
@@ -1016,7 +1014,7 @@ type Checked<n: int |> WrongCheck> = int
 - **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (`E0304` on redundant `_`). Closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using a closed type set in runtime storage, parameter, return, or compound-type positions fails `E0318`.
 - **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$) (`E0301`, `E0306`).
 - **Static value checks (`cap: int |> Positive`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `KeyOf<T>` (`val |> KeyOf<T>` $\equiv$ `KeyOf<val, T>`) validates field keys of `T`.
-- **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; write `typeof e`). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Reflect::FieldMode` re-exports prelude `FieldMode`.
+- **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; write `typeof e`). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Reflect::Slot` (`Let`, `Var`) and `Reflect::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Reflect` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
 
 ```ebnf
 GenericParams         ::= "<" GenericParamDecl { "," GenericParamDecl } [ "," ] ">"
@@ -1032,11 +1030,11 @@ StaticValueParamDecl  ::= ValueName ( ":" TypeExpression { "|>" PipelineConstrai
 RecordConstraint      ::= ".{" RecordConstraintField { "," RecordConstraintField } "," RecordTail [ "," ] "}"
                         | ".{" RecordTail [ "," ] "}"
 RecordConstraintField ::= [ RecordFieldMode ] FieldLabel ":" TypeExpression
-ModeParamDecl         ::= PascalCase ":" ModeKindReference [ "=" FieldModeLiteral ]
-ModeKindReference     ::= [ "Reflect::" ] "FieldMode"
+ModeParamDecl         ::= PascalCase ":" ModeKindReference [ "=" ModeLiteral ]
+ModeKindReference     ::= [ "Reflect::" ] ( "Slot" | "Access" )
 GenericArgs           ::= "<" [ GenericArg { "," GenericArg } [ "," ] ] ">"
-GenericArg            ::= TypeExpression | Expression | FieldModeLiteral
-FieldModeLiteral     ::= "let" | "var" [ "mut" | "^mut" | "ref" ] | "mut" | "^mut" | "ref"
+GenericArg            ::= TypeExpression | Expression | ModeLiteral
+ModeLiteral           ::= "let" | "var" | "mut" | "^mut" | "ref"
 ```
 
 ### Type Definition Boundaries
@@ -1114,7 +1112,7 @@ let _t: TokenMod::Tok = TokenMod::make("abc")
 ```
 
 - **Alias expansion (`K-EQ`)**: `?T` ≡ `Option<T>`, `!<T, E>` ≡ `Result<T, E>`, and type aliases `type A = B` expand directly; cyclic aliases without nominal or sum indirection fail `E0313`.
-- **Structural & nominal identity (`K-EQ`)**: Structural records compare equal up to field reordering when labels, types, and `FieldMode`s match. Nominal, sum, and opaque types compare by declaration identity and static argument equivalence (IEEE bits for `f64` with `-0.0 != 0.0` and NaNs agreeing; structural equivalence for collections/records; type equivalence for `Type<A>`).
+- **Structural & nominal identity (`K-EQ`)**: Structural records compare equal up to field reordering when labels, types, and `Slot`/`Access` modes match. Nominal, sum, and opaque types compare by declaration identity and static argument equivalence (IEEE bits for `f64` with `-0.0 != 0.0` and NaNs agreeing; structural equivalence for collections/records; type equivalence for `Type<A>`).
 - **Opacity scope**: Inside its exact defining file or `sub`, `.ril` `opaque type A(Rep)` converts bidirectionally with `Rep` while keeping `<A> != <Rep>`; outside (including parent/child `sub`s), mismatch fails `E0301` and representation access fails `E0308`.
 
 ### Subtyping, Reception, and Callable Compatibility
@@ -1543,7 +1541,7 @@ LogicalOrExpr            ::= LogicalAndExpr { "||" LogicalAndExpr }
 LogicalAndExpr           ::= ComparisonExpr { "&&" ComparisonExpr }
 ComparisonExpr           ::= PipelineExpr [ RelOperator PipelineExpr ]
 RelOperator              ::= "==" | "!=" | "<" | "<=" | ">" | ">="
-PipelineExpr             ::= RangeExpr { PipelineStep }
+PipelineExpr             ::= BitwiseOrExpr { PipelineStep }
 PipelineStep             ::= "|>" [ ArgumentMode ] ( AnonFnExpr | AccessorExpr | PipelineTarget [ TrailingClosure ] ) [ "?" ]
                            | "as" TypeReference
 ForIterable              ::= RangeExpr { "|>" [ ArgumentMode ] ( AnonFnExpr | AccessorExpr | PipelineTarget [ TrailingClosure ] ) [ "?" ] }
@@ -1563,7 +1561,7 @@ UnaryExpr                ::= ( "-" | "!" | "~" ) UnaryExpr
 MetaExpr                 ::= "meta" UnaryExpr
 ObserveExpr              ::= "ref" PostfixExpr
 SharingExpr              ::= "^mut" PostfixExpr
-PostfixExpr              ::= CallExpr | MemberExpr | IndexExpr
+PostfixExpr              ::= CallExpr | MemberExpr | IndexExpr | RawExpr
                            | PostfixExpr "?"
                            | AtomExpr
                            | Block
@@ -1576,10 +1574,12 @@ ArgumentMode             ::= "mut" | "ref" | "^mut"
 TupleIndex               ::= Digit { Digit }
 MemberExpr               ::= PostfixExpr ( "." | "?." ) ( FieldLabel | TupleIndex | "(" Expression ")" )
 IndexExpr                ::= PostfixExpr [ "?" ] "[" ( Expression | SliceRangeExpr ) "]"
+RawExpr                  ::= PostfixExpr "::_"
 PipelineTarget           ::= AtomExpr
                            | PipelineTarget "(" [ ArgumentList ] ")"
                            | PipelineTarget ( "." | "?." ) ( FieldLabel | TupleIndex | "(" Expression ")" )
                            | PipelineTarget [ "?" ] "[" ( Expression | SliceRangeExpr ) "]"
+                           | PipelineTarget "::_"
 AtomExpr                 ::= Literal
                            | HoleExpr
                            | WrapExpr
@@ -1595,7 +1595,7 @@ WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
 TypeQuoteExpr            ::= "<" TypeExpression ">"
 RecordExpr               ::= [ TypeReference ] ".{" [ RecordValueField { "," RecordValueField } [ "," ] ] "}"
-RecordValueField         ::= [ FieldMode ] FieldLabel [ ":" Expression ]
+RecordValueField         ::= [ MemberMode ] FieldLabel [ ":" Expression ]
 TupleExpr                ::= "(" Expression "," Expression { "," Expression } [ "," ] ")"
 ArrayExpr                ::= "[" [ Expression { "," Expression } [ "," ] ] "]"
 MapExpr                  ::= "[" ":" "]"
@@ -1634,7 +1634,7 @@ assert(safe_div_shift(40, 5, 1) == 4)
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
   - `==` / `!=` require same-type operands (`E0301`, `E0305` on distinct nominals) recursively excluding callables, `ctl(...)` continuations, and `Derived<T>` (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
   - `f64` follows IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
-  - Map keys and `Set` elements additionally forbid `f64`, extensible `{ .. }` sums, and mutable member modes (`E0328`).
+  - Map keys and `Set` elements additionally forbid `f64` and mutable member modes (`E0328`).
   - Static type-value exception: `Type<A>` and `Type<B>` may represent different types; `<A> == <B>` holds iff `A` and `B` are type-equivalent (`!=` is its complement), regardless of value equality.
   - `<`, `<=`, `>`, `>=` apply to same-type `int`, `f64`, `str` (lexicographic UTF-8 scalar order), and `bytes` (`E0327` elsewhere).
 - **Logical (`!`, `&&`, `||`)**: Require `bool` operands (`E0350`); `&&` and `||` short-circuit left-to-right.
@@ -1758,7 +1758,7 @@ assert(a == 3 && b == 3)
 -- a = b = 3                           -- Error [E0701]: chained assignment is prohibited
 ```
 
-- **Record construction (`[Alias].{ [FieldMode] field: expr, shorthand }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate). Shorthand `.{ id, name }` desugars to `.{ id: id, name: name }`. On anonymous `.{ ... }`, `[ FieldMode ]` declares the field's mode (or a `ref expr` value synthesizes a `ref` field; `var` is never synthesized, `E0357`). On record aliases `Alias.{ ... }`, fields inherit `Alias`'s declared modes (written `[ FieldMode ]` must match, `E0357`; `ref` fields require a `ref`-mode expression). Nominal and opaque records wrap via `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`).
+- **Record construction (`[Alias].{ [MemberMode] field: expr, shorthand }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate). Shorthand `.{ id, name }` desugars to `.{ id: id, name: name }`. On anonymous `.{ ... }`, `[ MemberMode ]` declares the field's mode (or a `ref expr` value synthesizes a `ref` field; `var` is never synthesized, `E0357`). On record aliases `Alias.{ ... }`, fields inherit `Alias`'s declared modes (written `[ MemberMode ]` must match, `E0357`; `ref` fields require a `ref`-mode expression). Nominal and opaque records wrap via `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`). Range syntax (`..` / `..=`) is valid strictly in `for` loop headers, slice indices (`xs[a..b]`, `xs?[..b]`), and match patterns (`E0120` as standalone value expressions).
 - **Assignment Semantics (`target = expr`, `target += expr`, ...)**: Assignment is a `()`-typed expression and does not chain (`a = b = 1` fails `E0701`). Compound assignments evaluate `target`'s receiver/index expression exactly once.
 - **Valid `AssignTarget`**: Must be a `var` variable, a `var` record field on a `mut`/`^mut` path, an element of a `mut`/`^mut` array/map, or a field/tuple slot on a confined `mut Derived<T>` path.
   - Fails `E0501` on `let` or plain fields, `E0502` on pinned `let mut`/`let ref`, `E0503` on temporaries or non-`Derived` tuple slots, and `E0362` on unproved map compound assignment `m[k] += v`.
@@ -2846,7 +2846,7 @@ pub opaque type Report(str)
 pub type Error { Panicked(Report) }
 
 pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Error>
-pub fn message(report: Report) -> str { inner(report) }
+pub fn message(report: Report) -> str { report::_ }
 ```
 
 ```ril
@@ -2978,15 +2978,16 @@ assert(describe(7) == "int:7" && describe(true) == "true")
 
 ```ril
 type Select = \T: .{ .. }, keys: []str -> {
-    let chosen = Reflect::fields(<T>) |> Array::filter(\(_, k) -> Array::contains(keys, k))
-    <.{ m [chosen as (m, k)]: T.(k) }>
+    let chosen = Reflect::fields(<T>) |> Array::filter(\f -> Array::contains(keys, f.key))
+    <.{ f.slot f.access [chosen as f]: T.(f.key) }>
 }
 
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]> -- .{ var title: str, mut rows: []int }
 type Args(.{ query: str, limit: int = 10 })
 meta let _ = assert(Reflect::has_default(<Args>, "limit") && !Reflect::has_default(<Args>, "query"))
-meta let _ = assert(len(Reflect::fields(<Args>)) == 2 && Reflect::fields(<(int, str)>)?[0] == Some((FieldMode::Let, 0)))
+meta let _ = assert(Reflect::default_value(<Args>, "limit") == Some(10) && Reflect::default_value(<Args>, "query") == None)
+meta let _ = assert(Reflect::field_keys(<Args>) == ["limit", "query"] && Reflect::tuple_len(<(int, str)>) == 2)
 
 fn read_field<T: .{ .. }>(via rec: T, meta key: str |> KeyOf<T>) -> infer T.(key) {
     rec.(key)
@@ -3008,54 +3009,62 @@ type Args(.{
 })
 type Color { Red; Green; Blue }
 
-meta let _ = assert(Reflect::type_kind(<Args>) == Reflect::TypeKind::Nominal && Reflect::type_kind(<int>) == Reflect::TypeKind::Value)
+meta let _ = assert(Reflect::type_kind(<Args>) == Reflect::TypeKind::Nominal && Reflect::type_kind(<int>) == Reflect::TypeKind::Primitive)
 meta let _ = assert(Reflect::sum_tags(<Color>) == ["Blue", "Green", "Red"])
-meta let _ = assert(len(Reflect::attrs(<Args>, <Doc>)) == 1)
+meta let _ = assert(len(Reflect::type_attrs(<Args>, <Doc>)) == 1)
 meta let _ = assert(len(Reflect::field_attrs(<Args>, "query", <Doc>)) == 1)
 
 -- Rejected introspection and mapped-record forms:
--- meta let _ = Reflect::fields(<int>)   -- Error [E0358]: 'Reflect::fields' requires a transparent record or tuple type
+-- meta let _ = Reflect::fields(<int>)   -- Error [E0358]: 'Reflect::fields' requires an accessible record type
 -- type BadMap = .{ [[1, 2] as k]: int } -- Error [E0341]: mapped record key must have type 'str'
 -- type BadKey = .{ [["fn"] as k]: int } -- Error [E0815]: keyword 'fn' is not a valid FieldLabel
 -- type BadIdx = (int, str).(-1)         -- Error [E0815]: negative static tuple index '-1'
 ```
 
-- **Constituent projection (`T.(k)`)**: Projects field type `T.field` / `T.("field")` on accessible records, `T.0` / `T.(0)` on tuples, and payload type `T.Variant` / `T.("Variant")` on transparent sums (`()` for unit variants; `E0308` on sealed `opaque`).
-- **`FieldMode`, `Reflect::TypeKind`, `Reflect::type_kind`, `Reflect::fields`, and `Reflect::sum_tags`**:
-  - `FieldMode` (re-exported by the prelude from `Reflect::FieldMode`) constructors (`Let`, `Var`, `Mut`, `SharedMut`, `Ref`, `VarMut`, `VarSharedMut`, `VarRef`) correspond to `FieldModeLiteral` spellings (`let`, `var`, `mut`, `^mut`, `ref`, `var mut`, `var ^mut`, `var ref`).
-  - `Reflect::type_kind(<T>) -> Reflect::TypeKind` classifies `T` into 16 variants (`Value`, `Record`, `Tuple`, `Array`, `Map`, `Sum`, `Nominal`, `OpaqueValue`, `OpaqueShared`, `OpaqueSum`, `Opaque`, `Fn`, `Ctl`, `Derived`, `Range`, `Meta`). Aliases normalize first; `opaque` types always report `Opaque*`.
-  - `Reflect::fields(<T>) -> [](FieldMode, Reflect::FieldKey<T>)` lists `(mode, key)` in UTF-8 byte order for records (`Reflect::FieldKey<T>` = `str`) and ascending index order for tuples (`Reflect::FieldKey<T>` = `int`; `()` yields `[]`; `E0358` otherwise, `E0308` when sealed).
-  - `Reflect::sum_tags(<T>) -> []str` lists deduplicated variant names in UTF-8 byte order for closed transparent sums (`E0301` non-sum; `E0308` sealed or open `..`).
-- **Mapped records (`.{ [ModeModifier] [expr as pat]: Type }`)**: Omitted or fixed `RecordFieldMode` iterates `str` keys; a `pat`-bound `ValueName` `ModeModifier` iterates `(FieldMode, str)` pairs (`E0341` otherwise). Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`).
-- **Metadata (`Reflect`)**: `Reflect::attrs(<T>, <A>)`, `Reflect::field_attrs(<T>, key, <A>)`, `Reflect::variant_attrs(<T>, variant, <A>)`, and `Reflect::has_default(<T>, key)`.
+- **Constituent & raw projection (`T.(k)`, `T::_`)**: Projects field type `T.field` / `T.("field")` on accessible records, `T.0` / `T.(0)` on tuples, payload type `T.Variant` / `T.("Variant")` on transparent sums (`()` for unit variants), and unwrapped payload type `T::_` on accessible nominal/opaque wrappers (`()` for unit nominals; `Derived<W>::_` -> `Derived<W::_>`; `E0308` on hidden `opaque`).
+- **`Reflect::Slot`, `Reflect::Access`, `Reflect::Field`, `Reflect::TypeKind`, predicates, and structure queries**:
+  - `Reflect::Slot` (`Let`, `Var`) and `Reflect::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Reflect` namespace (not re-exported top-level in the prelude). `Reflect::Field` is the record alias `.{ key: str, slot: Slot, access: Access, has_default: bool }`.
+  - Three irreducible scope-invariant compile-time predicates query intrinsic compiler properties: `Reflect::is_opaque(<T>)`, `Reflect::is_opaque_shared_object(<T>)` (constrained by `Reflect::OpaqueTarget`), and `Reflect::is_linear(<T>)` (all returning `bool`).
+  - `Reflect::is_hidden(<T>)`, `Reflect::is_shared_object(<T>)`, and `Reflect::type_kind(<T>) -> Reflect::TypeKind` (14 variants: `Primitive`, `Unit`, `Never`, `Record`, `Tuple`, `Array`, `Map`, `Sum`, `Nominal`, `Opaque`, `Fn`, `Ctl`, `Derived`, `Meta`) are 100% pure-Ril self-hosted over those 3 primitives and structural type patterns.
+  - Record, tuple, and sum introspection are strictly separated and target-constrained by pure-Ril checks (`Reflect::RecordTarget`, `Reflect::NominalRecordTarget`, `Reflect::TupleTarget`, `Reflect::SumTarget`, `Reflect::DeclaredTarget`, `Reflect::VariantOf`):
+    - `Reflect::field_keys<T |> Reflect::RecordTarget>(<T>) -> []str` returns field keys in UTF-8 byte order without allocating `Field` records; `Reflect::fields<T |> Reflect::RecordTarget>(<T>) -> []Reflect::Field` returns full field descriptors.
+    - `Reflect::tuple_len<T |> Reflect::TupleTarget>(<T>) -> int` returns tuple arity (`0` for `()`).
+    - `Reflect::sum_tags<T |> Reflect::SumTarget>(<T>) -> []str` lists deduplicated variant names in UTF-8 byte order (`E0301` non-sum; `E0308` hidden opaque sum).
+- **Mapped records (`.{ [ModeModifier] [expr as pat]: Type }`)**: Supports `[keys as k]` (iterating `str` keys) or `[fields as f]` (iterating `Reflect::Field` descriptors with `f.slot f.access`, `f.access`, `var f.access`, or fixed modifiers; `E0341` on invalid element/key types). Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`).
+- **Metadata & defaults (`Reflect`)**: `Reflect::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Reflect::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Reflect::sum_attrs<T |> SumTarget, A>(<T>, variant |> VariantOf<T>, <A>)`, self-hosted `Reflect::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Reflect::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
 
 ```ebnf
-TypeProjection            ::= ( PrimaryType | TupleType | RecordType | TypeProjection ) "." ( FieldLabel | PascalCase | TupleIndex | "(" Expression ")" )
+TypeProjection            ::= ( PrimaryType | TupleType | RecordType | TypeProjection ) ( "." ( FieldLabel | PascalCase | TupleIndex | "(" Expression ")" ) | "::_" )
 MappedRecordType          ::= ".{" [ ModeModifier ] MappedComprehensionClause ":" TypeExpression "}"
 MappedComprehensionClause ::= "[" ForIterable "as" Pattern "]"
-ModeModifier              ::= RecordFieldMode | ValueName
+ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
+MappedModeExpr            ::= QualifiedName { "." FieldLabel | "::_" }
 ```
 
 ### Structural Type Pattern Matching
 
 ```ril
 type UserId(int)
+type Shape { Circle(f64); Rect(f64, f64); Origin }
 type UnwrapAny = \T -> match <T> {
-    <!<let OkT, _>>         -> <OkT>
-    <?let Inner>            -> <Inner>
-    <Nominal<let Inner>>    -> <Inner>         -- Matches accessible .ril nominal / in-scope opaque wrappers
-    <fn(..) @& -> let R>    -> <R>             -- Extracts return type of any fn regardless of params/effects/state
-    <.{ id: int, ..let R }> -> <R>             -- Captures remaining structural record tail
-    _                       -> <T>
+    <!<let OkT, _>>              -> <OkT>
+    <?let Inner>                 -> <Inner>
+    <_::(let Inner)>             -> <Inner>    -- Matches accessible nominal / in-scope opaque wrappers
+    <_::{ Circle(let R), .. }>   -> <R>        -- Matches accessible sums containing a 'Circle(R)' variant
+    <fn(..) @& -> let R>         -> <R>        -- Extracts return type of any fn regardless of params/effects/state
+    <.{ id: int, ..let R }>      -> <R>        -- Captures remaining structural record tail
+    _                            -> <T>
 }
 meta let _ = assert(<UnwrapAny<!<int, str>>> == <int> && <UnwrapAny<Result<int, str>>> == <int>)
 meta let _ = assert(<UnwrapAny<?str>> == <str> && <UnwrapAny<UserId>> == <int>)
+meta let _ = assert(<UnwrapAny<Shape>> == <f64>)
 meta let _ = assert(<UnwrapAny<fn(int) @io -> bool>> == <bool>)
 meta let _ = assert(<UnwrapAny<.{ id: int, name: str }>> == <.{ name: str }>)
 ```
 
-- `let U` binds an exact type variable (or `FieldMode` in `let M field: ...`; `let _` ignores the mode when paired with a non-`_` type). In array (`<[]_>`), map value (`<[let K: _]>`, `<[_: _]>`), and record field (`<.{ id: _ }>`) type patterns, an unmodified bare `_` wildcards both member storage mode and type. `<(..)>` matches nonempty tuples (`Reflect::TypeKind::Tuple`, distinct from `()`). `<fn(..) [CallableAnnot] -> let R>` and `<ctl(..) [CallableAnnot] -> let R>` match callable types structurally using the same effect and state annotations as `CallableType` (`(..)` matches any parameter list; omitting `@`/`&` matches closed pure effects/state; `@` / `@fn` / `&` / `@&` match open effect/state sets; explicit `@Eff` and `&up` / `&up(ref)` / `&^mut` / `&capture` require matching clauses; named `&up(x)` and `&return(...)` fail `E0538`). Bare `PascalCase` heads match concrete nominal, sum, or opaque constructors (`E0306` on type-constructor pattern variables).
-- Static-only `Nominal<pat>` matches any transparent nominal or in-scope `opaque` type and matches its payload against `pat` (never sealed `opaque` or sums; outside type patterns fails `E0306`, bare `Nominal` fails `E0319`, wrong arity fails `E0340`).
+- `let U` binds an exact type variable (or `Slot`/`Access` in `let S let A field: ...` / `let A field: ...`; `let _` ignores the mode when paired with a non-`_` type). In array (`<[]_>`), map value (`<[let K: _]>`, `<[_: _]>`), and record field (`<.{ id: _ }>`) type patterns, an unmodified bare `_` wildcards both member storage mode and type. `<(..)>` matches nonempty tuples (`Reflect::TypeKind::Tuple`, distinct from `()`). `<fn(..) [CallableAnnot] -> let R>` and `<ctl(..) [CallableAnnot] -> let R>` match callable types structurally using the same effect and state annotations as `CallableType` (`(..)` matches any parameter list; omitting `@`/`&` matches closed pure effects/state; `@` / `@fn` / `&` / `@&` match open effect/state sets; explicit `@Eff` and `&up` / `&up(ref)` / `&^mut` / `&capture` require matching clauses; named `&up(x)` and `&return(...)` fail `E0538`). Bare `PascalCase` heads match concrete nominal, sum, or opaque constructors (`E0306` on type-constructor pattern variables).
+- **Nominal wrapper patterns (`<_::(pat)>`, `<let N::(pat)>`)**: Match any transparent nominal or in-scope `opaque` wrapper type (unit nominals have payload `()`), optionally binding the complete outer wrapper type to `N` and matching the payload against `pat` (never sealed `opaque` or sums).
+- **Sum type patterns (`<_::{ ... }>`, `<let S::{ ... }>`)**: Match any accessible sum type (never hidden `opaque` sums), optionally binding the complete outer sum type to `S`, with either exact variant matching (`<let S::{ Ok(let V), Err(let E) }>`) or open `..` partial matching (`<_::{ .. }>`, `<let S::{ Circle(let R), .. }>`).
 
 ```ebnf
 TypePattern           ::= "<" TypePatternInner ">"
@@ -3068,9 +3077,16 @@ TypePatternInner      ::= "_"
                         | TypeArrayPattern
                         | TypeMapPattern
                         | TypeCallablePattern
+                        | TypeNominalPattern
+                        | TypeSumPattern
                         | RigidNominalPattern
                         | PrimitivePattern
                         | LiteralPattern
+TypeNominalPattern    ::= ( "_" | "let" PascalCase ) "::(" TypePatternInner ")"
+TypeSumPattern        ::= ( "_" | "let" PascalCase ) "::{" [ TypeSumVariantList ] "}"
+TypeSumVariantList    ::= ".."
+                        | TypeSumVariant { "," TypeSumVariant } [ "," ".." ] [ "," ]
+TypeSumVariant        ::= PascalCase [ "(" [ TypePatternInner { "," TypePatternInner } [ "," ] ] ")" ]
 TypeCallablePattern   ::= ( "fn" | "ctl" ) "(" [ ".." | TypeCallableParam { "," TypeCallableParam } [ "," ] ] ")" [ CallableAnnot ] "->" [ "new" | "ref" | "^mut" ] TypePatternInner
 TypeCallableParam     ::= [ ParameterMode ] TypePatternInner
 TypeResultPattern     ::= "!<" TypePatternInner "," TypePatternInner [ "," ] ">"
@@ -3080,15 +3096,15 @@ TypeTuplePattern      ::= "(" ")"
 TypeRecordPattern     ::= ".{" [ TypeRecordPatternList ] "}"
 TypeRecordPatternList ::= TypeRestPattern [ "," ]
                         | TypePatternField { "," TypePatternField } [ "," TypeRestPattern ] [ "," ]
-TypePatternField      ::= [ FieldMode ] FieldLabel ":" TypePatternInner
-                        | "let" ( PascalCase | "_" ) FieldLabel ":" TypePatternInner
+TypePatternField      ::= [ MemberMode ] FieldLabel ":" TypePatternInner
+                        | "let" ( PascalCase | "_" ) [ "let" ( PascalCase | "_" ) ] FieldLabel ":" TypePatternInner
 TypeRestPattern       ::= ".." [ "let" PascalCase ]
 TypePatternAccessMode ::= "mut" | "^mut" | "ref" | "let" ( PascalCase | "_" ) | StorageModeExpression
 TypeArrayPattern      ::= "[" [ TypePatternAccessMode ] "]" TypePatternInner
 TypeMapPattern        ::= "[" TypePatternInner ":" [ TypePatternAccessMode ] TypePatternInner "]"
 RigidNominalPattern   ::= { "Super" "::" } { RigidPatternSegment "::" } RigidPatternSegment
 RigidPatternSegment   ::= PascalCase [ "<" TypePatternArg { "," TypePatternArg } [ "," ] ">" ]
-TypePatternArg        ::= TypePatternInner | "let" ValueName | FieldModeLiteral
+TypePatternArg        ::= TypePatternInner | "let" ValueName | ModeLiteral
 PrimitivePattern      ::= PrimitiveType
 ```
 
@@ -3204,9 +3220,9 @@ fn main() @io -> new !<(), str> {
 ### Prelude Scope
 
 The implicit prelude encloses every compilation unit and inline `sub`:
-- **Types & effects**: Primitive types, the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `FieldMode`, `Derived<T>`, `Scoped<T>`, and `@io`.
-- **Static checks, proofs, patterns & type helpers**: `SharedObject`, `LenTarget`, `InTarget`, `InnerTarget`, `Inner`, `KeyOf`, the static-only type pattern `Nominal<pat>`, and 14 `bool`-returning static proof Type Functions: `NonZero`, `Nat`, `Positive`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `Len`, `SameLen`, `AtLeastLen`, `WithinLen`, `InBounds`, `In`, and `TrueAtLeastLen`.
-- **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Reflect` (providing `TypeKind`, `FieldKey`, `RecordTarget`, `type_name`, `type_kind`, `fields`, `sum_tags`, `attrs`, `field_attrs`, `variant_attrs`, `has_default`).
+- **Types & effects**: Primitive types, the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
+- **Static checks, proofs & type helpers**: `SharedObject`, `LenTarget`, `InTarget`, `KeyOf`, and 14 `bool`-returning static proof Type Functions: `NonZero`, `Nat`, `Positive`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `Len`, `SameLen`, `AtLeastLen`, `WithinLen`, `InBounds`, `In`, and `TrueAtLeastLen`.
+- **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Reflect` (providing `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
 - **Explicit standard imports**: `use ril/panic`, `use ril/io`, `use ril/file`, `use ril/time`, and `use ril/platform`.
 
 #### Built-in Foundational Operations
@@ -3214,16 +3230,18 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | Built-in | Canonical signature | Phase & specification |
 | :--- | :--- | :--- |
 | `len` | `pub fn len<T \|> LenTarget>(via item: T) -> \|> Nat` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`) |
-| `inner` | `pub fn inner<W \|> InnerTarget>(via wrapper: W) -> infer Inner<W>` | Dual-phase: unwraps accessible nominal wrapper (or `Derived<W>`, lifting `InnerTarget`/`Inner`) to its payload (`()` for unit nominals; `inner(mut x)` is a scoped path projection usable on `Derived<W>` or as an immediate `mut` path receiver, unable to bind a second unshared `let mut` alias, `E0510`; `E0308` on sealed `opaque`, `E0301` on non-nominals) |
 | `clone` | `pub fn clone<T \|> SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
-| `derive` | `pub fn derive<T \|> SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0308`, `E0607`, `E0616`) |
+| `derive` | `pub fn derive<T \|> SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0607`, `E0616`) |
 | `unwind_ctl` | `pub fn unwind_ctl<T>(k: T) -> ()` | Runtime: synchronously unwinds `ctl(...)` continuation `k`'s armed `defer` stack frames LIFO and returns `()` (`E0810` in static eval; `E0301` on non-`ctl(...)`; `no_ctl`, legal inside `defer`; charges residual `&S`, `@io`, and `fn`-op `@Eff` labels) |
 | `Panic::recover` (`ril/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
 | `Panic::message` (`ril/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
 | `Reflect::type_name` | `pub meta fn type_name<T>(target: Type<T>) -> str` | Static only: diagnostic display string of `T` |
-| `Reflect::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Reflect::TypeKind` | Static only: coarse `Reflect::TypeKind` classification of `T` |
-| `Reflect::fields` | `pub meta fn fields<T>(target: Type<T>) -> [](FieldMode, Reflect::FieldKey<T>)` | Static only: `(mode, key)` pairs of accessible record (`str` keys) or tuple (`int` keys) `T` (`E0358` non-record/non-tuple, `E0308` sealed) |
-| `Reflect::sum_tags` | `pub meta fn sum_tags<T>(target: Type<T>) -> []str` | Static only: variant tags of closed transparent sum `T` (`E0301` non-sum, `E0308` sealed/open) |
+| `Reflect::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Reflect::TypeKind` | Static only (self-hosted): coarse 14-variant `Reflect::TypeKind` classification of `T` |
+| `Reflect::is_opaque` / `is_opaque_shared_object` / `is_linear` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: 3 irreducible scope-invariant `bool` predicates (`is_opaque_shared_object` constrained by `Reflect::OpaqueTarget`); `is_hidden` and `is_shared_object` are pure-Ril self-hosted |
+| `Reflect::field_keys` / `fields` | `pub meta fn field_keys<T \|> Reflect::RecordTarget>(target: Type<T>) -> []str`<br>`pub meta fn fields<T \|> Reflect::RecordTarget>(target: Type<T>) -> []Reflect::Field` | Static only: field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of accessible record `T` (`E0358` non-record, `E0308` hidden opaque) |
+| `Reflect::tuple_len` | `pub meta fn tuple_len<T \|> Reflect::TupleTarget>(target: Type<T>) -> int` | Static only: tuple element count (`0` for `()`; `E0358` non-tuple, `E0308` hidden opaque) |
+| `Reflect::sum_tags` | `pub meta fn sum_tags<T \|> Reflect::SumTarget>(target: Type<T>) -> []str` | Static only: variant tags of accessible sum `T` (`E0301` non-sum, `E0308` hidden opaque) |
+| `Reflect::default_value` | `pub meta fn default_value<T \|> Reflect::NominalRecordTarget>(target: Type<T>, meta key: str \|> KeyOf<T>) -> ?T.(key)` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
 | `compile_error` | `pub meta fn compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |
 | `assert` | `pub fn assert(condition: bool, message: str = "assertion failed") -> ()` | Dual-phase: panics with `message` when `false` at runtime; `E0830` when `false` in static eval |
@@ -3277,8 +3295,8 @@ fn safe_suspend(k: ctl() -> int) @Pause -> int {
 sub Resources {
     pub opaque linear type File(.{ path: str, var written: int })
     pub fn open(path: str) -> new !<File, str> { Ok(File::(.{ path, written: 0 })) }
-    pub fn path(ref f: File) -> str { inner(ref f).path }
-    pub fn write(mut f: File, n: int) -> () { inner(mut f).written = inner(ref f).written + n }
+    pub fn path(ref f: File) -> str { f::_.path }
+    pub fn write(mut f: File, n: int) -> () { f::_.written = f::_.written + n }
     pub fn close(f: File) -> int { let File::(.{ written, .. }) = f; written }
 }
 

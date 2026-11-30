@@ -62,7 +62,7 @@ const fn ptype(
 
 /// Single central manifest of compiler-known standard library types.
 pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
-    use PrimitivePhase::{Runtime, Static};
+    use PrimitivePhase::Runtime;
     use StdType::*;
     &[
         ptype("Prelude", "Option", Option, None),
@@ -70,10 +70,10 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Panic", "Report", PanicReport, None),
         ptype("Panic", "Error", PanicError, None),
         ptype("Prelude", "Derived", Derived, Some(Runtime)),
-        ptype("Prelude", "Scoped", Scoped, Some(Runtime)),
-        ptype("Prelude", "Nominal", Nominal, Some(Static)),
         ptype("Prelude", "KeyOf", KeyOf, None),
-        ptype("Reflect", "FieldMode", FieldMode, None),
+        ptype("Reflect", "Access", Access, None),
+        ptype("Reflect", "Slot", Slot, None),
+        ptype("Reflect", "Field", Field, None),
         ptype("Set", "Set", Set, None),
     ]
 };
@@ -88,10 +88,8 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     &[
         // Prelude
         prim("Prelude", "len", Both, Some("ril_rt_len"), Some(Len)),
-        prim("Prelude", "inner", Both, None, Some(Inner)),
         prim("Prelude", "clone", Both, Some("ril_rt_clone"), Some(Clone)),
         prim("Prelude", "derive", Both, None, Some(Derive)),
-        prim("Prelude", "with_scoped", Runtime, None, Some(WithScoped)),
         prim(
             "Prelude",
             "unwind_ctl",
@@ -345,16 +343,32 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         // Reflect
         prim("Reflect", "type_name", Static, None, Some(TypeName)),
-        prim("Reflect", "fields", Static, None, Some(Fields)),
-        prim("Reflect", "sum_tags", Static, None, Some(SumTags)),
         prim(
             "Reflect",
-            "raw_type_kind",
+            "field_keys",
             Static,
             None,
-            Some(ReflectRawTypeKind),
+            Some(ReflectFieldKeys),
         ),
-        prim("Reflect", "attrs", Static, None, Some(ReflectAttrs)),
+        prim("Reflect", "fields", Static, None, Some(Fields)),
+        prim("Reflect", "tuple_len", Static, None, Some(ReflectTupleLen)),
+        prim("Reflect", "sum_tags", Static, None, Some(SumTags)),
+        prim("Reflect", "is_opaque", Static, None, Some(ReflectIsOpaque)),
+        prim(
+            "Reflect",
+            "is_opaque_shared_object",
+            Static,
+            None,
+            Some(ReflectIsOpaqueSharedObject),
+        ),
+        prim("Reflect", "is_linear", Static, None, Some(ReflectIsLinear)),
+        prim(
+            "Reflect",
+            "type_attrs",
+            Static,
+            None,
+            Some(ReflectTypeAttrs),
+        ),
         prim(
             "Reflect",
             "field_attrs",
@@ -362,19 +376,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(ReflectFieldAttrs),
         ),
+        prim("Reflect", "sum_attrs", Static, None, Some(ReflectSumAttrs)),
         prim(
             "Reflect",
-            "variant_attrs",
+            "default_value",
             Static,
             None,
-            Some(ReflectVariantAttrs),
-        ),
-        prim(
-            "Reflect",
-            "has_default",
-            Static,
-            None,
-            Some(ReflectHasDefault),
+            Some(ReflectDefaultValue),
         ),
     ]
 };

@@ -380,6 +380,21 @@ impl Checker<'_> {
                 }
                 self.project(env, member, &receiver, span, false)
             }
+            Expr::Raw(base) => {
+                let base_ty = self.expr(env, *base, None);
+                let norm = self.normalize(&base_ty);
+                if let Ty::Draft(wrapped) = &norm
+                    && let Ty::Adt(adt) = self.normalize(wrapped)
+                    && self.has_type_invariants(adt.definition)
+                {
+                    self.error(
+                        Code::E0536,
+                        span,
+                        "cannot project into a draft of a type with a static invariant; replace the whole value instead",
+                    );
+                }
+                self.unwrap_raw_ty(env, &norm, span)
+            }
             Expr::Index { base, index, .. } => {
                 let base_ty = self.expr(env, *base, None);
                 let ty = self.index(env, Some(*base), base_ty.clone(), *index, false, span);
@@ -405,7 +420,12 @@ impl Checker<'_> {
                 for &value in start.iter().chain(end) {
                     self.expect(env, value, &Ty::Int);
                 }
-                Ty::Range
+                self.error(
+                    Code::E0301,
+                    span,
+                    "range syntax '..' / '..=' is only valid in 'for' loops, slices, and match patterns",
+                );
+                Ty::Unknown
             }
             Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, span),
             Expr::Wrap { path, args } => self.wrap(env, path, args, expected, span),
@@ -744,26 +764,34 @@ impl Checker<'_> {
                 body,
                 ..
             } => {
-                let ty = self.expr(env, *iterable, None);
-                let norm = match self.normalize(&ty) {
-                    Ty::Draft(inner) => *inner,
-                    other => other,
-                };
-                let item = if let Some(elem) = norm.as_set(self.hir) {
-                    elem.clone()
+                let item = if let Expr::Range { start, end, .. } =
+                    &self.ast(env.file).expr(*iterable).value
+                {
+                    for &value in start.iter().chain(end) {
+                        self.expect(env, value, &Ty::Int);
+                    }
+                    Ty::Int
                 } else {
-                    match norm {
-                        Ty::Range => Ty::Int,
-                        Ty::Array(item) => item.ty,
-                        Ty::Map(key, value) => Ty::Tuple(vec![Member::plain(*key), *value]),
-                        Ty::Unknown => Ty::Unknown,
-                        _ => {
-                            self.error(
-                                Code::E0355,
-                                self.ast(env.file).expr(*iterable).span,
-                                "value is not iterable",
-                            );
-                            Ty::Unknown
+                    let ty = self.expr(env, *iterable, None);
+                    let norm = match self.normalize(&ty) {
+                        Ty::Draft(inner) => *inner,
+                        other => other,
+                    };
+                    if let Some(elem) = norm.as_set(self.hir) {
+                        elem.clone()
+                    } else {
+                        match norm {
+                            Ty::Array(item) => item.ty,
+                            Ty::Map(key, value) => Ty::Tuple(vec![Member::plain(*key), *value]),
+                            Ty::Unknown => Ty::Unknown,
+                            _ => {
+                                self.error(
+                                    Code::E0355,
+                                    self.ast(env.file).expr(*iterable).span,
+                                    "value is not iterable",
+                                );
+                                Ty::Unknown
+                            }
                         }
                     }
                 };

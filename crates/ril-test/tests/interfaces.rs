@@ -1868,7 +1868,7 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
     ] {
         for (body, accepted) in [
             ("let _ = Fallible::packet()", false),
-            ("assert(inner(Fallible::packet()).payload == Ok(1))", true),
+            ("assert(Fallible::packet()::_.payload == Ok(1))", true),
             ("let _ = Fallible::batch()", false),
             (
                 "for Fallible::batch() as item { match item { Ok(_) -> (); Err(_) -> () } }",

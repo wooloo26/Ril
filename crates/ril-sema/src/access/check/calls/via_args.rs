@@ -356,7 +356,7 @@ impl Analyzer<'_> {
                 }
             }
             Mode::Mut | Mode::Shared => {
-                if !self.mutable_argument_place(ctx, arg.value, mode) {
+                if !self.mutable_argument_place(ctx, arg.value) {
                     self.error(
                         Code::E0410,
                         span,
@@ -409,21 +409,12 @@ impl Analyzer<'_> {
         value
     }
 
-    pub(super) fn mutable_argument_place(&self, ctx: &Context, id: ExprId, mode: Mode) -> bool {
+    pub(super) fn mutable_argument_place(&self, ctx: &Context, id: ExprId) -> bool {
         let ast = self.ast(ctx.file);
         match &ast.expr(id).value {
             Expr::Path(_) => true,
             Expr::Member { .. } | Expr::Index { .. } => ast.navigation_chain(id).is_none(),
-            Expr::Call { callee, args } if matches!(mode, Mode::Mut | Mode::Shared) => {
-                matches!(
-                    &ast.expr(*callee).value,
-                    Expr::Path(path)
-                        if self.definition(path.span).is_some_and(|def| {
-                            let def = self.program.hir.definition(def);
-                            matches!(def.kind, DefinitionKind::Primitive(_)) && def.name.value == "inner"
-                        })
-                ) && matches!(args.as_slice(), [arg] if arg.mode == Mode::Mut || (mode == Mode::Shared && arg.mode == Mode::Shared))
-            }
+            Expr::Raw(inner) => self.mutable_argument_place(ctx, *inner),
             _ => false,
         }
     }

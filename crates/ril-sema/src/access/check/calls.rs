@@ -213,12 +213,7 @@ impl<'program> Analyzer<'program> {
             _ => None,
         };
         let mut result = self.call_value(ctx, ledger, callee, args, span, id);
-        if !id.is_some_and(|id| {
-            let definition = self.program.hir.definition(id);
-            data_constructor(definition)
-                || matches!(definition.kind, DefinitionKind::Primitive(_))
-                    && definition.name.value == "inner"
-        }) {
+        if !id.is_some_and(|id| data_constructor(self.program.hir.definition(id))) {
             // The signature specifies the possible tags at a call boundary.
             result.forget_variants();
             if ctx.reachable && !ledger.no_continuation {

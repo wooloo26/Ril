@@ -101,6 +101,92 @@ impl Checker<'_> {
             }
             return GenericValue::Effects(norm);
         }
+        let mode_param_kind = param.bound.first().and_then(|&bound| {
+            let Type::Named(path) = &self.ast(param.name.span.file).ty(bound).value else {
+                return None;
+            };
+            let id = self.resolve(path.span)?;
+            match self.hir.std_type(id) {
+                Some(ril_hir::StdType::Slot) => Some(ril_hir::StdType::Slot),
+                Some(ril_hir::StdType::Access) => Some(ril_hir::StdType::Access),
+                _ => None,
+            }
+        });
+        if let Some(kind) = mode_param_kind {
+            let tag = match arg {
+                GenericArg::Mode(storage) => {
+                    let mm = self.member_mode(env, storage);
+                    match kind {
+                        ril_hir::StdType::Slot => {
+                            if mm.mode != ril_syntax::syntax::Mode::Plain {
+                                self.error(
+                                    Code::E0306,
+                                    span,
+                                    "Slot parameter expects 'let', 'var', 'Slot::Let', or 'Slot::Var'",
+                                );
+                            }
+                            Some(Value::Tag(
+                                if mm.variable { "Var" } else { "Let" }.into(),
+                                Vec::new(),
+                            ))
+                        }
+                        ril_hir::StdType::Access => {
+                            if mm.variable {
+                                self.error(
+                                    Code::E0356,
+                                    span,
+                                    "Access parameter cannot carry 'var'",
+                                );
+                            }
+                            let name = match mm.mode {
+                                ril_syntax::syntax::Mode::Ref => "Ref",
+                                ril_syntax::syntax::Mode::Mut => "Mut",
+                                ril_syntax::syntax::Mode::Shared => "SharedMut",
+                                _ => "Immut",
+                            };
+                            Some(Value::Tag(name.into(), Vec::new()))
+                        }
+                        _ => None,
+                    }
+                }
+                GenericArg::Type(ty) => {
+                    if let Type::Named(path) = &self.ast(env.file).ty(*ty).value {
+                        self.resolve_mode_path_value(env, path)
+                            .filter(|v| match kind {
+                                ril_hir::StdType::Slot => Self::value_as_slot(v).is_some(),
+                                ril_hir::StdType::Access => Self::value_as_access(v).is_some(),
+                                _ => false,
+                            })
+                    } else {
+                        None
+                    }
+                }
+                GenericArg::Value(expr) => {
+                    let mut meta_env = env.clone();
+                    meta_env.phase = Phase::MetaValue;
+                    self.eval_root(&meta_env, *expr, true)
+                        .filter(|v| match kind {
+                            ril_hir::StdType::Slot => Self::value_as_slot(v).is_some(),
+                            ril_hir::StdType::Access => Self::value_as_access(v).is_some(),
+                            _ => false,
+                        })
+                }
+                GenericArg::Effect(..) => None,
+            };
+            if let Some(data) = tag {
+                return GenericValue::Data(data);
+            }
+            self.error(
+                Code::E0306,
+                span,
+                if kind == ril_hir::StdType::Slot {
+                    "Slot parameter requires Slot::Let, Slot::Var, 'let', or 'var'"
+                } else {
+                    "Access parameter requires Access::Immut/Ref/Mut/SharedMut or 'mut'/'^mut'/'ref'"
+                },
+            );
+            return GenericValue::Data(Value::Unit);
+        }
         if param
             .name
             .value
@@ -135,8 +221,6 @@ impl Checker<'_> {
                 );
                 GenericValue::Data(Value::Unit)
             }
-        } else if let GenericArg::Mode(mode) = arg {
-            GenericValue::Mode(self.member_mode(env, mode))
         } else {
             GenericValue::Type(self.type_argument(env, arg))
         }
@@ -488,16 +572,18 @@ impl Checker<'_> {
                 }
             }
         }
-        self.meta_calls.insert(
-            span,
-            MetaCall {
-                caller: caller.clone(),
-                callee,
-                bindings,
-                target,
-                needs_specialization,
-            },
-        );
+        if caller.phase == Phase::Runtime {
+            self.meta_calls.insert(
+                span,
+                MetaCall {
+                    caller: caller.clone(),
+                    callee,
+                    bindings,
+                    target,
+                    needs_specialization,
+                },
+            );
+        }
         let result = self.specialize_projections(&mut local, &self.normalize(result), span);
         crate::ty::check::transform(&result, &mut |ty| match ty {
             Ty::Projection(base, key) => aliases

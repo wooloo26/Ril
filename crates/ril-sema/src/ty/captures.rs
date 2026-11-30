@@ -686,6 +686,9 @@ fn walk_expr(
             );
             walk_expr(hir, ast, *target, all_var_defs, fn_up_captures, boxed, refs);
         }
+        Expr::Raw(base) => {
+            walk_expr(hir, ast, *base, all_var_defs, fn_up_captures, boxed, refs);
+        }
         Expr::Member { base, member, .. } => {
             walk_expr(
                 hir,

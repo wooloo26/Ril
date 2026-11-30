@@ -25,7 +25,7 @@ use ril_source::{
 use ril_syntax::{
     lexer::{Kind, Token},
     parser::FileKind,
-    syntax::{Ast, Expr, ExprId, Mode, Name, StmtId, StmtKind, TypeDefinition, Visibility},
+    syntax::{Ast, Name, StmtId, StmtKind, TypeDefinition, Visibility},
 };
 
 #[allow(unused_imports)]
@@ -47,10 +47,8 @@ pub enum PrimitivePhase {
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Intrinsic {
     Len,
-    Inner,
     Clone,
     Derive,
-    WithScoped,
     UnwindCtl,
     RecoverPanic,
     TypeName,
@@ -95,11 +93,15 @@ pub enum Intrinsic {
     StringEncodeUtf8,
     StringDecodeUtf8,
     BytesFromArray,
-    ReflectAttrs,
+    ReflectFieldKeys,
+    ReflectTupleLen,
+    ReflectTypeAttrs,
     ReflectFieldAttrs,
-    ReflectVariantAttrs,
-    ReflectHasDefault,
-    ReflectRawTypeKind,
+    ReflectSumAttrs,
+    ReflectDefaultValue,
+    ReflectIsOpaque,
+    ReflectIsOpaqueSharedObject,
+    ReflectIsLinear,
     PlatformTargetOs,
     PlatformTargetArch,
     TimeNowMs,
@@ -118,6 +120,9 @@ impl Intrinsic {
                 | CompileErrorCode
                 | TypeName
                 | Fields
+                | SumTags
+                | ReflectFieldKeys
+                | ReflectTupleLen
                 | StringRepr
                 | Print
                 | FileRead
@@ -154,11 +159,13 @@ impl Intrinsic {
                 | StringEncodeUtf8
                 | StringDecodeUtf8
                 | BytesFromArray
-                | ReflectAttrs
+                | ReflectTypeAttrs
                 | ReflectFieldAttrs
-                | ReflectVariantAttrs
-                | ReflectHasDefault
-                | ReflectRawTypeKind
+                | ReflectSumAttrs
+                | ReflectDefaultValue
+                | ReflectIsOpaque
+                | ReflectIsOpaqueSharedObject
+                | ReflectIsLinear
                 | PlatformTargetOs
                 | PlatformTargetArch
                 | TimeNowMs
@@ -173,10 +180,10 @@ pub enum StdType {
     Result,
     Set,
     Derived,
-    Scoped,
-    Nominal,
     KeyOf,
-    FieldMode,
+    Access,
+    Slot,
+    Field,
     PanicReport,
     PanicError,
 }
@@ -429,41 +436,6 @@ impl Program {
 
     pub fn primitive_module(&self, id: DefinitionId) -> Option<&'static str> {
         self.scope(self.definition(id).scope).primitive_module
-    }
-
-    /// Locate the receiver of a direct or piped call to the registered nominal primitive.
-    pub fn inner_operand(&self, file: FileId, expression: &Expr) -> Option<(ExprId, Mode)> {
-        let ast = &self.file(file).ast;
-        let (callee, operand, mode) = match expression {
-            Expr::Call { callee, args } => {
-                let [argument] = args.as_slice() else {
-                    return None;
-                };
-                (*callee, argument.value, argument.mode)
-            }
-            Expr::Pipeline {
-                value,
-                target,
-                propagate: false,
-                mode,
-                ..
-            } => match &ast.expr(*target).value {
-                Expr::Call { callee, args } if args.is_empty() => (*callee, *value, *mode),
-                Expr::Path(_) => (*target, *value, *mode),
-                _ => return None,
-            },
-            _ => return None,
-        };
-        let Expr::Path(path) = &ast.expr(callee).value else {
-            return None;
-        };
-        let Some(Resolution::Definition(id)) = self.resolve(path.span) else {
-            return None;
-        };
-        let definition = self.definition(id);
-        (matches!(definition.kind, DefinitionKind::Primitive(_))
-            && definition.name.value == "inner")
-            .then_some((operand, mode))
     }
 
     pub fn unit_constructor(&self, id: DefinitionId) -> bool {

@@ -30,8 +30,7 @@ impl Checker<'_> {
                         .iter()
                         .map(|(mode, ty)| {
                             let member = self.member(env, mode, *ty);
-                            if mode.variable || mode.mode != Mode::Plain || mode.mode_path.is_some()
-                            {
+                            if !mode.is_plain() {
                                 self.error(
                                     Code::E0356,
                                     self.ast(env.file).ty(*ty).span,
@@ -110,6 +109,7 @@ impl Checker<'_> {
                             );
                         } else if member.mode.mode != Mode::Plain
                             || field.storage.mode_path.is_some()
+                            || field.storage.slot_path.is_some()
                         {
                             self.error(
                                 Code::E0404,
@@ -196,6 +196,10 @@ impl Checker<'_> {
                 let ty = self.type_expr(env, *base);
                 self.project(env, field, &ty, node.span, true)
             }
+            Type::Raw(base) => {
+                let ty = self.type_expr(env, *base);
+                self.unwrap_raw_ty(env, &ty, node.span)
+            }
             Type::TypeSet(members) => {
                 if !env.allow_domain {
                     self.error(
@@ -218,6 +222,8 @@ impl Checker<'_> {
             } => self.mapped_record(env, storage, *pattern, *iterable, *field, node.span),
             Type::TupleAny
             | Type::CallablePattern { .. }
+            | Type::NominalPattern { .. }
+            | Type::SumPattern { .. }
             | Type::PatternBinding(_)
             | Type::PatternWildcard
             | Type::PatternLiteral(_) => Ty::Unknown,
@@ -257,17 +263,12 @@ impl Checker<'_> {
                 return Ty::Unknown;
             }
         };
-        let inferred_mode = storage.mode_path.as_ref().is_some_and(|path| {
-            path.segments
-                .last()
-                .is_some_and(|part| word_kind(&part.name.value) == Some(Word::Value))
-        });
         let mut fields = BTreeMap::new();
         for item in items {
-            let key = match (&item, inferred_mode) {
-                (Value::Str(key), false) => Some(key),
-                (Value::Tuple(parts), true) => match parts.as_slice() {
-                    [Value::Mode(_), Value::Str(key)] => Some(key),
+            let key = match &item {
+                Value::Str(key) => Some(key),
+                Value::Record(record) => match record.get("key") {
+                    Some(Value::Str(key)) => Some(key),
                     _ => None,
                 },
                 _ => None,
@@ -382,7 +383,6 @@ impl Checker<'_> {
             if let Some(std_ty) = std_ty {
                 let expected_arity = match std_ty {
                     StdType::Derived => Some(1),
-                    StdType::FieldMode => Some(0),
                     _ => None,
                 };
                 if let Some(expected) = expected_arity
@@ -391,17 +391,15 @@ impl Checker<'_> {
                     self.error(Code::E0340, path.span, "incorrect number of type arguments");
                 }
                 match std_ty {
-                    StdType::Option | StdType::Result | StdType::Set => {}
+                    StdType::Option
+                    | StdType::Result
+                    | StdType::Set
+                    | StdType::Access
+                    | StdType::Slot
+                    | StdType::Field
+                    | StdType::PanicReport
+                    | StdType::PanicError => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
-                    StdType::Scoped => {}
-                    StdType::Nominal => {
-                        self.error(
-                            Code::E0306,
-                            path.span,
-                            "Nominal is only valid as a type pattern",
-                        );
-                        return Ty::Unknown;
-                    }
                     StdType::KeyOf => {
                         self.error(
                             Code::E0306,
@@ -410,8 +408,6 @@ impl Checker<'_> {
                         );
                         return Ty::Unknown;
                     }
-                    StdType::FieldMode => return Ty::Mode,
-                    StdType::PanicReport | StdType::PanicError => {}
                 }
             }
             if is_prim && prim_name == "Type" {
@@ -629,9 +625,6 @@ impl Checker<'_> {
         let DefinitionKind::Variant(parent) = def.kind else {
             return Ty::Unknown;
         };
-        if self.hir.std_type(parent) == Some(StdType::FieldMode) {
-            return Ty::Mode;
-        }
         let owner = self.hir.definition(parent);
         let Some(stmt) = owner.stmt else {
             return Ty::Unknown;

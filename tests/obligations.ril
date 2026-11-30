@@ -270,8 +270,10 @@ pub let hidden: Secret = Secret::(.{ value: 42 })
 -- @file pkg/main.ril
 use pkg/secret
 fn update() -> Secret::Secret {
-    derive(Secret::hidden) \mut _ -> ()
-    -- ^ E0308
+    derive(Secret::hidden) \mut d -> {
+        let _ = d::_
+        --      ^ E0308
+    }
 }
 
 -- @case derive_rejects_an_opaque_value_representation compile-fail E0536
@@ -1009,7 +1011,7 @@ fn bad_set(mut s: Set<str>, x: str) -> bool {
 type HttpClass(int) |> Between<100, 599>
 
 fn classify_http(c: HttpClass) -> str {
-    match inner(c) {
+    match c::_ {
         100..=199 -> "info"
         200..=299 -> "ok"
         300..=399 -> "redirect"
@@ -1183,37 +1185,6 @@ fn bad_hof(xs: []int, f: fn(i |> InBounds<xs>) -> int) -> int {
     -- ^ E0323
 }
 
--- @case scoped_handle_attenuation_and_confinement_compile_pass compile-pass
-type Tx = .{ var balance: int }
-
-fn read_balance(ref s: Scoped<Tx>) -> int {
-    inner(ref s).balance
-}
-
-fn run_tx(mut tx: Tx) -> int {
-    with_scoped(mut tx, \mut s -> {
-        let before = read_balance(ref s)
-        inner(mut s).balance += 10
-        before + inner(ref s).balance
-    })
-}
-
--- @case scoped_handle_escape_return_is_e0607 compile-fail E0607 stage=access
-type Tx = .{ var balance: int }
-
-fn bad_escape(tx: Tx) -> Scoped<Tx> {
-    with_scoped(tx, \ref s -> s)
-    -- ^ E0607
-}
-
--- @case scoped_handle_by_value_inner_is_e0406 compile-fail E0406
-type Tx = .{ var balance: int }
-
-fn bad_inner_by_value(tx: Tx) -> Tx {
-    with_scoped(tx, \s -> inner(s))
-    -- ^ E0406
-}
-
 -- @case exact_slice_length_conservation compile-pass
 type DiffLen = \s: []int, a: int, b: int -> len(s) == b - a
 
@@ -1264,15 +1235,15 @@ fn make_nz(x: int) -> new ?NonZeroId {
 }
 
 fn use_invariants(p: Port, sp: Span, pr: Pair, xs: NonEmptyList<int>, nz: NonZeroId) -> int {
-    let a = 1000 / inner(p)
-    let b = 100 / inner(nz)
-    let c = inner(xs)[0]
+    let a = 1000 / p::_
+    let b = 100 / nz::_
+    let c = xs::_[0]
     let d = if sp.lo <= sp.hi { sp.hi - sp.lo }
     let e = if pr.0 <= pr.1 { pr.1 - pr.0 }
     let p_const = Port::(8080)
     let sp_const = Span::(.{ lo: 1, hi: 5 })
     let pr_const = Pair::(2, 9)
-    a + b + c + d + e + inner(p_const) + sp_const.lo + pr_const.0
+    a + b + c + d + e + p_const::_ + sp_const.lo + pr_const.0
 }
 
 type Holder(.{ span: Span })
@@ -1335,10 +1306,10 @@ fn bad(h: Holder) -> Holder {
     })
 }
 
--- @case type_invariant_forbids_inner_mut_is_e0406 compile-fail E0406
+-- @case type_invariant_forbids_raw_mut_is_e0406 compile-fail E0406
 type NonEmptyList([]int) |> NonEmpty
 fn bad(mut xs: NonEmptyList) -> () {
-    let _ = Array::pop(mut inner(mut xs))
+    let _ = Array::pop(mut xs::_)
     -- ^ E0406
 }
 
@@ -1716,9 +1687,9 @@ linear type AnyConn {
 }
 fn open(id: int) -> Conn<Disconnected> { Conn::(id) }
 fn step<From: ConnState, To: NextState<From>>(c: Conn<From>) -> Conn<To> {
-    Conn::(inner(c))
+    Conn::(c::_)
 }
-fn finish(c: Conn<Closed>) -> int { inner(c) }
+fn finish(c: Conn<Closed>) -> int { c::_ }
 fn close_any(a: AnyConn) -> int {
     match a {
         AnyConn::Pending(c) -> finish(step<Disconnected, Closed>(c))

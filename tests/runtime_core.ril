@@ -387,15 +387,15 @@ fn main() -> () {
     assert(total(true) == 5 && total(false) == 0)
 }
 
--- @case nominal_inner_preserves_record_payloads run-pass backend=both
+-- @case nominal_raw_preserves_record_payloads run-pass backend=both
 type Packet<T>(.{ payload: T })
 type Parcel<T>(T)
 fn get() -> new !<int, str> { Ok(42) }
 fn packet() -> new Packet<!<int, str>> { Packet::(.{ payload: get() }) }
 fn parcel() -> new Parcel<!<int, str>> { Parcel::(get()) }
 fn main() -> () {
-    assert(inner(packet()).payload == Ok(42))
-    assert(inner(parcel()) == Ok(42))
+    assert(packet()::_.payload == Ok(42))
+    assert(parcel()::_ == Ok(42))
 }
 
 -- @case loop_allocations_are_fresh_and_promote_at_block_exit_each_iteration run-pass backend=both
@@ -1060,8 +1060,8 @@ type Role(str)
 meta(Role::("admin"))
 type Request(.{ email: str })
 fn main() -> () {
-    let roles = meta Reflect::attrs(<Request>, <Role>)
-    assert(len(roles) == 1 && inner(roles[0]) == "admin")
+    let roles = meta Reflect::type_attrs(<Request>, <Role>)
+    assert(len(roles) == 1 && roles[0]::_ == "admin")
 }
 
 -- @case tuple_payload_accepts_tuple_or_separate_arguments run-pass backend=both
@@ -1073,8 +1073,8 @@ fn main() -> () {
     let pair = (9, 2)
     assert(Shape::Rect(pair) == STATIC_RECT)
     assert(Shape::Rect(9, 2) == STATIC_RECT)
-    assert(inner(Size::(pair)) == pair)
-    assert(inner(Empty) == ())
+    assert(Size::(pair)::_ == pair)
+    assert(Empty::_ == ())
 }
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
@@ -1083,14 +1083,14 @@ opaque type Resource<Flag>(.{ value: int })
 fn make() -> new Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
--- @case draft_nominal_inner_projects_into_working_copy run-pass backend=both
+-- @case draft_nominal_raw_projects_into_working_copy run-pass backend=both
 type Bag([]int)
 fn main() -> () {
     let base = Bag::([1, 2])
     let next = base |> derive \mut draft -> {
-        inner(mut draft) |> mut Array::push(3)
+        draft::_ |> mut Array::push(3)
     }
-    assert(inner(base) == [1, 2] && inner(next) == [1, 2, 3])
+    assert(base::_ == [1, 2] && next::_ == [1, 2, 3])
 }
 
 -- @case map_update_replaces_structurally_equal_key run-pass backend=both
@@ -1360,7 +1360,7 @@ fn main() -> () {
         User::(.{ id: 2, name }) -> name
         _ -> ""
     }
-    assert(inner(Marker) == () && id1 == 1 && name1 == "anon" && id2 == 2 && name2 == "ada")
+    assert(Marker::_ == () && id1 == 1 && name1 == "anon" && id2 == 2 && name2 == "ada")
     assert(len(mapped) == 2 && mapped[0].id == 3 && mapped[1].name == "cat")
     assert(p1 == p2 && px == 3 && py == 4 && raw_id == 7)
     assert(tag == "ok" && count == 5 && tok.code == 9 && matched == "ada")
@@ -1387,7 +1387,7 @@ type Point(int, int)
 type Bag([]int)
 opaque type Weight(int)
 type Shape { Circle(int); Square(int) }
-fn next_id(id: UserId) -> UserId { UserId::(inner(id) + 1) }
+fn next_id(id: UserId) -> UserId { UserId::(id::_ + 1) }
 fn weight_a() -> Weight { 1 }
 fn weight_b() -> Weight { Weight::(1) }
 fn main() -> () {
@@ -1398,15 +1398,15 @@ fn main() -> () {
     let a = weight_a()
     let b = weight_b()
     let Weight::(wn) = a
-    assert(a == b && b + 1 == 2 && inner(a) == 1 && wn == 1)
+    assert(a == b && b + 1 == 2 && a::_ == 1 && wn == 1)
 
     let p = Point::(1, 2)
-    assert(inner(p) == (1, 2))
-    let p_updated = derive(p) \mut d -> { inner(mut d).0 = 9 }
-    assert(inner(p_updated) == (9, 2))
+    assert(p::_ == (1, 2))
+    let p_updated = derive(p) \mut d -> { d::_.0 = 9 }
+    assert(p_updated::_ == (9, 2))
     let mut bag = Bag::([1])
-    Array::push(mut inner(mut bag), 3)
-    assert(inner(ref bag) == [1, 3])
+    Array::push(mut bag::_, 3)
+    assert(bag::_ == [1, 3])
 
     let opt = 42 |> Some
     let circ = 5 |> Shape::Circle
@@ -1430,9 +1430,9 @@ sub Resources {
     pub fn open(path: str) -> new !<File, str> {
         Ok(File::(.{ path, written: 0 }))
     }
-    pub fn path(ref f: File) -> str { inner(ref f).path }
+    pub fn path(ref f: File) -> str { f::_.path }
     pub fn write(mut f: File, n: int) -> () {
-        inner(mut f).written = inner(ref f).written + n
+        f::_.written = f::_.written + n
     }
     pub fn close(f: File) -> int {
         let File::(.{ written, .. }) = f
@@ -1441,9 +1441,9 @@ sub Resources {
 
     pub opaque linear type Fd(int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
-    pub fn raw_fd(ref f: Fd) -> int { inner(ref f) }
-    pub fn touch_fd(mut f: Fd) -> int { inner(mut f) + 1 }
-    pub fn close_fd(f: Fd) -> int { inner(f) }
+    pub fn raw_fd(ref f: Fd) -> int { f::_ }
+    pub fn touch_fd(mut f: Fd) -> int { f::_ + 1 }
+    pub fn close_fd(f: Fd) -> int { f::_ }
 }
 
 sub Net {
@@ -1455,9 +1455,9 @@ sub Net {
         let Conn::(.{ id, sent }) = c
         Conn::(.{ id, sent })
     }
-    pub fn id(ref c: Conn<Connected>) -> int { inner(ref c).id }
+    pub fn id(ref c: Conn<Connected>) -> int { c::_.id }
     pub fn send(mut c: Conn<Connected>, n: int) -> () {
-        inner(mut c).sent = inner(ref c).sent + n
+        c::_.sent = c::_.sent + n
     }
     pub fn close(c: Conn<Connected>) -> int {
         let Conn::(.{ sent, .. }) = c

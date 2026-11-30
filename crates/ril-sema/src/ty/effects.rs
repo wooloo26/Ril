@@ -7,7 +7,7 @@ use ril_syntax::syntax::{GenericArg, Path, StmtKind, Type};
 use super::{
     GenericValue, Ty, Value,
     check::{Checker, Env, path_name, substitute},
-    mode_name, render,
+    render,
 };
 
 #[derive(Clone)]
@@ -51,7 +51,6 @@ fn label(hir: &Program, definition: DefinitionId, arguments: &[GenericValue]) ->
         .iter()
         .map(|argument| match argument {
             GenericValue::Type(ty) => ty.qualified_display(hir).to_string(),
-            GenericValue::Mode(mode) => mode_name(*mode).into(),
             GenericValue::Data(Value::Type(ty)) => format!("<{}>", ty.qualified_display(hir)),
             GenericValue::Data(data) => render(data),
             GenericValue::Effects(row) => {

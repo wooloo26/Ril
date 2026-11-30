@@ -2,13 +2,11 @@ use std::collections::BTreeMap;
 
 use ril_hir::{DefinitionId, DefinitionKind};
 use ril_source::{diag::Code, span::Span};
-use ril_syntax::syntax::{
-    self, Argument, Condition, Expr, ExprId, Mode, StmtKind, StringPart, Transfer,
-};
+use ril_syntax::syntax::{self, Argument, Condition, Expr, ExprId, StmtKind, StringPart, Transfer};
 
 use super::{Budget, Eval, Frame, Signal, Values, defect, none, nonstatic, optional_payload};
 use crate::ty::{
-    GenericValue, MemberMode, Value, arithmetic,
+    GenericValue, Value, arithmetic,
     check::{Checker, Env},
     literal, render,
     value::{decode_text, ieee_equal},
@@ -71,6 +69,7 @@ impl Checker<'_> {
             }
             Expr::Unit => Ok(Value::Unit),
             Expr::Path(path) => self.eval_path(env, slots, path, fuel),
+            Expr::Raw(base) => self.evaluate(env, slots, *base, fuel),
             Expr::Meta(inner) => self.evaluate(env, slots, *inner, fuel),
             Expr::Quote(ty) => {
                 let mut quoted = env.clone();
@@ -650,9 +649,6 @@ impl Checker<'_> {
         if let Some(GenericValue::Data(value)) = env.generics.get(&id) {
             return Ok(value.clone());
         }
-        if let Some(GenericValue::Mode(value)) = env.generics.get(&id) {
-            return Ok(Value::Mode(*value));
-        }
         if self.meta_parameters.contains(&id) {
             return Err(Signal::Dependent(span));
         }
@@ -689,30 +685,6 @@ impl Checker<'_> {
                 let result = self.evaluate(&mut local, &mut Frame::default(), value, fuel);
                 fuel.depth -= 1;
                 result
-            }
-            DefinitionKind::Variant(parent)
-                if self.hir.std_type(parent) == Some(ril_hir::StdType::FieldMode) =>
-            {
-                match def.name.value.as_str() {
-                    "Let" => Ok(Value::Mode(MemberMode::PLAIN)),
-                    "Var" => Ok(Value::Mode(MemberMode {
-                        variable: true,
-                        mode: Mode::Plain,
-                    })),
-                    "Mut" | "VarMut" => Ok(Value::Mode(MemberMode {
-                        variable: def.name.value == "VarMut",
-                        mode: Mode::Mut,
-                    })),
-                    "Ref" | "VarRef" => Ok(Value::Mode(MemberMode {
-                        variable: def.name.value == "VarRef",
-                        mode: Mode::Ref,
-                    })),
-                    "SharedMut" | "VarSharedMut" => Ok(Value::Mode(MemberMode {
-                        variable: def.name.value == "VarSharedMut",
-                        mode: Mode::Shared,
-                    })),
-                    _ => Err(nonstatic(span)),
-                }
             }
             DefinitionKind::Variant(_) => Ok(Value::Tag(def.name.value.clone(), Vec::new())),
             DefinitionKind::Type if self.hir.unit_constructor(id) => Ok(Value::Unit),

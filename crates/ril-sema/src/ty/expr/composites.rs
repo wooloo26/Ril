@@ -103,21 +103,33 @@ impl Checker<'_> {
                 (Ty::Unknown, Ty::Unknown)
             }
         };
-        let index_ty = self.expr(env, index, Some(&key));
-        if index_ty == Ty::Range && matches!(base, Ty::Array(_) | Ty::Str | Ty::Bytes) {
-            if !safe && !env.shadow {
-                if self.is_proved_slice(env, base_expr, index) {
-                    self.proved_ops.insert(span);
-                } else {
-                    self.error(
-                        Code::E0362,
-                        span,
-                        "slice bounds are not statically proved in range; use '?[lo..hi]' or guard bounds before slicing",
-                    );
-                }
+        if let Expr::Range { start, end, .. } = &self.ast(env.file).expr(index).value {
+            for &value in start.iter().chain(end) {
+                self.expect(env, value, &Ty::Int);
             }
-            base
-        } else if matches!(base, Ty::Str) {
+            if matches!(base, Ty::Array(_) | Ty::Str | Ty::Bytes) {
+                if !safe && !env.shadow {
+                    if self.is_proved_slice(env, base_expr, index) {
+                        self.proved_ops.insert(span);
+                    } else {
+                        self.error(
+                            Code::E0362,
+                            span,
+                            "slice bounds are not statically proved in range; use '?[lo..hi]' or guard bounds before slicing",
+                        );
+                    }
+                }
+                return base;
+            }
+            self.error(
+                Code::E0352,
+                span,
+                "slice target must be an array, str, or bytes",
+            );
+            return Ty::Unknown;
+        }
+        let index_ty = self.expr(env, index, Some(&key));
+        if matches!(base, Ty::Str) {
             self.error(
                 Code::E0352,
                 span,

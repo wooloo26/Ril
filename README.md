@@ -116,8 +116,8 @@ fn first_three_doubled(xs: []int) -> new []int {
 sub Fs {
     pub opaque linear type File(.{ path: str, var written: int })
     pub fn open(path: str) -> new !<File, str> { Ok(File::(.{ path, written: 0 })) }
-    pub fn path(ref f: File) -> str { inner(ref f).path }
-    pub fn write(mut f: File, n: int) -> () { inner(mut f).written += n }
+    pub fn path(ref f: File) -> str { f::_.path }
+    pub fn write(mut f: File, n: int) -> () { f::_.written += n }
     pub fn close(f: File) -> int { let File::(.{ written, .. }) = f; written }
 }
 
@@ -137,7 +137,7 @@ type MinLen = \xs: T, n: int, T |> LenTarget -> len(xs) >= n
 
 fn lookup_port(cfg: [str: Port], key |> In<cfg>) -> |> Positive {
     let p = cfg[key]                        -- Proved present by 'In<cfg>'
-    inner(p)                                -- Proved > 0 by 'Port' invariant
+    p::_                                  -- Proved > 0 by 'Port' invariant
 }
 
 fn head_pair(xs: []int |> MinLen<2>) -> int {
@@ -149,8 +149,8 @@ fn head_pair(xs: []int |> MinLen<2>) -> int {
 ```ril
 -- Schema transformations preserve both slot replacement and access modes.
 type Select = \T: .{ .. }, keys: []str -> {
-    let selected = Reflect::fields(<T>) |> Array::filter(\(_, key) -> keys |> Array::contains(key))
-    <.{ m [selected as (m, k)]: T.(k) }>
+    let selected = Reflect::fields(<T>) |> Array::filter(\f -> keys |> Array::contains(f.key))
+    <.{ f.slot f.access [selected as f]: T.(f.key) }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Editable = Select<Model, ["title", "rows"]> -- .{ var title: str, mut rows: []int }

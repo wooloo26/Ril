@@ -453,7 +453,7 @@ pub fn make_token() -> Token { Token::(42) }
         "expected E0552 when strengthening non-opaque type invariant"
     );
 
-    // Weakening a non-opaque type invariant (`Positive` -> `Nat`) breaks callers unwrapping `inner(p)` (`E0552`).
+    // Weakening a non-opaque type invariant (`Positive` -> `Nat`) breaks callers unwrapping `p::_` (`E0552`).
     let weaker = build_iface(
         r#"
 pub type Port(int) |> Nat
@@ -471,7 +471,7 @@ pub fn make_token() -> Token { Token::(42) }
     // Separate compilation against `.rili` auto-seeds `Port`'s invariant on consumption and checks construction!
     let base_bin = base.encode().map_err(|e| e.to_string())?;
     let mut consumer_ok = bin_package(
-        "use dep/lib\nfn use_port(p: Lib::Port) -> int { 100 / inner(p) }\nfn main() -> () { let p = Lib::Port::(80); let _ = use_port(p) }\n",
+        "use dep/lib\nfn use_port(p: Lib::Port) -> int { 100 / p::_ }\nfn main() -> () { let p = Lib::Port::(80); let _ = use_port(p) }\n",
     );
     consumer_ok.insert("dep/lib.rili".into(), base_bin.clone());
     let checked_ok = Driver.check(&consumer_ok, Stage::Access);

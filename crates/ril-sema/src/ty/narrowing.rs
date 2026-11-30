@@ -76,19 +76,10 @@ impl Checker<'_> {
                 place.path.push(key);
                 Some(place)
             }
-            Expr::Call { callee, args } => {
-                let Expr::Path(path) = &ast.expr(*callee).value else {
-                    return None;
-                };
-                let id = self.resolve(path.span)?;
-                if self.hir.intrinsic(id) == Some(Intrinsic::Inner)
-                    && let [arg] = args.as_slice()
-                {
-                    let mut place = self.resolve_place(env, arg.value)?;
-                    place.path.push("#inner".to_owned());
-                    return Some(place);
-                }
-                None
+            Expr::Raw(base) => {
+                let mut place = self.resolve_place(env, *base)?;
+                place.path.push("#inner".to_owned());
+                Some(place)
             }
             _ => None,
         }
@@ -1344,13 +1335,13 @@ impl Checker<'_> {
                     self.constrain_len_expr(env, dbm, target, arg.value);
                 }
             }
+            Expr::Raw(base) => {
+                self.constrain_len_expr(env, dbm, target, *base);
+            }
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::Clone | Intrinsic::Inner)
-                    )
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
                     && let [arg] = args.as_slice()
                 {
                     self.constrain_len_expr(env, dbm, target, arg.value);
@@ -2204,13 +2195,16 @@ impl Checker<'_> {
             env.refinements
                 .dbm
                 .copy_container_membership(&Atom::Val(prefix.clone()), &Atom::Val(src_place));
+        } else if let Expr::Raw(base) = &ast.expr(expr).value
+            && let Some(src_place) = self.resolve_place(env, *base)
+        {
+            env.refinements
+                .dbm
+                .copy_container_membership(&Atom::Val(prefix.clone()), &Atom::Val(src_place));
         } else if let Expr::Call { callee, args } = &ast.expr(expr).value
             && let Expr::Path(path) = &ast.expr(*callee).value
             && let Some(id) = self.resolve(path.span)
-            && matches!(
-                self.hir.intrinsic(id),
-                Some(Intrinsic::Clone | Intrinsic::Inner)
-            )
+            && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
             && let [arg] = args.as_slice()
             && let Some(src_place) = self.resolve_place(env, arg.value)
         {
@@ -3018,26 +3012,24 @@ impl Checker<'_> {
                         }
                     }
                 }
-                let is_known_safe = match &ast.expr(*callee).value {
-                    Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
-                        self.hir.operation_effect(id).is_none()
-                            && (self.hir.intrinsic(id).is_some_and(|intr| {
-                                !matches!(
-                                    intr,
-                                    ril_hir::Intrinsic::Derive | ril_hir::Intrinsic::WithScoped
-                                )
-                            }) || self.callables.get(&id).is_some_and(|sig| {
-                                !sig.open_effects
-                                    && !sig.direct_open_effects
-                                    && !sig.has_open_effect_or_state_param()
-                                    && sig.effect_vars.is_empty()
-                                    && !sig.open_state
-                                    && sig.effects.iter().all(|e| e == "io")
-                                    && sig.state.is_empty()
-                            }))
-                    }),
-                    _ => false,
-                };
+                let is_known_safe =
+                    match &ast.expr(*callee).value {
+                        Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
+                            self.hir.operation_effect(id).is_none()
+                                && (self.hir.intrinsic(id).is_some_and(|intr| {
+                                    !matches!(intr, ril_hir::Intrinsic::Derive)
+                                }) || self.callables.get(&id).is_some_and(|sig| {
+                                    !sig.open_effects
+                                        && !sig.direct_open_effects
+                                        && !sig.has_open_effect_or_state_param()
+                                        && sig.effect_vars.is_empty()
+                                        && !sig.open_state
+                                        && sig.effects.iter().all(|e| e == "io")
+                                        && sig.state.is_empty()
+                                }))
+                        }),
+                        _ => false,
+                    };
                 if !is_known_safe && !length_preserving {
                     *has_open = true;
                 }

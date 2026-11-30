@@ -741,17 +741,168 @@ impl<'a> Checker<'a> {
         })
     }
 
-    pub(super) fn member_mode(&self, env: &Env, storage: &Storage) -> MemberMode {
-        if let Some(path) = &storage.mode_path
-            && let Some(id) = self.resolve(path.span)
-            && let Some(GenericValue::Mode(mode) | GenericValue::Data(Value::Mode(mode))) =
-                env.generics.get(&id)
-        {
-            return *mode;
+    pub(super) fn value_as_slot(value: &Value) -> Option<bool> {
+        match value {
+            Value::Tag(tag, args) if args.is_empty() => match tag.as_str() {
+                "Let" => Some(false),
+                "Var" => Some(true),
+                _ => None,
+            },
+            _ => None,
         }
-        MemberMode {
-            variable: storage.variable,
-            mode: storage.mode,
+    }
+
+    pub(super) fn value_as_access(value: &Value) -> Option<Mode> {
+        match value {
+            Value::Tag(tag, args) if args.is_empty() => match tag.as_str() {
+                "Immut" => Some(Mode::Plain),
+                "Ref" => Some(Mode::Ref),
+                "Mut" => Some(Mode::Mut),
+                "SharedMut" => Some(Mode::Shared),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(super) fn resolve_mode_path_value(&self, env: &Env, path: &syntax::Path) -> Option<Value> {
+        let id = self.resolve(path.span)?;
+        if let Some(GenericValue::Data(val)) = env.generics.get(&id) {
+            return Some(val.clone());
+        }
+        let def = self.hir.definition(id);
+        if let ril_hir::DefinitionKind::Variant(parent) = def.kind
+            && matches!(
+                self.hir.std_type(parent),
+                Some(ril_hir::StdType::Slot | ril_hir::StdType::Access)
+            )
+        {
+            return Some(Value::Tag(def.name.value.clone(), Vec::new()));
+        }
+        None
+    }
+
+    pub(super) fn member_mode(&mut self, env: &Env, storage: &Storage) -> MemberMode {
+        let mut variable = storage.variable;
+        let mut mode = storage.mode;
+        if let Some(path) = &storage.slot_path
+            && let Some(val) = self.resolve_mode_path_value(env, path)
+            && let Some(is_var) = Self::value_as_slot(&val)
+        {
+            variable = is_var;
+        }
+        if let Some(expr) = storage.slot_expr {
+            let mut meta_env = env.clone();
+            meta_env.phase = Phase::MetaValue;
+            if let Some(val) = self.eval_root(&meta_env, expr, false)
+                && let Some(is_var) = Self::value_as_slot(&val)
+            {
+                variable = is_var;
+            }
+        }
+        if let Some(path) = &storage.mode_path
+            && let Some(val) = self.resolve_mode_path_value(env, path)
+        {
+            if let Some(is_var) = Self::value_as_slot(&val) {
+                variable = is_var;
+            } else if let Some(acc) = Self::value_as_access(&val) {
+                mode = acc;
+            }
+        }
+        if let Some(expr) = storage.access_expr {
+            let mut meta_env = env.clone();
+            meta_env.phase = Phase::MetaValue;
+            if let Some(val) = self.eval_root(&meta_env, expr, false) {
+                if storage.slot_expr.is_none()
+                    && storage.slot_path.is_none()
+                    && !storage.variable
+                    && let Some(is_var) = Self::value_as_slot(&val)
+                {
+                    variable = is_var;
+                } else if let Some(acc) = Self::value_as_access(&val) {
+                    mode = acc;
+                }
+            }
+        }
+        MemberMode { variable, mode }
+    }
+
+    pub(super) fn is_shared_object_ty(&mut self, env: &Env, ty: &Ty) -> Option<bool> {
+        let target = self.normalize(ty);
+        match &target {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
+            Ty::Unit
+            | Ty::Bool
+            | Ty::Int
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Never
+            | Ty::Callable(_)
+            | Ty::Draft(_)
+            | Ty::TypeValue(_)
+            | Ty::Domain(_) => Some(false),
+            Ty::Adt(adt) => match adt.kind {
+                super::AdtKind::Sum | super::AdtKind::OpaqueSum => Some(true),
+                super::AdtKind::Nominal | super::AdtKind::Opaque => {
+                    let underlying = self.unwrap_wrapper(env, &target);
+                    match &underlying {
+                        Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+                        Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
+                        Ty::Adt(inner)
+                            if matches!(
+                                inner.kind,
+                                super::AdtKind::Sum | super::AdtKind::OpaqueSum
+                            ) =>
+                        {
+                            Some(true)
+                        }
+                        _ => Some(false),
+                    }
+                }
+            },
+        }
+    }
+
+    pub(super) fn unwrap_raw_ty(&mut self, env: &Env, ty: &Ty, span: Span) -> Ty {
+        let norm = self.normalize(ty);
+        let is_draft = matches!(norm, Ty::Draft(_));
+        let target = match &norm {
+            Ty::Draft(wrapped) => wrapped.as_ref(),
+            other => other,
+        };
+        let inner_ty = match target {
+            Ty::Adt(adt)
+                if adt.kind == super::AdtKind::Opaque
+                    && adt.defining_scope != env.effective_scope() =>
+            {
+                self.error(Code::E0308, span, "opaque representation is sealed");
+                Ty::Unknown
+            }
+            Ty::Adt(adt)
+                if matches!(adt.kind, super::AdtKind::Nominal | super::AdtKind::Opaque) =>
+            {
+                if self.hir.unit_constructor(adt.definition) {
+                    Ty::Unit
+                } else {
+                    self.representation(env, adt).unwrap_or(Ty::Unknown)
+                }
+            }
+            Ty::Unknown | Ty::Param(_) | Ty::Infer(_) => Ty::Unknown,
+            _ => {
+                self.error(
+                    Code::E0301,
+                    span,
+                    "'::_' requires an accessible nominal or opaque wrapper type",
+                );
+                Ty::Unknown
+            }
+        };
+        if is_draft && inner_ty != Ty::Unknown {
+            Ty::Draft(Box::new(inner_ty))
+        } else {
+            inner_ty
         }
     }
 

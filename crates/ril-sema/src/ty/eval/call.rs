@@ -359,9 +359,13 @@ impl Checker<'_> {
                         return result;
                     }
                     if self.hir.primitive_module(id) == Some("Reflect")
-                        && matches!(name, "attrs" | "field_attrs" | "variant_attrs")
+                        && matches!(name, "type_attrs" | "field_attrs" | "sum_attrs")
                     {
                         self.eval_metadata(env, path, &ordered, span)
+                    } else if self.hir.primitive_module(id) == Some("Reflect")
+                        && name == "default_value"
+                    {
+                        self.eval_default_value(env, &ordered, span, fuel)
                     } else {
                         self.eval_primitive(env, name, ordered, span)
                     }
@@ -525,7 +529,11 @@ impl Checker<'_> {
     ) -> Eval {
         let def = self.hir.definition(id);
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.caller_scope = env.caller_scope;
+        local.caller_scope = if self.hir.is_stdlib_file(def.name.span.file) {
+            Some(env.effective_scope())
+        } else {
+            env.caller_scope
+        };
         local.phase = if env.phase == Phase::TypeEval {
             Phase::TypeEval
         } else {

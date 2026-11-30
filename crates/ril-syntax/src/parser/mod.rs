@@ -430,8 +430,12 @@ impl Parser<'_> {
             } else {
                 Vec::new()
             };
+            let is_value_name = matches!(crate::lexer::word_kind(&name.value), Some(Word::Value));
             segments.push(Segment { name, arguments });
-            if self.is("::") && self.next_text() == "(" {
+            if is_value_name {
+                break;
+            }
+            if self.is("::") && matches!(self.next_text(), "(" | "_") {
                 break;
             }
             if self.current().kind == Kind::Newline {
@@ -440,13 +444,16 @@ impl Parser<'_> {
                     look += 1;
                 }
                 if self.tokens.get(look).map(|t| t.text(self.file)) == Some("::")
-                    && self.tokens.get(look + 1).map(|t| t.text(self.file)) == Some("(")
+                    && matches!(
+                        self.tokens.get(look + 1).map(|t| t.text(self.file)),
+                        Some("(" | "_")
+                    )
                 {
                     break;
                 }
             }
             self.continue_lines(|token| token == "::");
-            if self.is("::") && self.next_text() == "(" {
+            if self.is("::") && matches!(self.next_text(), "(" | "_") {
                 break;
             }
             if !self.eat("::") {
@@ -586,24 +593,42 @@ impl Parser<'_> {
         } else {
             keyword_span
         };
-        let (mode, mode_span) = self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
-        let is_path = matches!(
-            self.current().kind,
-            Kind::Word(Word::Pascal | Word::Constant)
-        ) && self.next_text() != ":"
-            && self.next_text() != "}";
-        let mode_path = if paths && mode == Mode::Plain && is_path {
-            Some(self.path(Angle::None, false)?)
-        } else {
-            None
+        let (mut mode, mut mode_span) =
+            self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+        let is_mode_ident = |p: &Self| {
+            matches!(p.current().kind, Kind::Word(Word::Pascal | Word::Constant))
+                && p.next_text() != ":"
+                && p.next_text() != "}"
         };
+        let mut slot_path = None;
+        let mut mode_path = None;
+        if paths && mode == Mode::Plain && is_mode_ident(self) {
+            let first = self.path(Angle::None, false)?;
+            if !variable {
+                let (second_mode, second_span) =
+                    self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+                if second_mode != Mode::Plain {
+                    slot_path = Some(first);
+                    mode = second_mode;
+                    mode_span = second_span;
+                } else if is_mode_ident(self) {
+                    slot_path = Some(first);
+                    mode_path = Some(self.path(Angle::None, false)?);
+                } else {
+                    mode_path = Some(first);
+                }
+            } else {
+                mode_path = Some(first);
+            }
+        }
         Ok(Storage {
             variable,
             mode,
+            slot_path,
             mode_path,
-            bind_mode: false,
             keyword_span,
             mode_span,
+            ..Storage::default()
         })
     }
 }

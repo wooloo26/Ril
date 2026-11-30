@@ -333,7 +333,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
 type HttpClass(int) |> Between<100, 599>
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
-    let base = match inner(c) {
+    let base = match c::_ {
         100..=399 -> 1
         400..=599 -> 2
     }

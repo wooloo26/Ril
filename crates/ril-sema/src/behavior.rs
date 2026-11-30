@@ -1213,6 +1213,7 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
+            Expr::Raw(base) => self.walk_expr(ctx, *base, all_fns),
             Expr::Member { base, member, .. } => {
                 self.walk_expr(ctx, *base, all_fns);
                 if let ril_syntax::syntax::Member::Computed(idx) = member {

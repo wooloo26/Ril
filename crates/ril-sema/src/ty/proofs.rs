@@ -984,19 +984,10 @@ impl Checker<'_> {
                 }
                 Some(p)
             }
-            Expr::Call { callee, args } => {
-                let Expr::Path(path) = &ast.expr(*callee).value else {
-                    return None;
-                };
-                let id = self.resolve(path.span)?;
-                if self.hir.intrinsic(id) == Some(Intrinsic::Inner)
-                    && let [arg] = args.as_slice()
-                {
-                    let mut p = self.lower_tf_place(file, arg.value, locals)?;
-                    p.path.push("#inner".to_owned());
-                    return Some(p);
-                }
-                None
+            Expr::Raw(base) => {
+                let mut p = self.lower_tf_place(file, *base, locals)?;
+                p.path.push("#inner".to_owned());
+                Some(p)
             }
             _ => None,
         }
@@ -1057,7 +1048,7 @@ impl Checker<'_> {
                     reason: "unsupported identifier in proof type function",
                 })
             }
-            Expr::Member { safe: false, .. } => {
+            Expr::Member { safe: false, .. } | Expr::Raw(_) => {
                 let p = self.lower_tf_place(file, expr, locals).ok_or(LowerError {
                     span,
                     reason: "unsupported field access in proof type function",
@@ -1070,24 +1061,14 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Len)
+                    && let [arg] = args.as_slice()
+                    && let Some(p) = self.lower_tf_place(file, arg.value, locals)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                        && let [arg] = args.as_slice()
-                        && let Some(p) = self.lower_tf_place(file, arg.value, locals)
-                    {
-                        return Ok(LinExpr::Pos {
-                            atom: ProofAtom::Len(p),
-                            offset: 0,
-                        });
-                    }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::Inner)
-                        && let Some(p) = self.lower_tf_place(file, expr, locals)
-                    {
-                        return Ok(LinExpr::Pos {
-                            atom: ProofAtom::Val(p),
-                            offset: 0,
-                        });
-                    }
+                    return Ok(LinExpr::Pos {
+                        atom: ProofAtom::Len(p),
+                        offset: 0,
+                    });
                 }
                 Err(LowerError {
                     span,
@@ -2616,31 +2597,31 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Len)
+                    && let [arg] = args.as_slice()
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                        && let [arg] = args.as_slice()
-                    {
-                        if let Some(p) = self.resolve_place(env, arg.value) {
-                            dbm.ensure_atom(Atom::Len(p.clone()));
-                            return Some(LinExpr::Pos {
-                                atom: Atom::Len(p),
-                                offset: 0,
-                            });
-                        }
-                        let t = dbm.fresh_temp();
-                        self.constrain_len_expr(env, dbm, &t, arg.value);
-                        return Some(LinExpr::Pos { atom: t, offset: 0 });
-                    }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::Inner)
-                        && self.is_int_expr(env, expr)
-                        && let Some(p) = self.resolve_place(env, expr)
-                    {
-                        dbm.ensure_atom(Atom::Val(p.clone()));
+                    if let Some(p) = self.resolve_place(env, arg.value) {
+                        dbm.ensure_atom(Atom::Len(p.clone()));
                         return Some(LinExpr::Pos {
-                            atom: Atom::Val(p),
+                            atom: Atom::Len(p),
                             offset: 0,
                         });
                     }
+                    let t = dbm.fresh_temp();
+                    self.constrain_len_expr(env, dbm, &t, arg.value);
+                    return Some(LinExpr::Pos { atom: t, offset: 0 });
+                }
+                None
+            }
+            Expr::Raw(_) => {
+                if self.is_int_expr(env, expr)
+                    && let Some(p) = self.resolve_place(env, expr)
+                {
+                    dbm.ensure_atom(Atom::Val(p.clone()));
+                    return Some(LinExpr::Pos {
+                        atom: Atom::Val(p),
+                        offset: 0,
+                    });
                 }
                 None
             }
@@ -2684,13 +2665,16 @@ impl Checker<'_> {
                     }
                     ProofArgVal::Expr(e) => {
                         if pp.path.is_empty()
+                            && let Expr::Raw(base) = &self.ast(env.file).expr(*e).value
+                            && let Some(p) = self.resolve_place(env, *base)
+                        {
+                            return Some(Atom::Val(p));
+                        }
+                        if pp.path.is_empty()
                             && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
                             && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
                             && let Some(id) = self.resolve(path.span)
-                            && matches!(
-                                self.hir.intrinsic(id),
-                                Some(Intrinsic::Inner | Intrinsic::Clone)
-                            )
+                            && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
                             && let [arg] = args.as_slice()
                             && let Some(p) = self.resolve_place(env, arg.value)
                         {
@@ -2798,13 +2782,17 @@ impl Checker<'_> {
             }
             ProofArgVal::Expr(e) => {
                 if pp.path.is_empty()
+                    && let Expr::Raw(base) = &self.ast(env.file).expr(*e).value
+                    && let Some(p) = self.resolve_place(env, *base)
+                {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                if pp.path.is_empty()
                     && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
                     && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::Inner | Intrinsic::Clone)
-                    )
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
                     && let [arg] = args.as_slice()
                     && let Some(p) = self.resolve_place(env, arg.value)
                 {
@@ -3434,13 +3422,15 @@ impl Checker<'_> {
                     if let Some(p) = self.resolve_place(env, caller_expr) {
                         return Some(CallerArgRef::Place(p));
                     }
+                    if let Expr::Raw(base) = &self.ast(env.file).expr(caller_expr).value
+                        && let Some(p) = self.resolve_place(env, *base)
+                    {
+                        return Some(CallerArgRef::Place(p));
+                    }
                     if let Expr::Call { callee, args } = &self.ast(env.file).expr(caller_expr).value
                         && let Expr::Path(cpath) = &self.ast(env.file).expr(*callee).value
                         && let Some(cid) = self.resolve(cpath.span)
-                        && matches!(
-                            self.hir.intrinsic(cid),
-                            Some(Intrinsic::Inner | Intrinsic::Clone)
-                        )
+                        && self.hir.intrinsic(cid) == Some(Intrinsic::Clone)
                         && let [carg] = args.as_slice()
                         && let Some(p) = self.resolve_place(env, carg.value)
                     {

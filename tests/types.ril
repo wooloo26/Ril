@@ -380,14 +380,14 @@ fn bad() -> () {
 type UserId(int)
 fn next(id: UserId) -> new UserId {
 -- ^ E0546
-    UserId::(inner(id) + 1)
+    UserId::(id::_ + 1)
 }
 
 -- @case zero_cost_value_nominal_forbids_ref_mode compile-fail E0401
 type UserId(int)
 fn bad(ref id: UserId) -> int {
 -- ^ E0401
-    inner(id)
+    id::_
 }
 
 -- @case zero_cost_value_nominal_forbids_clone compile-fail E0301
@@ -436,7 +436,7 @@ type Bad<T>(Bad<[]T>)
 
 -- @case finite_nested_generic_nominal_wrapper_allowed compile-pass
 type Wrap<T>(T)
-fn unwrap_twice(x: Wrap<Wrap<int>>) -> int { inner(inner(x)) }
+fn unwrap_twice(x: Wrap<Wrap<int>>) -> int { x::_::_ }
 
 -- @case nominal_parenthesized_call_without_double_colon_rejected compile-fail E0338
 type UserId(int)
@@ -499,11 +499,23 @@ pub use Secret::Hidden
 -- ^ E0201
 
 -- @case prelude_enum_variant_import_works compile-pass
-use FieldMode::(Let, Var)
-fn check(m: FieldMode) -> bool {
-    match m {
+use Ordering::(Less, Equal, Greater)
+use Reflect::Slot::(Let, Var)
+use Reflect::Access::(Immut, Mut)
+fn check(o: Ordering, s: Reflect::Slot, a: Reflect::Access) -> bool {
+    let ok_ord = match o {
+        Less -> true
+        Equal -> false
+        Greater -> false
+    }
+    let ok_slot = match s {
         Let -> true
         Var -> false
+    }
+    let ok_acc = match a {
+        Immut -> true
+        Mut -> false
         _ -> false
     }
+    ok_ord && ok_slot && ok_acc
 }

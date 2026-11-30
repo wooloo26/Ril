@@ -362,6 +362,29 @@ impl Analyzer<'_> {
                 }
                 map
             }
+            Expr::Raw(base) => {
+                let value = self.expr(ctx, ledger, *base);
+                let base_span = ast.expr(*base).span;
+                if self.program.is_must_consume(self.ty(span))
+                    && value
+                        .roots
+                        .iter()
+                        .any(|r| r.mode == Access::Ref || r.call_scoped_access)
+                {
+                    self.error(
+                        Code::E0548,
+                        span,
+                        "cannot unwrap a must-consume payload through ref or mut access",
+                    );
+                }
+                if self.program.is_value(self.ty(span))
+                    && self.program.is_must_consume(self.ty(base_span))
+                    && value.roots.iter().any(|r| r.mode == Access::Mut)
+                {
+                    self.mutate(ctx, ledger, &value, span);
+                }
+                value
+            }
             Expr::Member { base, member, .. } => {
                 let value = self.expr(ctx, ledger, *base);
                 if self.program.is_must_consume(self.ty(span)) {
@@ -1135,6 +1158,7 @@ impl Analyzer<'_> {
         if matches!(
             node.value,
             Expr::Member { .. }
+                | Expr::Raw(_)
                 | Expr::Index { .. }
                 | Expr::Call { .. }
                 | Expr::Wrap { .. }

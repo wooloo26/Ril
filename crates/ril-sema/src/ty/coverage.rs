@@ -147,7 +147,6 @@ impl Checker<'_> {
                                 })
                                 .collect(),
                         ),
-                        Ty::Never => Shape::Or(Vec::new()),
                         other => Constructor(format!("<{}>", other.display(self.hir)), Vec::new()),
                     }
                 }
@@ -245,16 +244,6 @@ impl Checker<'_> {
             Ty::Never => Vec::new(),
             Ty::Bool => vec![("true".into(), vec![]), ("false".into(), vec![])],
             Ty::Unit => vec![("()".into(), vec![])],
-            Ty::Mode => vec![
-                ("Let".into(), vec![]),
-                ("Var".into(), vec![]),
-                ("Mut".into(), vec![]),
-                ("SharedMut".into(), vec![]),
-                ("Ref".into(), vec![]),
-                ("VarMut".into(), vec![]),
-                ("VarSharedMut".into(), vec![]),
-                ("VarRef".into(), vec![]),
-            ],
             Ty::Tuple(items) => vec![(
                 "tuple".into(),
                 items.iter().map(|item| item.ty.clone()).collect(),

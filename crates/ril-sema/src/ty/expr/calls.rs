@@ -675,14 +675,49 @@ impl Checker<'_> {
                 .get(index)
                 .unwrap_or_else(|| ril_source::ice!("bound argument without parameter"));
             let param_ty = substitute(&parameter.ty, &generics);
-            let allows_draft_receiver = index == 0
-                && def_id.is_some_and(|id| {
-                    matches!(self.hir.primitive_module(id), Some("Array" | "Map" | "Set"))
-                });
+            if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                && let Expr::Raw(base) = &self.ast(env.file).expr(arg.value).value
+            {
+                let base_ty = self.expr(env, *base, None);
+                let norm_base = self.normalize(&base_ty);
+                let inner_base = match &norm_base {
+                    Ty::Draft(w) => self.normalize(w),
+                    other => other.clone(),
+                };
+                if let Ty::Adt(adt) = &inner_base
+                    && self.has_type_invariants(adt.definition)
+                {
+                    self.error(
+                        Code::E0406,
+                        arg_span,
+                        "cannot take mutable access to payload of a type with a static invariant",
+                    );
+                }
+            }
+            let effective_mode = if parameter.mode == Mode::Via {
+                arg.mode
+            } else {
+                parameter.mode
+            };
+            let allows_draft_receiver = matches!(effective_mode, Mode::Mut | Mode::Ref)
+                && !matches!(arg.mode, Mode::Shared | Mode::New)
+                && !matches!(self.normalize(&param_ty), Ty::Draft(_));
             if allows_draft_receiver {
                 let actual = self.expr(env, arg.value, None);
                 let normalized = self.normalize(&actual);
                 if let Ty::Draft(inner) = normalized {
+                    if effective_mode == Mode::Mut {
+                        let inner_norm = self.normalize(&inner);
+                        if let Ty::Adt(adt) = &inner_norm
+                            && self.has_type_invariants(adt.definition)
+                        {
+                            self.error(
+                                Code::E0536,
+                                arg_span,
+                                "cannot pass a draft of a type with a static invariant as mut",
+                            );
+                        }
+                    }
                     self.require(env, arg_span, &inner, &param_ty);
                 } else {
                     self.require(env, arg_span, &normalized, &param_ty);
@@ -867,7 +902,6 @@ impl Checker<'_> {
                 self.error_diag(diag);
             }
             if parameter.is_meta
-                && env.phase == Phase::Runtime
                 && !env.shadow
                 && let Some(value) = self.stage_static_argument(env, arg.value, true)
             {
@@ -1229,7 +1263,7 @@ impl Checker<'_> {
             self.generic_arguments.insert(span, generics.clone());
         }
         let result =
-            if (has_meta || !generics.is_empty()) && !env.shadow && env.phase == Phase::Runtime {
+            if (has_meta || (!generics.is_empty() && env.phase == Phase::Runtime)) && !env.shadow {
                 let application = crate::ty::staging::Application {
                     span,
                     supplied: &used,

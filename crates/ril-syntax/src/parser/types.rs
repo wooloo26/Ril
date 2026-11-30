@@ -3,7 +3,8 @@ use ril_source::diag::Code;
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        FieldTail, GenericArg, GenericParam, LiteralKind, Mode, Storage, Type, TypeField, TypeId,
+        Expr, ExprId, FieldTail, GenericArg, GenericParam, LiteralKind, Mode, Storage,
+        SumVariantPattern, Type, TypeField, TypeId,
     },
 };
 
@@ -125,10 +126,7 @@ impl Parser<'_> {
                             let (storage_span, storage, only) = elements
                                 .pop()
                                 .unwrap_or_else(|| ril_source::ice!("missing grouped type"));
-                            if storage.variable
-                                || storage.mode != Mode::Plain
-                                || storage.mode_path.is_some()
-                            {
+                            if !storage.is_plain() {
                                 return Err(self.error(
                                     Code::E0356,
                                     storage_span,
@@ -169,11 +167,20 @@ impl Parser<'_> {
             ".{" => self.record_type(pattern)?,
             "let" if pattern => {
                 self.bump();
-                Type::PatternBinding(self.name(None, false)?)
+                let outer = self.name(None, false)?;
+                if self.is("::") && matches!(self.next_text(), "(" | "{") {
+                    self.nominal_or_sum_pattern(Some(outer))?
+                } else {
+                    Type::PatternBinding(outer)
+                }
             }
             "_" if pattern => {
                 self.bump();
-                Type::PatternWildcard
+                if self.is("::") && matches!(self.next_text(), "(" | "{") {
+                    self.nominal_or_sum_pattern(None)?
+                } else {
+                    Type::PatternWildcard
+                }
             }
             "-" if pattern => {
                 self.bump();
@@ -205,14 +212,77 @@ impl Parser<'_> {
             _ => Type::Named(self.path(Angle::Type, true)?),
         };
         let mut node = self.ast.add_ty(start.join(self.last), ty);
-        while self.tight(".") {
-            self.bump();
-            let field = self.member(true)?;
-            node = self
-                .ast
-                .add_ty(start.join(self.last), Type::Project { base: node, field });
+        while self.tight(".") || (self.is("::") && self.next_text() == "_") {
+            if self.eat("::") {
+                self.bump();
+                node = self.ast.add_ty(start.join(self.last), Type::Raw(node));
+            } else {
+                self.bump();
+                let field = self.member(true)?;
+                node = self
+                    .ast
+                    .add_ty(start.join(self.last), Type::Project { base: node, field });
+            }
         }
         Ok(node)
+    }
+
+    fn nominal_or_sum_pattern(&mut self, outer: Option<crate::syntax::Name>) -> Result<Type> {
+        self.require("::")?;
+        if self.is("(") {
+            let start = self.open("(", ")", Layout::List)?;
+            let mut items = self.list(")", |p| p.type_expr(true))?;
+            let span = start.join(self.last);
+            let payload = match items.len() {
+                0 => self.ast.add_ty(span, Type::Unit),
+                1 => items
+                    .pop()
+                    .unwrap_or_else(|| ril_source::ice!("missing nominal pattern payload")),
+                _ => self.ast.add_ty(
+                    span,
+                    Type::Tuple(
+                        items
+                            .into_iter()
+                            .map(|ty| (Storage::default(), ty))
+                            .collect(),
+                    ),
+                ),
+            };
+            Ok(Type::NominalPattern { outer, payload })
+        } else {
+            self.open("{", "}", Layout::List)?;
+            self.skip_lines();
+            let mut variants = Vec::new();
+            let mut rest = false;
+            while !self.is("}") {
+                if self.eat("..") {
+                    rest = true;
+                    self.skip_lines();
+                    let _ = self.eat(",") || self.eat(";");
+                    self.skip_lines();
+                    break;
+                }
+                let name = self.name(Some(Word::Pascal), false)?;
+                let payload = if self.tight("(") {
+                    self.open("(", ")", Layout::List)?;
+                    Some(self.list(")", |p| p.type_expr(true))?)
+                } else {
+                    None
+                };
+                variants.push(SumVariantPattern { name, payload });
+                self.skip_lines();
+                if !(self.eat(",") || self.eat(";")) {
+                    break;
+                }
+                self.skip_lines();
+            }
+            self.close("}")?;
+            Ok(Type::SumPattern {
+                outer,
+                variants,
+                rest,
+            })
+        }
     }
 
     fn callable_pattern(&mut self, is_ctl: bool) -> Result<Type> {
@@ -268,29 +338,73 @@ impl Parser<'_> {
                 break;
             }
             let attrs = self.attributes()?;
-            let storage = self.type_storage(pattern, true, false)?;
-            if self.eat("[") {
-                let iterable = self.expression(
-                    6,
-                    ExprContext {
-                        for_iterable: true,
-                        ..ExprContext::default()
-                    },
-                )?;
-                self.require("as")?;
-                let pattern = self.pattern(false)?;
-                self.require("]")?;
-                self.require(":")?;
-                let field = self.ty()?;
-                self.skip_lines();
-                self.close("}")?;
-                return Ok(Type::Mapped {
-                    storage,
-                    pattern,
-                    iterable,
-                    field,
-                });
+            if !pattern && attrs.is_empty() && fields.is_empty() {
+                let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+                if let Ok(mut mapped_storage) = self.storage(true) {
+                    let mut exprs = Vec::new();
+                    while !self.is("[") && exprs.len() < 2 {
+                        if mapped_storage.mode == Mode::Plain {
+                            let (m, ms) =
+                                self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+                            if m != Mode::Plain {
+                                mapped_storage.mode = m;
+                                mapped_storage.mode_span = ms;
+                                continue;
+                            }
+                        }
+                        if matches!(
+                            self.current().kind,
+                            Kind::Word(Word::Value | Word::Pascal | Word::Constant)
+                        ) {
+                            if let Ok(expr) = self.mapped_mode_expr() {
+                                exprs.push(expr);
+                            } else {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if self.eat("[") {
+                        match exprs.as_slice() {
+                            [only] => {
+                                if mapped_storage.mode_path.is_some() {
+                                    mapped_storage.slot_path = mapped_storage.mode_path.take();
+                                }
+                                mapped_storage.access_expr = Some(*only);
+                            }
+                            [first, second] => {
+                                mapped_storage.slot_expr = Some(*first);
+                                mapped_storage.access_expr = Some(*second);
+                            }
+                            _ => {}
+                        }
+                        let iterable = self.expression(
+                            6,
+                            ExprContext {
+                                for_iterable: true,
+                                ..ExprContext::default()
+                            },
+                        )?;
+                        self.require("as")?;
+                        let pattern = self.pattern(false)?;
+                        self.require("]")?;
+                        self.require(":")?;
+                        let field = self.ty()?;
+                        self.skip_lines();
+                        self.close("}")?;
+                        return Ok(Type::Mapped {
+                            storage: mapped_storage,
+                            pattern,
+                            iterable,
+                            field,
+                        });
+                    }
+                }
+                (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
+                self.delimiters.truncate(checkpoint.3);
             }
+            let storage = self.type_storage(pattern, true, false)?;
             let name = self.name(Some(Word::Value), false)?;
             self.require(":")?;
             let ty = self.type_expr(pattern)?;
@@ -324,6 +438,33 @@ impl Parser<'_> {
         Ok(Type::Record { fields, tail })
     }
 
+    fn mapped_mode_expr(&mut self) -> Result<ExprId> {
+        let start = self.current().span;
+        let path = self.path(Angle::Expression, false)?;
+        let mut node = self.ast.add_expr(start.join(self.last), Expr::Path(path));
+        loop {
+            if self.is(".") {
+                self.bump();
+                let member = self.member(false)?;
+                node = self.ast.add_expr(
+                    start.join(self.last),
+                    Expr::Member {
+                        base: node,
+                        member,
+                        safe: false,
+                    },
+                );
+            } else if self.is("::") && self.next_text() == "_" {
+                self.bump();
+                self.bump();
+                node = self.ast.add_expr(start.join(self.last), Expr::Raw(node));
+            } else {
+                break;
+            }
+        }
+        Ok(node)
+    }
+
     fn type_storage(
         &mut self,
         pattern: bool,
@@ -340,7 +481,7 @@ impl Parser<'_> {
             } else {
                 None
             };
-            if let Some(mode_path) = parsed {
+            if let Some(first_path) = parsed {
                 let is_mode = if record {
                     true
                 } else if allow_bracket_mode {
@@ -352,8 +493,30 @@ impl Parser<'_> {
                     ) && !matches!(self.current().kind, Kind::Newline | Kind::Eof)
                 };
                 if is_mode {
+                    if record && self.is("let") {
+                        let cp2 = (self.pos, self.split, self.last, self.delimiters.len());
+                        self.bump();
+                        let second = if self.eat("_") {
+                            Some(None)
+                        } else if let Ok(path) = self.path(Angle::None, false) {
+                            Some(Some(path))
+                        } else {
+                            None
+                        };
+                        if let Some(second_path) = second {
+                            return Ok(Storage {
+                                slot_path: first_path,
+                                mode_path: second_path,
+                                bind_slot: true,
+                                bind_mode: true,
+                                ..Storage::default()
+                            });
+                        }
+                        (self.pos, self.split, self.last) = (cp2.0, cp2.1, cp2.2);
+                        self.delimiters.truncate(cp2.3);
+                    }
                     return Ok(Storage {
-                        mode_path,
+                        mode_path: first_path,
                         bind_mode: true,
                         ..Storage::default()
                     });
@@ -363,14 +526,7 @@ impl Parser<'_> {
             self.delimiters.truncate(checkpoint.3);
             Ok(Storage::default())
         } else if record {
-            let mut storage = self.storage(true)?;
-            if storage.mode_path.is_none()
-                && self.next_text() == "["
-                && matches!(self.current().kind, Kind::Word(Word::Value))
-            {
-                storage.mode_path = Some(self.path(Angle::None, false)?);
-            }
-            Ok(storage)
+            self.storage(true)
         } else {
             if self.is("var") {
                 return Err(self.error(
@@ -418,9 +574,9 @@ impl Parser<'_> {
                 variable: false,
                 mode,
                 mode_path,
-                bind_mode: false,
                 keyword_span: None,
                 mode_span,
+                ..Storage::default()
             })
         }
     }

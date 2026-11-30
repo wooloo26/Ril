@@ -154,9 +154,9 @@ meta(Role::("admin"), "ignored", Role::("writer"))
 type Request(.{ meta(Role::("private")) email: str })
 type ApiError { meta(Role::("log")) Missing; Unused }
 type NestedError { ..ApiError; Bad }
-meta let ROLES = Reflect::attrs(<Request>, <Role>)
+meta let ROLES = Reflect::type_attrs(<Request>, <Role>)
 meta let FIELD_ROLES = Reflect::field_attrs(<Request>, "email", <Role>)
-meta let VARIANT_ROLES = Reflect::variant_attrs(<NestedError>, "Missing", <Role>)
+meta let VARIANT_ROLES = Reflect::sum_attrs(<NestedError>, "Missing", <Role>)
 meta let _ = assert(ROLES == [Role::("admin"), Role::("writer")])
 meta let _ = assert(FIELD_ROLES == [Role::("private")])
 meta let _ = assert(VARIANT_ROLES == [Role::("log")])
@@ -198,8 +198,8 @@ fn bad(key: str) -> int { read(.{ size: 2 }, key) }
 
 -- @case mapped_record_reads_static_locals_and_preserves_member_modes compile-pass
 type Select = \T: .{ .. }, keys: []str -> {
-    let chosen = Reflect::fields(<T>) |> Array::filter(\(_, k) -> Array::contains(keys, k))
-    <.{ m [chosen as (m, k)]: T.(k) }>
+    let chosen = Reflect::fields(<T>) |> Array::filter(\f -> Array::contains(keys, f.key))
+    <.{ f.slot f.access [chosen as f]: T.(f.key) }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
 type Patch = Select<Model, ["title", "rows"]>
@@ -323,14 +323,14 @@ meta fn edit(base: State, index: int) -> State {
 meta let CHECK = assert(edit(State.{ items: [None, Some(Cell.{ count: 41 })] }, 1) ==
     State.{ items: [None, Some(Cell.{ count: 42 })] })
 
--- @case static_draft_inner_updates_nominal_array_payload compile-pass stage=access
+-- @case static_draft_raw_updates_nominal_array_payload compile-pass stage=access
 type Bag([]int)
 meta fn append(base: Bag) -> Bag {
     derive(base) \mut draft -> {
-        inner(mut draft) |> mut Array::push(42)
+        draft::_ |> mut Array::push(42)
     }
 }
-meta let CHECK = assert(inner(append(Bag::([1]))) == [1, 42])
+meta let CHECK = assert(append(Bag::([1]))::_ == [1, 42])
 
 -- @case static_draft_later_pattern_reads_writes_from_failed_guard compile-pass
 type Cell = .{ count: int }
@@ -347,15 +347,15 @@ meta fn edit(base: Item) -> Item {
 }
 meta let CHECK = assert(edit(Item::Present(Cell.{ count: 41 })) == Item::Present(Cell.{ count: 7 }))
 
--- @case static_draft_inner_writes_nominal_tuple_coordinates compile-pass stage=access
+-- @case static_draft_raw_writes_nominal_tuple_coordinates compile-pass stage=access
 type Pair(int, int)
 meta fn edit(base: Pair) -> Pair {
     derive(base) \mut draft -> {
-        inner(mut draft).0 = 41
-        (draft |> mut inner).1 += 1
+        draft::_.0 = 41
+        draft::_.1 += 1
     }
 }
-meta let CHECK = assert(inner(edit(Pair::(1, 2))) == (41, 3))
+meta let CHECK = assert(edit(Pair::(1, 2))::_ == (41, 3))
 
 -- @case meta_if_in_meta_fn_is_rejected compile-fail E0810
 meta fn bad(flag: bool) -> int {
@@ -419,7 +419,7 @@ meta fn check_all() -> bool {
         C(r) -> r
         Shape::Square(w) -> w
     }
-    a == b && b + 1 == 2 && inner(a) == 1 && n == 1 && matched == 5
+    a == b && b + 1 == 2 && a::_ == 1 && n == 1 && matched == 5
 }
 meta let OK = check_all()
 fn main() -> () { assert(OK) }
@@ -464,10 +464,7 @@ type IsDirectThunk = \F -> match <F> {
 }
 
 type JoinOut = \T: .{ .. } -> {
-    let mut keys: []str = []
-    for Reflect::fields(<T>) as (_, k) {
-        Array::push(mut keys, k)
-    }
+    let keys = Reflect::field_keys(<T>)
     <.{ [keys as k]: ReturnOf<T.(k)> }>
 }
 
@@ -477,10 +474,7 @@ type OkOf = \F -> match <F> {
 }
 
 type TryJoinOut = \T: .{ .. } -> {
-    let mut keys: []str = []
-    for Reflect::fields(<T>) as (_, k) {
-        Array::push(mut keys, k)
-    }
+    let keys = Reflect::field_keys(<T>)
     <.{ [keys as k]: OkOf<T.(k)> }>
 }
 

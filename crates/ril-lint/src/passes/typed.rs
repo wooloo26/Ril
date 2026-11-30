@@ -751,17 +751,36 @@ fn walk_expr(
                 )
                 .with_help("consider returning `Err(...)` instead");
             }
-            // `needless_nominal_roundtrip`: `inner(T::(x))`
-            if args.len() == 1
-                && ctx.may_fire(&registry::NEEDLESS_NOMINAL_ROUNDTRIP)
-                && let Expr::Path(p) = &ast.expr(*callee).value
-                && let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition())
-                && typed.hir.intrinsic(def_id) == Some(Intrinsic::Inner)
-                && let Some(arg0) = args.first()
+            walk_expr(
+                ctx,
+                typed,
+                file_id,
+                ast,
+                src,
+                *callee,
+                in_loop,
+                in_fallible_fn,
+            );
+            for a in args {
+                walk_expr(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
+                    a.value,
+                    in_loop,
+                    in_fallible_fn,
+                );
+            }
+        }
+        Expr::Raw(base) => {
+            // `needless_nominal_roundtrip`: `T::(x)::_`
+            if ctx.may_fire(&registry::NEEDLESS_NOMINAL_ROUNDTRIP)
                 && let Expr::Wrap {
                     path: wrap_p,
                     args: wargs,
-                } = &ast.expr(arg0.value).value
+                } = &ast.expr(*base).value
                 && wargs.len() == 1
                 && let Some(warg0) = wargs.first()
             {
@@ -787,7 +806,7 @@ fn walk_expr(
                     ctx.report(
                         &registry::NEEDLESS_NOMINAL_ROUNDTRIP,
                         span,
-                        "unnecessary `inner(T::(x))` wrap/unwrap round-trip",
+                        "unnecessary `T::(x)::_` wrap/unwrap round-trip",
                     )
                     .with_fix(fix);
                 }
@@ -798,39 +817,19 @@ fn walk_expr(
                 file_id,
                 ast,
                 src,
-                *callee,
+                *base,
                 in_loop,
                 in_fallible_fn,
             );
-            for a in args {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    a.value,
-                    in_loop,
-                    in_fallible_fn,
-                );
-            }
         }
         Expr::Wrap { path, args } => {
-            // `needless_nominal_roundtrip`: `T::(inner(w))` where `typeof(w) == T`
+            // `needless_nominal_roundtrip`: `T::(w::_)` where `typeof(w) == T`
             if args.len() == 1
                 && ctx.may_fire(&registry::NEEDLESS_NOMINAL_ROUNDTRIP)
                 && let Some(arg0) = args.first()
-                && let Expr::Call {
-                    callee,
-                    args: cargs,
-                } = &ast.expr(arg0.value).value
-                && cargs.len() == 1
-                && let Some(carg0) = cargs.first()
-                && let Expr::Path(cp) = &ast.expr(*callee).value
-                && let Some(def_id) = typed.hir.resolve(cp.span).and_then(|r| r.definition())
-                && typed.hir.intrinsic(def_id) == Some(Intrinsic::Inner)
+                && let Expr::Raw(inner_expr) = &ast.expr(arg0.value).value
             {
-                let w_span = ast.expr(carg0.value).span;
+                let w_span = ast.expr(*inner_expr).span;
                 if typed.types.get(&span) == typed.types.get(&w_span)
                     && let Some(w_txt) = src.get(w_span.start..w_span.end)
                 {
@@ -848,7 +847,7 @@ fn walk_expr(
                     ctx.report(
                         &registry::NEEDLESS_NOMINAL_ROUNDTRIP,
                         span,
-                        "unnecessary `T::(inner(w))` unwrap/rewrap round-trip",
+                        "unnecessary `T::(w::_)` unwrap/rewrap round-trip",
                     )
                     .with_fix(fix);
                 }

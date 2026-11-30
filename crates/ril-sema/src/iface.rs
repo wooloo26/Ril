@@ -286,7 +286,6 @@ impl Interface {
                                                 Variant::Spread(ty) => {
                                                     format!("..{}", type_shape(program, ast, *ty))
                                                 }
-                                                Variant::Extensible => "..".into(),
                                             })
                                             .collect();
                                         shape.sort();

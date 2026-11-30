@@ -4,7 +4,7 @@ use ril_hir::{DefinitionId, Intrinsic};
 use ril_source::{diag::Code, span::Span};
 use ril_syntax::syntax::{self, ExprId, StmtKind, Type, TypeDefinition, Variant};
 
-use super::{Eval, Signal, defect, integer, none, nonstatic};
+use super::{Budget, Eval, Frame, Phase, Signal, defect, integer, none, nonstatic};
 use crate::ty::{
     Adt, AdtKind, Ty, Value,
     check::{Checker, Env},
@@ -140,62 +140,55 @@ impl Checker<'_> {
                 span,
                 "clone requires a clonable shared object",
             )),
-            ("inner", [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
             ("type_name", [Value::Type(ty)]) => Ok(Value::Str(ty.display(self.hir).to_string())),
-            ("fields", [Value::Type(ty)]) => self.eval_coords(env, ty, span),
-            ("raw_type_kind", [Value::Type(ty)]) => {
+            ("field_keys", [Value::Type(ty)]) => self.eval_field_keys(env, ty, span),
+            ("fields", [Value::Type(ty)]) => self.eval_fields(env, ty, span),
+            ("tuple_len", [Value::Type(ty)]) => self.eval_tuple_len(env, ty, span),
+            ("is_opaque", [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
-                let variant = match &target {
+                match &target {
                     Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                        return Err(Signal::Dependent(span));
+                        Err(Signal::Dependent(span))
                     }
-                    Ty::Unit | Ty::Bool | Ty::Int | Ty::F64 | Ty::Str | Ty::Bytes | Ty::Never => {
-                        "Value"
+                    Ty::Adt(adt) => Ok(Value::Bool(matches!(
+                        adt.kind,
+                        AdtKind::Opaque | AdtKind::OpaqueSum
+                    ))),
+                    _ => Ok(Value::Bool(false)),
+                }
+            }
+            ("is_opaque_shared_object", [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match &target {
+                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                        Err(Signal::Dependent(span))
                     }
-                    Ty::Record(..) => "Record",
-                    Ty::Tuple(_) => "Tuple",
-                    Ty::Array(_) => "Array",
-                    Ty::Map(..) => "Map",
-                    Ty::Callable(c) if c.is_ctl => "Ctl",
-                    Ty::Callable(_) => "Fn",
-                    Ty::Draft(_) => "Derived",
-                    Ty::Range => "Range",
-                    Ty::TypeValue(_) | Ty::Domain(_) | Ty::Mode => "Meta",
-                    Ty::Adt(adt) => match adt.kind {
-                        AdtKind::Sum => "Sum",
-                        AdtKind::OpaqueSum => "OpaqueSum",
-                        AdtKind::Nominal => "Nominal",
-                        AdtKind::Opaque => {
-                            let underlying = self.unwrap_wrapper(env, &target);
-                            match &underlying {
-                                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                                    return Err(Signal::Dependent(span));
-                                }
-                                Ty::Tuple(_) | Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => {
-                                    "OpaqueShared"
-                                }
-                                Ty::Adt(inner)
-                                    if matches!(inner.kind, AdtKind::Sum | AdtKind::OpaqueSum) =>
-                                {
-                                    "OpaqueShared"
-                                }
-                                Ty::Unit
-                                | Ty::Bool
-                                | Ty::Int
-                                | Ty::F64
-                                | Ty::Str
-                                | Ty::Bytes
-                                | Ty::Never => "OpaqueValue",
-                                _ => "Opaque",
-                            }
+                    Ty::Adt(adt) if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum) => {
+                        match self.is_shared_object_ty(env, &target) {
+                            Some(v) => Ok(Value::Bool(v)),
+                            None => Err(Signal::Dependent(span)),
                         }
-                    },
-                };
-                Ok(Value::Tag(variant.into(), Vec::new()))
+                    }
+                    _ => Err(Signal::Error(
+                        Code::E0301,
+                        span,
+                        "is_opaque_shared_object requires an opaque type",
+                    )),
+                }
+            }
+            ("is_linear", [Value::Type(ty)]) => {
+                let target = self.normalize(ty);
+                match &target {
+                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                        Err(Signal::Dependent(span))
+                    }
+                    _ => Ok(Value::Bool(self.is_must_consume_ty(env, &target))),
+                }
             }
             ("sum_tags", [Value::Type(ty)]) => match self.normalize(ty) {
                 Ty::Adt(adt) => {
-                    if adt.kind == AdtKind::OpaqueSum && adt.defining_scope != env.scope {
+                    if adt.kind == AdtKind::OpaqueSum && adt.defining_scope != env.effective_scope()
+                    {
                         return Err(Signal::Error(
                             Code::E0308,
                             span,
@@ -207,22 +200,6 @@ impl Checker<'_> {
                             Code::E0301,
                             span,
                             "sum_tags requires a sum type",
-                        ));
-                    }
-                    let def = self.hir.definition(adt.definition);
-                    let extensible = def.stmt.is_some_and(|item| {
-                        matches!(
-                            &self.ast(def.name.span.file).stmt(item).value.kind,
-                            StmtKind::Type(decl)
-                                if matches!(&decl.definition, TypeDefinition::Sum(vs)
-                                    if vs.iter().any(|v| matches!(v, Variant::Extensible)))
-                        )
-                    });
-                    if extensible && !self.hir.same_package(def.scope, env.scope) {
-                        return Err(Signal::Error(
-                            Code::E0308,
-                            span,
-                            "extensible sum variants are sealed outside their defining package",
                         ));
                     }
                     Ok(Value::Array(
@@ -238,49 +215,6 @@ impl Checker<'_> {
                     "sum_tags requires a sum type",
                 )),
             },
-            ("has_default", [Value::Type(ty), Value::Str(field)]) => {
-                let target = self.normalize(ty);
-                if let Ty::Adt(adt) = &target
-                    && matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && adt.defining_scope != env.scope
-                {
-                    return Err(Signal::Error(
-                        Code::E0308,
-                        span,
-                        "opaque representation is sealed",
-                    ));
-                }
-                let fields_ok = match &target {
-                    Ty::Record(fields, _) => fields.contains_key(field),
-                    Ty::Adt(adt) => match self.representation(env, adt) {
-                        Some(Ty::Record(fields, _)) => fields.contains_key(field),
-                        _ => {
-                            return Err(Signal::Error(
-                                Code::E0358,
-                                span,
-                                "Reflect::has_default requires a record type",
-                            ));
-                        }
-                    },
-                    _ => {
-                        return Err(Signal::Error(
-                            Code::E0358,
-                            span,
-                            "Reflect::has_default requires a record type",
-                        ));
-                    }
-                };
-                if !fields_ok {
-                    return Err(Signal::Error(
-                        Code::E0323,
-                        span,
-                        "invalid field key for Reflect::has_default",
-                    ));
-                }
-                Ok(Value::Bool(
-                    self.record_defaults(&Some(target)).contains(field),
-                ))
-            }
             ("to_f64", [Value::Int(value)]) => Ok(Value::F64(
                 value
                     .to_f64()
@@ -323,8 +257,8 @@ impl Checker<'_> {
             ));
         };
         let (key, attr_arg) = match (member.name.value.as_str(), args) {
-            ("attrs", [_, Value::Type(attr)]) => (None, attr),
-            ("field_attrs" | "variant_attrs", [_, Value::Str(key), Value::Type(attr)]) => {
+            ("type_attrs", [_, Value::Type(attr)]) => (None, attr),
+            ("field_attrs" | "sum_attrs", [_, Value::Str(key), Value::Type(attr)]) => {
                 (Some(key.as_str()), attr)
             }
             _ => return Err(nonstatic(span)),
@@ -353,7 +287,7 @@ impl Checker<'_> {
     ) -> Eval<Option<(Env, Vec<ExprId>)>> {
         let Ty::Adt(adt) = target else {
             return match (operation, target, key) {
-                ("attrs", _, _) => Ok(None),
+                ("type_attrs", _, _) => Ok(None),
                 ("field_attrs", Ty::Record(fields, _), Some(key)) if fields.contains_key(key) => {
                     Ok(None)
                 }
@@ -374,7 +308,7 @@ impl Checker<'_> {
             return Ok(Some((local, node.value.attrs.clone())));
         };
         if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-            && adt.defining_scope != env.scope
+            && adt.defining_scope != env.effective_scope()
         {
             return Err(Signal::Error(
                 Code::E0308,
@@ -391,7 +325,7 @@ impl Checker<'_> {
                         return Ok(Some((local, field.attrs.clone())));
                     }
                 }
-                (TypeDefinition::Sum(_), "variant_attrs") => {
+                (TypeDefinition::Sum(_), "sum_attrs") => {
                     if let Some(source) = self.variant_metadata(adt, key, &mut Default::default()) {
                         return Ok(Some(source));
                     }
@@ -442,9 +376,10 @@ impl Checker<'_> {
         None
     }
 
-    fn eval_coords(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
-        let rep;
-        let ty = if let Ty::Adt(adt) = ty {
+    fn unwrap_accessible_target(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval<(Ty, Ty)> {
+        let original = self.normalize(ty);
+        let mut cur = original.clone();
+        while let Ty::Adt(adt) = &cur {
             if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
                 && adt.defining_scope != env.effective_scope()
             {
@@ -454,34 +389,174 @@ impl Checker<'_> {
                     "opaque representation is sealed",
                 ));
             }
-            rep = self.representation(env, adt);
-            rep.as_ref().unwrap_or(ty)
-        } else {
-            ty
-        };
-        let entries = match ty {
-            Ty::Record(fields, _) => fields
-                .iter()
-                .map(|(key, member)| {
-                    Value::Tuple(vec![Value::Mode(member.mode), Value::Str(key.clone())])
-                })
-                .collect(),
-            Ty::Tuple(items) => items
-                .iter()
-                .enumerate()
-                .map(|(position, member)| {
-                    Value::Tuple(vec![Value::Mode(member.mode), integer(position)])
-                })
-                .collect(),
-            Ty::Unit => Vec::new(),
-            _ => {
-                return Err(Signal::Error(
-                    Code::E0358,
-                    span,
-                    "fields requires a record or tuple",
-                ));
+            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+                break;
             }
+            if self.hir.unit_constructor(adt.definition) {
+                cur = Ty::Unit;
+                break;
+            }
+            let Some(rep) = self.representation(env, adt) else {
+                break;
+            };
+            cur = self.normalize(&rep);
+        }
+        Ok((original, cur))
+    }
+
+    fn eval_field_keys(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
+        let (_, cur) = self.unwrap_accessible_target(env, ty, span)?;
+        match &cur {
+            Ty::Record(fields, _) => Ok(Value::Array(
+                fields.keys().cloned().map(Value::Str).collect(),
+            )),
+            _ => Err(Signal::Error(
+                Code::E0358,
+                span,
+                "field_keys requires an accessible record type",
+            )),
+        }
+    }
+
+    fn eval_fields(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
+        let field_record = |key: Value, mode: crate::ty::MemberMode, has_default: bool| {
+            let slot = Value::Tag(if mode.variable { "Var" } else { "Let" }.into(), Vec::new());
+            let access = Value::Tag(
+                match mode.mode {
+                    syntax::Mode::Ref => "Ref",
+                    syntax::Mode::Mut => "Mut",
+                    syntax::Mode::Shared => "SharedMut",
+                    _ => "Immut",
+                }
+                .into(),
+                Vec::new(),
+            );
+            let mut map = std::collections::BTreeMap::new();
+            map.insert("key".into(), key);
+            map.insert("slot".into(), slot);
+            map.insert("access".into(), access);
+            map.insert("has_default".into(), Value::Bool(has_default));
+            Value::Record(map)
         };
-        Ok(Value::Array(entries))
+        let (original, cur) = self.unwrap_accessible_target(env, ty, span)?;
+        let defaults = self.record_defaults(&Some(original));
+        match &cur {
+            Ty::Record(fields, _) => Ok(Value::Array(
+                fields
+                    .iter()
+                    .map(|(key, member)| {
+                        field_record(Value::Str(key.clone()), member.mode, defaults.contains(key))
+                    })
+                    .collect(),
+            )),
+            _ => Err(Signal::Error(
+                Code::E0358,
+                span,
+                "fields requires an accessible record type",
+            )),
+        }
+    }
+
+    fn eval_tuple_len(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
+        let (_, cur) = self.unwrap_accessible_target(env, ty, span)?;
+        match &cur {
+            Ty::Tuple(items) => Ok(integer(items.len())),
+            Ty::Unit => Ok(integer(0)),
+            _ => Err(Signal::Error(
+                Code::E0358,
+                span,
+                "tuple_len requires an accessible tuple type",
+            )),
+        }
+    }
+
+    pub(super) fn eval_default_value(
+        &mut self,
+        env: &mut Env,
+        args: &[Value],
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        fn contains_non_meta(value: &Value) -> bool {
+            match value {
+                Value::Closure { .. } | Value::Type(_) => true,
+                Value::Tuple(items) | Value::Array(items) | Value::Tag(_, items) => {
+                    items.iter().any(contains_non_meta)
+                }
+                Value::Record(fields) => fields.values().any(contains_non_meta),
+                Value::Map(entries) => entries
+                    .iter()
+                    .any(|(k, v)| contains_non_meta(k) || contains_non_meta(v)),
+                _ => false,
+            }
+        }
+        let [Value::Type(target), Value::Str(key)] = args else {
+            return Err(nonstatic(span));
+        };
+        let norm = self.normalize(target);
+        let Ty::Adt(adt) = &norm else {
+            return Err(Signal::Error(
+                Code::E0358,
+                span,
+                "default_value requires an accessible nominal record type",
+            ));
+        };
+        if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
+            && adt.defining_scope != env.effective_scope()
+        {
+            return Err(Signal::Error(
+                Code::E0308,
+                span,
+                "opaque representation is sealed",
+            ));
+        }
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else {
+            return Ok(none());
+        };
+        let mut local = self.instantiate_adt(adt);
+        local.phase = Phase::MetaValue;
+        let default_expr = match &self.ast(local.file).stmt(stmt).value.kind {
+            StmtKind::Type(declaration) => match &declaration.definition {
+                TypeDefinition::Data(rep) => {
+                    if let Type::Record { fields, .. } = &self.ast(local.file).ty(*rep).value {
+                        let Some(field) = fields.iter().find(|f| f.name.value == *key) else {
+                            return Err(Signal::Error(
+                                Code::E0323,
+                                span,
+                                "unknown record field key",
+                            ));
+                        };
+                        field.default
+                    } else {
+                        return Err(Signal::Error(
+                            Code::E0358,
+                            span,
+                            "default_value requires an accessible nominal record type",
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(Signal::Error(
+                        Code::E0358,
+                        span,
+                        "default_value requires an accessible nominal record type",
+                    ));
+                }
+            },
+            _ => return Ok(none()),
+        };
+        let Some(default_expr) = default_expr else {
+            return Ok(none());
+        };
+        let val = self.evaluate(&mut local, &mut Frame::default(), default_expr, fuel)?;
+        if contains_non_meta(&val) {
+            return Err(Signal::Error(
+                Code::E0816,
+                span,
+                "default value cannot be exported from static evaluation",
+            ));
+        }
+        Ok(Value::Tag("Some".into(), vec![val]))
     }
 }

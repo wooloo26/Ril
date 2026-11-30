@@ -56,7 +56,7 @@ pub const PREINTERNED: &[&str] = &[
     "typeof",
     "clone",
     "derive",
-    "inner", // 6 primitive types & never
+    "raw", // 6 primitive types & never
     "bool",
     "int",
     "f64",
@@ -74,7 +74,9 @@ pub const PREINTERNED: &[&str] = &[
     "Map",
     "Set",
     "Derived",
-    "Nominal",
+    "Access",
+    "Slot",
+    "Field",
     "TypeKind",
     "Type",
     "type_kind",

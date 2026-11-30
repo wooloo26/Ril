@@ -119,6 +119,13 @@ impl Parser<'_> {
                     }
                 }
                 ".." | "..=" => {
+                    if !context.for_iterable && !context.slice {
+                        return Err(self.error(
+                            Code::E0120,
+                            token.span,
+                            "range syntax '..' / '..=' is only valid in 'for' loops, slices, and match patterns",
+                        ));
+                    }
                     let end = if context.slice && self.is("]") {
                         None
                     } else {
@@ -248,6 +255,10 @@ impl Parser<'_> {
                     index,
                     safe,
                 }
+            } else if self.is("::") && self.next_text() == "_" {
+                self.bump();
+                self.bump();
+                Expr::Raw(value)
             } else if self.is(".") || self.is("?.") {
                 let safe = self.eat("?.");
                 if !safe {

@@ -108,14 +108,6 @@ impl<'a> Checker<'a> {
                     let span = self.ast(local.file).ty(*ty).span;
                     match self.type_expr(&mut local, *ty) {
                         Ty::Adt(subset) if subset.kind == AdtKind::Sum => {
-                            if self.sum_declaration(&subset).is_some_and(|variants| {
-                                variants
-                                    .iter()
-                                    .any(|variant| matches!(variant, syntax::Variant::Extensible))
-                            }) {
-                                self.error(Code::E0308, span, "an extensible sum cannot be spread");
-                                continue;
-                            }
                             for (name, payload) in self.sum_variant_shapes(&subset, active, span) {
                                 self.merge_sum_variant(&mut all, name, payload, span);
                             }
@@ -127,7 +119,6 @@ impl<'a> Checker<'a> {
                         _ => self.error(Code::E0306, span, "spread target must be a sum type"),
                     }
                 }
-                syntax::Variant::Extensible => {}
             }
         }
         active.remove(&adt.definition);

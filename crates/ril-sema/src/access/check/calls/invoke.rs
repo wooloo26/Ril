@@ -642,6 +642,16 @@ impl Analyzer<'_> {
             }
             return self.primitive(ctx, ledger, (name, sig), &values, args, span);
         }
+        for (i, (_, mode, target)) in values.iter().enumerate() {
+            if *mode == Mode::Mut && target.roots.iter().any(|r| r.draft) {
+                for (j, ((_, _, other), &other_span)) in values.iter().zip(&value_spans).enumerate()
+                {
+                    if i != j {
+                        self.check_draft_insertion(ctx, ledger, target, other, other_span);
+                    }
+                }
+            }
+        }
         if let (Some(id), Expr::Path(path)) = (id, &callee.value)
             && let Some(operation) = self.operation(id, path.span)
         {

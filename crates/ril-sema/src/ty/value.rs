@@ -6,7 +6,7 @@ use ril_hir::{DefinitionId, ScopeId};
 use ril_source::span::FileId;
 use ril_syntax::syntax::{ExprId, Literal, LiteralKind};
 
-use super::{GenericValue, MemberMode, Ty};
+use super::{GenericValue, Ty};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StaticCallable {
@@ -34,7 +34,6 @@ pub enum Value {
     Map(Vec<(Self, Self)>),
     Tag(String, Vec<Self>),
     Type(Box<Ty>),
-    Mode(MemberMode),
     Closure(Box<StaticCallable>),
 }
 
@@ -185,7 +184,6 @@ pub fn render(value: &Value) -> String {
         Value::Tag(name, values) if values.is_empty() => name.clone(),
         Value::Tag(name, values) => format!("{name}({})", render_list(values)),
         Value::Type(_) => "<type>".into(),
-        Value::Mode(mode) => super::mode_name(*mode).into(),
         Value::Closure(_) => "<fn>".into(),
     }
 }

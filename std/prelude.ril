@@ -7,7 +7,6 @@ pub use ril/math
 pub use ril/numeric
 pub use ril/options
 pub use ril/reflect
-pub use ril/reflect::FieldMode
 pub use ril/results
 pub use ril/set
 pub use ril/set::Set
@@ -46,28 +45,12 @@ pub type Orderable = int | f64 | str | bytes
 -- the original snapshot; cannot escape the `derive` closure (`E0607`).
 pub opaque type Derived<T>
 
--- Lexically confined handle introduced by `with_scoped`. Cannot escape its introducing
--- callback (`E0607`) and supports `mut`/`ref` attenuation via `inner(mut s)` / `inner(ref s)`.
-pub opaque type Scoped<T>
-
--- Static-only type pattern matching any transparent nominal wrapper or in-scope `opaque`
--- wrapper in `match <T>` arms (`<Nominal<let Payload>>`), binding its single-layer payload
--- type `Payload`. Does not match sealed opaque types or sums, and cannot be used as a type.
-pub opaque type Nominal<T>
-
 -- Static value check verifying that `key` is a valid field label (`str`) or tuple index
 -- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.
 pub type KeyOf = \key: Reflect::FieldKey<T>, T -> match <T> {
-    <.{ .. }> | <(..)> -> {
-        var found = false
-        for Reflect::fields(<T>) as (_, field_key) {
-            if field_key == key {
-                found = true
-            }
-        }
-        found
-    }
-    <Nominal<let Payload>> -> KeyOf<key, Payload>
+    <.{ .. }> -> Array::contains(Reflect::field_keys(<T>), key)
+    <(..)> -> key >= 0 && key < Reflect::tuple_len(<T>)
+    <_::(let Payload)> -> KeyOf<key, Payload>
     _ -> false
 }
 
@@ -91,47 +74,15 @@ pub type LenTarget = \T -> match <T> {
     _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
 }
 
--- Unwraps an accessible nominal wrapper `W` (or lifts across `Derived<W>`) to its payload type.
--- Fails `E0308` on sealed opaque types and `E0301` on non-wrappers.
-pub type Inner = \W -> match <W> {
-    <Derived<let Payload>> -> <Derived<Inner<Payload>>>
-    <Scoped<let Payload>> -> <Payload>
-    <Nominal<let Payload>> -> <Payload>
-    _ -> match Reflect::type_kind(<W>) {
-        Reflect::TypeKind::OpaqueValue |
-        Reflect::TypeKind::OpaqueShared |
-        Reflect::TypeKind::Opaque ->
-            compile_error_code("E0308", "opaque representation is sealed")
-        _ -> compile_error_code("E0301", "Inner requires a nominal wrapper type")
-    }
-}
-
--- Static check accepting accessible `.ril` nominal wrappers (and `Derived<W>` wrapping one).
-pub type InnerTarget = \W -> {
-    let _ = <Inner<W>>
-    <W>
-}
-
 -- Static check accepting GC-managed shared-object data types (records, nonempty tuples,
 -- arrays, maps, sums, shared-backed opaque types, and nominal wrappers over them).
--- Rejects value types, callables, `Derived<T>`, ranges, and static meta types.
-pub type SharedObject = \T -> match <T> {
-    <Nominal<let Payload>> -> match <SharedObject<Payload>> {
-        <never> -> compile_error_code("E0301", "type does not satisfy SharedObject")
-        _ -> <T>
+-- Rejects value types, callables, `Derived<T>`, and static meta types.
+pub type SharedObject = \T ->
+    if Reflect::is_shared_object(<T>) {
+        <T>
+    } else {
+        compile_error_code("E0301", "type does not satisfy SharedObject")
     }
-    _ -> match Reflect::type_kind(<T>) {
-        Reflect::TypeKind::Record |
-        Reflect::TypeKind::Tuple |
-        Reflect::TypeKind::Array |
-        Reflect::TypeKind::Map |
-        Reflect::TypeKind::Sum |
-        Reflect::TypeKind::OpaqueShared |
-        Reflect::TypeKind::OpaqueSum ->
-            <T>
-        _ -> compile_error_code("E0301", "type does not satisfy SharedObject")
-    }
-}
 
 -- Static proof that `n != 0`.
 pub type NonZero = \n: int -> n != 0
@@ -212,16 +163,6 @@ pub type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget 
 -- Accepts plain or `ref` access on collections (`E0401` on `ref str` / `ref bytes`).
 pub fn len<T |> LenTarget>(via item: T) -> |> Nat
 
--- Dual-phase unwrapper projecting an accessible `.ril` nominal wrapper (or `Derived<W>`)
--- to its payload (`()` for unit nominals). `inner(mut x)` is a scoped path projection.
---
--- ```ril
--- type UserId(int)
--- let id = UserId::(42)
--- let raw: int = inner(id) -- 42
--- ```
-pub fn inner<W |> InnerTarget>(via wrapper: W) -> infer Inner<W>
-
 -- Dual-phase deep copy of a clonable `SharedObject` graph into an isolated `new T`,
 -- preserving internal aliases and cycles. Rejects value roots, callables, and graphs
 -- containing `ctl(...)` or `Derived<T>`.
@@ -244,10 +185,6 @@ pub fn clone<T |> SharedObject>(via value: T) -> new T
 -- })
 -- ```
 pub fn derive<T |> SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T
-
--- Runs `body` with a lexically confined `Scoped<T>` view of `value`.
--- The `Scoped<T>` handle cannot escape `body` (`E0607`) and `body` cannot invoke outer `ctl` effects.
-pub fn with_scoped<T, R>(via value: T, via body: fn(via Scoped<T>) @fn & -> infer R) -> infer R
 
 -- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
 -- suspended frames and running their registered `defer` cleanups in LIFO order.

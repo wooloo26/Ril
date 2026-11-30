@@ -179,7 +179,6 @@ impl Walk<'_> {
                                     }
                                 }
                                 Variant::Spread(ty) => self.ty(*ty),
-                                Variant::Extensible => {}
                             }
                         }
                     }
@@ -433,8 +432,17 @@ impl Walk<'_> {
     }
 
     fn storage(&mut self, storage: &Storage) {
+        if let Some(path) = &storage.slot_path {
+            self.path(path);
+        }
         if let Some(path) = &storage.mode_path {
             self.path(path);
+        }
+        if let Some(expr) = storage.slot_expr {
+            self.expr(expr);
+        }
+        if let Some(expr) = storage.access_expr {
+            self.expr(expr);
         }
     }
 
@@ -641,6 +649,7 @@ impl Walk<'_> {
                 self.expr(*base);
                 self.member(member);
             }
+            Expr::Raw(base) => self.expr(*base),
             Expr::Index { base, index, .. } => {
                 self.expr(*base);
                 self.expr(*index);
@@ -895,6 +904,15 @@ impl Walk<'_> {
                 self.ty(*base);
                 self.member(field);
             }
+            Type::Raw(base) => self.ty(*base),
+            Type::NominalPattern { payload, .. } => self.ty(*payload),
+            Type::SumPattern { variants, .. } => {
+                for variant in variants {
+                    for &ty in variant.payload.iter().flatten() {
+                        self.ty(ty);
+                    }
+                }
+            }
             Type::TypeSet(members) => {
                 for &m in members {
                     self.ty(m);
@@ -928,6 +946,15 @@ impl Walk<'_> {
     }
 
     fn ty_pattern_storage(&mut self, storage: &Storage, alias: bool, seen: &mut HashSet<String>) {
+        if storage.bind_slot
+            && let Some(path) = &storage.slot_path
+            && let [seg] = path.segments.as_slice()
+        {
+            self.bind_type_pattern_name(&seg.name, alias, seen);
+            if let Some(res) = self.program.resolve(seg.name.span) {
+                self.program.resolutions.insert(path.span, res);
+            }
+        }
         if storage.bind_mode
             && let Some(path) = &storage.mode_path
             && let [seg] = path.segments.as_slice()
@@ -936,7 +963,7 @@ impl Walk<'_> {
             if let Some(res) = self.program.resolve(seg.name.span) {
                 self.program.resolutions.insert(path.span, res);
             }
-        } else {
+        } else if !storage.bind_slot && !storage.bind_mode {
             self.storage(storage);
         }
     }
@@ -1050,6 +1077,24 @@ impl Walk<'_> {
                 }
                 self.obligations(obligations);
                 self.ty_pattern(*result, alias, seen);
+            }
+            Type::NominalPattern { outer, payload } => {
+                if let Some(name) = outer {
+                    self.bind_type_pattern_name(name, alias, seen);
+                }
+                self.ty_pattern(*payload, alias, seen);
+            }
+            Type::SumPattern {
+                outer, variants, ..
+            } => {
+                if let Some(name) = outer {
+                    self.bind_type_pattern_name(name, alias, seen);
+                }
+                for variant in variants {
+                    for &ty in variant.payload.iter().flatten() {
+                        self.ty_pattern(ty, alias, seen);
+                    }
+                }
             }
             _ => self.ty(id),
         }
@@ -1223,7 +1268,7 @@ impl Walk<'_> {
         for argument in &first.arguments {
             self.argument(argument);
         }
-        for segment in parts {
+        for segment in path.segments.iter().skip(1) {
             target = target.and_then(|current| {
                 let Some(namespace) = self.program.namespace(current) else {
                     self.report(

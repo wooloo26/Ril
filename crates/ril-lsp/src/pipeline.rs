@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ril_hir::{DefinitionId, DefinitionKind, Program, Resolution, ScopeId};
-use ril_sema::ty::{AdtKind, GenericValue, Member, Ty, TypedProgram};
+use ril_sema::ty::{GenericValue, Member, Ty, TypedProgram};
 use ril_source::span::FileId;
 use ril_syntax::syntax::{Function, Mode, StmtKind, Type as AstType};
 use serde_json::{Value, json};
@@ -1053,7 +1053,6 @@ fn ast_type_matches_concrete_depth(
                 "bytes" => matches!(actual, Ty::Bytes),
                 "never" => matches!(actual, Ty::Never),
                 "Derived" => matches!(actual, Ty::Draft(_)),
-                "Range" => matches!(actual, Ty::Range),
                 _ => {
                     if let Some(Resolution::Definition(def_id)) = hir.resolve(path.span) {
                         let def = hir.definition(def_id);
@@ -1094,14 +1093,7 @@ fn satisfies_known_guard(guard: &str, ty: &Ty, typed: &TypedProgram) -> bool {
         "LenTarget" => {
             matches!(ty, Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _)) || ty.is_set(hir)
         }
-        "SharedObject" => {
-            !typed.is_value(ty) && !matches!(ty, Ty::Mode | Ty::Draft(_) | Ty::TypeValue(_))
-        }
-        "InnerTarget" => match ty {
-            Ty::Draft(_) => true,
-            Ty::Adt(adt) => matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque),
-            _ => false,
-        },
+        "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::Draft(_) | Ty::TypeValue(_)),
         _ => true,
     }
 }
@@ -1128,9 +1120,7 @@ fn unify_ty(
         | (Ty::Int, Ty::Int)
         | (Ty::F64, Ty::F64)
         | (Ty::Str, Ty::Str)
-        | (Ty::Bytes, Ty::Bytes)
-        | (Ty::Range, Ty::Range)
-        | (Ty::Mode, Ty::Mode) => Some(100),
+        | (Ty::Bytes, Ty::Bytes) => Some(100),
         (Ty::Array(a), Ty::Array(b)) => {
             let inner = unify_member(a, b, hir, subst)?;
             Some(if inner == 100 { 100 } else { 85 })
@@ -1169,7 +1159,6 @@ fn unify_ty(
                         min_s = min_s.min(unify_ty(ta, tb, hir, subst)?);
                     }
                     (GenericValue::Data(va), GenericValue::Data(vb)) if va == vb => {}
-                    (GenericValue::Mode(_), GenericValue::Mode(_)) => {}
                     _ => return None,
                 }
             }

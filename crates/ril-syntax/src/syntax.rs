@@ -198,10 +198,27 @@ impl Mode {
 pub struct Storage {
     pub variable: bool,
     pub mode: Mode,
+    pub slot_path: Option<Path>,
     pub mode_path: Option<Path>,
+    pub slot_expr: Option<ExprId>,
+    pub access_expr: Option<ExprId>,
+    pub bind_slot: bool,
     pub bind_mode: bool,
     pub keyword_span: Option<Span>,
     pub mode_span: Option<Span>,
+}
+
+impl Storage {
+    pub fn is_plain(&self) -> bool {
+        !self.variable
+            && self.mode == Mode::Plain
+            && self.slot_path.is_none()
+            && self.mode_path.is_none()
+            && self.slot_expr.is_none()
+            && self.access_expr.is_none()
+            && !self.bind_slot
+            && !self.bind_mode
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -316,7 +333,6 @@ pub enum Variant {
         attrs: Vec<ExprId>,
     },
     Spread(TypeId),
-    Extensible,
 }
 
 #[derive(Clone, Debug)]
@@ -432,7 +448,23 @@ pub enum Type {
         base: TypeId,
         field: Member,
     },
+    Raw(TypeId),
+    NominalPattern {
+        outer: Option<Name>,
+        payload: TypeId,
+    },
+    SumPattern {
+        outer: Option<Name>,
+        variants: Vec<SumVariantPattern>,
+        rest: bool,
+    },
     TypeSet(Vec<TypeId>),
+}
+
+#[derive(Clone, Debug)]
+pub struct SumVariantPattern {
+    pub name: Name,
+    pub payload: Option<Vec<TypeId>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -537,6 +569,7 @@ pub enum Expr {
         member: Member,
         safe: bool,
     },
+    Raw(ExprId),
     Index {
         base: ExprId,
         index: ExprId,

@@ -18,13 +18,6 @@ impl Builder<'_, '_> {
         span: Span,
     ) -> Result<Register> {
         let intrinsic = self.global.typed.hir.intrinsic(id);
-        if intrinsic == Some(Intrinsic::WithScoped)
-            && let [value, body] = args
-        {
-            let v = self.expr(value.value)?;
-            let b = self.expr(body.value)?;
-            return Ok(self.invoke_closure(b, vec![v]));
-        }
         if intrinsic == Some(Intrinsic::RecoverPanic)
             && let [action] = args
         {
@@ -58,11 +51,6 @@ impl Builder<'_, '_> {
             );
             self.current = Some(done);
             return Ok(self.result_param(done));
-        }
-        if intrinsic == Some(Intrinsic::Inner)
-            && let [arg] = args
-        {
-            return self.expr(arg.value);
         }
         if intrinsic == Some(Intrinsic::StringRepr)
             && let [argument] = args

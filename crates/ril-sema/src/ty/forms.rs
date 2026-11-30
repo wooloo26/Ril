@@ -7,7 +7,7 @@ use ril_hir::DefinitionId;
 use ril_source::{diag::Code, span::Span};
 use ril_syntax::syntax::{
     self, GenericArg, GenericParam, Member as Coordinate, Mode, StateKind, StmtKind, Type,
-    TypeDecl, TypeDefinition, TypeKind, Variant,
+    TypeDecl, TypeDefinition, TypeKind,
 };
 
 use super::{
@@ -693,10 +693,17 @@ impl Checker<'_> {
     }
 
     fn domain_allows(&mut self, caller: &Env, domain: &[Ty], actual: &Ty) -> bool {
-        if domain
-            .iter()
-            .any(|ty| matches!(ty, Ty::Mode | Ty::TypeValue(None)))
-        {
+        if domain.iter().any(|ty| {
+            matches!(ty, Ty::TypeValue(None))
+                || matches!(
+                    ty,
+                    Ty::Adt(adt)
+                        if matches!(
+                            self.hir.std_type(adt.definition),
+                            Some(ril_hir::StdType::Slot | ril_hir::StdType::Access)
+                        )
+                )
+        }) {
             return true;
         }
         match actual {
@@ -1534,21 +1541,10 @@ impl Checker<'_> {
                 let result = if adt.is_linear {
                     false
                 } else if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
-                    let extensible = self.hir.definition(adt.definition).stmt.is_some_and(|s| {
-                        let def = self.hir.definition(adt.definition);
-                        matches!(
-                            &self.ast(def.name.span.file).stmt(s).value.kind,
-                            StmtKind::Type(decl)
-                                if matches!(&decl.definition, TypeDefinition::Sum(variants)
-                                    if variants.iter().any(|v| matches!(v, Variant::Extensible)))
-                        )
-                    });
-                    !extensible
-                        && self
-                            .sum_variants(&adt)
-                            .values()
-                            .flatten()
-                            .all(|payload| self.eligible_key(env, payload, seen))
+                    self.sum_variants(&adt)
+                        .values()
+                        .flatten()
+                        .all(|payload| self.eligible_key(env, payload, seen))
                 } else {
                     self.representation(env, &adt)
                         .is_none_or(|ty| self.eligible_key(env, &ty, seen))

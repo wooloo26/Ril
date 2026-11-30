@@ -357,12 +357,8 @@ impl Checker<'_> {
                     ast.expr(*base)
                 }
                 Expr::Unary { op, value } if op.value == "ref" => self.ast(env.file).expr(*value),
-                expression => {
-                    let Some((base, _)) = self.hir.inner_operand(env.file, expression) else {
-                        return false;
-                    };
-                    self.ast(env.file).expr(base)
-                }
+                Expr::Raw(base) => self.ast(env.file).expr(*base),
+                _ => return false,
             };
         }
     }
@@ -571,15 +567,12 @@ impl Checker<'_> {
                 place.span = node.span;
                 Ok(place)
             }
-            expression => {
-                let (argument, _) = self
-                    .hir
-                    .inner_operand(env.file, expression)
-                    .ok_or_else(|| defect(node.span, "invalid static assignment target"))?;
-                let mut place = self.eval_place(env, slots, argument, fuel)?;
+            Expr::Raw(argument) => {
+                let mut place = self.eval_place(env, slots, *argument, fuel)?;
                 place.span = node.span;
                 Ok(place)
             }
+            _ => Err(defect(node.span, "invalid static assignment target")),
         }?;
         let narrowed = self.narrowings.get(&node.span).copied().unwrap_or_default();
         place

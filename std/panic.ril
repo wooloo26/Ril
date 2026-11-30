@@ -27,5 +27,5 @@ pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Error>
 
 -- Extracts the diagnostic message text from a `Panic::Report`.
 pub fn message(report: Report) -> str {
-    inner(report)
+    report::_
 }

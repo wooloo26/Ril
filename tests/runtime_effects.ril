@@ -3,7 +3,7 @@
 
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type Token(int)
-fn drop_tok(t: Token) -> int { inner(t) }
+fn drop_tok(t: Token) -> int { t::_ }
 fn div_shift(a: int, d |> NonZero, k |> Nat) -> int { (a / d) << k }
 fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
     var lo = 0
@@ -529,15 +529,15 @@ fn main() -> () {
     assert(handle.id == 42)
 }
 
--- @case draft_inner_writes_nominal_tuple_coordinates run-pass backend=both
+-- @case draft_raw_writes_nominal_tuple_coordinates run-pass backend=both
 type Pair(int, int)
 fn main() -> () {
     let base = Pair::(1, 2)
     let updated = derive(base) \mut draft -> {
-        inner(mut draft).0 = 41
-        (draft |> mut inner).1 += 1
+        draft::_.0 = 41
+        draft::_.1 += 1
     }
-    assert(inner(base) == (1, 2) && inner(updated) == (41, 3))
+    assert(base::_ == (1, 2) && updated::_ == (41, 3))
 }
 
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
@@ -570,7 +570,7 @@ fn main() -> () {
     let span_len = if sp.lo <= sp.hi { sp.hi - sp.lo }
     let xs = [10, 20, 30, 40, 50]
     let win = slice_window(xs, sp.lo, sp.hi)
-    assert(inner(p) == 8080 && span_len == 3 && len(win) == 3 && win[0] == 30 && win[2] == 50)
+    assert(p::_ == 8080 && span_len == 3 && len(win) == 3 && win[0] == 30 && win[2] == 50)
 }
 
 -- @case zero_stack_tail_resumptive_and_abort_ctl_with_defer_lifo run-pass backend=both

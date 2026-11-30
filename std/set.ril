@@ -22,36 +22,36 @@ pub fn from_array<T>(via items: []T) -> new Set<T> {
 
 -- Inserts `value` into `set` in place (no-op if already present).
 pub fn insert<T>(mut set: Set<T>, value: T) -> () {
-    inner(mut set)[value] = ()
+    set::_[value] = ()
 }
 
 -- Removes `value` from `set` in place, returning `true` if it was present.
 pub fn remove<T>(mut set: Set<T>, value: T) -> bool {
-    Map::remove(mut inner(mut set), value) != None
+    Map::remove(mut set::_, value) != None
 }
 
 -- Reports whether `set` contains `value`.
 pub fn contains<T>(via set: Set<T>, value: T) -> bool {
-    inner(set)?[value] != None
+    set::_?[value] != None
 }
 
 -- Removes every element from `set` in place.
 pub fn clear<T>(mut set: Set<T>) -> () {
-    Map::clear(mut inner(mut set))
+    Map::clear(mut set::_)
 }
 
 -- Returns a new array containing all elements of `set` in insertion order.
 pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
-    Map::keys(inner(set))
+    Map::keys(set::_)
 }
 
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
 pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for inner(a) as (k, _) {
+    for a::_ as (k, _) {
         m[k] = ()
     }
-    for inner(b) as (k, _) {
+    for b::_ as (k, _) {
         m[k] = ()
     }
     Set::(m)
@@ -60,8 +60,8 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
 pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for inner(a) as (k, _) {
-        if inner(b)?[k] != None {
+    for a::_ as (k, _) {
+        if b::_?[k] != None {
             m[k] = ()
         }
     }
@@ -71,8 +71,8 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
 pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for inner(a) as (k, _) {
-        if inner(b)?[k] == None {
+    for a::_ as (k, _) {
+        if b::_?[k] == None {
             m[k] = ()
         }
     }
@@ -82,13 +82,13 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
 pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for inner(a) as (k, _) {
-        if inner(b)?[k] == None {
+    for a::_ as (k, _) {
+        if b::_?[k] == None {
             m[k] = ()
         }
     }
-    for inner(b) as (k, _) {
-        if inner(a)?[k] == None {
+    for b::_ as (k, _) {
+        if a::_?[k] == None {
             m[k] = ()
         }
     }
@@ -100,8 +100,8 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) > len(b) {
         return false
     }
-    for inner(a) as (k, _) {
-        if inner(b)?[k] == None {
+    for a::_ as (k, _) {
+        if b::_?[k] == None {
             return false
         }
     }
@@ -111,14 +111,14 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
 -- Reports whether `a` and `b` share no elements.
 pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) <= len(b) {
-        for inner(a) as (k, _) {
-            if inner(b)?[k] != None {
+        for a::_ as (k, _) {
+            if b::_?[k] != None {
                 return false
             }
         }
     } else {
-        for inner(b) as (k, _) {
-            if inner(a)?[k] != None {
+        for b::_ as (k, _) {
+            if a::_?[k] != None {
                 return false
             }
         }

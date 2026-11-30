@@ -731,12 +731,7 @@ impl Parser<'_> {
             while !self.is("}") {
                 let attrs = self.attributes()?;
                 let variant = if self.eat("..") {
-                    if matches!(self.current().kind, Kind::Newline) || self.is("}") || self.is(";")
-                    {
-                        Variant::Extensible
-                    } else {
-                        Variant::Spread(self.ty()?)
-                    }
+                    Variant::Spread(self.ty()?)
                 } else {
                     let name = self.name(Some(Word::Pascal), false)?;
                     let payload = if self.tight("(") {
@@ -826,10 +821,7 @@ impl Parser<'_> {
                     let (storage_span, storage, only) = elements
                         .pop()
                         .unwrap_or_else(|| ril_source::ice!("missing nominal payload"));
-                    if storage.variable
-                        || storage.mode != Mode::Plain
-                        || storage.mode_path.is_some()
-                    {
+                    if !storage.is_plain() {
                         return Err(self.error(
                             Code::E0356,
                             storage_span,
@@ -1051,10 +1043,9 @@ impl Parser<'_> {
             storage: Storage {
                 variable,
                 mode,
-                mode_path: None,
-                bind_mode: false,
                 keyword_span,
                 mode_span,
+                ..Storage::default()
             },
             pattern,
             ty,

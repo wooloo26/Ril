@@ -1117,6 +1117,7 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(map)
             }
+            Expr::Raw(base) => self.expr(*base),
             Expr::Member { base, member, .. } => {
                 let base = self.collection(*base)?;
                 let key = self.member_key(member)?;
@@ -1583,21 +1584,6 @@ impl<'a> Builder<'_, 'a> {
                     .map(|item| self.constant(item, span))
                     .collect::<Result<Vec<_>>>()?;
                 self.tag(tag, items)
-            }
-            Value::Mode(mode) => {
-                use ril_sema::syntax::Mode;
-                let tag = match (mode.variable, mode.mode) {
-                    (false, Mode::Plain) => "Let",
-                    (true, Mode::Plain) => "Var",
-                    (false, Mode::Mut) => "Mut",
-                    (false, Mode::Shared) => "SharedMut",
-                    (false, Mode::Ref) => "Ref",
-                    (true, Mode::Mut) => "VarMut",
-                    (true, Mode::Shared) => "VarSharedMut",
-                    (true, Mode::Ref) => "VarRef",
-                    _ => "Let",
-                };
-                self.tag(tag, Vec::new())
             }
             Value::Type(_) | Value::Closure(_) => {
                 return Err(self.unsupported(span, "static-only value in runtime code"));

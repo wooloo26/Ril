@@ -965,7 +965,6 @@ impl<'src, 'a> Printer<'src, 'a> {
                 Span::new(name.span.file, start, end)
             }
             Variant::Spread(t) => self.ast.ty(*t).span,
-            Variant::Extensible => Span::default(),
         }
     }
 
@@ -1014,7 +1013,6 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let td = self.print_type(*t);
                 self.arena.concat(&[dots, td])
             }
-            Variant::Extensible => self.arena.text(".."),
         }
     }
 
@@ -1303,7 +1301,18 @@ impl<'src, 'a> Printer<'src, 'a> {
 
     fn print_storage(&mut self, storage: &Storage, trailing_space: bool) -> DocId {
         let mut parts = Vec::new();
+        if storage.bind_slot {
+            parts.push(self.arena.text("let "));
+            if let Some(path) = &storage.slot_path {
+                parts.push(self.print_path(path));
+            } else {
+                parts.push(self.arena.text("_"));
+            }
+        }
         if storage.bind_mode {
+            if !parts.is_empty() {
+                parts.push(self.arena.text(" "));
+            }
             parts.push(self.arena.text("let "));
             if let Some(path) = &storage.mode_path {
                 parts.push(self.print_path(path));
@@ -1313,6 +1322,18 @@ impl<'src, 'a> Printer<'src, 'a> {
         } else {
             if storage.variable {
                 parts.push(self.arena.text("var"));
+            }
+            if let Some(path) = &storage.slot_path {
+                if !parts.is_empty() {
+                    parts.push(self.arena.text(" "));
+                }
+                parts.push(self.print_path(path));
+            }
+            if let Some(expr) = storage.slot_expr {
+                if !parts.is_empty() {
+                    parts.push(self.arena.text(" "));
+                }
+                parts.push(self.print_expr(expr));
             }
             if let Some(m) = storage.mode.as_str() {
                 if !parts.is_empty() {
@@ -1325,6 +1346,12 @@ impl<'src, 'a> Printer<'src, 'a> {
                     parts.push(self.arena.text(" "));
                 }
                 parts.push(self.print_path(path));
+            }
+            if let Some(expr) = storage.access_expr {
+                if !parts.is_empty() {
+                    parts.push(self.arena.text(" "));
+                }
+                parts.push(self.print_expr(expr));
             }
         }
         if parts.is_empty() {
@@ -1541,6 +1568,64 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let m = self.print_member(&field);
                 self.arena.concat(&[b, dot, m])
             }
+            Type::Raw(base) => {
+                let b = self.print_type(base);
+                let suffix = self.arena.text("::_");
+                self.arena.concat(&[b, suffix])
+            }
+            Type::NominalPattern { outer, payload } => {
+                let mut parts = Vec::new();
+                if let Some(name) = outer {
+                    parts.push(self.arena.text("let "));
+                    parts.push(self.arena.owned(name.value));
+                } else {
+                    parts.push(self.arena.text("_"));
+                }
+                parts.push(self.arena.text("::("));
+                if !matches!(self.ast.ty(payload).value, Type::Unit) {
+                    parts.push(self.print_type(payload));
+                }
+                parts.push(self.arena.text(")"));
+                self.arena.concat(&parts)
+            }
+            Type::SumPattern {
+                outer,
+                variants,
+                rest,
+            } => {
+                let mut parts = Vec::new();
+                if let Some(name) = outer {
+                    parts.push(self.arena.text("let "));
+                    parts.push(self.arena.owned(name.value));
+                } else {
+                    parts.push(self.arena.text("_"));
+                }
+                parts.push(self.arena.text("::{ "));
+                for (i, v) in variants.iter().enumerate() {
+                    if i > 0 {
+                        parts.push(self.arena.text(", "));
+                    }
+                    parts.push(self.arena.owned(v.name.value.clone()));
+                    if let Some(args) = &v.payload {
+                        parts.push(self.arena.text("("));
+                        for (j, arg) in args.iter().enumerate() {
+                            if j > 0 {
+                                parts.push(self.arena.text(", "));
+                            }
+                            parts.push(self.print_type(*arg));
+                        }
+                        parts.push(self.arena.text(")"));
+                    }
+                }
+                if rest {
+                    if !variants.is_empty() {
+                        parts.push(self.arena.text(", "));
+                    }
+                    parts.push(self.arena.text(".."));
+                }
+                parts.push(self.arena.text(" }"));
+                self.arena.concat(&parts)
+            }
             Type::TypeSet(members) => {
                 let mut parts = Vec::new();
                 for (i, m) in members.into_iter().enumerate() {
@@ -1724,6 +1809,11 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let o = self.arena.text(op);
                 let m = self.print_member(&member);
                 self.arena.concat(&[b, o, m])
+            }
+            Expr::Raw(base) => {
+                let b = self.print_expr(base);
+                let suffix = self.arena.text("::_");
+                self.arena.concat(&[b, suffix])
             }
             Expr::Index { base, index, safe } => {
                 let b = self.print_expr(base);

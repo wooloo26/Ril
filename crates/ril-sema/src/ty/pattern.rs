@@ -4,7 +4,7 @@ use ril_hir::DefinitionId;
 use ril_source::{diag::Code, span::Span};
 use ril_syntax::syntax::{
     Ast, ExprId, LiteralKind, MatchArm, Mode, Pattern, PatternId, StmtKind, Type, TypeDefinition,
-    TypeId, Variant,
+    TypeId,
 };
 
 pub fn text_slice_fragment(ast: &Ast, items: &[PatternId]) -> Option<String> {
@@ -428,14 +428,6 @@ impl Checker<'_> {
             _ => None,
         });
         match (name, ty) {
-            (
-                "Let" | "Var" | "Mut" | "SharedMut" | "Ref" | "VarMut" | "VarSharedMut" | "VarRef",
-                Ty::Mode,
-            ) if variant_parent
-                .is_none_or(|p| self.hir.std_type(p) == Some(ril_hir::StdType::FieldMode)) =>
-            {
-                Vec::new()
-            }
             (_, Ty::Adt(adt))
                 if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
                     && adt.defining_scope != env.scope =>
@@ -801,21 +793,11 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn match_domain(&mut self, env: &Env, input: &Ty) -> Option<HashSet<String>> {
+    pub(super) fn match_domain(&mut self, _env: &Env, input: &Ty) -> Option<HashSet<String>> {
         Some(match input {
             Ty::Bool => ["true", "false"].into_iter().map(str::to_owned).collect(),
             Ty::Unit => HashSet::from(["()".into()]),
             Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) => {
-                let def = self.hir.definition(adt.definition);
-                if !self.hir.same_package(def.scope, env.scope) &&
-                    def.stmt.is_some_and(|item| {
-                        matches!(&self.ast(def.name.span.file).stmt(item).value.kind, StmtKind::Type(decl)
-                            if matches!(&decl.definition, TypeDefinition::Sum(variants)
-                                if variants.iter().any(|v| matches!(v, Variant::Extensible))))
-                    })
-                {
-                    return None;
-                }
                 self.sum_variants(adt).into_keys().collect()
             }
             _ => return None,
@@ -956,7 +938,6 @@ impl Checker<'_> {
                                 .into_iter()
                                 .map(|m| m.display(self.hir).to_string())
                                 .collect(),
-                            Ty::Never => HashSet::new(),
                             other => HashSet::from([other.display(self.hir).to_string()]),
                         };
                         (false, keys)
@@ -1093,19 +1074,17 @@ impl Checker<'_> {
                         field.storage.bind_mode || self.is_pattern_only_type(env, field.ty)
                     })
             }
+            Type::NominalPattern { .. } | Type::SumPattern { .. } => true,
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
-                    && matches!(
-                        self.hir.std_type(def_id),
-                        Some(ril_hir::StdType::Nominal | ril_hir::StdType::KeyOf)
-                    )
+                    && self.hir.std_type(def_id) == Some(ril_hir::StdType::KeyOf)
                 {
                     return true;
                 }
                 path.segments.last().is_some_and(|seg| {
                     seg.arguments.iter().any(|arg| match arg {
                         GenericArg::Type(ty) => self.is_pattern_only_type(env, *ty),
-                        GenericArg::Mode(storage) => storage.bind_mode,
+                        GenericArg::Mode(storage) => storage.bind_mode || storage.bind_slot,
                         GenericArg::Value(_) | GenericArg::Effect(..) => false,
                     })
                 })
@@ -1138,13 +1117,15 @@ impl Checker<'_> {
                 .to_string();
         }
         let format_storage = |storage: &ril_syntax::syntax::Storage| -> String {
+            let mut out = String::new();
+            if storage.bind_slot {
+                out.push_str("_ ");
+            } else if storage.variable {
+                out.push_str("var ");
+            }
             if storage.bind_mode {
-                "_".into()
+                out.push('_');
             } else {
-                let mut out = String::new();
-                if storage.variable {
-                    out.push_str("var ");
-                }
                 match storage.mode {
                     Mode::Plain => {}
                     Mode::Ref => out.push_str("ref"),
@@ -1154,8 +1135,8 @@ impl Checker<'_> {
                     Mode::Via => out.push_str("via"),
                     Mode::Infer => out.push_str("infer"),
                 }
-                out.trim().to_owned()
             }
+            out.trim().to_owned()
         };
         match &self.ast(env.file).ty(id).value {
             Type::PatternWildcard | Type::PatternBinding(_) => "_".into(),
@@ -1292,6 +1273,29 @@ impl Checker<'_> {
                 }
                 format!(".{{ {} }}", parts.join(", "))
             }
+            Type::NominalPattern { payload, .. } => {
+                format!("_::({})", self.type_pattern_shape_key(env, *payload))
+            }
+            Type::SumPattern { variants, rest, .. } => {
+                let mut parts: Vec<_> = variants
+                    .iter()
+                    .map(|variant| match &variant.payload {
+                        None => variant.name.value.clone(),
+                        Some(items) => {
+                            let rendered: Vec<_> = items
+                                .iter()
+                                .map(|&item| self.type_pattern_shape_key(env, item))
+                                .collect();
+                            format!("{}({})", variant.name.value, rendered.join(", "))
+                        }
+                    })
+                    .collect();
+                parts.sort();
+                if *rest {
+                    parts.push("..".into());
+                }
+                format!("_::{{ {} }}", parts.join(", "))
+            }
             Type::Named(path) => {
                 let name = self
                     .resolve(path.span)
@@ -1385,21 +1389,21 @@ impl Checker<'_> {
                 }
                 self.check_type_pattern_syntax(env, *result);
             }
+            Type::NominalPattern { payload, .. } => {
+                self.check_type_pattern_syntax(env, *payload);
+            }
+            Type::SumPattern { variants, .. } => {
+                for variant in variants {
+                    for &ty in variant.payload.iter().flatten() {
+                        self.check_type_pattern_syntax(env, ty);
+                    }
+                }
+            }
             Type::Named(path) => {
                 let args = path
                     .segments
                     .last()
                     .map_or(&[][..], |seg| seg.arguments.as_slice());
-                if let Some(def_id) = self.resolve(path.span)
-                    && self.hir.std_type(def_id) == Some(ril_hir::StdType::Nominal)
-                    && !matches!(args, [GenericArg::Type(_)])
-                {
-                    self.error(
-                        Code::E0340,
-                        path.span,
-                        "Nominal pattern requires exactly one type argument",
-                    );
-                }
                 for arg in args {
                     if let GenericArg::Type(ty) = arg {
                         self.check_type_pattern_syntax(env, *ty);
@@ -1416,11 +1420,32 @@ impl Checker<'_> {
         storage: &ril_syntax::syntax::Storage,
         actual: crate::ty::MemberMode,
     ) -> bool {
-        if storage.bind_mode {
-            if let Some(path) = &storage.mode_path
+        if storage.bind_slot || storage.bind_mode {
+            let slot_val = Value::Tag(
+                if actual.variable { "Var" } else { "Let" }.into(),
+                Vec::new(),
+            );
+            let access_val = Value::Tag(
+                match actual.mode {
+                    Mode::Ref => "Ref",
+                    Mode::Mut => "Mut",
+                    Mode::Shared => "SharedMut",
+                    _ => "Immut",
+                }
+                .into(),
+                Vec::new(),
+            );
+            if storage.bind_slot
+                && let Some(path) = &storage.slot_path
                 && let Some(id) = self.resolve(path.span)
             {
-                env.generics.insert(id, GenericValue::Mode(actual));
+                env.generics.insert(id, GenericValue::Data(slot_val));
+            }
+            if storage.bind_mode
+                && let Some(path) = &storage.mode_path
+                && let Some(id) = self.resolve(path.span)
+            {
+                env.generics.insert(id, GenericValue::Data(access_val));
             }
             return true;
         }
@@ -1653,18 +1678,7 @@ impl Checker<'_> {
                 }
                 Ok(true)
             }
-            (Type::Named(path), _)
-                if self
-                    .resolve(path.span)
-                    .is_some_and(|id| self.hir.std_type(id) == Some(ril_hir::StdType::Nominal)) =>
-            {
-                let args = path
-                    .segments
-                    .last()
-                    .map_or(&[][..], |s| s.arguments.as_slice());
-                let [GenericArg::Type(inner_pat)] = args else {
-                    return Ok(false);
-                };
+            (Type::NominalPattern { outer, payload }, _) => {
                 let Ty::Adt(adt) = &target else {
                     return Ok(false);
                 };
@@ -1673,10 +1687,69 @@ impl Checker<'_> {
                 if !accessible {
                     return Ok(false);
                 }
-                let Some(rep) = self.representation(env, adt) else {
+                let rep = if self.hir.unit_constructor(adt.definition) {
+                    Ty::Unit
+                } else if let Some(rep) = self.representation(env, adt) {
+                    rep
+                } else {
                     return Ok(false);
                 };
-                self.match_type_pattern_inner(env, *inner_pat, &rep, strict_eval)
+                if let Some(name) = outer
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    env.generics.insert(id, GenericValue::Type(target.clone()));
+                }
+                self.match_type_pattern_inner(env, *payload, &rep, strict_eval)
+            }
+            (
+                Type::SumPattern {
+                    outer,
+                    variants,
+                    rest,
+                },
+                _,
+            ) => {
+                let Ty::Adt(adt) = &target else {
+                    return Ok(false);
+                };
+                let accessible = adt.kind == AdtKind::Sum
+                    || (adt.kind == AdtKind::OpaqueSum
+                        && adt.defining_scope == env.effective_scope());
+                if !accessible {
+                    return Ok(false);
+                }
+                let actual_variants = self.sum_variants(adt);
+                if !*rest && variants.len() != actual_variants.len() {
+                    return Ok(false);
+                }
+                for pat_variant in variants {
+                    let Some(actual_payload) = actual_variants.get(&pat_variant.name.value) else {
+                        return Ok(false);
+                    };
+                    match (&pat_variant.payload, actual_payload.as_slice()) {
+                        (None, []) => {}
+                        (Some(pat_args), [Ty::Unit]) if pat_args.is_empty() => {}
+                        (Some(pat_args), actual_args) if pat_args.len() == actual_args.len() => {
+                            for (&pat_arg, actual_arg) in pat_args.iter().zip(actual_args) {
+                                if !self.match_type_pattern_inner(
+                                    env,
+                                    pat_arg,
+                                    actual_arg,
+                                    strict_eval,
+                                )? {
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                if let Some(name) = outer
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    env.generics.insert(id, GenericValue::Type(target.clone()));
+                }
+                Ok(true)
             }
             (Type::Named(path), _)
                 if path
@@ -1734,23 +1807,21 @@ impl Checker<'_> {
                                 }
                                 Type::PatternLiteral(lit) => literal(lit)
                                     .is_ok_and(|v| super::value::ieee_equal(&v, target_val)),
+                                Type::Named(path) => self
+                                    .resolve_mode_path_value(env, path)
+                                    .is_some_and(|v| super::value::ieee_equal(&v, target_val)),
                                 _ => false,
                             }
                         }
-                        (GenericArg::Type(pat_ty), GenericValue::Mode(target_mode)) => {
-                            match &self.ast(env.file).ty(*pat_ty).value {
-                                Type::PatternWildcard => true,
-                                Type::PatternBinding(name) => {
-                                    if let Some(bid) = self.resolve(name.span) {
-                                        env.generics.insert(bid, GenericValue::Mode(*target_mode));
-                                    }
-                                    true
-                                }
-                                _ => false,
+                        (GenericArg::Mode(storage), GenericValue::Data(target_val)) => {
+                            let mm = self.member_mode(env, storage);
+                            if let Some(is_var) = Self::value_as_slot(target_val) {
+                                mm.variable == is_var && mm.mode == Mode::Plain
+                            } else if let Some(acc) = Self::value_as_access(target_val) {
+                                !mm.variable && mm.mode == acc
+                            } else {
+                                false
                             }
-                        }
-                        (GenericArg::Mode(storage), GenericValue::Mode(target_mode)) => {
-                            self.match_member_mode(env, storage, *target_mode)
                         }
                         (GenericArg::Value(expr), GenericValue::Data(target_val)) => self
                             .eval_root(env, *expr, false)
