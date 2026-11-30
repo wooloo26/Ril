@@ -10,7 +10,7 @@ use ril_syntax::syntax::{
 use super::{
     NarrowDrop, NarrowDropCause, Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, KeyConst, Place, ProofPred},
+    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofPred},
     proofs::{CallReturnProof, LinExpr, ReturnAtom},
 };
 
@@ -331,6 +331,7 @@ impl Checker<'_> {
         if let Some(val) = self.static_values.get(&span) {
             match val {
                 Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
+                Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(*bits))),
                 Value::Str(s) => return Some(Atom::KeyConst(KeyConst::Str(s.clone()))),
                 Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(*b))),
                 Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b.clone()))),
@@ -342,16 +343,23 @@ impl Checker<'_> {
             Expr::Unit => return Some(Atom::KeyConst(KeyConst::Unit)),
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
+                Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(bits))),
                 Value::Str(s) => return Some(Atom::KeyConst(KeyConst::Str(s))),
                 Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(b))),
                 Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b))),
                 _ => return None,
             },
             Expr::Unary { op, value } if op.value == "-" => {
-                if let Some(Atom::KeyConst(KeyConst::Int(c))) =
-                    self.key_expr_to_atom(env, dbm, *value)
-                {
-                    return c.checked_neg().map(|nc| Atom::KeyConst(KeyConst::Int(nc)));
+                match self.key_expr_to_atom(env, dbm, *value) {
+                    Some(Atom::KeyConst(KeyConst::Int(c))) => {
+                        return c.checked_neg().map(|nc| Atom::KeyConst(KeyConst::Int(nc)));
+                    }
+                    Some(Atom::KeyConst(KeyConst::F64(bits))) => {
+                        return Some(Atom::KeyConst(KeyConst::F64(
+                            (-f64::from_bits(bits)).to_bits(),
+                        )));
+                    }
+                    _ => {}
                 }
             }
             _ => {}
@@ -542,9 +550,6 @@ impl Checker<'_> {
                 let l = self.lower_expr_to_lin(env, dbm, *left)?;
                 let r = self.lower_expr_to_lin(env, dbm, *right)?;
                 if op.value == "+" {
-                    if let Some(sum) = l.clone().add(r.clone()) {
-                        return Some(sum);
-                    }
                     if let (
                         LinExpr::Pos {
                             atom: a,
@@ -554,15 +559,23 @@ impl Checker<'_> {
                             atom: b,
                             offset: ob,
                         },
-                    ) = (l, r)
-                        && let Some((hi, bonus)) = dbm.find_diff_eq_sum(&a, &b)
-                        && let Some(offset) = oa.checked_add(ob).and_then(|s| s.checked_add(bonus))
+                    ) = (&l, &r)
+                        && let Some((hi, bonus)) = dbm.find_diff_eq_sum(a, b)
+                        && let Some(offset) = oa.checked_add(*ob).and_then(|s| s.checked_add(bonus))
                     {
                         return Some(LinExpr::Pos { atom: hi, offset });
                     }
-                    None
+                    l.add(r)
                 } else {
                     l.sub(r)
+                }
+            }
+            Expr::Binary { op, left, right } if op.value == "*" => {
+                let l = self.lower_expr_to_lin(env, dbm, *left)?;
+                let r = self.lower_expr_to_lin(env, dbm, *right)?;
+                match (l, r) {
+                    (LinExpr::Const(c), other) | (other, LinExpr::Const(c)) => other.scale(c),
+                    _ => None,
                 }
             }
             _ => None,
@@ -673,6 +686,32 @@ impl Checker<'_> {
                         dbm.add_not_contains(Atom::Val(c_place), k_atom);
                     }
                 }
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self
+                        .hir
+                        .is_stdlib_file(self.hir.definition(id).name.span.file)
+                    && self.hir.primitive_module(id) == Some("Math")
+                    && let [x_arg] = args.as_slice()
+                    && let Some(x_place) = self.resolve_place(env, x_arg.value)
+                {
+                    let name = self.hir.definition(id).name.value.as_str();
+                    if name == "is_finite" && truth {
+                        dbm.add_float_bound(
+                            Atom::Val(x_place),
+                            FloatConstraint::Finite,
+                            None,
+                            false,
+                        );
+                    } else if name == "is_nan" && !truth {
+                        dbm.add_float_bound(
+                            Atom::Val(x_place),
+                            FloatConstraint::NonNaN,
+                            None,
+                            false,
+                        );
+                    }
+                }
             }
             Expr::Binary { op, left, right }
                 if matches!(op.value.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") =>
@@ -722,6 +761,8 @@ impl Checker<'_> {
                     }
                 }
                 if !self.is_int_expr(env, *left) || !self.is_int_expr(env, *right) {
+                    // Isolated IEEE-754 `f64` narrowing (`x > 0.0`, `x >= 0.0`, `x <= 1.0`, `x != 0.0`, `x == x`).
+                    self.relate_f64_comparison(env, dbm, op.value.as_str(), truth, *left, *right);
                     return;
                 }
                 let effective = match (op.value.as_str(), truth) {
@@ -741,11 +782,131 @@ impl Checker<'_> {
                 {
                     dbm.assume(&pred);
                 }
+                // Targeted 2D stride / rectangle product bound `a * b <= rhs` / `rhs >= a * b`.
+                if matches!(effective, "<=" | ">=") {
+                    let (mul_side, rhs_side) = if effective == "<=" {
+                        (*left, *right)
+                    } else {
+                        (*right, *left)
+                    };
+                    if let Expr::Binary {
+                        op: mop,
+                        left: ma,
+                        right: mb,
+                    } = &ast.expr(mul_side).value
+                        && mop.value == "*"
+                    {
+                        let a_at = self.expr_to_atom(env, dbm, *ma);
+                        let b_at = self.expr_to_atom(env, dbm, *mb);
+                        let rhs_at = self.expr_to_atom(env, dbm, rhs_side);
+                        dbm.add_mul_le(a_at, b_at, rhs_at);
+                    }
+                }
                 // Always also check non-difference `a + b <= c` comparisons so `sum_le` is recorded
                 // even when one operand happens to equal `0` on the first loop iteration!
                 self.relate_non_diff_comparison(env, dbm, effective, *left, *right);
             }
             _ => {}
+        }
+    }
+
+    fn relate_f64_comparison(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        op: &str,
+        truth: bool,
+        left: ExprId,
+        right: ExprId,
+    ) {
+        let ast = self.ast(env.file);
+        let is_f64 = |e: ExprId| -> bool {
+            let span = ast.expr(e).span;
+            self.types
+                .get(&span)
+                .is_some_and(|t| matches!(self.normalize(t), Ty::F64))
+                || matches!(
+                    &ast.expr(e).value,
+                    Expr::Literal(lit) if matches!(super::literal(lit), Ok(Value::F64(_)))
+                )
+        };
+        if !is_f64(left) && !is_f64(right) {
+            return;
+        }
+        // `x == x` when `truth` proves `NonNaN(x)`.
+        if op == "=="
+            && truth
+            && let (Some(lp), Some(rp)) = (
+                self.resolve_place(env, left),
+                self.resolve_place(env, right),
+            )
+            && lp == rp
+        {
+            dbm.add_float_bound(Atom::Val(lp), FloatConstraint::NonNaN, None, false);
+            return;
+        }
+        // Only narrow when `truth == true` (false branch of IEEE-754 `<`/`<=`/`>`/`>=` could be NaN!).
+        if !truth {
+            if op == "==" {
+                // `!(x == 0.0)` when `x` is already known `NonNaN` proves `NonZero`.
+                if let Some(lp) = self.resolve_place(env, left)
+                    && let Some(Atom::KeyConst(KeyConst::F64(bits))) =
+                        self.key_expr_to_atom(env, dbm, right)
+                    && f64::from_bits(bits) == 0.0
+                    && dbm.entails_float_bound(
+                        &Atom::Val(lp.clone()),
+                        FloatConstraint::NonNaN,
+                        None,
+                        false,
+                    )
+                {
+                    dbm.add_float_bound(Atom::Val(lp), FloatConstraint::NonZero, None, false);
+                }
+            }
+            return;
+        }
+        let apply_place_const = |dbm: &mut Dbm, place: Place, cmp: &str, bits: u64| {
+            let v = f64::from_bits(bits);
+            let at = Atom::Val(place);
+            let rhs = Atom::KeyConst(KeyConst::F64(bits));
+            match cmp {
+                "!=" if v == 0.0 => {
+                    if dbm.entails_float_bound(&at, FloatConstraint::NonNaN, None, false) {
+                        dbm.add_float_bound(at, FloatConstraint::NonZero, None, false);
+                    }
+                }
+                "==" if !v.is_nan() => {
+                    if v.is_finite() {
+                        dbm.add_float_bound(at.clone(), FloatConstraint::Finite, None, false);
+                    } else {
+                        dbm.add_float_bound(at.clone(), FloatConstraint::NonNaN, None, false);
+                    }
+                    dbm.add_float_bound(at.clone(), FloatConstraint::Ge, Some(&rhs), false);
+                    dbm.add_float_bound(at, FloatConstraint::Le, Some(&rhs), false);
+                }
+                ">=" => dbm.add_float_bound(at, FloatConstraint::Ge, Some(&rhs), false),
+                ">" => dbm.add_float_bound(at, FloatConstraint::Gt, Some(&rhs), false),
+                "<=" => dbm.add_float_bound(at, FloatConstraint::Le, Some(&rhs), false),
+                "<" => dbm.add_float_bound(at, FloatConstraint::Lt, Some(&rhs), false),
+                _ => {}
+            }
+        };
+        if let Some(lp) = self.resolve_place(env, left)
+            && let Some(Atom::KeyConst(KeyConst::F64(bits))) =
+                self.key_expr_to_atom(env, dbm, right)
+        {
+            apply_place_const(dbm, lp, op, bits);
+        } else if let Some(rp) = self.resolve_place(env, right)
+            && let Some(Atom::KeyConst(KeyConst::F64(bits))) = self.key_expr_to_atom(env, dbm, left)
+        {
+            let flipped = match op {
+                "<" => ">",
+                "<=" => ">=",
+                ">" => "<",
+                ">=" => "<=",
+                other => other,
+            };
+            apply_place_const(dbm, rp, flipped, bits);
         }
     }
 
@@ -850,12 +1011,47 @@ impl Checker<'_> {
                     dbm.add_le(Atom::Zero, target.clone(), 0);
                     dbm.add_le(target.clone(), Atom::Zero, 255);
                 }
+                if let Some(base_place) = self.resolve_place(env, *base) {
+                    for tgt in dbm.all_in_bounds_targets(&Atom::Val(base_place)) {
+                        dbm.add_le(Atom::Zero, target.clone(), 0);
+                        if let Atom::Val(tp) = tgt {
+                            dbm.add_le(target.clone(), Atom::Len(tp), -1);
+                        }
+                    }
+                }
             }
             return;
+        }
+        // Also handle non-place `idxs[i]` indexing (e.g., `verts[idxs[i]]`) for `AllInBounds`!
+        if let Expr::Index {
+            base, safe: false, ..
+        } = &self.ast(env.file).expr(expr).value
+            && let Some(base_place) = self.resolve_place(env, *base)
+        {
+            let targets = dbm.all_in_bounds_targets(&Atom::Val(base_place));
+            if !targets.is_empty() {
+                for tgt in targets {
+                    dbm.add_le(Atom::Zero, target.clone(), 0);
+                    if let Atom::Val(tp) = tgt {
+                        dbm.add_le(target.clone(), Atom::Len(tp), -1);
+                    }
+                }
+                return;
+            }
         }
         let ast = self.ast(env.file);
         match &ast.expr(expr).value {
             Expr::Call { callee, args } => {
+                // `pre(x)`
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                    && let Some(place) = self.resolve_place(env, arg.value)
+                {
+                    dbm.add_eq(target.clone(), Atom::EntryVal(place), 0);
+                    return;
+                }
                 // `len(x)`
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
@@ -954,6 +1150,30 @@ impl Checker<'_> {
                         if let Some((hi_atom, bonus)) = dbm.find_diff_eq_sum(&a, &b) {
                             dbm.add_eq(target.clone(), hi_atom, bonus);
                         }
+                        // Record exact Layer 2 linear relation `target == a + b`.
+                        dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), -1), (b.clone(), -1)], 0);
+                        dbm.add_lin_le(&[(target.clone(), -1), (a.clone(), 1), (b.clone(), 1)], 0);
+                        // Targeted 2D stride lemma: `y * stride + x < cap` when `0 <= y < h`, `0 <= x < stride`, `h * stride <= cap`.
+                        let try_stride = |dbm: &mut Dbm, prod: &Atom, off: &Atom| {
+                            if let Some((f1, f2)) = dbm.find_prod_eq(prod)
+                                && dbm.is_nonneg(off)
+                            {
+                                // Case 1: `f1` is `y`, `f2` is `stride`.
+                                if dbm.is_nonneg(&f1) && dbm.entails_le(off, &f2, -1) {
+                                    for cap in dbm.find_mul_le_for_stride(&f1, &f2) {
+                                        dbm.add_le(target.clone(), cap, -1);
+                                    }
+                                }
+                                // Case 2: `f2` is `y`, `f1` is `stride`.
+                                if dbm.is_nonneg(&f2) && dbm.entails_le(off, &f1, -1) {
+                                    for cap in dbm.find_mul_le_for_stride(&f2, &f1) {
+                                        dbm.add_le(target.clone(), cap, -1);
+                                    }
+                                }
+                            }
+                        };
+                        try_stride(dbm, &a, &b);
+                        try_stride(dbm, &b, &a);
                     }
                 }
                 "-" => {
@@ -1000,12 +1220,42 @@ impl Checker<'_> {
                         .resolve_place(env, *right)
                         .map(Atom::Val)
                         .unwrap_or_else(|| self.expr_to_atom(env, dbm, *right));
+                    if let Some(ca) = dbm.exact(&a) {
+                        if ca == 0 {
+                            dbm.add_eq(target.clone(), Atom::Zero, 0);
+                        } else if ca == 1 {
+                            dbm.add_eq(target.clone(), b.clone(), 0);
+                        } else if let Some(neg_ca) = ca.checked_neg() {
+                            dbm.add_lin_le(&[(target.clone(), 1), (b.clone(), neg_ca)], 0);
+                            dbm.add_lin_le(&[(target.clone(), -1), (b.clone(), ca)], 0);
+                        }
+                    } else if let Some(cb) = dbm.exact(&b) {
+                        if cb == 0 {
+                            dbm.add_eq(target.clone(), Atom::Zero, 0);
+                        } else if cb == 1 {
+                            dbm.add_eq(target.clone(), a.clone(), 0);
+                        } else if let Some(neg_cb) = cb.checked_neg() {
+                            dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), neg_cb)], 0);
+                            dbm.add_lin_le(&[(target.clone(), -1), (a.clone(), cb)], 0);
+                        }
+                    }
                     if dbm.is_pos(&a) && dbm.is_pos(&b) {
                         dbm.add_le(Atom::Zero, target.clone(), -1);
                         dbm.add_le(a.clone(), target.clone(), 0);
                         dbm.add_le(b.clone(), target.clone(), 0);
                     } else if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
                         dbm.add_le(Atom::Zero, target.clone(), 0);
+                    }
+                    dbm.add_prod_eq(target.clone(), a.clone(), b.clone());
+                    if dbm.is_nonneg(&a) && dbm.is_pos(&b) {
+                        for cap in dbm.find_mul_le_for_stride(&a, &b) {
+                            dbm.add_le(target.clone(), cap, -1);
+                        }
+                    }
+                    if dbm.is_nonneg(&b) && dbm.is_pos(&a) {
+                        for cap in dbm.find_mul_le_for_stride(&b, &a) {
+                            dbm.add_le(target.clone(), cap, -1);
+                        }
                     }
                     if dbm.is_nonzero(&a) && dbm.is_nonzero(&b) {
                         dbm.add_ne(target.clone(), Atom::Zero, 0);
@@ -1339,6 +1589,15 @@ impl Checker<'_> {
                 self.constrain_len_expr(env, dbm, target, *base);
             }
             Expr::Call { callee, args } => {
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                    && let Some(place) = self.resolve_place(env, arg.value)
+                {
+                    dbm.add_eq(target.clone(), Atom::EntryLen(place), 0);
+                    return;
+                }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
@@ -2144,8 +2403,46 @@ impl Checker<'_> {
             let mut dbm = std::mem::take(&mut env.refinements.dbm);
             let t = dbm.fresh_temp();
             self.constrain_expr(env, &mut dbm, &t, expr);
+            if let Some((f1, f2)) = dbm.find_prod_eq(&t) {
+                dbm.add_prod_eq(val_atom.clone(), f1, f2);
+            }
             dbm.add_eq(val_atom, t.clone(), 0);
             dbm.project_out(|a| *a == t);
+            env.refinements.dbm = dbm;
+        } else {
+            // 5. Isolated `f64` literal / copy seeding.
+            let val_atom = Atom::Val(target.clone());
+            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            if let Some(src_place) = self.resolve_place(env, expr) {
+                dbm.copy_float_facts(&val_atom, &Atom::Val(src_place));
+            } else if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
+                self.key_expr_to_atom(env, &mut dbm, expr)
+            {
+                let v = f64::from_bits(bits);
+                let c_atom = Atom::KeyConst(KeyConst::F64(bits));
+                if v.is_finite() {
+                    dbm.add_float_bound(val_atom.clone(), FloatConstraint::Finite, None, false);
+                } else if !v.is_nan() {
+                    dbm.add_float_bound(val_atom.clone(), FloatConstraint::NonNaN, None, false);
+                }
+                if !v.is_nan() {
+                    if v != 0.0 {
+                        dbm.add_float_bound(
+                            val_atom.clone(),
+                            FloatConstraint::NonZero,
+                            None,
+                            false,
+                        );
+                    }
+                    dbm.add_float_bound(
+                        val_atom.clone(),
+                        FloatConstraint::Ge,
+                        Some(&c_atom),
+                        false,
+                    );
+                    dbm.add_float_bound(val_atom, FloatConstraint::Le, Some(&c_atom), false);
+                }
+            }
             env.refinements.dbm = dbm;
         }
     }
@@ -3067,7 +3364,9 @@ impl Checker<'_> {
                     self.collect_loop_mutations(env, *no, mutated_vars, resized_colls, has_open);
                 }
             }
-            Expr::While { condition, body } => {
+            Expr::While {
+                condition, body, ..
+            } => {
                 match condition {
                     Condition::Expr(e) | Condition::Binding { value: e, .. } => {
                         self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);

@@ -398,13 +398,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 31 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 32 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
 as       break    continue ctl      defer    eff      else     false
 fn       for      if       infer    let      match    meta     mut
-new      pkg      pub      ref      return   sub      true     type
-typeof   use      var      via      where    while    with
+new      pkg      proof    pub      ref      return   sub      true
+type     typeof   use      var      via      where    while    with
 ```
 
 - **Protected Names (`bool`, `int`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
@@ -988,8 +988,8 @@ fn add<T: int | f64>(a: T, b: T) -> T { a + b }
 fn min_ord<T: Orderable>(a: T, b: T) -> T { if a < b { a } else { b } }
 assert(add(2, 3) == 5 && add(1.5, 0.5) == 2.0 && min_ord("b", "a") == "a")
 
-type Positive = \n: int -> n > 0
-type AtLeast  = \n: int, lo: int -> n >= lo
+proof type Positive = \n: int -> n > 0
+proof type AtLeast  = \n: int, lo: int -> n >= lo
 type Chunk<T = int, cap: int |> Positive |> AtLeast<1> = 64, A: Reflect::Access = mut> = .{ A data: []T }
 type DefaultChunk = Chunk<>
 type FrozenChunk  = Chunk<int, 1, Reflect::Access::Immut> -- OK: 'Reflect::Access::Immut' (or 'let') selects plain immutable member access
@@ -2068,8 +2068,8 @@ where
 
 ```ril
 pub type Span = .{ lo: int, hi: int }
-pub type NonEmptySpan = \s: Span -> s.lo < s.hi
-pub type Below = \x: int, hi: int -> 0 <= x && x < hi
+pub proof type NonEmptySpan = \s: Span -> s.lo < s.hi
+pub proof type Below = \x: int, hi: int -> 0 <= x && x < hi
 
 pub fn make_span(lo |> Below<hi>, hi |> Positive) -> new |> NonEmptySpan {
     Span.{ lo, hi }
@@ -2088,26 +2088,28 @@ test_proofs()
 -- Rejected static proof forms:
 -- fn bad_colon(n: Nat) -> int { n }                              -- Error [E0306]: use 'n |> Nat', not 'n: Nat'
 -- fn bad_ret() -> Nat { 1 }                                      -- Error [E0306]: use '-> |> Nat', not '-> Nat'
--- fn bad_arg_expr(hi: int, x |> Between<0, hi - 1>) -> int { x } -- Error [E0306]: '<...>' forbids arithmetic/calls
 -- fn bad_let() -> int { let n |> Nat = -1; n }                   -- Error [E0323]: fails static proof 'Nat'
 -- fn bad_var() -> int { var n |> Nat = 5; n = 6; n }             -- Error [E0120]: 'let |> Proof' requires immutable 'let'
 -- fn bad_untyped(x) -> int { x }                                 -- Error [E0544]: missing parameter type or leading proof
 ```
 
-- **Strict separation of `:` / `->` vs. `|>` (`E0306`, `E0344`, `E0534`)**: `:` and `->` denote ordinary types; placing a `bool` proof Type Function directly in any type position (`x: Nat`, `let x: Nat = 5`, `-> Nat`, `fn() -> Nat`) fails `E0306`. Always introduce static proofs with `|>`. Whenever the leading proof uniquely determines a concrete non-domain subject type, the base type may be omitted uniformly across all five positions: generic value parameters (`<cap |> Positive = 64>`), type-function value parameters (`\n |> Positive -> ...`), function/`eff`/callable parameters (`x |> Nat`, `k |> In<m>`), immutable `let` bindings (`let x |> Nat = 5`), and named/`eff` returns (`-> |> Nat`, `-> new |> NonEmptySpan`). When the subject parameter is an unconstrained/constrained generic or closed type set (e.g., `NonEmpty`, `SameLen`, `T: Orderable`), or a return wraps the subject in `?T`/`!<T, E>`, write the explicit base type (`xs: []int |> NonEmpty`, `-> new ?int |> WithinLen<xs>`); omitting an undetermined base type on a signature/generic parameter fails `E0344` (immutable `let xs |> NonEmpty = [1]` still infers its type from the RHS). `CallableType` returns forbid static proofs (`E0534`).
-- **Pure `<...>` proof arguments (`E0306`)**: Arguments inside `<...>` of a static proof are restricted to types, literals/unit, unary `-` on integer literals or constants, identifier paths, and plain `.field`/`.0` member projections on paths. Arithmetic (`hi - 1`), boolean operators (`x > 0`), and calls (`len(xs)`) are forbidden inside `<...>` (`E0306`); express domain relationships inside named `bool` proof Type Functions (which freely compose via `&&`, `||`, `!`, `if`, `match`, `len`, `Map::contains`, `Set::contains`, 3-variable difference equalities `len(xs) == b - a`, and nested `bool` Type Function calls).
-- **Verification & flow propagation (`E0323`, `E0362`, `E0534`, `E0910`, `E0552`)**: Leading generic type parameters of a proof Type Function are deduced automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> In<m>`, `-> new []U |> SameLen<xs>`). All-constant calls run the full static evaluator; symbolic runtime arguments lower to NNF difference-logic + membership + boolean predicates and are discharged by the DBM prover (`E0306` if outside the decidable fragment). Proofs over a `bool` subject (`\ok: bool, ...`) refine caller `if`/`while` branches on truthiness. On `?T` / `!<T, E>` returns, a subject-referencing return proof matching `T` applies to `Some(v)` / `Ok(v)` payloads and propagates on `?` / `if let` / `match`. Return-independent exit postconditions can be written directly inline on the same line after `ReturnType` (`-> () In<k, m>`, `-> |> Positive NonEmpty<xs>`) or in `SignatureWhereClause` (`where -> In<k, m>`), while scope-level entry preconditions appear in `SignatureWhereClause` (`where NonEmpty<xs>`, useful for `&up(...)`-captured environment invariants, member projections `s.lo`, or multi-parameter relations). Both inline exit proofs and `SignatureWhereClause` proofs apply `bool` Type Functions directly with all value arguments in `<...>` without piping a subject: entry preconditions are verified at call sites and seeded on entry, and exit postconditions are verified unconditionally on every exit path (including `None`/`Err` and `-> ()`) and seeded into the caller after the call. Lint `proof_placement` (configured via `lint.options.proof_placement` = `"signature"` [default] | `"where_multi"` | `"any"`) governs placement style between signature-inline and `where` proofs. Functions with static parameter or entry `where` proofs cannot decay to first-class `CallableType` values (`E0534`; return-only and exit-proof-only functions may decay), anonymous closures forbid static proofs (`E0534`), public signatures cannot leak private proof Type Functions (`E0910`), and `.rili` interfaces verify contravariant entry / covariant exit proof compatibility and bidirectional public type-invariant compatibility (`E0552`).
+- **Strict separation of `:` / `->` vs. `|>` (`E0306`, `E0344`, `E0534`)**: `:` and `->` denote ordinary types; placing a `proof type` directly in any type position (`x: Nat`, `let x: Nat = 5`, `-> Nat`, `fn() -> Nat`) fails `E0306`. Always introduce static proofs with `|>`. Whenever the leading proof uniquely determines a concrete non-domain subject type, the base type may be omitted uniformly across all positions: generic value parameters (`<cap |> Positive = 64>`), type-function value parameters (`\n |> Positive -> ...`), function/`eff`/callable/closure parameters (`x |> Nat`, `k |> In<m>`, `fn(int, |> NonZero) -> |> Nat`), immutable `let` bindings (`let x |> Nat = 5`), and returns (`-> |> Nat`, `-> new |> NonEmptySpan`). When the subject parameter is an unconstrained/constrained generic or closed type set (e.g., `NonEmpty`, `SameLen`, `T: Orderable`), or a return wraps the subject in `?T`/`!<T, E>`, write the explicit base type (`xs: []int |> NonEmpty`, `-> new ?int |> WithinLen<xs>`); omitting an undetermined base type on a signature/generic parameter fails `E0344` (immutable `let xs |> NonEmpty = [1]` still infers its type from the RHS).
+- **`proof` phase (`proof fn`, `proof type`, `proof rank`, `pre(...)`) & pure `<...>` arguments (`E0306`, `E0814`)**: `proof` is a reserved keyword defining the erased verification stage alongside `meta` and runtime `fn`. `proof type` declares `bool`-returning proof predicates (ordinary `type F = \...` strictly produces types), `proof fn` declares pure symbolic proof-stage helpers (including Prelude `pub proof fn pre<T>(x: T) -> T` referring to call-entry state in postconditions), and `proof rank <expr>` inside a function or loop `where` clause declares a well-founded termination measure (lexicographic tuple or non-negative integer expression) that strictly decreases on every back-edge / recursive call and clears `@diverge`. Call discipline is strict: `proof` may call `proof`, dual-phase built-ins, and `meta` with compile-time constant arguments (`E0814` on runtime args); runtime `fn` and `meta` cannot call `proof`. Generic and proof `<...>` arguments accept pure expressions (arithmetic, `len`, `pre`, `meta fn`, and `proof fn` calls; parenthesize `>`/`>=`/`>>`).
+- **First-class pervasive proofs, loop invariants, & layered solver (`E0323`, `E0362`, `E0534`, `E0910`, `E0552`)**: Leading generic type parameters of a `proof type` are deduced automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> In<m>`, `-> new []U |> SameLen<xs>`). All-constant calls run the static evaluator; symbolic runtime arguments lower to NNF predicates discharged by the layered pure-Rust solver (Layer 0 EUF congruence, Layer 1 sparse potential difference graph, Layer 2 lazy Dual Simplex LIA for `2 * i + 1`, `a + b <= c`, `lo + hi == 2 * mid`, Layer 3 targeted 2D stride bounds `h * stride <= len(buf)` and isolated IEEE-754 `f64` classification/interval domain `NonNaN`/`Finite`/`NonZeroF`/`PositiveF`/`NonNegF`/`BetweenF`/`UnitInterval`, plus container element proof `AllInBounds`). `CallableType` values, closures, function tables, and `ctl(...)` continuations carry contravariant preconditions and covariant postconditions matched under positional α-equivalence (`E0534` on incompatibility). `while` and `for` loops admit a single inline same-line invariant (`for 0..n as i Len<out, i> { ... }`) or a loop-private braceless `where` clause (`where proof type ...; Inv<...>; proof rank ...`) verified at loop entry and back-edges. Non-opaque (and defining-scope opaque) nominal invariant types support `derive(base, \mut d -> ...)` with an inline closure, re-verifying the invariant at closure exit (`E0323`) while forbidding mid-closure `ref`/`mut` draft coercion (`E0536`). Public signatures cannot leak private `proof type`s (`E0910`), `.rili` interfaces verify contravariant entry / covariant exit proof compatibility and bidirectional public type-invariant compatibility (`E0552`), failed obligations emit minimal zero-seeking counterexamples and context slices, and `ril inspect --include proofs` reports proved operations and terminating loops/functions.
 - **Immutable `let` proofs (`E0120`, `E0323`)**: `let x |> Proof = expr` and `let x: T |> Proof = expr` verify `Proof` on `expr` and seed the proved facts into the block's DBM environment. Static proofs on `var`, `let mut`, `let ^mut`, `let ref`, `let via`, and `let ... else` bindings are prohibited (`E0120`).
-- **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam`, `MetaParam`, `CallableType` parameter, `StaticValueParamDecl`, `TypeFnParam`, or named `ReturnSpec` with a leading `StaticProof` / `PipelineConstraint` may omit its explicit type (`E0544` if neither type nor proof is written; `E0344` if the leading proof does not uniquely determine a concrete type). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
+- **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam`, `MetaParam`, `CallableType` parameter, `StaticValueParamDecl`, `TypeFnParam`, or `ReturnSpec` with a leading `StaticProof` / `PipelineConstraint` may omit its explicit type (`E0544` if neither type nor proof is written; `E0344` if the leading proof does not uniquely determine a concrete type). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
 
 ```ebnf
 FunctionDecl         ::= { MetaAttr } [ Visibility ] "fn" ValueName [ GenericParams ]
                          "(" [ ParameterList ] ")" ReturnSpec
                          [ SignatureWhereClause ] [ Block ]
+ProofFnDecl          ::= { MetaAttr } [ Visibility ] "proof" "fn" ValueName [ GenericParams ]
+                         "(" [ ParameterList ] ")" ReturnSpec [ Block ]
 SignatureWhereClause ::= "where" SignatureWhereList
 SignatureWhereList   ::= SignatureWhereItem { Separator SignatureWhereItem } [ Separator ]
-SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl | WhereProof
+SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl | ProofFnDecl | WhereProof | ProofRankItem
 WhereProof           ::= [ "->" ] QualifiedName [ GenericArgs ]
+ProofRankItem        ::= "proof" "rank" Expression
 ParameterList        ::= Parameter { "," Parameter } [ "," ]
 Parameter            ::= RegularParam | MetaParam
 RegularParam         ::= [ ParameterMode ] ( ValueName | Wildcard )
@@ -2280,7 +2282,7 @@ test_returns()
 ```ril
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
-type HasRows = \s: Shelf -> len(s.rows) > 0
+proof type HasRows = \s: Shelf -> len(s.rows) > 0
 
 fn shared_shelf(^mut cell: Cell) &^mut &return(^mut cell) -> new Shelf |> HasRows {
     Shelf.{ rows: [^mut cell] }

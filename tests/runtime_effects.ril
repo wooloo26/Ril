@@ -541,8 +541,8 @@ fn main() -> () {
 }
 
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
-type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-type WindowLen = \xs: []int, a: int, b: int -> len(xs) == b - a
+proof type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
+proof type WindowLen = \xs: []int, a: int, b: int -> len(xs) == b - a
 type Port(int) |> Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 
@@ -636,7 +636,7 @@ fn main() -> () {
 }
 
 -- @case effect_op_dbm_static_proof_roundtrip run-pass backend=both
-type Below = \x: int, hi: int -> 0 <= x && x < hi
+proof type Below = \x: int, hi: int -> 0 <= x && x < hi
 eff Rand {
     fn next_below(hi |> Positive) -> int |> Below<hi>
     ctl ask_below(hi |> Positive) -> int |> Below<hi>

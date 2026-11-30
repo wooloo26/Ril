@@ -84,7 +84,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
 /// be added, edited, or moved without touching compiler code.
 pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     use Intrinsic::*;
-    use PrimitivePhase::{Both, Runtime, Static};
+    use PrimitivePhase::{Both, Proof, Runtime, Static};
     &[
         // Prelude
         prim("Prelude", "len", Both, Some("ril_rt_len"), Some(Len)),
@@ -119,7 +119,23 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(PlatformTargetArch),
         ),
-        prim("Prelude", "has_key", Static, None, Some(HasKey)),
+        prim("Prelude", "has_key", Proof, None, Some(HasKey)),
+        prim("Prelude", "pre", Proof, None, Some(Pre)),
+        prim(
+            "Prelude",
+            "float_is_non_nan",
+            Proof,
+            None,
+            Some(FloatIsNonNaN),
+        ),
+        prim(
+            "Prelude",
+            "float_is_finite",
+            Proof,
+            None,
+            Some(FloatIsFinite),
+        ),
+        prim("Prelude", "all_in_bounds", Proof, None, Some(AllInBounds)),
         prim("Prelude", "panic", Both, Some("ril_rt_panic"), Some(Panic)),
         // Io / File
         prim("Io", "print", Runtime, Some("ril_rt_print"), Some(Print)),
@@ -710,6 +726,7 @@ pub(super) fn bodyless(
         return Err(missing_body(function.name.span));
     };
     if function.is_meta == expected.is_meta
+        && function.is_proof == expected.is_proof
         && signature(file, function.name.span, declaration, &function.generics)
             == signature(
                 registered,

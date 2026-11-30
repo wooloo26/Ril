@@ -117,6 +117,8 @@ impl Interface {
                 shape.effects.clear();
                 shape.state.clear();
             }
+            shape.preconditions.clear();
+            shape.postconditions.clear();
             let shape = Ty::Callable(std::sync::Arc::new(shape))
                 .qualified_display(&program.hir)
                 .to_string();
@@ -541,7 +543,12 @@ impl Interface {
                         .zip(&export.parameter_defaults)
                         .all(|(old, new)| old.is_none() || new.is_some())
                     && export_proofs_entail(&baseline.parameter_proofs, &export.parameter_proofs)
-                    && export_proofs_entail(&export.return_proofs, &baseline.return_proofs)
+                    && crate::ty::proofs::export_proofs_entail_post(
+                        &baseline.parameter_proofs,
+                        &[],
+                        &export.return_proofs,
+                        &baseline.return_proofs,
+                    )
                     && if baseline.domain.is_empty() {
                         baseline.summary.subsumes(&export.summary)
                     } else {
@@ -549,11 +556,29 @@ impl Interface {
                     }
             });
             if !compatible {
-                diagnostics.push(Diagnostic::error(
+                let mut diag = Diagnostic::error(
                     Code::E0552,
                     revised.map_or(baseline.span, |entry| entry.span),
                     format!("incompatible published interface for {name}"),
-                ));
+                );
+                if let Some(export) = revised {
+                    if !export_proofs_entail(&baseline.parameter_proofs, &export.parameter_proofs) {
+                        diag = diag.with_note(
+                            "parameter static preconditions were strengthened relative to the published interface",
+                        );
+                    }
+                    if !crate::ty::proofs::export_proofs_entail_post(
+                        &baseline.parameter_proofs,
+                        &[],
+                        &export.return_proofs,
+                        &baseline.return_proofs,
+                    ) {
+                        diag = diag.with_note(
+                            "return static postconditions were weakened relative to the published interface",
+                        );
+                    }
+                }
+                diagnostics.push(diag);
             }
         }
         for (name, baseline) in &self.declarations {
@@ -582,7 +607,7 @@ fn declaration_source(file: &ril_hir::File) -> String {
     fn omit_bodies(ast: &Ast, items: &[StmtId], replacements: &mut Vec<(Span, &'static str)>) {
         for &item in items {
             match &ast.stmt(item).value.kind {
-                StmtKind::Function(function) if !function.is_meta => {
+                StmtKind::Function(function) if !function.is_meta && !function.is_proof => {
                     omit_bodies(ast, &function.helpers, replacements);
                     if let Some(body) = function.body {
                         let repl = if function.helpers.is_empty() {

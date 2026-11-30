@@ -20,7 +20,7 @@ impl Analyzer<'_> {
         }
         ctx.in_function = true;
         ctx.set_caller_storage(outer);
-        ctx.runtime = !fun.is_meta;
+        ctx.runtime = !fun.is_meta && !fun.is_proof;
         ctx.expected = fun.signature.result_mode;
         ctx.formals = fun
             .signature
@@ -990,7 +990,9 @@ impl Analyzer<'_> {
                     }
                     merge_sum(&mut reads, branch_reads);
                 }
-                Expr::While { condition, body } => {
+                Expr::While {
+                    condition, body, ..
+                } => {
                     let mut loop_reads = BTreeMap::new();
                     match condition {
                         Condition::Expr(e) => {
@@ -1789,7 +1791,9 @@ impl Analyzer<'_> {
                         walk_expr(ast, arm.body, holes, meta);
                     }
                 }
-                Expr::While { condition, body } => {
+                Expr::While {
+                    condition, body, ..
+                } => {
                     match condition {
                         Condition::Expr(e) | Condition::Binding { value: e, .. } => {
                             walk_expr(ast, *e, holes, meta);

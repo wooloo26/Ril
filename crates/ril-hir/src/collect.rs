@@ -436,7 +436,11 @@ impl Program {
                     }
                     _ => false,
                 };
-                !fun.is_meta && fun.generics.is_empty() && signature.params.is_empty() && result_ok
+                !fun.is_meta
+                    && !fun.is_proof
+                    && fun.generics.is_empty()
+                    && signature.params.is_empty()
+                    && result_ok
             }
             _ => false,
         });

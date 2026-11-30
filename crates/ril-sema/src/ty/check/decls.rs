@@ -30,6 +30,8 @@ impl Checker<'_> {
         let mut env = Env::new(file, def.scope);
         if function.is_meta {
             env.phase = Phase::MetaValue;
+        } else if function.is_proof {
+            env.phase = Phase::Proof;
         }
         if let Some(parameter) = function
             .generics
@@ -131,10 +133,13 @@ impl Checker<'_> {
         let mut local = env.clone();
         local.phase = if fun.is_meta {
             Phase::MetaValue
+        } else if fun.is_proof {
+            Phase::Proof
         } else {
             Phase::Runtime
         };
         if !fun.is_meta
+            && !fun.is_proof
             && (!fun.generics.is_empty() || fun.signature.params.iter().any(|param| param.is_meta))
         {
             local.staging_owner = Some(fun.name.span);
@@ -162,6 +167,36 @@ impl Checker<'_> {
                 || !call.state.is_empty()
             {
                 self.error(Code::E0813, span, "meta fn must be pure");
+            }
+        } else if fun.is_proof {
+            if call.result.contains_type_value() {
+                self.error(Code::E0812, span, "proof fn cannot return a type value");
+            }
+            if call.open_effects
+                || call.direct_open_effects
+                || call.open_state
+                || !call.effects.is_empty()
+                || !call.effect_vars.is_empty()
+                || !call.state.is_empty()
+            {
+                self.error(Code::E0813, span, "proof fn must be pure");
+            }
+            for (syntax_param, param) in fun.signature.params.iter().zip(&call.parameters) {
+                if param.mode != Mode::Plain {
+                    let pspan = syntax_param.name.as_ref().map_or(span, |n| n.span);
+                    self.error(
+                        Code::E0401,
+                        pspan,
+                        "proof fn forbids non-plain parameter modes",
+                    );
+                }
+            }
+            if fun.signature.result_mode != Mode::Plain {
+                self.error(
+                    Code::E0546,
+                    span,
+                    "proof fn forbids return mode annotations",
+                );
             }
         } else if call.result.contains_type_value() {
             self.error(
@@ -296,7 +331,22 @@ impl Checker<'_> {
             }
         }
         self.collect_export_proofs(local.file, id, fun);
+        if let Some(rank_expr) = fun.rank {
+            let formal_ids: Vec<Option<DefinitionId>> = fun
+                .signature
+                .params
+                .iter()
+                .map(|p| p.name.as_ref().and_then(|n| self.resolve(n.span)))
+                .collect();
+            if self
+                .snapshot_and_verify_rank(&mut local, rank_expr, fun.name.span)
+                .is_some()
+            {
+                local.active_fn_rank = Some((id, local.file, formal_ids, rank_expr));
+            }
+        }
         if let Some(body) = fun.body {
+            let diags_before_body = self.diagnostics.len();
             let prev_captured = std::mem::take(&mut self.captured_locals);
             self.collect_captured_locals(local.file, body);
             local.return_scope = Some(self.ast(local.file).expr(body).span);
@@ -305,6 +355,12 @@ impl Checker<'_> {
             self.expect(&mut local, body, &call.result);
             local.checking_fn_tail = false;
             self.captured_locals = prev_captured;
+            if fun.rank.is_some()
+                && local.active_fn_rank.is_some()
+                && self.diagnostics.len() == diags_before_body
+            {
+                self.proved_terminating_fns.insert(id);
+            }
         }
     }
 
@@ -782,7 +838,11 @@ impl Checker<'_> {
                         }
                     }
                     TypeDefinition::Function(params, body) => {
-                        local.phase = Phase::TypeEval;
+                        local.phase = if decl.is_proof {
+                            Phase::Proof
+                        } else {
+                            Phase::TypeEval
+                        };
                         local.checking_type_template = true;
                         // Style A well-formedness: if a type function starts with a value
                         // parameter, all value parameters must precede trailing type parameters,
@@ -822,14 +882,28 @@ impl Checker<'_> {
                         self.generic_env(&mut local, params);
                         let ty = self.expr(&mut local, *body, None);
                         let norm = self.normalize(&ty);
-                        if !matches!(
+                        if decl.is_proof {
+                            if !matches!(norm, Ty::Bool | Ty::Never | Ty::Unknown | Ty::Infer(_)) {
+                                self.error(
+                                    Code::E0306,
+                                    self.ast(local.file).expr(*body).span,
+                                    "proof type must return `bool`",
+                                );
+                            }
+                        } else if matches!(norm, Ty::Bool) {
+                            self.error(
+                                Code::E0306,
+                                self.ast(local.file).expr(*body).span,
+                                "boolean proof predicates must be declared with `proof type`",
+                            );
+                        } else if !matches!(
                             norm,
-                            Ty::TypeValue(_) | Ty::Bool | Ty::Never | Ty::Unknown | Ty::Infer(_)
+                            Ty::TypeValue(_) | Ty::Never | Ty::Unknown | Ty::Infer(_)
                         ) {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.file).expr(*body).span,
-                                "type function must return a type value `<T>` or `bool`",
+                                "type function must return a type value `<T>`",
                             );
                         }
                     }
@@ -950,6 +1024,23 @@ impl Checker<'_> {
                     } else {
                         Mode::New
                     };
+                    // Duality: any unconditional unary return proof on the ctl op becomes
+                    // the parameter precondition of the linear continuation `k: ctl(...)`.
+                    let k_preconditions: Vec<crate::ty::proofs::ExportProof> = expected
+                        .postconditions
+                        .iter()
+                        .filter(|p| {
+                            !p.is_payload
+                                && p.pred.as_ref().is_some_and(|pred| {
+                                    !pred.any_atom(&mut |a| match a {
+                                        crate::ty::dbm::ProofAtom::Val(pp)
+                                        | crate::ty::dbm::ProofAtom::Len(pp) => pp.param_idx != 0,
+                                        crate::ty::dbm::ProofAtom::Const(_) => false,
+                                    })
+                                })
+                        })
+                        .cloned()
+                        .collect();
                     let k_ty = Ty::Callable(Arc::new(Callable {
                         is_ctl: true,
                         parameters: k_params,
@@ -962,7 +1053,10 @@ impl Checker<'_> {
                         direct_open_effects: residual_open.1,
                         state: Vec::new(),
                         open_state: false,
+                        preconditions: k_preconditions,
+                        postconditions: Vec::new(),
                     }));
+                    expected.postconditions.clear();
                     expected.parameters.push(crate::ty::Parameter {
                         label: None,
                         mode: Mode::Plain,
@@ -1046,19 +1140,15 @@ impl Checker<'_> {
                 let call = self.declare_function(id);
                 if !callee
                     && (self.is_meta_fn(id)
+                        || self.is_proof_fn(id)
                         || call.parameters.iter().any(|parameter| parameter.is_meta))
                 {
-                    self.error(
-                        Code::E0810,
-                        span,
-                        "meta fn requires direct saturated application",
-                    );
-                } else if !callee && self.hir.has_static_param_proof(id) {
-                    self.error(
-                        Code::E0534,
-                        span,
-                        "function with static parameter proof cannot be used as a first-class callable; call directly or wrap in a closure",
-                    );
+                    let msg = if self.is_proof_fn(id) {
+                        "proof fn cannot be used as a first-class runtime callable"
+                    } else {
+                        "meta fn requires direct saturated application"
+                    };
+                    self.error(Code::E0810, span, msg);
                 } else if !callee && call.has_open_effect_param() {
                     self.error(
                         Code::E0534,
@@ -1135,18 +1225,13 @@ impl Checker<'_> {
                     )
                 {
                     let call = self.declare_function(id);
-                    if !callee && self.is_meta_fn(id) {
-                        self.error(
-                            Code::E0810,
-                            span,
-                            "meta fn requires direct saturated application",
-                        );
-                    } else if !callee && self.hir.has_static_param_proof(id) {
-                        self.error(
-                            Code::E0534,
-                            span,
-                            "function with static proof requirement cannot be used as a first-class callable; call directly or wrap in a closure",
-                        );
+                    if !callee && (self.is_meta_fn(id) || self.is_proof_fn(id)) {
+                        let msg = if self.is_proof_fn(id) {
+                            "proof fn cannot be used as a first-class runtime callable"
+                        } else {
+                            "meta fn requires direct saturated application"
+                        };
+                        self.error(Code::E0810, span, msg);
                     } else if !callee && call.has_open_effect_param() {
                         self.error(
                             Code::E0534,
@@ -1219,6 +1304,13 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         def.stmt.is_some_and(|stmt| {
             matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_meta)
+        })
+    }
+
+    pub(in crate::ty) fn is_proof_fn(&self, id: DefinitionId) -> bool {
+        let def = self.hir.definition(id);
+        def.stmt.is_some_and(|stmt| {
+            matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_proof)
         })
     }
 }

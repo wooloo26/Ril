@@ -590,7 +590,9 @@ fn walk_expr(
                 walk_expr(ctx, typed, file_id, ast, src, *n, in_loop, in_fallible_fn);
             }
         }
-        Expr::While { condition, body } => {
+        Expr::While {
+            condition, body, ..
+        } => {
             if let Condition::Expr(c) = condition {
                 if is_bool_lit(ast, *c, false) && ctx.may_fire(&registry::UNREACHABLE_CODE) {
                     ctx.report(
@@ -1324,6 +1326,7 @@ fn fn_is_meta_or_has_proofs(typed: &TypedProgram, def_id: ril_hir::DefinitionId)
     match &ast.stmt(stmt_id).value.kind {
         StmtKind::Function(fun) => {
             fun.is_meta
+                || fun.is_proof
                 || fun
                     .signature
                     .params

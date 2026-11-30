@@ -141,6 +141,7 @@ impl<'src> TokenIndex<'src> {
     /// Checks whether a `<...>` or `!<...>` list starting at `open_idx` ends with `,` before `>`.
     fn angle_has_trailing_comma(&self, open_idx: usize, limit_end: usize) -> bool {
         let mut depth = 0usize;
+        let mut groups: Vec<&str> = Vec::new();
         let mut idx = open_idx;
         let mut prev_comma = false;
         while let Some(tok) = self.code_tokens.get(idx) {
@@ -149,6 +150,27 @@ impl<'src> TokenIndex<'src> {
             }
             let t = tok.text(self.source);
             match t {
+                "(" => {
+                    groups.push(")");
+                    prev_comma = false;
+                }
+                "[" => {
+                    groups.push("]");
+                    prev_comma = false;
+                }
+                ".{" | "{" => {
+                    groups.push("}");
+                    prev_comma = false;
+                }
+                ")" | "]" | "}" if !groups.is_empty() => {
+                    if groups.last().copied() == Some(t) {
+                        groups.pop();
+                    }
+                    prev_comma = false;
+                }
+                _ if !groups.is_empty() => {
+                    prev_comma = false;
+                }
                 "<" | "!<" => {
                     depth += 1;
                     prev_comma = false;

@@ -1,9 +1,15 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, HashSet},
+};
 
 use ril_hir::DefinitionId;
 use serde::{Deserialize, Serialize};
 
-pub(super) const MAX_DBM_ATOMS: usize = 64;
+use super::simplex::{DualSimplex, SatResult, canonicalize_lin_le};
+
+pub(super) const MAX_DBM_ATOMS: usize = 2048;
+const MAX_FM_PAIRS: usize = 256;
 
 /// A statically tracked variable or nested field/tuple/inner path.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -32,16 +38,32 @@ pub(crate) struct ProofPlace {
     pub(crate) param_idx: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) path: Vec<String>,
+    /// True when referring to call-entry state via `pre(place)` in a postcondition.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) is_entry: bool,
 }
 
 /// Canonical constant key used in symbolic `Contains` predicates (`In(m)` / `In(s)`).
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub(crate) enum KeyConst {
     Int(i128),
+    F64(u64),
     Str(String),
     Bool(bool),
     Bytes(Vec<u8>),
     Unit,
+}
+
+/// IEEE-754 `f64` classification / interval constraint kind stored in `ProofPred::FloatBound`.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub(crate) enum FloatConstraint {
+    NonNaN,
+    Finite,
+    NonZero,
+    Ge,
+    Gt,
+    Le,
+    Lt,
 }
 
 /// Symbolic integer/key/container atom in a lowered Type-Function predicate.
@@ -87,6 +109,34 @@ pub(crate) enum ProofPred<A> {
         #[serde(default)]
         negated: bool,
     },
+    /// General linear integer inequality `Σ coeff_i * atom_i <= bound` (Layer 2 Dual Simplex).
+    LinLe {
+        terms: Vec<(A, i128)>,
+        bound: i128,
+    },
+    /// Targeted 2D stride / rectangle product bound `a * b <= rhs` (with `a >= 0, b >= 0`).
+    MulLe {
+        a: A,
+        b: A,
+        rhs: A,
+        #[serde(default)]
+        negated: bool,
+    },
+    /// IEEE-754 `f64` classification or constant interval bound on `atom`.
+    FloatBound {
+        atom: A,
+        constraint: FloatConstraint,
+        rhs: Option<A>,
+        #[serde(default)]
+        negated: bool,
+    },
+    /// Container element proof: every element `i` of `elems` satisfies `0 <= i < len(target)`.
+    AllInBounds {
+        elems: A,
+        target: A,
+        #[serde(default)]
+        negated: bool,
+    },
     /// Propositional boolean atom (`atom == true` when `!negated`, `atom == false` when `negated`).
     Bool {
         atom: A,
@@ -120,6 +170,30 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::diff_le(lhs.clone(), rhs.clone(), offset),
             Self::diff_le(rhs, lhs, neg),
         ])
+    }
+
+    pub(crate) fn lin_le(terms: Vec<(A, i128)>, bound: i128) -> Self
+    where
+        A: Ord,
+    {
+        let (canon, rhs) = canonicalize_lin_le(terms, bound);
+        match canon.as_slice() {
+            [] => {
+                if 0 <= rhs {
+                    Self::True
+                } else {
+                    Self::False
+                }
+            }
+            [(a, 1)] => Self::diff_le(Some(a.clone()), None, rhs),
+            [(a, -1)] => Self::diff_le(None, Some(a.clone()), rhs),
+            [(a, 1), (b, -1)] => Self::diff_le(Some(a.clone()), Some(b.clone()), rhs),
+            [(a, -1), (b, 1)] => Self::diff_le(Some(b.clone()), Some(a.clone()), rhs),
+            _ => Self::LinLe {
+                terms: canon,
+                bound: rhs,
+            },
+        }
     }
 
     pub(crate) fn and(items: Vec<Self>) -> Self {
@@ -214,6 +288,48 @@ impl<A: Clone + Eq> ProofPred<A> {
                 atom: atom.clone(),
                 negated: !negated,
             },
+            Self::MulLe { a, b, rhs, negated } => Self::MulLe {
+                a: a.clone(),
+                b: b.clone(),
+                rhs: rhs.clone(),
+                negated: !negated,
+            },
+            Self::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => Self::FloatBound {
+                atom: atom.clone(),
+                constraint: *constraint,
+                rhs: rhs.clone(),
+                negated: !negated,
+            },
+            Self::AllInBounds {
+                elems,
+                target,
+                negated,
+            } => Self::AllInBounds {
+                elems: elems.clone(),
+                target: target.clone(),
+                negated: !negated,
+            },
+            Self::LinLe { terms, bound } => {
+                let mut neg_terms = Vec::with_capacity(terms.len());
+                for (a, c) in terms {
+                    let Some(nc) = c.checked_neg() else {
+                        return Self::True;
+                    };
+                    neg_terms.push((a.clone(), nc));
+                }
+                match bound.checked_neg().and_then(|n| n.checked_sub(1)) {
+                    Some(nb) => Self::LinLe {
+                        terms: neg_terms,
+                        bound: nb,
+                    },
+                    None => Self::True,
+                }
+            }
             Self::And(ps) => Self::or(ps.iter().map(Self::negate).collect()),
             Self::Or(ps) => Self::and(ps.iter().map(Self::negate).collect()),
         }
@@ -274,6 +390,45 @@ impl<A: Clone + Eq> ProofPred<A> {
                 atom: f(atom)?,
                 negated: *negated,
             },
+            Self::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
+                a: f(a)?,
+                b: f(b)?,
+                rhs: f(rhs)?,
+                negated: *negated,
+            },
+            Self::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => ProofPred::FloatBound {
+                atom: f(atom)?,
+                constraint: *constraint,
+                rhs: match rhs {
+                    Some(r) => Some(f(r)?),
+                    None => None,
+                },
+                negated: *negated,
+            },
+            Self::AllInBounds {
+                elems,
+                target,
+                negated,
+            } => ProofPred::AllInBounds {
+                elems: f(elems)?,
+                target: f(target)?,
+                negated: *negated,
+            },
+            Self::LinLe { terms, bound } => {
+                let mut mapped = Vec::with_capacity(terms.len());
+                for (a, c) in terms {
+                    mapped.push((f(a)?, *c));
+                }
+                ProofPred::LinLe {
+                    terms: mapped,
+                    bound: *bound,
+                }
+            }
             Self::And(ps) => {
                 let mut out = Vec::with_capacity(ps.len());
                 for p in ps {
@@ -303,6 +458,10 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::DiffEq3 { target, hi, lo, .. } => f(target) || f(hi) || f(lo),
             Self::Contains { container, key, .. } => f(container) || f(key),
             Self::Bool { atom, .. } => f(atom),
+            Self::MulLe { a, b, rhs, .. } => f(a) || f(b) || f(rhs),
+            Self::FloatBound { atom, rhs, .. } => f(atom) || rhs.as_ref().is_some_and(f),
+            Self::AllInBounds { elems, target, .. } => f(elems) || f(target),
+            Self::LinLe { terms, .. } => terms.iter().any(|(a, _)| f(a)),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_atom(f)),
         }
     }
@@ -343,20 +502,182 @@ pub(super) enum Atom {
     Zero,
     Val(Place),
     Len(Place),
+    EntryVal(Place),
+    EntryLen(Place),
     KeyConst(KeyConst),
     Proof(ProofAtom),
     Temp(u32),
 }
 
-/// Closed Difference-Bound Matrix over `{Zero} ∪ active integer/length atoms`,
+/// Isolated IEEE-754 `f64` classification and constant-interval abstract domain per atom.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct FloatFacts {
+    pub(super) non_nan: bool,
+    pub(super) finite: bool,
+    pub(super) non_zero: bool,
+    pub(super) lo: Option<(f64, bool)>,
+    pub(super) hi: Option<(f64, bool)>,
+}
+
+impl FloatFacts {
+    fn is_unsat(&self) -> bool {
+        if let (Some((l, li)), Some((h, hi))) = (self.lo, self.hi) {
+            if l > h || (l == h && (!li || !hi)) {
+                return true;
+            }
+            if l == 0.0 && h == 0.0 && self.non_zero {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn apply(&mut self, c: FloatConstraint, rhs_val: Option<f64>) {
+        match c {
+            FloatConstraint::NonNaN => {
+                self.non_nan = true;
+            }
+            FloatConstraint::Finite => {
+                self.finite = true;
+                self.non_nan = true;
+            }
+            FloatConstraint::NonZero => {
+                self.non_nan = true;
+                self.non_zero = true;
+            }
+            FloatConstraint::Ge => {
+                let Some(v) = rhs_val else {
+                    return;
+                };
+                if !v.is_nan() {
+                    self.non_nan = true;
+                    if v > 0.0 {
+                        self.non_zero = true;
+                    }
+                    self.lo = Some(match self.lo {
+                        None => (v, true),
+                        Some((cur, _)) if v > cur => (v, true),
+                        Some((cur, ci)) if v == cur => (cur, ci),
+                        Some(other) => other,
+                    });
+                }
+            }
+            FloatConstraint::Gt => {
+                let Some(v) = rhs_val else {
+                    return;
+                };
+                if !v.is_nan() {
+                    self.non_nan = true;
+                    if v >= 0.0 {
+                        self.non_zero = true;
+                    }
+                    self.lo = Some(match self.lo {
+                        None => (v, false),
+                        Some((cur, _)) if v >= cur => (v, false),
+                        Some(other) => other,
+                    });
+                }
+            }
+            FloatConstraint::Le => {
+                let Some(v) = rhs_val else {
+                    return;
+                };
+                if !v.is_nan() {
+                    self.non_nan = true;
+                    if v < 0.0 {
+                        self.non_zero = true;
+                    }
+                    self.hi = Some(match self.hi {
+                        None => (v, true),
+                        Some((cur, _)) if v < cur => (v, true),
+                        Some((cur, ci)) if v == cur => (cur, ci),
+                        Some(other) => other,
+                    });
+                }
+            }
+            FloatConstraint::Lt => {
+                let Some(v) = rhs_val else {
+                    return;
+                };
+                if !v.is_nan() {
+                    self.non_nan = true;
+                    if v <= 0.0 {
+                        self.non_zero = true;
+                    }
+                    self.hi = Some(match self.hi {
+                        None => (v, false),
+                        Some((cur, _)) if v <= cur => (v, false),
+                        Some(other) => other,
+                    });
+                }
+            }
+        }
+    }
+
+    fn entails(&self, c: FloatConstraint, rhs_val: Option<f64>) -> bool {
+        match c {
+            FloatConstraint::NonNaN => self.non_nan || self.finite,
+            FloatConstraint::Finite => self.finite,
+            FloatConstraint::NonZero => self.non_zero,
+            FloatConstraint::Ge => rhs_val.is_some_and(|v| self.lo.is_some_and(|(l, _)| l >= v)),
+            FloatConstraint::Gt => {
+                rhs_val.is_some_and(|v| self.lo.is_some_and(|(l, inc)| l > v || (l == v && !inc)))
+            }
+            FloatConstraint::Le => rhs_val.is_some_and(|v| self.hi.is_some_and(|(h, _)| h <= v)),
+            FloatConstraint::Lt => {
+                rhs_val.is_some_and(|v| self.hi.is_some_and(|(h, inc)| h < v || (h == v && !inc)))
+            }
+        }
+    }
+
+    fn join(a: &Self, b: &Self) -> Self {
+        let lo = match (a.lo, b.lo) {
+            (Some((la, ia)), Some((lb, ib))) => {
+                if la < lb {
+                    Some((la, ia))
+                } else if lb < la {
+                    Some((lb, ib))
+                } else {
+                    Some((la, ia || ib))
+                }
+            }
+            _ => None,
+        };
+        let hi = match (a.hi, b.hi) {
+            (Some((ha, ia)), Some((hb, ib))) => {
+                if ha > hb {
+                    Some((ha, ia))
+                } else if hb > ha {
+                    Some((hb, ib))
+                } else {
+                    Some((ha, ia || ib))
+                }
+            }
+            _ => None,
+        };
+        Self {
+            non_nan: a.non_nan && b.non_nan,
+            finite: a.finite && b.finite,
+            non_zero: a.non_zero && b.non_zero,
+            lo,
+            hi,
+        }
+    }
+}
+
+/// Sparse Potential-Maintained Difference Graph over `{Zero} ∪ active integer/length atoms`,
 /// augmented with canonical disequalities `(u, v, k)` (`u - v != k`, `u < v`),
 /// sum bounds, 3-variable difference equalities, container membership facts, and boolean facts.
 #[derive(Clone, Debug)]
 pub(super) struct Dbm {
     atoms: Vec<Atom>,
     index: HashMap<Atom, usize>,
-    /// Row-major `n * n` matrix: `mat[u * n + v] == Some(c)` means `atoms[u] - atoms[v] <= c`.
-    mat: Vec<Option<i128>>,
+    /// Outgoing edges: `(v, c)` in `out_edges[u]` means `atoms[u] - atoms[v] <= c`.
+    out_edges: Vec<Vec<(usize, i128)>>,
+    /// Incoming edges mirror: `(u, c)` in `in_edges[v]` means `atoms[u] - atoms[v] <= c`.
+    in_edges: Vec<Vec<(usize, i128)>>,
+    /// Feasible vertex potentials: `pot[u] - pot[v] <= c` for every edge `(u -> v, c)`, with `pot[0] == 0`.
+    pot: Vec<i128>,
     /// Canonical disequalities `(u, v, k)` with `u < v` meaning `atoms[u] - atoms[v] != k`.
     non_equal: HashSet<(usize, usize, i128)>,
     /// Canonical sum upper bounds `(a, b, c, k)` with `a <= b` meaning `atoms[a] + atoms[b] <= atoms[c] + k`.
@@ -369,6 +690,18 @@ pub(super) struct Dbm {
     not_contains: HashSet<(Atom, Atom)>,
     /// Proven boolean facts on boolean atoms: `atom -> bool`.
     bool_facts: HashMap<Atom, bool>,
+    /// Layer 2 general linear integer inequalities: `Σ coeff_i * atoms[idx_i] <= rhs`.
+    lin_le: Vec<(Vec<(usize, i128)>, i128)>,
+    /// Layer 0 EUF pure function applications: `(def_id, args, result_atom)`.
+    pure_apps: Vec<(DefinitionId, Vec<Atom>, Atom)>,
+    /// Layer 3 targeted 2D stride / rectangle product bounds `(a, b, rhs)` with `a <= b`: `a * b <= rhs`.
+    mul_le: HashSet<(usize, usize, usize)>,
+    /// Recorded product equalities `target == a * b` for 2D stride indexing (`row = y * stride; row + x`).
+    prod_eq: HashMap<Atom, (Atom, Atom)>,
+    /// Isolated IEEE-754 `f64` classification / interval facts per atom.
+    float_facts: HashMap<Atom, FloatFacts>,
+    /// Container element proofs `(elems_atom, target_atom)`: every element `i` of `elems` has `0 <= i < len(target)`.
+    all_in_bounds: HashSet<(Atom, Atom)>,
     pub(super) unsat: bool,
     next_temp: u32,
 }
@@ -386,13 +719,21 @@ impl Dbm {
         Self {
             atoms: vec![Atom::Zero],
             index,
-            mat: vec![Some(0)],
+            out_edges: vec![Vec::new()],
+            in_edges: vec![Vec::new()],
+            pot: vec![0],
             non_equal: HashSet::new(),
             sum_le: HashSet::new(),
             diff_eq: HashSet::new(),
             contains: HashSet::new(),
             not_contains: HashSet::new(),
             bool_facts: HashMap::new(),
+            lin_le: Vec::new(),
+            pure_apps: Vec::new(),
+            mul_le: HashSet::new(),
+            prod_eq: HashMap::new(),
+            float_facts: HashMap::new(),
+            all_in_bounds: HashSet::new(),
             unsat: false,
             next_temp: 0,
         }
@@ -408,16 +749,147 @@ impl Dbm {
     }
 
     #[inline]
-    fn get(&self, u: usize, v: usize) -> Option<i128> {
-        self.mat.get(u * self.atoms.len() + v).copied().flatten()
+    fn direct_edge(&self, u: usize, v: usize) -> Option<i128> {
+        self.out_edges
+            .get(u)?
+            .iter()
+            .find_map(|&(dst, w)| (dst == v).then_some(w))
+    }
+
+    fn upsert_edge(&mut self, u: usize, v: usize, c: i128) {
+        if let Some(outs) = self.out_edges.get_mut(u) {
+            if let Some(slot) = outs.iter_mut().find(|(dst, _)| *dst == v) {
+                if c < slot.1 {
+                    slot.1 = c;
+                }
+            } else {
+                outs.push((v, c));
+            }
+        }
+        if let Some(ins) = self.in_edges.get_mut(v) {
+            if let Some(slot) = ins.iter_mut().find(|(src, _)| *src == u) {
+                if c < slot.1 {
+                    slot.1 = c;
+                }
+            } else {
+                ins.push((u, c));
+            }
+        }
+    }
+
+    /// Shortest path distance `u ~> v` (`atoms[u] - atoms[v] <= dist`) using reduced-weight Dijkstra.
+    fn shortest_dist(&self, src: usize, dst: usize) -> Option<i128> {
+        if src == dst {
+            return Some(0);
+        }
+        let n = self.n();
+        let (&pot_src, &pot_dst) = (self.pot.get(src)?, self.pot.get(dst)?);
+        if let Some(direct) = self.direct_edge(src, dst)
+            && pot_src.checked_sub(pot_dst) == Some(direct)
+        {
+            // Reduced weight is 0 — globally optimal immediately!
+            return Some(direct);
+        }
+        let mut dist: Vec<Option<i128>> = vec![None; n];
+        let mut heap: BinaryHeap<Reverse<(i128, usize)>> = BinaryHeap::new();
+        if let Some(slot) = dist.get_mut(src) {
+            *slot = Some(0);
+        }
+        heap.push(Reverse((0, src)));
+        while let Some(Reverse((d, x))) = heap.pop() {
+            if dist.get(x).copied().flatten().is_some_and(|cur| d > cur) {
+                continue;
+            }
+            if x == dst {
+                return d.checked_add(pot_src).and_then(|v| v.checked_sub(pot_dst));
+            }
+            let Some(&pot_x) = self.pot.get(x) else {
+                continue;
+            };
+            let Some(edges) = self.out_edges.get(x) else {
+                continue;
+            };
+            for &(y, w) in edges {
+                let Some(&pot_y) = self.pot.get(y) else {
+                    continue;
+                };
+                let Some(rw) = w.checked_add(pot_y).and_then(|v| v.checked_sub(pot_x)) else {
+                    continue;
+                };
+                if rw < 0 {
+                    continue;
+                }
+                let Some(nd) = d.checked_add(rw) else {
+                    continue;
+                };
+                if dist.get(y).copied().flatten().is_none_or(|cur| nd < cur) {
+                    if let Some(slot) = dist.get_mut(y) {
+                        *slot = Some(nd);
+                    }
+                    heap.push(Reverse((nd, y)));
+                }
+            }
+        }
+        None
+    }
+
+    /// Single-source shortest paths from `src` to all reachable vertices (Johnson's algorithm step).
+    fn all_dists_from(&self, src: usize) -> Vec<Option<i128>> {
+        let n = self.n();
+        let mut rdist: Vec<Option<i128>> = vec![None; n];
+        let Some(&pot_src) = self.pot.get(src) else {
+            return rdist;
+        };
+        let mut heap: BinaryHeap<Reverse<(i128, usize)>> = BinaryHeap::new();
+        if let Some(slot) = rdist.get_mut(src) {
+            *slot = Some(0);
+        }
+        heap.push(Reverse((0, src)));
+        while let Some(Reverse((d, x))) = heap.pop() {
+            if rdist.get(x).copied().flatten().is_some_and(|cur| d > cur) {
+                continue;
+            }
+            let Some(&pot_x) = self.pot.get(x) else {
+                continue;
+            };
+            let Some(edges) = self.out_edges.get(x) else {
+                continue;
+            };
+            for &(y, w) in edges {
+                let Some(&pot_y) = self.pot.get(y) else {
+                    continue;
+                };
+                let Some(rw) = w.checked_add(pot_y).and_then(|v| v.checked_sub(pot_x)) else {
+                    continue;
+                };
+                if rw < 0 {
+                    continue;
+                }
+                let Some(nd) = d.checked_add(rw) else {
+                    continue;
+                };
+                if rdist.get(y).copied().flatten().is_none_or(|cur| nd < cur) {
+                    if let Some(slot) = rdist.get_mut(y) {
+                        *slot = Some(nd);
+                    }
+                    heap.push(Reverse((nd, y)));
+                }
+            }
+        }
+        for (v, slot) in rdist.iter_mut().enumerate() {
+            if let Some(rd) = *slot {
+                *slot = self
+                    .pot
+                    .get(v)
+                    .and_then(|&pv| rd.checked_add(pot_src).and_then(|s| s.checked_sub(pv)));
+            }
+        }
+        rdist
     }
 
     #[inline]
-    fn set(&mut self, u: usize, v: usize, val: Option<i128>) {
-        let n = self.atoms.len();
-        if let Some(slot) = self.mat.get_mut(u * n + v) {
-            *slot = val;
-        }
+    fn get(&self, u: usize, v: usize) -> Option<i128> {
+        self.shortest_dist(u, v)
     }
 
     pub(super) fn fresh_temp_id(&mut self) -> u32 {
@@ -438,8 +910,10 @@ impl Dbm {
         if old_n >= MAX_DBM_ATOMS {
             return None;
         }
-        let new_n = old_n + 1;
-        let is_len = matches!(atom, Atom::Len(_) | Atom::Proof(ProofAtom::Len(_)));
+        let is_len = matches!(
+            atom,
+            Atom::Len(_) | Atom::EntryLen(_) | Atom::Proof(ProofAtom::Len(_))
+        );
         let inner_len_parent = match &atom {
             Atom::Len(p) if p.path.last().is_some_and(|s| s == "#inner") => {
                 let mut parent = p.clone();
@@ -448,21 +922,11 @@ impl Dbm {
             }
             _ => None,
         };
-        let mut new_mat = vec![None; new_n * new_n];
-        for i in 0..old_n {
-            if let (Some(src), Some(dst)) = (
-                self.mat.get(i * old_n..(i + 1) * old_n),
-                new_mat.get_mut(i * new_n..i * new_n + old_n),
-            ) {
-                dst.copy_from_slice(src);
-            }
-        }
-        if let Some(diag) = new_mat.get_mut(old_n * new_n + old_n) {
-            *diag = Some(0);
-        }
         self.atoms.push(atom.clone());
         self.index.insert(atom, old_n);
-        self.mat = new_mat;
+        self.out_edges.push(Vec::new());
+        self.in_edges.push(Vec::new());
+        self.pot.push(0);
         if is_len {
             // Axiom: every collection/string/bytes length is >= 0 (`0 - len(p) <= 0`).
             self.add_le_idx(0, old_n, 0);
@@ -481,7 +945,7 @@ impl Dbm {
         self.index.get(atom).copied()
     }
 
-    /// Incremental O(N^2) edge insertion `atoms[u] - atoms[v] <= c` preserving shortest-path closure.
+    /// Incremental Cotton-Maler potential-maintaining edge insertion `atoms[u] - atoms[v] <= c`.
     pub(super) fn add_le_idx(&mut self, u: usize, v: usize, c: i128) {
         if self.unsat {
             return;
@@ -492,42 +956,86 @@ impl Dbm {
             }
             return;
         }
-        if self.get(u, v).is_some_and(|cur| cur <= c) {
+        if self.direct_edge(u, v).is_some_and(|cur| cur <= c) {
             return;
         }
-        // Negative cycle check: `mat[v, u] + c < 0`.
-        if let Some(back) = self.get(v, u)
-            && back.checked_add(c).is_some_and(|sum| sum < 0)
-        {
-            self.unsat = true;
+        let (Some(&pot_u), Some(&pot_v)) = (self.pot.get(u), self.pot.get(v)) else {
             return;
-        }
-        let n = self.n();
-        // Snapshot row `v` and col `u` to keep closure exact while updating `mat`.
-        let mut col_u = [None; MAX_DBM_ATOMS];
-        let mut row_v = [None; MAX_DBM_ATOMS];
-        for (i, (cu, rv)) in col_u.iter_mut().zip(row_v.iter_mut()).take(n).enumerate() {
-            *cu = self.get(i, u);
-            *rv = self.get(v, i);
-        }
-        for (i, &cu) in col_u.iter().take(n).enumerate() {
-            let Some(iu) = cu else { continue };
-            let Some(iu_c) = iu.checked_add(c) else {
-                continue;
-            };
-            let row = i * n;
-            for (j, &rv) in row_v.iter().take(n).enumerate() {
-                let Some(vj) = rv else { continue };
-                let Some(cand) = iu_c.checked_add(vj) else {
+        };
+        let Some(delta) = pot_u.checked_sub(pot_v).and_then(|d| d.checked_sub(c)) else {
+            // Overflowing huge difference: ignore conservatively.
+            return;
+        };
+        if delta > 0 {
+            // Run bounded Dijkstra from `v` on reduced weights with cutoff `< delta`.
+            let n = self.n();
+            let mut dist: Vec<Option<i128>> = vec![None; n];
+            let mut heap: BinaryHeap<Reverse<(i128, usize)>> = BinaryHeap::new();
+            let mut settled: Vec<(usize, i128)> = Vec::new();
+            if let Some(slot) = dist.get_mut(v) {
+                *slot = Some(0);
+            }
+            heap.push(Reverse((0, v)));
+            while let Some(Reverse((d, x))) = heap.pop() {
+                if d >= delta {
+                    break;
+                }
+                if dist.get(x).copied().flatten().is_some_and(|cur| d > cur) {
+                    continue;
+                }
+                if x == u {
+                    // Negative cycle detected: path `v ~> u` plus new edge `u -> v` has weight < 0.
+                    self.unsat = true;
+                    return;
+                }
+                settled.push((x, d));
+                let Some(&pot_x) = self.pot.get(x) else {
                     continue;
                 };
-                if let Some(cell) = self.mat.get_mut(row + j)
-                    && cell.is_none_or(|cur| cand < cur)
+                let Some(edges) = self.out_edges.get(x) else {
+                    continue;
+                };
+                for &(y, w) in edges {
+                    let Some(&pot_y) = self.pot.get(y) else {
+                        continue;
+                    };
+                    let Some(rw) = w.checked_add(pot_y).and_then(|s| s.checked_sub(pot_x)) else {
+                        continue;
+                    };
+                    if rw < 0 {
+                        continue;
+                    }
+                    let Some(nd) = d.checked_add(rw) else {
+                        continue;
+                    };
+                    if nd < delta && dist.get(y).copied().flatten().is_none_or(|cur| nd < cur) {
+                        if let Some(slot) = dist.get_mut(y) {
+                            *slot = Some(nd);
+                        }
+                        heap.push(Reverse((nd, y)));
+                    }
+                }
+            }
+            for (x, d) in settled {
+                let inc = delta - d;
+                if let Some(slot) = self.pot.get_mut(x)
+                    && let Some(new_pot) = slot.checked_add(inc)
                 {
-                    *cell = Some(cand);
+                    *slot = new_pot;
+                }
+            }
+            // Re-anchor `pot[0] == 0` if vertex 0 shifted.
+            if let Some(&p0) = self.pot.first()
+                && p0 != 0
+            {
+                for p in &mut self.pot {
+                    if let Some(shifted) = p.checked_sub(p0) {
+                        *p = shifted;
+                    }
                 }
             }
         }
+        self.upsert_edge(u, v, c);
         self.propagate_disequalities();
     }
 
@@ -693,6 +1201,35 @@ impl Dbm {
             ProofPred::Bool { atom, negated } => {
                 self.add_bool_atom(atom.clone(), !*negated);
             }
+            ProofPred::LinLe { terms, bound } => {
+                self.add_lin_le(terms, *bound);
+            }
+            ProofPred::MulLe { a, b, rhs, negated } => {
+                if !*negated {
+                    self.add_mul_le(a.clone(), b.clone(), rhs.clone());
+                } else if self.entails_mul_le(a, b, rhs) {
+                    self.unsat = true;
+                }
+            }
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => {
+                self.add_float_bound(atom.clone(), *constraint, rhs.as_ref(), *negated);
+            }
+            ProofPred::AllInBounds {
+                elems,
+                target,
+                negated,
+            } => {
+                if !*negated {
+                    self.add_all_in_bounds(elems.clone(), target.clone());
+                } else if self.entails_all_in_bounds(elems, target) {
+                    self.unsat = true;
+                }
+            }
             ProofPred::And(ps) => {
                 for p in ps {
                     self.assume(p);
@@ -763,6 +1300,31 @@ impl Dbm {
                 }
             }
             ProofPred::Bool { atom, negated } => self.entails_bool_atom(atom, !*negated),
+            ProofPred::LinLe { .. } => self.entails_via_simplex(pred),
+            ProofPred::MulLe { a, b, rhs, negated } => {
+                if *negated {
+                    false
+                } else {
+                    self.entails_mul_le(a, b, rhs)
+                }
+            }
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => self.entails_float_bound(atom, *constraint, rhs.as_ref(), *negated),
+            ProofPred::AllInBounds {
+                elems,
+                target,
+                negated,
+            } => {
+                if *negated {
+                    false
+                } else {
+                    self.entails_all_in_bounds(elems, target)
+                }
+            }
             ProofPred::And(ps) => ps.iter().all(|p| self.entails(p)),
             ProofPred::Or(ps) => {
                 if ps.iter().any(|p| self.entails(p)) {
@@ -800,7 +1362,11 @@ impl Dbm {
             | ProofPred::DiffNe { .. }
             | ProofPred::DiffEq3 { .. }
             | ProofPred::Contains { .. }
-            | ProofPred::Bool { .. } => {
+            | ProofPred::Bool { .. }
+            | ProofPred::LinLe { .. }
+            | ProofPred::MulLe { .. }
+            | ProofPred::FloatBound { .. }
+            | ProofPred::AllInBounds { .. } => {
                 *budget -= 1;
                 let mut copy = self.clone();
                 copy.assume(neg_pred);
@@ -846,13 +1412,26 @@ impl Dbm {
             return 0 <= bound;
         }
         // Implicit axiom: `0 - Len(_) <= 0` even if atom is not yet registered.
-        if matches!(lhs, Atom::Zero) && matches!(rhs, Atom::Len(_)) && bound >= 0 {
+        if matches!(lhs, Atom::Zero)
+            && matches!(rhs, Atom::Len(_) | Atom::EntryLen(_))
+            && bound >= 0
+        {
             return true;
         }
         let (Some(u), Some(v)) = (self.atom_idx(lhs), self.atom_idx(rhs)) else {
             return false;
         };
-        self.get(u, v).is_some_and(|c| c <= bound)
+        if self.get(u, v).is_some_and(|c| c <= bound) {
+            return true;
+        }
+        if !self.lin_le.is_empty() {
+            return self.entails_via_simplex(&ProofPred::diff_le(
+                (u != 0).then(|| lhs.clone()),
+                (v != 0).then(|| rhs.clone()),
+                bound,
+            ));
+        }
+        false
     }
 
     pub(super) fn entails_ne(&self, lhs: &Atom, rhs: &Atom, offset: i128) -> bool {
@@ -889,7 +1468,10 @@ impl Dbm {
         if let Some(idx) = self.atom_idx(atom) {
             return self.get(0, idx).and_then(|c| c.checked_neg());
         }
-        if matches!(atom, Atom::Len(_) | Atom::Proof(ProofAtom::Len(_))) {
+        if matches!(
+            atom,
+            Atom::Len(_) | Atom::EntryLen(_) | Atom::Proof(ProofAtom::Len(_))
+        ) {
             Some(0)
         } else {
             None
@@ -939,7 +1521,7 @@ impl Dbm {
         self.entails_le(&Atom::Zero, atom, -1)
     }
 
-    /// Exact branch merge preserving matrix closedness.
+    /// Exact branch merge using Johnson's algorithm over common atoms.
     pub(super) fn join(a: &Dbm, b: &Dbm) -> Dbm {
         if a.unsat {
             return b.clone();
@@ -963,13 +1545,119 @@ impl Dbm {
             .enumerate()
             .map(|(i, at)| (at.clone(), i))
             .collect();
-        out.mat = vec![None; n * n];
+        out.out_edges = vec![Vec::new(); n];
+        out.in_edges = vec![Vec::new(); n];
+        // Valid potentials for the join: `a`'s potentials satisfy every `max(dist_a, dist_b)` edge!
+        out.pot = common
+            .iter()
+            .map(|&(_, ai, _)| a.pot.get(ai).copied().unwrap_or(0))
+            .collect();
+        // Compute all-pairs shortest distances on `a` and `b` over common vertices via Johnson's step.
+        let mut joined_dists: Vec<Vec<Option<i128>>> = vec![vec![None; n]; n];
         for (i, &(_, ai, bi)) in common.iter().enumerate() {
-            for (j, &(_, aj, bj)) in common.iter().enumerate() {
+            let da = a.all_dists_from(ai);
+            let db = b.all_dists_from(bi);
+            if let Some(row) = joined_dists.get_mut(i) {
+                for (j, &(_, aj, bj)) in common.iter().enumerate() {
+                    if i == j {
+                        if let Some(cell) = row.get_mut(j) {
+                            *cell = Some(0);
+                        }
+                    } else if let (Some(x), Some(y)) =
+                        (da.get(aj).copied().flatten(), db.get(bj).copied().flatten())
+                        && let Some(cell) = row.get_mut(j)
+                    {
+                        *cell = Some(x.max(y));
+                    }
+                }
+            }
+        }
+        // Exact SCC-aware transitive reduction: collapse 0-cycles into star trees around
+        // each equivalence class's minimum representative, then reduce edges between reps.
+        let mut rep: Vec<usize> = (0..n).collect();
+        for i in 0..n {
+            for j in 0..i {
+                if let (Some(ij), Some(ji)) = (
+                    joined_dists
+                        .get(i)
+                        .and_then(|r| r.get(j))
+                        .copied()
+                        .flatten(),
+                    joined_dists
+                        .get(j)
+                        .and_then(|r| r.get(i))
+                        .copied()
+                        .flatten(),
+                ) && ij.checked_add(ji) == Some(0)
+                {
+                    if let Some(slot) = rep.get_mut(i) {
+                        *slot = j;
+                    }
+                    break;
+                }
+            }
+        }
+        // Star edges within each 0-cycle class: `i <-> rep[i]`.
+        for i in 0..n {
+            let r = rep.get(i).copied().unwrap_or(i);
+            if r != i {
+                if let Some(ir) = joined_dists
+                    .get(i)
+                    .and_then(|row| row.get(r))
+                    .copied()
+                    .flatten()
+                {
+                    out.upsert_edge(i, r, ir);
+                }
+                if let Some(ri) = joined_dists
+                    .get(r)
+                    .and_then(|row| row.get(i))
+                    .copied()
+                    .flatten()
+                {
+                    out.upsert_edge(r, i, ri);
+                }
+            }
+        }
+        // Transitive reduction strictly among distinct class representatives (DAG: no 0-cycles!).
+        let reps: Vec<usize> = (0..n).filter(|&i| rep.get(i).copied() == Some(i)).collect();
+        for &i in &reps {
+            for &j in &reps {
                 if i == j {
-                    out.set(i, j, Some(0));
-                } else if let (Some(x), Some(y)) = (a.get(ai, aj), b.get(bi, bj)) {
-                    out.set(i, j, Some(x.max(y)));
+                    continue;
+                }
+                let Some(w) = joined_dists
+                    .get(i)
+                    .and_then(|r| r.get(j))
+                    .copied()
+                    .flatten()
+                else {
+                    continue;
+                };
+                let mut redundant = false;
+                for &k in &reps {
+                    if k == i || k == j {
+                        continue;
+                    }
+                    if let (Some(ik), Some(kj)) = (
+                        joined_dists
+                            .get(i)
+                            .and_then(|r| r.get(k))
+                            .copied()
+                            .flatten(),
+                        joined_dists
+                            .get(k)
+                            .and_then(|r| r.get(j))
+                            .copied()
+                            .flatten(),
+                    ) && ik.checked_add(kj).is_some_and(|sum| sum <= w)
+                    {
+                        redundant = true;
+                        break;
+                    }
+                }
+                if !redundant {
+                    out.upsert_edge(i, j, w);
                 }
             }
         }
@@ -1055,6 +1743,71 @@ impl Dbm {
                 out.bool_facts.insert(place.clone(), val);
             }
         }
+        for (terms, rhs) in &a.lin_le {
+            let mut mapped_out = Vec::with_capacity(terms.len());
+            let mut mapped_atoms = Vec::with_capacity(terms.len());
+            let mut all_present = true;
+            for &(au, c) in terms {
+                if let Some(at) = a.atoms.get(au)
+                    && let Some(&ou) = out.index.get(at)
+                {
+                    mapped_out.push((ou, c));
+                    mapped_atoms.push((at.clone(), c));
+                } else {
+                    all_present = false;
+                    break;
+                }
+            }
+            if all_present
+                && !mapped_out.is_empty()
+                && b.entails(&ProofPred::lin_le(mapped_atoms, *rhs))
+            {
+                let (canon, crhs) = canonicalize_lin_le(mapped_out, *rhs);
+                if !out.lin_le.contains(&(canon.clone(), crhs)) {
+                    out.lin_le.push((canon, crhs));
+                }
+            }
+        }
+        for (def, args, res) in &a.pure_apps {
+            if b.pure_apps
+                .iter()
+                .any(|(d2, a2, r2)| d2 == def && a2 == args && r2 == res)
+            {
+                out.pure_apps.push((*def, args.clone(), res.clone()));
+            }
+        }
+        for &(au, av, aw) in &a.mul_le {
+            if let (Some(at_u), Some(at_v), Some(at_w)) =
+                (a.atoms.get(au), a.atoms.get(av), a.atoms.get(aw))
+                && let (Some(&ou), Some(&ov), Some(&ow)) = (
+                    out.index.get(at_u),
+                    out.index.get(at_v),
+                    out.index.get(at_w),
+                )
+                && b.entails_mul_le(at_u, at_v, at_w)
+            {
+                let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
+                out.mul_le.insert((x, y, ow));
+            }
+        }
+        for (at, fa) in &a.float_facts {
+            if let Some(fb) = b.float_facts.get(at) {
+                let joined = FloatFacts::join(fa, fb);
+                if joined != FloatFacts::default() {
+                    out.float_facts.insert(at.clone(), joined);
+                }
+            }
+        }
+        for (e, t) in &a.all_in_bounds {
+            if b.entails_all_in_bounds(e, t) {
+                out.all_in_bounds.insert((e.clone(), t.clone()));
+            }
+        }
+        for (k, v) in &a.prod_eq {
+            if b.prod_eq.get(k) == Some(v) {
+                out.prod_eq.insert(k.clone(), v.clone());
+            }
+        }
         out
     }
 
@@ -1082,16 +1835,23 @@ impl Dbm {
             .enumerate()
             .map(|(i, at)| (at.clone(), i))
             .collect();
-        out.mat = vec![None; n * n];
+        out.out_edges = vec![Vec::new(); n];
+        out.in_edges = vec![Vec::new(); n];
+        // `prev`'s potentials satisfy every kept edge `(i -> j, p_val)` from `prev`!
+        out.pot = common
+            .iter()
+            .map(|&(_, pi, _)| prev.pot.get(pi).copied().unwrap_or(0))
+            .collect();
         for (i, &(_, pi, ni)) in common.iter().enumerate() {
+            let dp = prev.all_dists_from(pi);
+            let dn = next.all_dists_from(ni);
             for (j, &(_, pj, nj)) in common.iter().enumerate() {
-                if i == j {
-                    out.set(i, j, Some(0));
-                } else if let Some(p_val) = prev.get(pi, pj)
-                    && let Some(n_val) = next.get(ni, nj)
+                if i != j
+                    && let Some(p_val) = dp.get(pj).copied().flatten()
+                    && let Some(n_val) = dn.get(nj).copied().flatten()
                     && n_val <= p_val
                 {
-                    out.set(i, j, Some(p_val));
+                    out.upsert_edge(i, j, p_val);
                 }
             }
         }
@@ -1147,40 +1907,73 @@ impl Dbm {
                 out.bool_facts.insert(place.clone(), val);
             }
         }
+        for (terms, rhs) in &prev.lin_le {
+            let mut mapped_out = Vec::with_capacity(terms.len());
+            let mut mapped_atoms = Vec::with_capacity(terms.len());
+            let mut all_present = true;
+            for &(pu, c) in terms {
+                if let Some(at) = prev.atoms.get(pu)
+                    && let Some(&ou) = out.index.get(at)
+                {
+                    mapped_out.push((ou, c));
+                    mapped_atoms.push((at.clone(), c));
+                } else {
+                    all_present = false;
+                    break;
+                }
+            }
+            if all_present
+                && !mapped_out.is_empty()
+                && next.entails(&ProofPred::lin_le(mapped_atoms, *rhs))
+            {
+                let (canon, crhs) = canonicalize_lin_le(mapped_out, *rhs);
+                if !out.lin_le.contains(&(canon.clone(), crhs)) {
+                    out.lin_le.push((canon, crhs));
+                }
+            }
+        }
+        for &(pu, pv, pw) in &prev.mul_le {
+            if let (Some(at_u), Some(at_v), Some(at_w)) =
+                (prev.atoms.get(pu), prev.atoms.get(pv), prev.atoms.get(pw))
+                && let (Some(&ou), Some(&ov), Some(&ow)) = (
+                    out.index.get(at_u),
+                    out.index.get(at_v),
+                    out.index.get(at_w),
+                )
+                && next.entails_mul_le(at_u, at_v, at_w)
+            {
+                let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
+                out.mul_le.insert((x, y, ow));
+            }
+        }
+        for (at, fp) in &prev.float_facts {
+            if let Some(fnx) = next.float_facts.get(at) {
+                let joined = FloatFacts::join(fp, fnx);
+                if joined != FloatFacts::default() {
+                    out.float_facts.insert(at.clone(), joined);
+                }
+            }
+        }
+        for (e, t) in &prev.all_in_bounds {
+            if next.entails_all_in_bounds(e, t) {
+                out.all_in_bounds.insert((e.clone(), t.clone()));
+            }
+        }
+        for (k, v) in &prev.prod_eq {
+            if next.prod_eq.get(k) == Some(v) {
+                out.prod_eq.insert(k.clone(), v.clone());
+            }
+        }
         out
     }
 
-    /// Floyd-Warshall closure for an unclosed widened DBM.
+    /// Finalizes a widened DiffGraph by re-asserting `Len >= 0` axioms and propagating disequalities.
     pub(super) fn closed(&self) -> Dbm {
         let mut out = self.clone();
         if out.unsat {
             return out;
         }
         let n = out.n();
-        for k in 0..n {
-            for i in 0..n {
-                let Some(ik) = out.get(i, k) else {
-                    continue;
-                };
-                for j in 0..n {
-                    let Some(kj) = out.get(k, j) else {
-                        continue;
-                    };
-                    let Some(cand) = ik.checked_add(kj) else {
-                        continue;
-                    };
-                    if let Some(cell) = out.mat.get_mut(i * n + j)
-                        && cell.is_none_or(|cur| cand < cur)
-                    {
-                        *cell = Some(cand);
-                    }
-                }
-            }
-            if out.get(k, k).is_some_and(|d| d < 0) {
-                out.unsat = true;
-                return out;
-            }
-        }
         // Re-assert Len >= 0 axioms in case widening dropped them.
         for i in 1..n {
             if matches!(out.atoms.get(i), Some(Atom::Len(_))) {
@@ -1199,14 +1992,15 @@ impl Dbm {
         if other.unsat {
             return false;
         }
-        let n = other.n();
-        for i in 0..n {
-            for j in 0..n {
+        for (i, edges) in other.out_edges.iter().enumerate() {
+            let Some(ai) = other.atoms.get(i) else {
+                continue;
+            };
+            for &(j, bound) in edges {
                 if i == j {
                     continue;
                 }
-                if let Some(bound) = other.get(i, j)
-                    && let (Some(ai), Some(aj)) = (other.atoms.get(i), other.atoms.get(j))
+                if let Some(aj) = other.atoms.get(j)
                     && !self.entails_le(ai, aj, bound)
                 {
                     return false;
@@ -1661,6 +2455,17 @@ impl Dbm {
         self.diff_eq.contains(&(ut, uhi, ulo, bonus))
     }
 
+    /// If `target == hi - lo + 0` is recorded in `diff_eq`, returns `Some((hi, lo))`.
+    pub(super) fn find_diff_eq_operands(&self, target: &Atom) -> Option<(Atom, Atom)> {
+        let ut = self.atom_idx(target)?;
+        for &(t, uhi, ulo, bonus) in &self.diff_eq {
+            if t == ut && bonus == 0 {
+                return Some((self.atoms.get(uhi)?.clone(), self.atoms.get(ulo)?.clone()));
+            }
+        }
+        None
+    }
+
     /// If `a == hi - b + bonus` (or symmetric), returns `Some((hi, bonus))` so `a + b == hi + bonus`.
     pub(super) fn find_diff_eq_sum(&self, a: &Atom, b: &Atom) -> Option<(Atom, i128)> {
         let (ua, ub) = (self.atom_idx(a)?, self.atom_idx(b)?);
@@ -1722,8 +2527,55 @@ impl Dbm {
             .collect()
     }
 
+    /// Sparse Fourier-Motzkin elimination of vertex `idx`: materializes transitive
+    /// `u -> idx -> v` paths before disconnecting `idx` so no bounds among remaining atoms are lost.
+    fn eliminate_vertex(&mut self, idx: usize) {
+        let ins: Vec<(usize, i128)> = self
+            .in_edges
+            .get_mut(idx)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        let outs: Vec<(usize, i128)> = self
+            .out_edges
+            .get_mut(idx)
+            .map(std::mem::take)
+            .unwrap_or_default();
+        // Disconnect `idx` from neighbors' edge lists.
+        for &(u, _) in &ins {
+            if let Some(u_out) = self.out_edges.get_mut(u) {
+                u_out.retain(|&(dst, _)| dst != idx);
+            }
+        }
+        for &(v, _) in &outs {
+            if let Some(v_in) = self.in_edges.get_mut(v) {
+                v_in.retain(|&(src, _)| src != idx);
+            }
+        }
+        // Materialize transitive paths `(u -> v, w1 + w2)` up to `MAX_FM_PAIRS`.
+        // Since existing potentials already satisfy `pot[u] - pot[idx] <= w1` and
+        // `pot[idx] - pot[v] <= w2`, they automatically satisfy `pot[u] - pot[v] <= w1 + w2`!
+        let mut emitted = 0usize;
+        for &(u, w1) in &ins {
+            if u == idx {
+                continue;
+            }
+            for &(v, w2) in &outs {
+                if v == idx || u == v {
+                    continue;
+                }
+                if emitted >= MAX_FM_PAIRS {
+                    return;
+                }
+                if let Some(sum) = w1.checked_add(w2) {
+                    self.upsert_edge(u, v, sum);
+                    emitted += 1;
+                }
+            }
+        }
+    }
+
     /// Existential projection: forgets all constraints on `atom` while preserving all
-    /// transitive relations already materialized among remaining atoms.
+    /// transitive relations among remaining atoms via sparse Fourier-Motzkin elimination.
     pub(super) fn forget(&mut self, atom: &Atom) {
         if self.unsat || *atom == Atom::Zero {
             return;
@@ -1732,28 +2584,31 @@ impl Dbm {
         self.contains.retain(|(c, k)| c != atom && k != atom);
         self.not_contains.retain(|(c, k)| c != atom && k != atom);
         self.bool_facts.remove(atom);
+        self.pure_apps
+            .retain(|(_, args, res)| res != atom && !args.iter().any(|a| a == atom));
+        self.prod_eq
+            .retain(|k, (a, b)| k != atom && a != atom && b != atom);
+        self.float_facts.remove(atom);
+        self.all_in_bounds.retain(|(e, t)| e != atom && t != atom);
         let Some(idx) = self.atom_idx(atom) else {
             return;
         };
-        let n = self.n();
-        for i in 0..n {
-            if i != idx {
-                self.set(idx, i, None);
-                self.set(i, idx, None);
-            }
-        }
-        self.set(idx, idx, Some(0));
+        self.eliminate_vertex(idx);
         self.non_equal.retain(|&(u, v, _)| u != idx && v != idx);
         self.sum_le
             .retain(|&(a, b, c, _)| a != idx && b != idx && c != idx);
         self.diff_eq
             .retain(|&(t, hi, lo, _)| t != idx && hi != idx && lo != idx);
+        self.lin_le
+            .retain(|(terms, _)| !terms.iter().any(|&(v, _)| v == idx));
+        self.mul_le
+            .retain(|&(a, b, r)| a != idx && b != idx && r != idx);
         if matches!(atom, Atom::Len(_)) {
             self.add_le_idx(0, idx, 0);
         }
     }
 
-    /// Remove atoms matching `pred` completely from the matrix (shrinking N, preventing atom cap exhaustion).
+    /// Remove atoms matching `pred` completely from the graph (shrinking N after FM elimination).
     pub(super) fn project_out<F>(&mut self, mut pred: F)
     where
         F: FnMut(&Atom) -> bool,
@@ -1764,20 +2619,52 @@ impl Dbm {
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.bool_facts.retain(|a, _| !pred(a));
-        let keep: Vec<usize> = self
-            .atoms
-            .iter()
-            .enumerate()
-            .filter_map(|(i, atom)| (i == 0 || !pred(atom)).then_some(i))
-            .collect();
-        if keep.len() == self.atoms.len() {
+        self.pure_apps
+            .retain(|(_, args, res)| !pred(res) && !args.iter().any(&mut pred));
+        self.prod_eq
+            .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
+        self.float_facts.retain(|a, _| !pred(a));
+        self.all_in_bounds.retain(|(e, t)| !pred(e) && !pred(t));
+        let mut remove_indices = Vec::new();
+        let mut keep = Vec::new();
+        for (i, atom) in self.atoms.iter().enumerate() {
+            if i == 0 || !pred(atom) {
+                keep.push(i);
+            } else {
+                remove_indices.push(i);
+            }
+        }
+        if remove_indices.is_empty() {
             return;
+        }
+        // Before eliminating removed vertices, record exact substitutions `removed == kept + delta`
+        // so `lin_le` constraints referencing temporary expression atoms (like `len(xs) - 1`) survive.
+        let mut exact_subst: HashMap<usize, (usize, i128)> = HashMap::new();
+        if !self.lin_le.is_empty() {
+            for &ridx in &remove_indices {
+                if self
+                    .lin_le
+                    .iter()
+                    .any(|(terms, _)| terms.iter().any(|&(v, _)| v == ridx))
+                {
+                    for &kidx in &keep {
+                        if let Some(delta) = self.exact_diff(ridx, kidx) {
+                            exact_subst.insert(ridx, (kidx, delta));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for idx in remove_indices {
+            self.eliminate_vertex(idx);
         }
         let old_n = self.n();
         let new_n = keep.len();
         let mut remap = vec![None; old_n];
         let mut new_atoms = Vec::with_capacity(new_n);
         let mut new_index = HashMap::with_capacity(new_n);
+        let mut new_pot = Vec::with_capacity(new_n);
         for (new_i, &old_i) in keep.iter().enumerate() {
             if let Some(slot) = remap.get_mut(old_i) {
                 *slot = Some(new_i);
@@ -1786,12 +2673,21 @@ impl Dbm {
                 new_index.insert(atom.clone(), new_i);
                 new_atoms.push(atom);
             }
+            new_pot.push(self.pot.get(old_i).copied().unwrap_or(0));
         }
-        let mut new_mat = vec![None; new_n * new_n];
+        let mut new_out = vec![Vec::new(); new_n];
+        let mut new_in = vec![Vec::new(); new_n];
         for (ni, &oi) in keep.iter().enumerate() {
-            for (nj, &oj) in keep.iter().enumerate() {
-                if let Some(dst) = new_mat.get_mut(ni * new_n + nj) {
-                    *dst = self.mat.get(oi * old_n + oj).copied().flatten();
+            if let Some(edges) = self.out_edges.get(oi) {
+                for &(oj, w) in edges {
+                    if let Some(Some(nj)) = remap.get(oj).copied() {
+                        if let Some(dst) = new_out.get_mut(ni) {
+                            dst.push((nj, w));
+                        }
+                        if let Some(dst) = new_in.get_mut(nj) {
+                            dst.push((ni, w));
+                        }
+                    }
                 }
             }
         }
@@ -1820,12 +2716,56 @@ impl Dbm {
                 new_diff_eq.insert((*nt, *nhi, *nlo, bonus));
             }
         }
+        let mut new_lin_le = Vec::new();
+        for (terms, rhs) in &self.lin_le {
+            let mut remapped = Vec::with_capacity(terms.len());
+            let mut adj_rhs = *rhs;
+            let mut ok = true;
+            for &(ov, c) in terms {
+                if let Some(Some(nv)) = remap.get(ov).copied() {
+                    if nv != 0 {
+                        remapped.push((nv, c));
+                    }
+                } else if let Some(&(kold, delta)) = exact_subst.get(&ov)
+                    && let Some(Some(nv)) = remap.get(kold).copied()
+                    && let Some(shift) = c.checked_mul(delta)
+                    && let Some(next_rhs) = adj_rhs.checked_sub(shift)
+                {
+                    adj_rhs = next_rhs;
+                    if nv != 0 {
+                        remapped.push((nv, c));
+                    }
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !remapped.is_empty() {
+                let (canon, crhs) = canonicalize_lin_le(remapped, adj_rhs);
+                if !canon.is_empty() && !new_lin_le.contains(&(canon.clone(), crhs)) {
+                    new_lin_le.push((canon, crhs));
+                }
+            }
+        }
+        let mut new_mul_le = HashSet::new();
+        for &(oa, ob, or) in &self.mul_le {
+            if let (Some(Some(na)), Some(Some(nb)), Some(Some(nr))) =
+                (remap.get(oa), remap.get(ob), remap.get(or))
+            {
+                let (x, y) = if na <= nb { (*na, *nb) } else { (*nb, *na) };
+                new_mul_le.insert((x, y, *nr));
+            }
+        }
         self.atoms = new_atoms;
         self.index = new_index;
-        self.mat = new_mat;
+        self.out_edges = new_out;
+        self.in_edges = new_in;
+        self.pot = new_pot;
         self.non_equal = new_ne;
         self.sum_le = new_sum_le;
         self.diff_eq = new_diff_eq;
+        self.lin_le = new_lin_le;
+        self.mul_le = new_mul_le;
     }
 
     pub(super) fn forget_temps(&mut self) {
@@ -1842,6 +2782,12 @@ impl Dbm {
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.bool_facts.retain(|a, _| !pred(a));
+        self.pure_apps
+            .retain(|(_, args, res)| !pred(res) && !args.iter().any(&mut pred));
+        self.prod_eq
+            .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
+        self.float_facts.retain(|a, _| !pred(a));
+        self.all_in_bounds.retain(|(e, t)| !pred(e) && !pred(t));
         let targets: Vec<Atom> = self
             .atoms
             .iter()
@@ -1872,6 +2818,533 @@ impl Dbm {
         self.forget(&target);
         self.add_eq(target, temp.clone(), 0);
         self.project_out(|a| *a == temp);
+    }
+
+    /// Records a Layer 2 general linear inequality `Σ coeff_i * atom_i <= bound`.
+    pub(super) fn add_lin_le(&mut self, terms: &[(Atom, i128)], bound: i128) {
+        if self.unsat {
+            return;
+        }
+        let mut idx_terms: Vec<(usize, i128)> = Vec::with_capacity(terms.len());
+        for (atom, coeff) in terms {
+            if *coeff == 0 || *atom == Atom::Zero {
+                continue;
+            }
+            let Some(idx) = self.ensure_atom(atom.clone()) else {
+                return;
+            };
+            idx_terms.push((idx, *coeff));
+        }
+        let (canon, rhs) = canonicalize_lin_le(idx_terms, bound);
+        match canon.as_slice() {
+            [] => {
+                if 0 > rhs {
+                    self.unsat = true;
+                }
+                return;
+            }
+            [(u, 1)] => {
+                self.add_le_idx(*u, 0, rhs);
+                return;
+            }
+            [(u, -1)] => {
+                self.add_le_idx(0, *u, rhs);
+                return;
+            }
+            [(u, 1), (v, -1)] => {
+                self.add_le_idx(*u, *v, rhs);
+                return;
+            }
+            [(u, -1), (v, 1)] => {
+                self.add_le_idx(*v, *u, rhs);
+                return;
+            }
+            _ => {}
+        }
+        if !self.lin_le.contains(&(canon.clone(), rhs)) && self.lin_le.len() < 128 {
+            self.lin_le.push((canon, rhs));
+        }
+        if self.check_simplex_unsat(&[]) {
+            self.unsat = true;
+        }
+    }
+
+    /// Layer 0 EUF congruence closure for pure function applications `res == def(args...)`.
+    #[allow(dead_code)]
+    pub(super) fn add_pure_app(&mut self, def: DefinitionId, args: Vec<Atom>, res: Atom) {
+        if self.unsat {
+            return;
+        }
+        let mut matched: Vec<Atom> = Vec::new();
+        for (d2, a2, r2) in &self.pure_apps {
+            if *d2 == def
+                && a2.len() == args.len()
+                && a2
+                    .iter()
+                    .zip(args.iter())
+                    .all(|(x, y)| x == y || (self.entails_le(x, y, 0) && self.entails_le(y, x, 0)))
+            {
+                matched.push(r2.clone());
+            }
+        }
+        if self.pure_apps.len() < 128 {
+            self.pure_apps.push((def, args, res.clone()));
+        }
+        for other in matched {
+            self.add_eq(res.clone(), other, 0);
+        }
+    }
+
+    /// Runs Layer 2 Dual Simplex over all active DiffGraph edges, `sum_le`, `diff_eq`,
+    /// `lin_le`, and any extra constraints `extra_le`, returning `true` iff provably unsatisfiable.
+    fn check_simplex_unsat(&self, extra_le: &[(Vec<(usize, i128)>, i128)]) -> bool {
+        let n = self.n();
+        let mut sx = DualSimplex::new(n);
+        sx.set_lower(0, 0);
+        sx.set_upper(0, 0);
+        for (u, edges) in self.out_edges.iter().enumerate() {
+            for &(v, c) in edges {
+                if v == 0 {
+                    sx.set_upper(u, c);
+                } else if u == 0 {
+                    if let Some(neg) = c.checked_neg() {
+                        sx.set_lower(v, neg);
+                    }
+                } else {
+                    sx.add_le(&[(u, 1), (v, -1)], c);
+                }
+            }
+        }
+        for &(a, b, c, k) in &self.sum_le {
+            let (canon, rhs) = canonicalize_lin_le(vec![(a, 1), (b, 1), (c, -1)], k);
+            sx.add_le(&canon, rhs);
+        }
+        for &(t, hi, lo, bonus) in &self.diff_eq {
+            let (c1, r1) = canonicalize_lin_le(vec![(t, 1), (hi, -1), (lo, 1)], bonus);
+            sx.add_le(&c1, r1);
+            if let Some(neg_b) = bonus.checked_neg() {
+                let (c2, r2) = canonicalize_lin_le(vec![(t, -1), (hi, 1), (lo, -1)], neg_b);
+                sx.add_le(&c2, r2);
+            }
+        }
+        for (terms, rhs) in &self.lin_le {
+            sx.add_le(terms, *rhs);
+        }
+        for (terms, rhs) in extra_le {
+            sx.add_le(terms, *rhs);
+        }
+        sx.check_sat() == SatResult::Unsat
+    }
+
+    /// Checks whether `self |= goal` using Layer 2 Dual Simplex refutation (`self ∧ ¬goal` is UNSAT).
+    fn entails_via_simplex(&self, goal: &ProofPred<Atom>) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let neg = goal.negate();
+        let mut extra = Vec::new();
+        let mut push_pred = |p: &ProofPred<Atom>| -> bool {
+            match p {
+                ProofPred::DiffLe { lhs, rhs, bound } => {
+                    let mut terms = Vec::new();
+                    if let Some(a) = lhs {
+                        let Some(u) = self.atom_idx(a) else {
+                            return false;
+                        };
+                        if u != 0 {
+                            terms.push((u, 1));
+                        }
+                    }
+                    if let Some(b) = rhs {
+                        let Some(v) = self.atom_idx(b) else {
+                            return false;
+                        };
+                        if v != 0 {
+                            terms.push((v, -1));
+                        }
+                    }
+                    let (canon, crhs) = canonicalize_lin_le(terms, *bound);
+                    extra.push((canon, crhs));
+                    true
+                }
+                ProofPred::LinLe { terms, bound } => {
+                    let mut idx_terms = Vec::with_capacity(terms.len());
+                    for (a, c) in terms {
+                        if *c == 0 || *a == Atom::Zero {
+                            continue;
+                        }
+                        let Some(u) = self.atom_idx(a) else {
+                            return false;
+                        };
+                        idx_terms.push((u, *c));
+                    }
+                    let (canon, crhs) = canonicalize_lin_le(idx_terms, *bound);
+                    extra.push((canon, crhs));
+                    true
+                }
+                _ => false,
+            }
+        };
+        if !push_pred(&neg) {
+            return false;
+        }
+        self.check_simplex_unsat(&extra)
+    }
+
+    /// Records targeted 2D stride / rectangle product bound `a * b <= rhs`.
+    pub(super) fn add_mul_le(&mut self, a: Atom, b: Atom, rhs: Atom) {
+        if self.unsat {
+            return;
+        }
+        let (Some(ua), Some(ub), Some(ur)) = (
+            self.ensure_atom(a),
+            self.ensure_atom(b),
+            self.ensure_atom(rhs),
+        ) else {
+            return;
+        };
+        let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
+        self.mul_le.insert((x, y, ur));
+    }
+
+    pub(super) fn entails_mul_le(&self, a: &Atom, b: &Atom, rhs: &Atom) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let (Some(ua), Some(ub), Some(ur)) =
+            (self.atom_idx(a), self.atom_idx(b), self.atom_idx(rhs))
+        else {
+            return false;
+        };
+        // Direct or monotone match: `a <= a2 && b <= b2 && a2 * b2 <= r2 <= rhs` (when nonneg).
+        let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
+        if self.mul_le.contains(&(x, y, ur)) {
+            return true;
+        }
+        for &(ma, mb, mr) in &self.mul_le {
+            let r_ok = self.get(mr, ur).is_some_and(|d| d <= 0);
+            if !r_ok {
+                continue;
+            }
+            let direct = self.get(ua, ma).is_some_and(|d| d <= 0)
+                && self.get(ub, mb).is_some_and(|d| d <= 0);
+            let swapped = self.get(ua, mb).is_some_and(|d| d <= 0)
+                && self.get(ub, ma).is_some_and(|d| d <= 0);
+            if (direct || swapped) && self.is_nonneg(a) && self.is_nonneg(b) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(super) fn add_prod_eq(&mut self, target: Atom, a: Atom, b: Atom) {
+        if !self.unsat {
+            self.prod_eq.insert(target, (a, b));
+        }
+    }
+
+    pub(super) fn find_prod_eq(&self, target: &Atom) -> Option<(Atom, Atom)> {
+        self.prod_eq.get(target).cloned()
+    }
+
+    /// Returns all capacity atoms `cap` such that `h * stride <= cap` is proved and `y < h` (`y <= h - 1`).
+    /// Used by the 2D stride lemma: `0 <= y < h && 0 <= x < stride && h * stride <= cap => y * stride + x < cap`.
+    pub(super) fn find_mul_le_for_stride(&self, y: &Atom, stride: &Atom) -> Vec<Atom> {
+        let mut caps = Vec::new();
+        let (Some(uy), Some(us)) = (self.atom_idx(y), self.atom_idx(stride)) else {
+            return caps;
+        };
+        for &(ma, mb, mr) in &self.mul_le {
+            let match_a =
+                self.exact_diff(us, ma) == Some(0) && self.get(uy, mb).is_some_and(|d| d <= -1);
+            let match_b =
+                self.exact_diff(us, mb) == Some(0) && self.get(uy, ma).is_some_and(|d| d <= -1);
+            if (match_a || match_b)
+                && let Some(cap) = self.atoms.get(mr).cloned()
+            {
+                caps.push(cap);
+            }
+        }
+        caps
+    }
+
+    fn resolve_float_const(&self, atom: &Atom) -> Option<f64> {
+        match atom {
+            Atom::KeyConst(KeyConst::F64(bits)) => Some(f64::from_bits(*bits)),
+            _ => {
+                let f = self.float_facts.get(atom)?;
+                if let (Some((l, true)), Some((h, true))) = (f.lo, f.hi)
+                    && l == h
+                {
+                    Some(l)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    pub(super) fn add_float_bound(
+        &mut self,
+        atom: Atom,
+        constraint: FloatConstraint,
+        rhs: Option<&Atom>,
+        negated: bool,
+    ) {
+        if self.unsat {
+            return;
+        }
+        let rhs_val = rhs.and_then(|r| self.resolve_float_const(r));
+        if negated {
+            if self.entails_float_bound(&atom, constraint, rhs, false) {
+                self.unsat = true;
+            }
+            return;
+        }
+        let entry = self.float_facts.entry(atom).or_default();
+        entry.apply(constraint, rhs_val);
+        if entry.is_unsat() {
+            self.unsat = true;
+        }
+    }
+
+    pub(super) fn entails_float_bound(
+        &self,
+        atom: &Atom,
+        constraint: FloatConstraint,
+        rhs: Option<&Atom>,
+        negated: bool,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if negated {
+            return false;
+        }
+        let rhs_val = rhs.and_then(|r| self.resolve_float_const(r));
+        if let Atom::KeyConst(KeyConst::F64(bits)) = atom {
+            let v = f64::from_bits(*bits);
+            return match constraint {
+                FloatConstraint::NonNaN => !v.is_nan(),
+                FloatConstraint::Finite => v.is_finite(),
+                FloatConstraint::NonZero => !v.is_nan() && v != 0.0,
+                FloatConstraint::Ge => rhs_val.is_some_and(|r| v >= r),
+                FloatConstraint::Gt => rhs_val.is_some_and(|r| v > r),
+                FloatConstraint::Le => rhs_val.is_some_and(|r| v <= r),
+                FloatConstraint::Lt => rhs_val.is_some_and(|r| v < r),
+            };
+        }
+        self.float_facts
+            .get(atom)
+            .is_some_and(|f| f.entails(constraint, rhs_val))
+    }
+
+    pub(super) fn copy_float_facts(&mut self, dst: &Atom, src: &Atom) {
+        if !self.unsat
+            && let Some(facts) = self.float_facts.get(src).cloned()
+        {
+            self.float_facts.insert(dst.clone(), facts);
+        }
+    }
+
+    pub(super) fn add_all_in_bounds(&mut self, elems: Atom, target: Atom) {
+        if !self.unsat {
+            self.all_in_bounds.insert((elems, target));
+        }
+    }
+
+    pub(super) fn entails_all_in_bounds(&self, elems: &Atom, target: &Atom) -> bool {
+        if self.unsat {
+            return true;
+        }
+        if self
+            .all_in_bounds
+            .contains(&(elems.clone(), target.clone()))
+        {
+            return true;
+        }
+        // If `elems` is empty (`len(elems) == 0`), vacuous truth!
+        if Self::len_atom_for_container(elems).is_some_and(|la| self.ub(&la) == Some(0)) {
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn all_in_bounds_targets(&self, elems: &Atom) -> Vec<Atom> {
+        self.all_in_bounds
+            .iter()
+            .filter(|(e, _)| e == elems)
+            .map(|(_, t)| t.clone())
+            .collect()
+    }
+
+    /// Returns true if the solver reached its internal atom capacity cap.
+    pub(super) fn at_atom_budget(&self) -> bool {
+        self.atoms.len() >= MAX_DBM_ATOMS
+    }
+
+    /// Collects all user-visible atoms appearing in `pred`, lengths first then values.
+    fn collect_pred_atoms(pred: &ProofPred<Atom>, out: &mut Vec<Atom>) {
+        let mut push_unique = |a: &Atom| {
+            if matches!(
+                a,
+                Atom::Val(_) | Atom::Len(_) | Atom::EntryVal(_) | Atom::EntryLen(_)
+            ) && !out.contains(a)
+            {
+                out.push(a.clone());
+            }
+        };
+        pred.any_atom(&mut |a| {
+            push_unique(a);
+            false
+        });
+        out.sort_by_key(|a| match a {
+            Atom::Len(_) | Atom::EntryLen(_) => 0u8,
+            _ => 1u8,
+        });
+    }
+
+    /// Slow-path zero-seeking counterexample extraction for a failed proof obligation `goal`.
+    /// Returns a minimal human-readable integer assignment satisfying `self ∧ ¬goal`.
+    pub(super) fn extract_counterexample(
+        &self,
+        goal: &ProofPred<Atom>,
+    ) -> Option<Vec<(Atom, i128)>> {
+        if self.unsat {
+            return None;
+        }
+        // Pick the first failed conjunct so the negation is a clean atomic/conjunctive constraint.
+        let failed = match goal {
+            ProofPred::And(items) => items.iter().find(|p| !self.entails(p)).unwrap_or(goal),
+            other => other,
+        };
+        let neg = failed.negate();
+        let mut model_dbm = self.clone();
+        match &neg {
+            ProofPred::Or(alts) => {
+                // Pick the first satisfiable disjunct of `¬goal`.
+                let mut found = None;
+                for alt in alts {
+                    let mut cand = self.clone();
+                    cand.assume(alt);
+                    if !cand.unsat {
+                        found = Some(cand);
+                        break;
+                    }
+                }
+                model_dbm = found?;
+            }
+            _ => {
+                model_dbm.assume(&neg);
+                if model_dbm.unsat {
+                    return None;
+                }
+            }
+        }
+        let mut atoms = Vec::new();
+        Self::collect_pred_atoms(failed, &mut atoms);
+        if atoms.is_empty() {
+            return None;
+        }
+        let mut assigned = Vec::with_capacity(atoms.len());
+        for atom in atoms {
+            model_dbm.ensure_atom(atom.clone());
+            let lo = model_dbm
+                .lb(&atom)
+                .or_else(|| matches!(atom, Atom::Len(_) | Atom::EntryLen(_)).then_some(0));
+            let hi = model_dbm.ub(&atom);
+            // Zero-seeking preference: pick integer in `[lo, hi]` closest to 0 (preferring non-negative ties).
+            let seed = match (lo, hi) {
+                (Some(l), Some(h)) if l <= h => {
+                    if l <= 0 && 0 <= h {
+                        0
+                    } else if l > 0 {
+                        l
+                    } else {
+                        h
+                    }
+                }
+                (Some(l), None) => l.max(0),
+                (None, Some(h)) => h.min(0),
+                _ => 0,
+            };
+            let mut chosen = None;
+            // Probe small offsets around `seed` to avoid single-point `non_equal` holes.
+            for step in 0..8i128 {
+                let candidates = if step == 0 {
+                    [Some(seed), None]
+                } else {
+                    [seed.checked_add(step), seed.checked_sub(step)]
+                };
+                for cand in candidates.into_iter().flatten() {
+                    if lo.is_some_and(|l| cand < l) || hi.is_some_and(|h| cand > h) {
+                        continue;
+                    }
+                    let mut probe = model_dbm.clone();
+                    probe.add_eq(atom.clone(), Atom::Zero, cand);
+                    if !probe.unsat {
+                        model_dbm = probe;
+                        chosen = Some(cand);
+                        break;
+                    }
+                }
+                if chosen.is_some() {
+                    break;
+                }
+            }
+            if let Some(val) = chosen {
+                assigned.push((atom, val));
+            }
+        }
+        (!assigned.is_empty()).then_some(assigned)
+    }
+
+    /// Formats a minimal 1-hop context slice of known bounds for the atoms mentioned in `goal`.
+    pub(super) fn relevant_facts<F>(&self, goal: &ProofPred<Atom>, fmt_atom: F) -> Vec<String>
+    where
+        F: Fn(&Atom) -> Option<String>,
+    {
+        let mut atoms = Vec::new();
+        Self::collect_pred_atoms(goal, &mut atoms);
+        let mut facts = Vec::new();
+        for atom in &atoms {
+            let Some(name) = fmt_atom(atom) else {
+                continue;
+            };
+            let lo = self.lb(atom);
+            let hi = self.ub(atom);
+            match (lo, hi) {
+                (Some(l), Some(h)) if l == h => facts.push(format!("{name} == {l}")),
+                (Some(l), Some(h)) => facts.push(format!("{l} <= {name} <= {h}")),
+                (Some(l), None) => facts.push(format!("{name} >= {l}")),
+                (None, Some(h)) => facts.push(format!("{name} <= {h}")),
+                (None, None) => {}
+            }
+        }
+        for i in 0..atoms.len() {
+            for j in (i + 1)..atoms.len() {
+                let (Some(a), Some(b)) = (atoms.get(i), atoms.get(j)) else {
+                    continue;
+                };
+                let (Some(na), Some(nb)) = (fmt_atom(a), fmt_atom(b)) else {
+                    continue;
+                };
+                let ab = self.diff_ub(a, b);
+                let ba = self.diff_ub(b, a);
+                if ab == Some(0) && ba == Some(0) {
+                    facts.push(format!("{na} == {nb}"));
+                } else if ab == Some(-1) {
+                    facts.push(format!("{na} < {nb}"));
+                } else if ab == Some(0) {
+                    facts.push(format!("{na} <= {nb}"));
+                } else if ba == Some(-1) {
+                    facts.push(format!("{nb} < {na}"));
+                } else if ba == Some(0) {
+                    facts.push(format!("{nb} <= {na}"));
+                }
+            }
+        }
+        facts
     }
 
     /// Copies all constraints on `src` onto `dst` (equivalence `dst == src`), then projects out `src` if temporary.
@@ -1965,6 +3438,43 @@ fn preds_entail_rec(
             ProofPred::Bool { atom, negated } => {
                 dbm.add_bool_atom(atom, !negated);
                 if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::LinLe { terms, bound } => {
+                dbm.add_lin_le(&terms, bound);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::MulLe { a, b, rhs, negated } => {
+                if !negated {
+                    dbm.add_mul_le(a, b, rhs);
+                } else if dbm.entails_mul_le(&a, &b, &rhs) {
+                    dbm.unsat = true;
+                    return true;
+                }
+            }
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => {
+                dbm.add_float_bound(atom, constraint, rhs.as_ref(), negated);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::AllInBounds {
+                elems,
+                target,
+                negated,
+            } => {
+                if !negated {
+                    dbm.add_all_in_bounds(elems, target);
+                } else if dbm.entails_all_in_bounds(&elems, &target) {
+                    dbm.unsat = true;
                     return true;
                 }
             }

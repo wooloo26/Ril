@@ -196,7 +196,9 @@ impl Checker<'_> {
                     Ok(Value::Unit)
                 }
             }
-            Expr::While { condition, body } => {
+            Expr::While {
+                condition, body, ..
+            } => {
                 while self.eval_condition(env, slots, condition, fuel)? {
                     fuel.step(span)?;
                     match self.evaluate(env, slots, *body, fuel) {
@@ -520,8 +522,10 @@ impl Checker<'_> {
         let id = self
             .resolve(path.span)
             .ok_or_else(|| nonstatic(path.span))?;
-        if env.phase == crate::ty::check::Phase::TypeEval
-            && self.hir.definition(id).kind == DefinitionKind::Type
+        if matches!(
+            env.phase,
+            crate::ty::check::Phase::TypeEval | crate::ty::check::Phase::Proof
+        ) && self.hir.definition(id).kind == DefinitionKind::Type
             && self.is_bool_proof_tf_readonly(id)
         {
             return self.eval_bool_type_fn(env, slots, id, path, fuel);

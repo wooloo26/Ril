@@ -580,7 +580,9 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, *n, n_nest);
             }
         }
-        Expr::While { condition, body } => {
+        Expr::While {
+            condition, body, ..
+        } => {
             let next_nesting = nesting + 1;
             if next_nesting > ctx.config.options.max_nesting
                 && ctx.may_fire(&registry::DEEP_NESTING)

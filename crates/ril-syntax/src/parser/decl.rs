@@ -3,8 +3,8 @@ use ril_source::diag::Code;
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        ExprId, Function, Handler, Import, ImportTarget, Mode, Obligations, Parameter, Path,
-        Signature, StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl,
+        ExprId, Function, Handler, Import, ImportTarget, LoopSpec, Mode, Obligations, Parameter,
+        Path, Signature, StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl,
         TypeDefinition, TypeKind, Variant, Visibility, WhereProof,
     },
 };
@@ -19,6 +19,7 @@ pub(super) enum Context {
     Block,
     BlockWhere,
     SignatureWhere,
+    LoopWhere,
 }
 
 const PARAMETERS: &[Mode] = &[Mode::Mut, Mode::Ref, Mode::Shared, Mode::New, Mode::Via];
@@ -124,7 +125,7 @@ impl Parser<'_> {
         let top = matches!(context, Context::Module | Context::Sub);
         if matches!(
             context,
-            Context::Block | Context::BlockWhere | Context::SignatureWhere
+            Context::Block | Context::BlockWhere | Context::SignatureWhere | Context::LoopWhere
         ) && visibility != Visibility::Private
         {
             return Err(self.error(
@@ -147,14 +148,20 @@ impl Parser<'_> {
         if meta {
             self.bump();
         }
+        let proof = !meta && self.is("proof") && matches!(self.next_text(), "fn" | "type");
+        if proof {
+            self.bump();
+        }
         let third_text = self
             .tokens
             .get(self.pos + 2)
             .map_or("", |tok| tok.text(self.file));
-        let is_opaque_type = self.is("opaque")
+        let is_opaque_type = !proof
+            && self.is("opaque")
             && (self.next_text() == "type"
                 || (self.next_text() == "linear" && third_text == "type"));
-        let is_linear_type = self.is("linear")
+        let is_linear_type = !proof
+            && self.is("linear")
             && (self.next_text() == "type"
                 || (self.next_text() == "opaque" && third_text == "type"));
         let declaration = matches!(self.text(), "fn" | "type" | "eff" | "sub")
@@ -183,10 +190,18 @@ impl Parser<'_> {
                 "invalid declaration in signature where clause",
             ));
         }
+        if context == Context::LoopWhere && (!proof || !matches!(self.text(), "fn" | "type")) {
+            return Err(self.error(
+                Code::E0704,
+                start,
+                "loop where clause only admits proof invariants, 'proof rank', 'proof type', and 'proof fn'",
+            ));
+        }
         let kind = match self.text() {
             "fn" => {
                 if self.next_text() == "main"
                     && (meta
+                        || proof
                         || context == Context::Sub
                         || context == Context::Module && self.kind != FileKind::Executable)
                 {
@@ -196,21 +211,21 @@ impl Parser<'_> {
                         "main must be an ordinary function in the executable root",
                     ));
                 }
-                StmtKind::Function(Box::new(self.function(meta, false, false)?))
+                StmtKind::Function(Box::new(self.function(meta, proof, false, false)?))
             }
-            "type" => StmtKind::Type(Box::new(self.type_decl(false, false)?)),
+            "type" => StmtKind::Type(Box::new(self.type_decl(false, false, proof)?)),
             "opaque" if self.next_text() == "type" => {
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true, false)?))
+                StmtKind::Type(Box::new(self.type_decl(true, false, false)?))
             }
             "opaque" if self.next_text() == "linear" && third_text == "type" => {
                 self.bump();
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(true, true)?))
+                StmtKind::Type(Box::new(self.type_decl(true, true, false)?))
             }
             "linear" if self.next_text() == "type" => {
                 self.bump();
-                StmtKind::Type(Box::new(self.type_decl(false, true)?))
+                StmtKind::Type(Box::new(self.type_decl(false, true, false)?))
             }
             "linear" if self.next_text() == "opaque" && third_text == "type" => {
                 return Err(self.error(
@@ -300,7 +315,13 @@ impl Parser<'_> {
         Ok(attrs)
     }
 
-    fn function(&mut self, meta: bool, operation: bool, is_ctl: bool) -> Result<Function> {
+    fn function(
+        &mut self,
+        meta: bool,
+        proof: bool,
+        operation: bool,
+        is_ctl: bool,
+    ) -> Result<Function> {
         if is_ctl {
             self.require("ctl")?;
         } else {
@@ -310,15 +331,16 @@ impl Parser<'_> {
         let generics = self.generics()?;
         let mut signature = self.signature(true, operation, is_ctl)?;
         self.continue_lines(|tok| matches!(tok, "where" | "{"));
-        let (helpers, where_proofs) = if self.eat("where") {
+        let (helpers, where_proofs, rank) = if self.eat("where") {
             self.signature_where(operation)?
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), None)
         };
         signature.where_proofs.extend(where_proofs);
         let body = if self.is("{") && !operation {
             let block = self.block()?;
             if !meta
+                && !proof
                 && self.kind == FileKind::Interface
                 && matches!(
                     &self.ast.expr(block).value,
@@ -338,21 +360,113 @@ impl Parser<'_> {
         Ok(Function {
             name,
             is_meta: meta,
+            is_proof: proof,
             generics,
             signature,
             helpers,
+            rank,
             body,
         })
     }
 
-    fn signature_where(&mut self, operation: bool) -> Result<(Vec<StmtId>, Vec<WhereProof>)> {
+    pub(super) fn loop_spec(&mut self) -> Result<LoopSpec> {
+        let mut spec = LoopSpec::default();
+        // Same-line lightweight inline proof(s), mirroring `fn` inline exit proofs.
+        while matches!(self.current().kind, Kind::Word(Word::Pascal)) {
+            let start = self.current().span;
+            let path = self.path(Angle::Type, false)?;
+            let span = start.join(path.span);
+            spec.invariants.push(WhereProof {
+                is_exit: false,
+                inline: true,
+                path,
+                span,
+            });
+        }
+        self.continue_lines(|tok| matches!(tok, "where" | "{"));
+        if self.eat("where") {
+            if self.is("{") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'where' clauses do not use '{ ... }'",
+                ));
+            }
+            self.separators();
+            while self.current().kind != Kind::Eof && !self.is("{") {
+                if self.is("proof") && self.next_text() == "rank" {
+                    let start = self.current().span;
+                    self.bump();
+                    self.bump();
+                    if spec.rank.is_some() {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "duplicate 'proof rank' clause",
+                        ));
+                    }
+                    spec.rank = Some(self.expr()?);
+                    if !self.separators() && !self.is("{") {
+                        return Err(self.unexpected("expected a newline or semicolon"));
+                    }
+                } else if matches!(self.current().kind, Kind::Word(Word::Pascal)) {
+                    let start = self.current().span;
+                    let path = self.path(Angle::Type, false)?;
+                    let span = start.join(path.span);
+                    spec.invariants.push(WhereProof {
+                        is_exit: false,
+                        inline: false,
+                        path,
+                        span,
+                    });
+                    if !self.separators() && !self.is("{") {
+                        return Err(self.unexpected("expected a newline or semicolon"));
+                    }
+                } else if self.is("->") {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "loop where clauses use invariants without '->'",
+                    ));
+                } else {
+                    let stmt = self.nested(|p| p.statement(Context::LoopWhere))?;
+                    spec.helpers.push(stmt);
+                    if !self.separators() && !self.is("{") {
+                        return Err(self.unexpected("expected a newline or semicolon"));
+                    }
+                }
+            }
+        }
+        self.skip_lines();
+        Ok(spec)
+    }
+
+    fn signature_where(
+        &mut self,
+        operation: bool,
+    ) -> Result<(Vec<StmtId>, Vec<WhereProof>, Option<ExprId>)> {
         let mut helpers = Vec::new();
         let mut proofs = Vec::new();
+        let mut rank = None;
         self.separators();
         while self.current().kind != Kind::Eof && !self.is("{") {
+            let is_rank = !operation && self.is("proof") && self.next_text() == "rank";
             let is_proof = self.is("->") || matches!(self.current().kind, Kind::Word(Word::Pascal));
             if operation && !is_proof {
                 break;
+            }
+            if is_rank {
+                let start = self.current().span;
+                self.bump();
+                self.bump();
+                if rank.is_some() {
+                    return Err(self.error(Code::E0120, start, "duplicate 'proof rank' clause"));
+                }
+                rank = Some(self.expr()?);
+                if !self.separators() && self.current().kind != Kind::Eof && !self.is("{") {
+                    return Err(self.unexpected("expected a newline or semicolon"));
+                }
+                continue;
             }
             if !is_proof
                 && helpers.is_empty()
@@ -434,7 +548,7 @@ impl Parser<'_> {
                 }
             }
         }
-        Ok((helpers, proofs))
+        Ok((helpers, proofs, rank))
     }
 
     pub(super) fn signature(
@@ -532,7 +646,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        let ty = if types_only && name.is_none() || self.eat(":") {
+        let ty = if (types_only && name.is_none() && !self.is("|>")) || self.eat(":") {
             Some(self.ty()?)
         } else if named
             && matches!(
@@ -653,10 +767,17 @@ impl Parser<'_> {
         Ok(obligations)
     }
 
-    fn type_decl(&mut self, opaque: bool, is_linear: bool) -> Result<TypeDecl> {
+    fn type_decl(&mut self, opaque: bool, is_linear: bool, is_proof: bool) -> Result<TypeDecl> {
         self.require("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let generics = self.generics()?;
+        if is_proof && !self.is("=") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "proof type must be a predicate function, e.g. 'proof type Name = \\x: int -> ...'",
+            ));
+        }
         let (kind, definition, guards) = if self.eat("=") {
             if opaque {
                 return Err(self.error(
@@ -713,6 +834,13 @@ impl Parser<'_> {
                 self.skip_lines();
                 TypeDefinition::Function(params, self.expr()?)
             } else {
+                if is_proof {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "proof type requires a predicate function '= \\... -> ...'",
+                    ));
+                }
                 let def = self.data_type_definition()?;
                 if self.is("|>") {
                     return Err(self.error(
@@ -886,6 +1014,7 @@ impl Parser<'_> {
             name,
             kind,
             is_linear,
+            is_proof,
             generics,
             definition,
             guards,
@@ -930,7 +1059,7 @@ impl Parser<'_> {
                 let start = self.current().span;
                 let attrs = self.attributes()?;
                 let is_ctl = self.is("ctl");
-                let function = self.function(false, true, is_ctl)?;
+                let function = self.function(false, false, true, is_ctl)?;
                 operations.push(self.ast.add_stmt(
                     start.join(self.last),
                     Stmt {

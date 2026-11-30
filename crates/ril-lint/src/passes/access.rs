@@ -217,7 +217,9 @@ fn walk_expr(
                 walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false);
             }
         }
-        Expr::While { condition, body } => {
+        Expr::While {
+            condition, body, ..
+        } => {
             match condition {
                 ril_syntax::syntax::Condition::Expr(c)
                 | ril_syntax::syntax::Condition::Binding { value: c, .. } => {

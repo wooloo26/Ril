@@ -108,6 +108,8 @@ fn check_impl(
                 inspection_scopes: HashMap::new(),
                 narrowings: HashMap::new(),
                 proved_ops: HashSet::new(),
+                proved_terminating_loops: HashSet::new(),
+                proved_terminating_fns: HashSet::new(),
                 navigation_values: HashMap::new(),
                 propagation_inputs: HashMap::new(),
                 nominal_layouts: HashMap::new(),
@@ -208,6 +210,8 @@ fn check_impl(
         inspection_scopes,
         narrowings,
         proved_ops,
+        proved_terminating_loops,
+        proved_terminating_fns,
         effect_instances,
         operation_effects,
         operation_instances,
@@ -248,6 +252,8 @@ fn check_impl(
         inspection_scopes,
         narrowings,
         proved_ops,
+        proved_terminating_loops,
+        proved_terminating_fns,
         navigation_values,
         propagation_inputs,
         nominal_layouts,
@@ -282,6 +288,7 @@ pub(super) enum Phase {
     Runtime,
     MetaValue,
     TypeEval,
+    Proof,
 }
 
 #[derive(Clone)]
@@ -347,6 +354,12 @@ pub(super) struct Env {
     pub(super) staging_gates: Vec<super::staging::StaticGate>,
     pub(super) require_concrete_types: bool,
     pub(super) static_boundary: Option<Span>,
+    pub(super) active_fn_rank: Option<(
+        DefinitionId,
+        FileId,
+        Vec<Option<DefinitionId>>,
+        syntax::ExprId,
+    )>,
 }
 
 impl Env {
@@ -412,6 +425,7 @@ impl Env {
             staging_gates: Vec::new(),
             require_concrete_types: false,
             static_boundary: None,
+            active_fn_rank: None,
         }
     }
 
@@ -449,6 +463,8 @@ pub(super) struct Checker<'a> {
     pub(super) implicit_exits: Vec<ImplicitExits>,
     pub(super) narrowings: HashMap<Span, usize>,
     pub(super) proved_ops: HashSet<Span>,
+    pub(super) proved_terminating_loops: HashSet<Span>,
+    pub(super) proved_terminating_fns: HashSet<DefinitionId>,
     pub(super) lowered_proof_preds:
         HashMap<DefinitionId, Result<super::proofs::LoweredTypeFn, super::proofs::LowerError>>,
     pub(super) exported_param_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
@@ -516,6 +532,8 @@ impl<'a> Checker<'a> {
             inspection_scopes: HashMap::new(),
             narrowings: HashMap::new(),
             proved_ops: HashSet::new(),
+            proved_terminating_loops: HashSet::new(),
+            proved_terminating_fns: HashSet::new(),
             lowered_proof_preds: HashMap::new(),
             exported_param_proofs: BTreeMap::new(),
             exported_return_proofs: BTreeMap::new(),
@@ -1197,6 +1215,26 @@ impl<'a> Checker<'a> {
                 && a.effects == b.effects
                 && a.effect_vars == b.effect_vars
         };
+        let param_modes: Vec<Mode> = a
+            .parameters
+            .iter()
+            .map(|p| self.parameter_callable_mode(env, p))
+            .collect();
+        let proofs_equiv = (a.preconditions.is_empty() && b.preconditions.is_empty()
+            || (super::proofs::export_proofs_entail(&a.preconditions, &b.preconditions)
+                && super::proofs::export_proofs_entail(&b.preconditions, &a.preconditions)))
+            && (a.postconditions.is_empty() && b.postconditions.is_empty()
+                || (super::proofs::export_proofs_entail_post(
+                    &b.preconditions,
+                    &param_modes,
+                    &a.postconditions,
+                    &b.postconditions,
+                ) && super::proofs::export_proofs_entail_post(
+                    &a.preconditions,
+                    &param_modes,
+                    &b.postconditions,
+                    &a.postconditions,
+                )));
         a.is_ctl == b.is_ctl
             && a.parameters.len() == b.parameters.len()
             && effects_eq
@@ -1207,13 +1245,10 @@ impl<'a> Checker<'a> {
                 || b.result_mode == Mode::Infer)
             && a.parameters.iter().zip(&b.parameters).all(|(p, q)| {
                 self.parameter_callable_mode(env, p) == self.parameter_callable_mode(env, q)
-                    && match (&p.label, &q.label) {
-                        (Some(x), Some(y)) => x == y,
-                        _ => true,
-                    }
                     && self.equiv(env, &p.ty, &q.ty)
             })
             && self.equiv(env, &a.result, &b.result)
+            && proofs_equiv
     }
 
     fn member_fits(&mut self, env: &Env, a: &Member, b: &Member, container: bool) -> bool {
@@ -1319,6 +1354,20 @@ impl<'a> Checker<'a> {
                     .iter()
                     .all(|v| expected.effect_vars.contains(v))
         };
+        let param_modes: Vec<Mode> = expected
+            .parameters
+            .iter()
+            .map(|p| self.parameter_callable_mode(env, p))
+            .collect();
+        let pre_ok = actual.preconditions.is_empty()
+            || super::proofs::export_proofs_entail(&expected.preconditions, &actual.preconditions);
+        let post_ok = expected.postconditions.is_empty()
+            || super::proofs::export_proofs_entail_post(
+                &expected.preconditions,
+                &param_modes,
+                &actual.postconditions,
+                &expected.postconditions,
+            );
         effects_ok
             && (expected.open_state
                 || !actual.open_state
@@ -1335,12 +1384,11 @@ impl<'a> Checker<'a> {
                 .zip(&expected.parameters)
                 .all(|(a, b)| {
                     self.parameter_callable_mode(env, a) == self.parameter_callable_mode(env, b)
-                        && b.label
-                            .as_ref()
-                            .is_none_or(|name| a.label.as_ref() == Some(name))
                         && self.fits(env, &b.ty, &a.ty)
                 })
             && self.fits(env, &actual.result, &expected.result)
+            && pre_ok
+            && post_ok
     }
 
     pub(super) fn require(&mut self, env: &Env, span: Span, actual: &Ty, expected: &Ty) -> bool {
@@ -1596,6 +1644,8 @@ pub(super) fn unknown_callable() -> Callable {
         direct_open_effects: false,
         state: Vec::new(),
         open_state: false,
+        preconditions: Vec::new(),
+        postconditions: Vec::new(),
     }
 }
 

@@ -290,13 +290,22 @@ pub struct Signature {
     pub where_proofs: Vec<WhereProof>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct LoopSpec {
+    pub invariants: Vec<WhereProof>,
+    pub helpers: Vec<StmtId>,
+    pub rank: Option<ExprId>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: Name,
     pub is_meta: bool,
+    pub is_proof: bool,
     pub generics: Vec<GenericParam>,
     pub signature: Signature,
     pub helpers: Vec<StmtId>,
+    pub rank: Option<ExprId>,
     pub body: Option<ExprId>,
 }
 
@@ -312,6 +321,7 @@ pub struct TypeDecl {
     pub name: Name,
     pub kind: TypeKind,
     pub is_linear: bool,
+    pub is_proof: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
     pub guards: Vec<Path>,
@@ -605,12 +615,14 @@ pub enum Expr {
     },
     While {
         condition: Condition,
+        spec: LoopSpec,
         body: ExprId,
     },
     For {
         mode: Mode,
         iterable: ExprId,
         pattern: PatternId,
+        spec: LoopSpec,
         body: ExprId,
     },
     Match {

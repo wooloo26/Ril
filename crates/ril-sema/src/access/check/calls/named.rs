@@ -508,7 +508,7 @@ impl<'program> Analyzer<'program> {
             }
         }
         ledger.no_continuation |= !normal_exit;
-        if fun.is_meta {
+        if fun.is_meta || fun.is_proof {
             return self.snapshot_value(span);
         }
         if matches!(

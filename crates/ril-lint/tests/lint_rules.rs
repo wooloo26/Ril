@@ -341,7 +341,7 @@ fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Res
 #[test]
 fn redundant_proof_base_type_covers_let_generics_and_type_fn() -> Result<(), String> {
     let src = concat!(
-        "pub type PositivePair = \\n: int |> Positive -> n > 0\n",
+        "pub proof type PositivePair = \\n: int |> Positive -> n > 0\n",
         "pub fn demo<cap: int |> Positive>() -> int {\n",
         "    let x: int |> Nat = cap\n",
         "    x\n",

@@ -199,25 +199,24 @@ impl Checker<'_> {
         local.active_defers.clear();
         let mut parameters = Vec::new();
         let mut closure_param_ids: Vec<Option<ril_hir::DefinitionId>> = Vec::new();
+        let mut closure_explicit_guards: Vec<(usize, syntax::Path)> = Vec::new();
         for (index, item) in params.iter().enumerate() {
-            for guard in &item.guards {
-                self.error(
-                    Code::E0534,
-                    guard.span,
-                    "anonymous closure parameters cannot carry static proofs",
-                );
-            }
             if item.is_meta {
                 self.declare_meta_key(&mut local, item);
             }
             let expected_param = expected_call.and_then(|sig| sig.parameters.get(index));
             let ty = if let Some(ty) = item.ty {
                 self.type_expr(&mut local, ty)
+            } else if let Some(first_guard) = item.guards.first() {
+                self.guard_return(&local, first_guard)
             } else if let Some(param) = expected_param {
                 param.ty.clone()
             } else {
                 self.fresh()
             };
+            for guard in &item.guards {
+                closure_explicit_guards.push((index, guard.clone()));
+            }
             if let Some(pattern) = item.pattern {
                 self.pattern(&mut local, pattern, &ty);
                 let mut ids = Vec::new();
@@ -324,6 +323,67 @@ impl Checker<'_> {
         if parameters.iter().any(|param| param.ty.has_via_members()) {
             local.mode_scope = Some(true);
         }
+        // Check & seed explicit closure parameter proofs and collect them into `closure_preconditions`.
+        let mut closure_preconditions = Vec::new();
+        if !closure_explicit_guards.is_empty() {
+            let mut param_locals = std::collections::HashMap::new();
+            for (idx, opt_id) in closure_param_ids.iter().enumerate() {
+                if let Some(pid) = opt_id {
+                    param_locals.insert(
+                        *pid,
+                        crate::ty::proofs::TfLocal::Place(crate::ty::dbm::ProofPlace {
+                            param_idx: idx,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                    );
+                }
+            }
+            for (idx, guard) in &closure_explicit_guards {
+                if let Some(param) = parameters.get(*idx) {
+                    let norm_ty = self.normalize(&param.ty);
+                    self.check_guard(&mut local, guard, &norm_ty);
+                }
+                if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
+                    && let Ok(lowered) = self.lower_type_fn(tf_id)
+                    && let Some(Some(pid)) = closure_param_ids.get(*idx)
+                {
+                    let mut scratch = local.refinements.dbm.clone();
+                    let mut arg_vals = Vec::with_capacity(1 + extra.len());
+                    arg_vals.push(crate::ty::proofs::ProofArgVal::Place(
+                        crate::ty::dbm::Place::local(*pid),
+                    ));
+                    for opt in extra {
+                        arg_vals.push(opt.map_or(
+                            crate::ty::proofs::ProofArgVal::Const(0),
+                            crate::ty::proofs::ProofArgVal::Expr,
+                        ));
+                    }
+                    if let Some(pred) =
+                        self.instantiate_proof_pred(&local, &mut scratch, &lowered.pred, &arg_vals)
+                    {
+                        scratch.assume(&pred);
+                        scratch.forget_temps();
+                        local.refinements.dbm = scratch;
+                    }
+                }
+                let subject = crate::ty::proofs::TfLocal::Place(crate::ty::dbm::ProofPlace {
+                    param_idx: *idx,
+                    path: Vec::new(),
+                    is_entry: false,
+                });
+                closure_preconditions.push(self.export_single_guard(
+                    env.file,
+                    guard,
+                    subject,
+                    &param_locals,
+                    false,
+                ));
+            }
+        } else if let Some(exp_call) = expected_call {
+            self.seed_closure_expected_preconditions(&mut local, exp_call, &closure_param_ids);
+            closure_preconditions = exp_call.preconditions.clone();
+        }
         if let Some(pending) = &pending_handler {
             self.seed_handler_closure_proofs(&mut local, pending, &closure_param_ids);
         }
@@ -334,6 +394,34 @@ impl Checker<'_> {
         }
         let target = local.expected_return.clone();
         let result = self.expr(&mut local, body, target.as_ref());
+        // Re-verify static type invariants on `Derived<T>` parameters at `derive` closure exit.
+        if !local.shadow && !local.refinements.dbm.unsat {
+            let body_span = self.ast(env.file).expr(body).span;
+            for (param, opt_id) in parameters.iter().zip(&closure_param_ids) {
+                if let Some(draft_id) = opt_id
+                    && let Ty::Draft(inner) = self.normalize(&param.ty)
+                    && let Ty::Adt(adt) = self.normalize(&inner)
+                    && self.has_type_invariants(adt.definition)
+                {
+                    self.verify_type_invariants(
+                        &mut local,
+                        &adt,
+                        crate::ty::proofs::ProofArgVal::Place(crate::ty::dbm::Place::local(
+                            *draft_id,
+                        )),
+                        body_span,
+                    );
+                }
+            }
+        }
+        let closure_postconditions = if let Some(exp_call) = expected_call
+            && !exp_call.postconditions.is_empty()
+        {
+            self.verify_closure_expected_postconditions(&local, exp_call, &closure_param_ids, body);
+            exp_call.postconditions.clone()
+        } else {
+            self.summarize_closure_postconditions(&local, &closure_param_ids, body)
+        };
         let result = if infer_result {
             let exits = self.implicit_exits.pop().unwrap_or_else(|| {
                 ril_source::ice!("missing inference state for the current closure")
@@ -372,6 +460,8 @@ impl Checker<'_> {
             effect_infers: Vec::new(),
             open_effects,
             direct_open_effects,
+            preconditions: closure_preconditions,
+            postconditions: closure_postconditions,
             ..unknown_callable()
         }))
     }
@@ -470,7 +560,15 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0810,
                                 callee.span,
-                                "runtime primitive called in static computation",
+                                "runtime primitive called in static or proof computation",
+                            );
+                        } else if phase == PrimitivePhase::Proof
+                            && !matches!(env.phase, Phase::Proof | Phase::TypeEval)
+                        {
+                            self.error(
+                                Code::E0810,
+                                callee.span,
+                                "proof fn cannot be called outside proof context",
                             );
                         } else if phase == PrimitivePhase::Static && env.phase == Phase::Runtime {
                             let insert_span = Span::new(span.file, span.start, span.start);
@@ -538,6 +636,17 @@ impl Checker<'_> {
                 }
                 DefinitionKind::Function => {
                     let is_stdlib = self.hir.is_stdlib_file(def.name.span.file);
+                    let is_proof = self.is_proof_fn(id);
+                    if !env.shadow
+                        && is_proof
+                        && !matches!(env.phase, Phase::Proof | Phase::TypeEval)
+                    {
+                        self.error(
+                            Code::E0810,
+                            callee.span,
+                            "proof fn cannot be called outside proof context",
+                        );
+                    }
                     if !env.shadow && self.is_meta_fn(id) && env.phase == Phase::Runtime {
                         let insert_span = Span::new(span.file, span.start, span.start);
                         let fix = ril_source::fix::Fix {
@@ -561,13 +670,14 @@ impl Checker<'_> {
                     }
                     if !env.shadow
                         && !self.is_meta_fn(id)
+                        && !is_proof
                         && !is_stdlib
                         && env.phase != Phase::Runtime
                     {
                         self.error(
                             Code::E0810,
                             callee.span,
-                            "ordinary runtime fn called in static computation",
+                            "ordinary runtime fn called in static or proof computation",
                         );
                     }
                     let args = path
@@ -706,7 +816,7 @@ impl Checker<'_> {
                 let actual = self.expr(env, arg.value, None);
                 let normalized = self.normalize(&actual);
                 if let Ty::Draft(inner) = normalized {
-                    if effective_mode == Mode::Mut {
+                    if matches!(effective_mode, Mode::Mut | Mode::Ref) {
                         let inner_norm = self.normalize(&inner);
                         if let Ty::Adt(adt) = &inner_norm
                             && self.has_type_invariants(adt.definition)
@@ -714,7 +824,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0536,
                                 arg_span,
-                                "cannot pass a draft of a type with a static invariant as mut",
+                                "cannot pass a draft of a type with a static invariant as ref or mut",
                             );
                         }
                     }
@@ -990,8 +1100,52 @@ impl Checker<'_> {
                 }
             } else {
                 self.check_call_param_proofs(env, id, &arg_by_formal, span);
+                if let Some((active_fn, rank_file, ref formal_ids, rank_expr)) = env.active_fn_rank
+                    && active_fn == id
+                {
+                    let formal_ids = formal_ids.clone();
+                    self.verify_recursive_rank_call(
+                        env,
+                        id,
+                        rank_file,
+                        &formal_ids,
+                        rank_expr,
+                        &arg_by_formal,
+                        span,
+                    );
+                }
             }
+        } else if !env.shadow && !call.preconditions.is_empty() {
+            self.verify_callable_preconditions(env, &call, &arg_by_formal, span);
         }
+        if !env.shadow
+            && let Some(id) = def_id
+            && !matches!(
+                self.hir.definition(id).kind,
+                DefinitionKind::Function | DefinitionKind::Primitive(_)
+            )
+            && !env.ctl_resume_proofs.contains_key(&id)
+            && !env.callback_param_sigs.contains_key(&id)
+            && !call.preconditions.is_empty()
+        {
+            self.verify_callable_preconditions(env, &call, &arg_by_formal, span);
+        }
+        let needs_entry_snaps = !env.shadow
+            && call.postconditions.iter().any(|p| {
+                p.pred.as_ref().is_some_and(|pred| {
+                    pred.any_atom(&mut |a| match a {
+                        crate::ty::dbm::ProofAtom::Val(pp) | crate::ty::dbm::ProofAtom::Len(pp) => {
+                            pp.is_entry
+                        }
+                        crate::ty::dbm::ProofAtom::Const(_) => false,
+                    })
+                })
+            });
+        let entry_snaps = if needs_entry_snaps {
+            self.snapshot_call_entry_atoms(env, &arg_by_formal)
+        } else {
+            Vec::new()
+        };
         if !env.shadow
             && let Some(id) = def_id
             && self
@@ -1101,10 +1255,35 @@ impl Checker<'_> {
             }
         }
         // 3. Seed return static proofs AFTER call invalidation!
-        if !env.shadow
-            && let Some(id) = def_id
-        {
-            self.seed_call_return_proofs(env, id, &arg_by_formal, call_expr);
+        if !env.shadow {
+            if let Some(id) = def_id
+                && matches!(
+                    self.hir.definition(id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                )
+            {
+                self.seed_call_return_proofs(env, id, &arg_by_formal, call_expr);
+                if needs_entry_snaps {
+                    self.apply_callable_postconditions(
+                        env,
+                        &call,
+                        &arg_by_formal,
+                        &entry_snaps,
+                        call_expr,
+                    );
+                }
+            } else if !call.postconditions.is_empty() {
+                self.apply_callable_postconditions(
+                    env,
+                    &call,
+                    &arg_by_formal,
+                    &entry_snaps,
+                    call_expr,
+                );
+            }
+            if !entry_snaps.is_empty() {
+                env.refinements.dbm.forget_temps();
+            }
         }
         let (effects, effect_vars) = if (!call.effects.is_empty() || !call.effect_vars.is_empty())
             && let Some(id) = def_id

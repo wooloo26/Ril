@@ -47,7 +47,7 @@ pub opaque type Derived<T>
 
 -- Static value check verifying that `key` is a valid field label (`str`) or tuple index
 -- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.
-pub type KeyOf = \key: Reflect::FieldKey<T>, T -> match <T> {
+pub proof type KeyOf = \key: Reflect::FieldKey<T>, T -> match <T> {
     <.{ .. }> -> Array::contains(Reflect::field_keys(<T>), key)
     <(..)> -> key >= 0 && key < Reflect::tuple_len(<T>)
     <_::(let Payload)> -> KeyOf<key, Payload>
@@ -85,37 +85,37 @@ pub type SharedObject = \T ->
     }
 
 -- Static proof that `n != 0`.
-pub type NonZero = \n: int -> n != 0
+pub proof type NonZero = \n: int -> n != 0
 
 -- Static proof that `n >= 0`.
-pub type Nat = \n: int -> n >= 0
+pub proof type Nat = \n: int -> n >= 0
 
 -- Static proof that `n > 0`.
-pub type Positive = \n: int -> n > 0
+pub proof type Positive = \n: int -> n > 0
 
 -- Static proof that `n >= lo`.
-pub type AtLeast = \n: int, lo: int -> n >= lo
+pub proof type AtLeast = \n: int, lo: int -> n >= lo
 
 -- Static proof that `n <= hi`.
-pub type AtMost = \n: int, hi: int -> n <= hi
+pub proof type AtMost = \n: int, hi: int -> n <= hi
 
 -- Static proof that `lo <= n && n <= hi`.
-pub type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
+pub proof type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
 
 -- Static proof that `len(xs) > 0`.
-pub type NonEmpty = \xs: T, T |> LenTarget -> len(xs) > 0
+pub proof type NonEmpty = \xs: T, T |> LenTarget -> len(xs) > 0
 
 -- Static proof that `len(xs) == n`.
-pub type Len = \xs: T, n: int, T |> LenTarget -> len(xs) == n
+pub proof type Len = \xs: T, n: int, T |> LenTarget -> len(xs) == n
 
 -- Static proof that `len(xs) == len(ys)`.
-pub type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> len(xs) == len(ys)
+pub proof type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> len(xs) == len(ys)
 
 -- Static proof that `0 <= i && i < len(xs)`.
-pub type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < len(xs)
+pub proof type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < len(xs)
 
 -- Static proof that `0 <= i && i <= len(xs)`.
-pub type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= len(xs)
+pub proof type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= len(xs)
 
 -- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
 pub type InKey = \C -> match <C> {
@@ -146,16 +146,47 @@ pub type InTarget = \C, K -> match <C> {
     _ -> compile_error_code("E0301", "In requires a map or Set")
 }
 
-pkg meta fn has_key<C>(c: C, key: InKey<C>) -> bool
+pkg proof fn has_key<C>(c: C, key: InKey<C>) -> bool
+
+-- Proof-stage operator referring to a parameter's call-entry state in postconditions.
+pub proof fn pre<T>(x: T) -> T
+
+pkg proof fn float_is_non_nan(x: f64) -> bool
+pkg proof fn float_is_finite(x: f64) -> bool
+pkg proof fn all_in_bounds<T |> LenTarget>(idxs: []int, target: T) -> bool
 
 -- Static proof that `key` is a present member of map or `Set` `c`.
-pub type In = \key: InKey<C>, c: C, C -> has_key(c, key)
+pub proof type In = \key: InKey<C>, c: C, C -> has_key(c, key)
+
+-- Static proof that `x` is not IEEE-754 NaN.
+pub proof type NonNaN = \x: f64 -> float_is_non_nan(x)
+
+-- Static proof that `x` is finite (neither NaN nor ±Infinity).
+pub proof type Finite = \x: f64 -> float_is_finite(x)
+
+-- Static proof that `x` is non-NaN and non-zero.
+pub proof type NonZeroF = \x: f64 -> float_is_non_nan(x) && x != 0.0
+
+-- Static proof that `x` is finite and strictly positive (`x > 0.0`).
+pub proof type PositiveF = \x: f64 -> float_is_finite(x) && x > 0.0
+
+-- Static proof that `x` is finite and non-negative (`x >= 0.0`).
+pub proof type NonNegF = \x: f64 -> float_is_finite(x) && x >= 0.0
+
+-- Static proof that `x` is finite and satisfies `lo <= x && x <= hi`.
+pub proof type BetweenF = \x: f64, lo: f64, hi: f64 -> float_is_finite(x) && x >= lo && x <= hi
+
+-- Static proof that `x` is finite and in the unit interval `[0.0, 1.0]`.
+pub proof type UnitInterval = \x: f64 -> BetweenF<x, 0.0, 1.0>
+
+-- Static proof that every element `i` of `idxs` satisfies `0 <= i && i < len(target)`.
+pub proof type AllInBounds = \idxs: []int, target: T, T |> LenTarget -> all_in_bounds(idxs, target)
 
 -- Static proof that `len(a) >= len(b)`.
-pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> len(a) >= len(b)
+pub proof type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> len(a) >= len(b)
 
 -- Static proof on a `bool` value that `len(a) >= len(b)` holds whenever the value is `true`.
-pub type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
+pub proof type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
     if ok { AtLeastLen<a, b> } else { true }
 
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,

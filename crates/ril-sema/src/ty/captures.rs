@@ -810,7 +810,9 @@ fn walk_expr(
                 walk_expr(hir, ast, *no, all_var_defs, fn_up_captures, boxed, refs);
             }
         }
-        Expr::While { condition, body } => {
+        Expr::While {
+            condition, body, ..
+        } => {
             walk_condition(
                 hir,
                 ast,

@@ -1046,7 +1046,9 @@ impl<'a> Builder<'_, 'a> {
                 yes,
                 no,
             } => self.conditional(*is_meta, condition, *yes, *no, span),
-            Expr::While { condition, body } => self.while_loop(condition, *body),
+            Expr::While {
+                condition, body, ..
+            } => self.while_loop(condition, *body),
             Expr::For {
                 iterable,
                 pattern,

@@ -34,7 +34,7 @@ impl Checker<'_> {
         }
     }
 
-    fn check_derive_root(&mut self, env: &Env, ty: &Ty, span: Span) {
+    fn check_derive_root(&mut self, env: &Env, ty: &Ty, span: Span, inline_closure: bool) {
         let mut ty = self.normalize(ty);
         if self.is_must_consume_ty(env, &ty) {
             self.error(
@@ -55,12 +55,15 @@ impl Checker<'_> {
         let mut active: Vec<Arc<Adt>> = Vec::new();
         while let Ty::Adt(adt) = &ty {
             if self.has_type_invariants(adt.definition) {
-                self.error(
-                    Code::E0536,
-                    span,
-                    "derive cannot mutate a type with a static invariant; construct a new value with '::(...)'",
-                );
-                return;
+                let can_recheck = inline_closure && self.representation(env, adt).is_some();
+                if !can_recheck {
+                    self.error(
+                        Code::E0536,
+                        span,
+                        "derive cannot mutate a type with a static invariant unless using an inline closure with accessible representation",
+                    );
+                    return;
+                }
             }
             if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
                 break;
@@ -179,7 +182,11 @@ impl Checker<'_> {
             && let [base_arg, update] = args
         {
             let base = self.expr(env, base_arg.value, expected);
-            self.check_derive_root(env, &base, span);
+            let is_inline_closure = matches!(
+                self.ast(env.file).expr(update.value).value,
+                syntax::Expr::Closure { .. }
+            );
+            self.check_derive_root(env, &base, span, is_inline_closure);
             let callback = Ty::Callable(Arc::new(Callable {
                 parameters: vec![Parameter {
                     label: None,
@@ -205,6 +212,11 @@ impl Checker<'_> {
                 let target = crate::ty::dbm::Atom::Len(crate::ty::dbm::Place::local(draft_id));
                 self.constrain_len_expr(env, &mut dbm, &target, base_arg.value);
                 cb_env.refinements.dbm = dbm;
+                self.seed_type_invariants(
+                    &mut cb_env,
+                    &crate::ty::dbm::Place::local(draft_id),
+                    &base,
+                );
             }
             let actual_cb = self.expect(&mut cb_env, update.value, &callback);
             self.invalidate_live(

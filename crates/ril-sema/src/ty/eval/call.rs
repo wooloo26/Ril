@@ -161,6 +161,15 @@ impl Checker<'_> {
                     span,
                     "runtime primitive in static evaluation",
                 )),
+                DefinitionKind::Primitive(PrimitivePhase::Proof)
+                    if !matches!(env.phase, Phase::Proof | Phase::TypeEval) =>
+                {
+                    Err(Signal::Error(
+                        Code::E0810,
+                        span,
+                        "proof primitive in meta evaluation",
+                    ))
+                }
                 DefinitionKind::Primitive(_) if name == "derive" => {
                     self.eval_derive(env, slots, args, span, fuel)
                 }
@@ -534,10 +543,10 @@ impl Checker<'_> {
         } else {
             env.caller_scope
         };
-        local.phase = if env.phase == Phase::TypeEval {
-            Phase::TypeEval
-        } else {
-            Phase::MetaValue
+        local.phase = match env.phase {
+            Phase::TypeEval => Phase::TypeEval,
+            Phase::Proof => Phase::Proof,
+            _ => Phase::MetaValue,
         };
         local.generics.clone_from(&env.generics);
         let ast = self.ast(local.file);
@@ -545,7 +554,14 @@ impl Checker<'_> {
         let StmtKind::Function(fun) = &ast.stmt(stmt).value.kind else {
             return Err(nonstatic(span));
         };
-        if !fun.is_meta && !self.hir.is_stdlib_file(def.name.span.file) {
+        if fun.is_proof && !matches!(env.phase, Phase::Proof | Phase::TypeEval) {
+            return Err(Signal::Error(
+                Code::E0810,
+                span,
+                "proof fn in meta evaluation",
+            ));
+        }
+        if !fun.is_meta && !fun.is_proof && !self.hir.is_stdlib_file(def.name.span.file) {
             return Err(Signal::Error(
                 Code::E0810,
                 span,

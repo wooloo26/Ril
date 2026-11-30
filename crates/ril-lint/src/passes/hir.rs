@@ -890,7 +890,9 @@ fn walk_expr(
                 walk_expr(ctx, hir, file_id, ast, src, *n, referenced_defs, outer_live);
             }
         }
-        Expr::While { condition, body } => {
+        Expr::While {
+            condition, body, ..
+        } => {
             let mut body_live = outer_live.clone();
             match condition {
                 ril_syntax::syntax::Condition::Expr(c) => {
@@ -941,6 +943,7 @@ fn walk_expr(
             iterable,
             pattern,
             body,
+            ..
         } => {
             walk_expr(
                 ctx,

@@ -11,6 +11,7 @@ mod narrowing;
 mod pattern;
 pub(crate) mod proofs;
 pub(crate) mod reception;
+mod simplex;
 mod staging;
 mod value;
 
@@ -432,6 +433,8 @@ pub struct Callable {
     pub direct_open_effects: bool,
     pub state: Vec<String>,
     pub open_state: bool,
+    pub preconditions: Vec<proofs::ExportProof>,
+    pub postconditions: Vec<proofs::ExportProof>,
 }
 
 impl Callable {
@@ -553,6 +556,8 @@ pub struct TypedProgram {
     inspection_scopes: HashMap<Span, ScopeId>,
     pub narrowings: HashMap<Span, usize>,
     pub proved_ops: HashSet<Span>,
+    pub proved_terminating_loops: HashSet<Span>,
+    pub proved_terminating_fns: HashSet<DefinitionId>,
     pub navigation_values: HashMap<Span, Ty>,
     pub(crate) propagation_inputs: HashMap<Span, Ty>,
     nominal_layouts: HashMap<DefinitionId, Ty>,

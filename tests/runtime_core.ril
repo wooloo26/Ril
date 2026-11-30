@@ -965,8 +965,8 @@ fn main() @io -> () {
 -- @expect-stdout 5
 use ril/io
 type Span = .{ low: int, high: int }
-type NonEmptySpan = \s: Span -> s.low < s.high
-type Below = \x: int, hi: int -> x < hi
+proof type NonEmptySpan = \s: Span -> s.low < s.high
+proof type Below = \x: int, hi: int -> x < hi
 
 fn create(low |> Below<high>, high: int) -> new Span |> NonEmptySpan {
     Span.{ low, high }

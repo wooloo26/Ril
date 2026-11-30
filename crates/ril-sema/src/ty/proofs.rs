@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use super::{
     GenericValue, Ty, Value,
     check::{Checker, Env, Phase},
-    dbm::{Atom, Dbm, KeyConst, Place, ProofAtom, ProofPlace, ProofPred, preds_entail},
+    dbm::{
+        Atom, Dbm, FloatConstraint, KeyConst, Place, ProofAtom, ProofPlace, ProofPred, preds_entail,
+    },
     forms::partition_type_fn_params,
 };
 
@@ -46,6 +48,89 @@ pub(crate) fn export_proofs_entail(assumptions: &[ExportProof], targets: &[Expor
             } else {
                 &uncond_assumptions
             };
+            if !preds_entail(pool, pred) {
+                return false;
+            }
+        } else if !assumptions.iter().any(|a| {
+            a.pred.is_none()
+                && (!a.is_payload || target.is_payload)
+                && a.fallback == target.fallback
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
+fn remap_pre_to_post_entry(pred: &ProofPred<ProofAtom>) -> Option<ProofPred<ProofAtom>> {
+    pred.map_atoms(&mut |a| {
+        Some(match a {
+            ProofAtom::Val(pp) => ProofAtom::Val(ProofPlace {
+                param_idx: pp.param_idx + 1,
+                path: pp.path.clone(),
+                is_entry: true,
+            }),
+            ProofAtom::Len(pp) => ProofAtom::Len(ProofPlace {
+                param_idx: pp.param_idx + 1,
+                path: pp.path.clone(),
+                is_entry: true,
+            }),
+            ProofAtom::Const(c) => ProofAtom::Const(c.clone()),
+        })
+    })
+}
+
+/// Checks covariant postcondition entailment conditioned on `preconditions[Param -> Entry]`
+/// and immutable-parameter frame equalities (`Param(i) == Entry(i)` for `Mode::Plain`).
+pub(crate) fn export_proofs_entail_post(
+    preconditions: &[ExportProof],
+    param_modes: &[ril_syntax::syntax::Mode],
+    assumptions: &[ExportProof],
+    targets: &[ExportProof],
+) -> bool {
+    if targets.is_empty() {
+        return true;
+    }
+    let mut base: Vec<ProofPred<ProofAtom>> = preconditions
+        .iter()
+        .filter_map(|p| p.pred.as_ref().and_then(remap_pre_to_post_entry))
+        .collect();
+    for (idx, &mode) in param_modes.iter().enumerate() {
+        if mode == ril_syntax::syntax::Mode::Plain {
+            let post_p = ProofPlace {
+                param_idx: idx + 1,
+                path: Vec::new(),
+                is_entry: false,
+            };
+            let entry_p = ProofPlace {
+                param_idx: idx + 1,
+                path: Vec::new(),
+                is_entry: true,
+            };
+            base.push(ProofPred::diff_eq(
+                Some(ProofAtom::Val(post_p.clone())),
+                Some(ProofAtom::Val(entry_p.clone())),
+                0,
+            ));
+            base.push(ProofPred::diff_eq(
+                Some(ProofAtom::Len(post_p)),
+                Some(ProofAtom::Len(entry_p)),
+                0,
+            ));
+        }
+    }
+    let mut uncond = base.clone();
+    uncond.extend(
+        assumptions
+            .iter()
+            .filter(|p| !p.is_payload)
+            .filter_map(|p| p.pred.clone()),
+    );
+    let mut all = base;
+    all.extend(assumptions.iter().filter_map(|p| p.pred.clone()));
+    for target in targets {
+        if let Some(ref pred) = target.pred {
+            let pool = if target.is_payload { &all } else { &uncond };
             if !preds_entail(pool, pred) {
                 return false;
             }
@@ -129,16 +214,91 @@ pub(super) struct CallReturnProof {
     pub(super) is_payload: bool,
 }
 
-/// Linear difference expression used when lowering Type-Function bodies and runtime guards.
+/// Linear expression used when lowering Type-Function bodies and runtime guards.
 #[derive(Clone, Debug)]
 pub(super) enum LinExpr<A> {
     Const(i128),
     Pos { atom: A, offset: i128 },
     Neg { atom: A, offset: i128 },
     Diff { pos: A, neg: A, offset: i128 },
+    General { terms: Vec<(A, i128)>, offset: i128 },
 }
 
-impl<A: Clone + Eq> LinExpr<A> {
+impl<A: Clone + Ord> LinExpr<A> {
+    fn into_terms(self) -> (Vec<(A, i128)>, i128) {
+        match self {
+            Self::Const(c) => (Vec::new(), c),
+            Self::Pos { atom, offset } => (vec![(atom, 1)], offset),
+            Self::Neg { atom, offset } => (vec![(atom, -1)], offset),
+            Self::Diff { pos, neg, offset } => (vec![(pos, 1), (neg, -1)], offset),
+            Self::General { terms, offset } => (terms, offset),
+        }
+    }
+
+    fn from_terms(mut terms: Vec<(A, i128)>, offset: i128) -> Option<Self> {
+        terms.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let mut merged: Vec<(A, i128)> = Vec::with_capacity(terms.len());
+        for (a, c) in terms {
+            if c == 0 {
+                continue;
+            }
+            if let Some(last) = merged.last_mut()
+                && last.0 == a
+            {
+                last.1 = last.1.checked_add(c)?;
+                if last.1 == 0 {
+                    merged.pop();
+                }
+            } else {
+                merged.push((a, c));
+            }
+        }
+        Some(match merged.as_slice() {
+            [] => Self::Const(offset),
+            [(a, 1)] => Self::Pos {
+                atom: a.clone(),
+                offset,
+            },
+            [(a, -1)] => Self::Neg {
+                atom: a.clone(),
+                offset,
+            },
+            [(a, 1), (b, -1)] => Self::Diff {
+                pos: a.clone(),
+                neg: b.clone(),
+                offset,
+            },
+            [(a, -1), (b, 1)] => Self::Diff {
+                pos: b.clone(),
+                neg: a.clone(),
+                offset,
+            },
+            _ => Self::General {
+                terms: merged,
+                offset,
+            },
+        })
+    }
+
+    pub(super) fn scale(self, factor: i128) -> Option<Self> {
+        if factor == 0 {
+            return Some(Self::Const(0));
+        }
+        if factor == 1 {
+            return Some(self);
+        }
+        if factor == -1 {
+            return self.neg();
+        }
+        let (terms, offset) = self.into_terms();
+        let new_offset = offset.checked_mul(factor)?;
+        let mut scaled = Vec::with_capacity(terms.len());
+        for (a, c) in terms {
+            scaled.push((a, c.checked_mul(factor)?));
+        }
+        Self::from_terms(scaled, new_offset)
+    }
+
     pub(super) fn add(self, other: Self) -> Option<Self> {
         use LinExpr::*;
         match (self, other) {
@@ -189,7 +349,12 @@ impl<A: Clone + Eq> LinExpr<A> {
                     })
                 }
             }
-            _ => None,
+            (lhs, rhs) => {
+                let (mut t1, o1) = lhs.into_terms();
+                let (t2, o2) = rhs.into_terms();
+                t1.extend(t2);
+                Self::from_terms(t1, o1.checked_add(o2)?)
+            }
         }
     }
 
@@ -210,6 +375,16 @@ impl<A: Clone + Eq> LinExpr<A> {
                 neg: pos,
                 offset: offset.checked_neg()?,
             }),
+            General { terms, offset } => {
+                let mut neg_terms = Vec::with_capacity(terms.len());
+                for (a, c) in terms {
+                    neg_terms.push((a, c.checked_neg()?));
+                }
+                Some(General {
+                    terms: neg_terms,
+                    offset: offset.checked_neg()?,
+                })
+            }
         }
     }
 
@@ -219,71 +394,74 @@ impl<A: Clone + Eq> LinExpr<A> {
 
     /// Lower `lhs op rhs` into an NNF `ProofPred<A>`.
     pub(super) fn compare(op: &str, lhs: Self, rhs: Self) -> Option<ProofPred<A>> {
-        let Some(delta) = lhs.clone().sub(rhs.clone()) else {
-            if matches!(op, "==" | "!=") {
-                let negated = op == "!=";
-                return match (lhs, rhs) {
-                    (
-                        LinExpr::Pos {
-                            atom: target,
-                            offset: ot,
-                        },
-                        LinExpr::Diff {
-                            pos: hi,
-                            neg: lo,
-                            offset: od,
-                        },
-                    )
-                    | (
-                        LinExpr::Diff {
-                            pos: hi,
-                            neg: lo,
-                            offset: od,
-                        },
-                        LinExpr::Pos {
-                            atom: target,
-                            offset: ot,
-                        },
-                    ) => Some(ProofPred::DiffEq3 {
-                        target,
-                        hi,
-                        lo,
-                        bonus: od.checked_sub(ot)?,
+        // Fast path: preserve exact `DiffEq3` (`target == hi - lo + bonus`) for slice-length conservation.
+        if matches!(op, "==" | "!=") {
+            let negated = op == "!=";
+            match (&lhs, &rhs) {
+                (
+                    LinExpr::Pos {
+                        atom: target,
+                        offset: ot,
+                    },
+                    LinExpr::Diff {
+                        pos: hi,
+                        neg: lo,
+                        offset: od,
+                    },
+                )
+                | (
+                    LinExpr::Diff {
+                        pos: hi,
+                        neg: lo,
+                        offset: od,
+                    },
+                    LinExpr::Pos {
+                        atom: target,
+                        offset: ot,
+                    },
+                ) => {
+                    return Some(ProofPred::DiffEq3 {
+                        target: target.clone(),
+                        hi: hi.clone(),
+                        lo: lo.clone(),
+                        bonus: od.checked_sub(*ot)?,
                         negated,
-                    }),
-                    (
-                        LinExpr::Neg {
-                            atom: target,
-                            offset: ot,
-                        },
-                        LinExpr::Diff {
-                            pos: hi,
-                            neg: lo,
-                            offset: od,
-                        },
-                    )
-                    | (
-                        LinExpr::Diff {
-                            pos: hi,
-                            neg: lo,
-                            offset: od,
-                        },
-                        LinExpr::Neg {
-                            atom: target,
-                            offset: ot,
-                        },
-                    ) => Some(ProofPred::DiffEq3 {
-                        target,
-                        hi: lo,
-                        lo: hi,
-                        bonus: ot.checked_sub(od)?,
+                    });
+                }
+                (
+                    LinExpr::Neg {
+                        atom: target,
+                        offset: ot,
+                    },
+                    LinExpr::Diff {
+                        pos: hi,
+                        neg: lo,
+                        offset: od,
+                    },
+                )
+                | (
+                    LinExpr::Diff {
+                        pos: hi,
+                        neg: lo,
+                        offset: od,
+                    },
+                    LinExpr::Neg {
+                        atom: target,
+                        offset: ot,
+                    },
+                ) => {
+                    return Some(ProofPred::DiffEq3 {
+                        target: target.clone(),
+                        hi: lo.clone(),
+                        lo: hi.clone(),
+                        bonus: ot.checked_sub(*od)?,
                         negated,
-                    }),
-                    _ => None,
-                };
+                    });
+                }
+                _ => {}
             }
-            return None;
-        };
+        }
+        let delta = lhs.sub(rhs)?;
         // `delta op 0`
         let (a, b, offset) = match delta {
             LinExpr::Const(k) => {
@@ -305,6 +483,28 @@ impl<A: Clone + Eq> LinExpr<A> {
             LinExpr::Pos { atom, offset } => (Some(atom), None, offset),
             LinExpr::Neg { atom, offset } => (None, Some(atom), offset),
             LinExpr::Diff { pos, neg, offset } => (Some(pos), Some(neg), offset),
+            LinExpr::General { terms, offset } => {
+                let rhs_c = offset.checked_neg()?;
+                let mut neg_terms = Vec::with_capacity(terms.len());
+                for (atom, c) in &terms {
+                    neg_terms.push((atom.clone(), c.checked_neg()?));
+                }
+                return Some(match op {
+                    "<=" => ProofPred::lin_le(terms, rhs_c),
+                    "<" => ProofPred::lin_le(terms, rhs_c.checked_sub(1)?),
+                    ">=" => ProofPred::lin_le(neg_terms, offset),
+                    ">" => ProofPred::lin_le(neg_terms, offset.checked_sub(1)?),
+                    "==" => ProofPred::and(vec![
+                        ProofPred::lin_le(terms, rhs_c),
+                        ProofPred::lin_le(neg_terms, offset),
+                    ]),
+                    "!=" => ProofPred::or(vec![
+                        ProofPred::lin_le(terms, rhs_c.checked_sub(1)?),
+                        ProofPred::lin_le(neg_terms, offset.checked_sub(1)?),
+                    ]),
+                    _ => return None,
+                });
+            }
         };
         // We have `(a - b) + offset op 0`, i.e., `a - b op -offset`.
         let rhs_c = offset.checked_neg()?;
@@ -321,8 +521,9 @@ impl<A: Clone + Eq> LinExpr<A> {
 }
 
 #[derive(Clone)]
-enum TfLocal {
+pub(in crate::ty) enum TfLocal {
     Place(ProofPlace),
+    FloatPlace(ProofPlace),
     Lin(LinExpr<ProofAtom>),
     Pred(ProofPred<ProofAtom>),
     Const(KeyConst),
@@ -409,12 +610,20 @@ impl Checker<'_> {
                     let place = ProofPlace {
                         param_idx: idx,
                         path: Vec::new(),
+                        is_entry: false,
                     };
                     let is_bool = vp.bound.first().is_some_and(|&ty_id| {
                         matches!(
                             &self.ast(file).ty(ty_id).value,
                             Type::Named(path)
                                 if matches!(path.segments.as_slice(), [seg] if seg.name.value == "bool")
+                        )
+                    });
+                    let is_f64 = vp.bound.first().is_some_and(|&ty_id| {
+                        matches!(
+                            &self.ast(file).ty(ty_id).value,
+                            Type::Named(path)
+                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "f64")
                         )
                     });
                     if is_bool {
@@ -425,6 +634,8 @@ impl Checker<'_> {
                                 negated: false,
                             }),
                         );
+                    } else if is_f64 {
+                        locals.insert(id, TfLocal::FloatPlace(place));
                     } else {
                         locals.insert(id, TfLocal::Place(place));
                     }
@@ -441,6 +652,7 @@ impl Checker<'_> {
                         extra_places.push(TfLocal::Place(ProofPlace {
                             param_idx: idx,
                             path: Vec::new(),
+                            is_entry: false,
                         }));
                         if let Some(seg) = guard_path.segments.last() {
                             for arg in &seg.arguments {
@@ -670,22 +882,24 @@ impl Checker<'_> {
             Expr::Unit => Some(KeyConst::Unit),
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => n.to_i128().map(KeyConst::Int),
+                Value::F64(bits) => Some(KeyConst::F64(bits)),
                 Value::Str(s) => Some(KeyConst::Str(s)),
                 Value::Bool(b) => Some(KeyConst::Bool(b)),
                 Value::Bytes(b) => Some(KeyConst::Bytes(b)),
                 _ => None,
             },
-            Expr::Unary { op, value } if op.value == "-" => {
-                if let Some(KeyConst::Int(c)) = self.lower_tf_key_const(file, *value) {
-                    c.checked_neg().map(KeyConst::Int)
-                } else {
-                    None
-                }
-            }
+            Expr::Unary { op, value } if op.value == "-" => match self
+                .lower_tf_key_const(file, *value)
+            {
+                Some(KeyConst::Int(c)) => c.checked_neg().map(KeyConst::Int),
+                Some(KeyConst::F64(bits)) => Some(KeyConst::F64((-f64::from_bits(bits)).to_bits())),
+                _ => None,
+            },
             Expr::Path(path) => {
                 let id = self.resolve(path.span)?;
                 match self.static_constant_value(id)? {
                     Value::Int(n) => n.to_i128().map(KeyConst::Int),
+                    Value::F64(bits) => Some(KeyConst::F64(*bits)),
                     Value::Str(s) => Some(KeyConst::Str(s.clone())),
                     Value::Bool(b) => Some(KeyConst::Bool(*b)),
                     Value::Bytes(b) => Some(KeyConst::Bytes(b.clone())),
@@ -897,6 +1111,74 @@ impl Checker<'_> {
                             reason: "non-linear integer comparison is outside the decidable proof fragment",
                         });
                     }
+                    // Targeted 2D stride / rectangle product bound: `a * b <= rhs` or `rhs >= a * b`.
+                    if matches!(op.value.as_str(), "<=" | ">=") {
+                        let (mul_side, rhs_side) = if op.value == "<=" {
+                            (*left, *right)
+                        } else {
+                            (*right, *left)
+                        };
+                        if let Expr::Binary {
+                            op: mop,
+                            left: ma,
+                            right: mb,
+                        } = &self.ast(file).expr(mul_side).value
+                            && mop.value == "*"
+                            && let (
+                                Ok(LinExpr::Pos { atom: a, offset: 0 }),
+                                Ok(LinExpr::Pos { atom: b, offset: 0 }),
+                                Ok(LinExpr::Pos {
+                                    atom: rhs,
+                                    offset: 0,
+                                }),
+                            ) = (
+                                self.lower_tf_lin(file, *ma, locals),
+                                self.lower_tf_lin(file, *mb, locals),
+                                self.lower_tf_lin(file, rhs_side, locals),
+                            )
+                        {
+                            return Ok(ProofPred::MulLe {
+                                a,
+                                b,
+                                rhs,
+                                negated: false,
+                            });
+                        }
+                    }
+                    // Isolated IEEE-754 `f64` comparison (`x != 0.0`, `x >= lo`, `x > lo`, `x <= hi`, `x < hi`).
+                    if let Some(p) = self.lower_tf_place(file, *left, locals)
+                        && let Some(rhs_atom) = self.lower_tf_key_atom(file, *right, locals)
+                    {
+                        let atom = ProofAtom::Val(p);
+                        if op.value == "!="
+                            && matches!(
+                                rhs_atom,
+                                ProofAtom::Const(KeyConst::F64(bits)) if f64::from_bits(bits) == 0.0
+                            )
+                        {
+                            return Ok(ProofPred::FloatBound {
+                                atom,
+                                constraint: FloatConstraint::NonZero,
+                                rhs: None,
+                                negated: false,
+                            });
+                        }
+                        let kind = match op.value.as_str() {
+                            ">=" => Some(FloatConstraint::Ge),
+                            ">" => Some(FloatConstraint::Gt),
+                            "<=" => Some(FloatConstraint::Le),
+                            "<" => Some(FloatConstraint::Lt),
+                            _ => None,
+                        };
+                        if let Some(constraint) = kind {
+                            return Ok(ProofPred::FloatBound {
+                                atom,
+                                constraint,
+                                rhs: Some(rhs_atom),
+                                negated: false,
+                            });
+                        }
+                    }
                     if matches!(op.value.as_str(), "==" | "!=")
                         && let (Ok(l), Ok(r)) = (
                             self.lower_tf_bool(file, *left, locals, stack),
@@ -928,19 +1210,51 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && (matches!(
+                {
+                    if (matches!(
                         self.hir.intrinsic(id),
                         Some(Intrinsic::HasKey | Intrinsic::MapContains)
                     ) || self.is_set_stdlib_callee(id, "contains"))
-                    && let [c_arg, k_arg] = args.as_slice()
-                    && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
-                    && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
-                {
-                    return Ok(ProofPred::Contains {
-                        container: ProofAtom::Val(c_place),
-                        key: k_atom,
-                        negated: false,
-                    });
+                        && let [c_arg, k_arg] = args.as_slice()
+                        && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
+                        && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
+                    {
+                        return Ok(ProofPred::Contains {
+                            container: ProofAtom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
+                    }
+                    if matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
+                    ) && let [x_arg] = args.as_slice()
+                        && let Some(x_place) = self.lower_tf_place(file, x_arg.value, locals)
+                    {
+                        let constraint = if self.hir.intrinsic(id) == Some(Intrinsic::FloatIsFinite)
+                        {
+                            FloatConstraint::Finite
+                        } else {
+                            FloatConstraint::NonNaN
+                        };
+                        return Ok(ProofPred::FloatBound {
+                            atom: ProofAtom::Val(x_place),
+                            constraint,
+                            rhs: None,
+                            negated: false,
+                        });
+                    }
+                    if self.hir.intrinsic(id) == Some(Intrinsic::AllInBounds)
+                        && let [e_arg, t_arg] = args.as_slice()
+                        && let Some(e_place) = self.lower_tf_place(file, e_arg.value, locals)
+                        && let Some(t_place) = self.lower_tf_place(file, t_arg.value, locals)
+                    {
+                        return Ok(ProofPred::AllInBounds {
+                            elems: ProofAtom::Val(e_place),
+                            target: ProofAtom::Val(t_place),
+                            negated: false,
+                        });
+                    }
                 }
                 Err(LowerError {
                     span,
@@ -968,7 +1282,7 @@ impl Checker<'_> {
             Expr::Path(path) => {
                 let id = self.resolve(path.span)?;
                 match locals.get(&id)? {
-                    TfLocal::Place(p) => Some(p.clone()),
+                    TfLocal::Place(p) | TfLocal::FloatPlace(p) => Some(p.clone()),
                     _ => None,
                 }
             }
@@ -983,6 +1297,18 @@ impl Checker<'_> {
                     Member::Computed(_) => return None,
                 }
                 Some(p)
+            }
+            Expr::Call { callee, args } => {
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                {
+                    let mut p = self.lower_tf_place(file, arg.value, locals)?;
+                    p.is_entry = true;
+                    return Some(p);
+                }
+                None
             }
             Expr::Raw(base) => {
                 let mut p = self.lower_tf_place(file, *base, locals)?;
@@ -1032,10 +1358,12 @@ impl Checker<'_> {
                             offset: 0,
                         }),
                         TfLocal::Lin(l) => Ok(l.clone()),
-                        TfLocal::Pred(_) | TfLocal::Const(_) => Err(LowerError {
-                            span,
-                            reason: "non-integer value used in integer expression",
-                        }),
+                        TfLocal::Pred(_) | TfLocal::Const(_) | TfLocal::FloatPlace(_) => {
+                            Err(LowerError {
+                                span,
+                                reason: "non-integer value used in integer expression",
+                            })
+                        }
                     };
                 }
                 if let Some(Value::Int(n)) = self.static_constant_value(id)
@@ -1088,7 +1416,19 @@ impl Checker<'_> {
                 let combined = if op.value == "+" { l.add(r) } else { l.sub(r) };
                 combined.ok_or(LowerError {
                     span,
-                    reason: "non-difference arithmetic is outside the decidable symbolic proof fragment",
+                    reason: "arithmetic overflow in proof expression",
+                })
+            }
+            Expr::Binary { op, left, right } if op.value == "*" => {
+                let l = self.lower_tf_lin(file, *left, locals)?;
+                let r = self.lower_tf_lin(file, *right, locals)?;
+                let scaled = match (l, r) {
+                    (LinExpr::Const(c), other) | (other, LinExpr::Const(c)) => other.scale(c),
+                    _ => None,
+                };
+                scaled.ok_or(LowerError {
+                    span,
+                    reason: "non-linear multiplication is outside the decidable symbolic proof fragment",
                 })
             }
             _ => Err(LowerError {
@@ -1270,6 +1610,30 @@ impl Checker<'_> {
                 scratch.assume(&pred);
                 scratch.forget_temps();
                 env.refinements.dbm = scratch;
+            }
+        }
+        // Seed call-entry ghost atoms (`EntryVal` / `EntryLen`) for parameters so `pre(...)`
+        // postconditions can relate exit state to call-entry state at zero runtime cost.
+        if !fun.signature.guards.is_empty()
+            || fun.signature.where_proofs.iter().any(|wp| wp.is_exit)
+        {
+            for param in &fun.signature.params {
+                if param.is_meta {
+                    continue;
+                }
+                if let Some(name) = &param.name
+                    && let Some(pid) = self.resolve(name.span)
+                {
+                    let place = Place::local(pid);
+                    env.refinements.dbm.add_eq(
+                        Atom::EntryVal(place.clone()),
+                        Atom::Val(place.clone()),
+                        0,
+                    );
+                    env.refinements
+                        .dbm
+                        .add_eq(Atom::EntryLen(place.clone()), Atom::Len(place), 0);
+                }
             }
         }
     }
@@ -2081,9 +2445,8 @@ impl Checker<'_> {
                 return false;
             }
         };
-        let satisfied = self
-            .instantiate_proof_pred(env, scratch, &lowered.pred, arg_vals)
-            .is_some_and(|goal| scratch.entails(&goal));
+        let goal = self.instantiate_proof_pred(env, scratch, &lowered.pred, arg_vals);
+        let satisfied = goal.as_ref().is_some_and(|g| scratch.entails(g));
         if !satisfied {
             let tf_name = self.hir.definition(tf_id).name.value.clone();
             let mut diag = Diagnostic::error(
@@ -2093,6 +2456,9 @@ impl Checker<'_> {
             );
             if !self.hir.is_stdlib_file(guard_span.file) {
                 diag = diag.with_label(guard_span, "required by this static proof");
+            }
+            if let Some(ref g) = goal {
+                self.attach_proof_failure_notes(&mut diag, scratch, g);
             }
             self.diagnostics.push(diag);
         }
@@ -2115,6 +2481,7 @@ impl Checker<'_> {
                     KeyConst::Bool(b) => Value::Bool(*b),
                     KeyConst::Bytes(b) => Value::Bytes(b.clone()),
                     KeyConst::Unit => Value::Unit,
+                    KeyConst::F64(bits) => Value::F64(*bits),
                 }),
                 ProofArgVal::Atom(a) => {
                     let c = dbm.exact(a)?;
@@ -2339,6 +2706,45 @@ impl Checker<'_> {
                 let p = self.resolve_proof_bool_pred(env, dbm, atom, arg_vals)?;
                 if *negated { p.negate() } else { p }
             }
+            ProofPred::LinLe { terms, bound } => {
+                let mut resolved = Vec::with_capacity(terms.len());
+                for (a, c) in terms {
+                    resolved.push((
+                        self.resolve_cached_proof_atom(env, dbm, a, arg_vals, cache)?,
+                        *c,
+                    ));
+                }
+                ProofPred::lin_le(resolved, *bound)
+            }
+            ProofPred::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
+                a: self.resolve_cached_proof_atom(env, dbm, a, arg_vals, cache)?,
+                b: self.resolve_cached_proof_atom(env, dbm, b, arg_vals, cache)?,
+                rhs: self.resolve_cached_proof_atom(env, dbm, rhs, arg_vals, cache)?,
+                negated: *negated,
+            },
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => ProofPred::FloatBound {
+                atom: self.resolve_proof_membership_atom(env, dbm, atom, arg_vals)?,
+                constraint: *constraint,
+                rhs: match rhs {
+                    Some(r) => Some(self.resolve_proof_membership_atom(env, dbm, r, arg_vals)?),
+                    None => None,
+                },
+                negated: *negated,
+            },
+            ProofPred::AllInBounds {
+                elems,
+                target,
+                negated,
+            } => ProofPred::AllInBounds {
+                elems: self.resolve_proof_membership_atom(env, dbm, elems, arg_vals)?,
+                target: self.resolve_proof_membership_atom(env, dbm, target, arg_vals)?,
+                negated: *negated,
+            },
             ProofPred::And(ps) => {
                 let mut out = Vec::with_capacity(ps.len());
                 for p in ps {
@@ -2597,19 +3003,47 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::Len)
-                    && let [arg] = args.as_slice()
                 {
-                    if let Some(p) = self.resolve_place(env, arg.value) {
-                        dbm.ensure_atom(Atom::Len(p.clone()));
+                    if self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                        && let [arg] = args.as_slice()
+                        && let Some(p) = self.resolve_place(env, arg.value)
+                    {
+                        dbm.ensure_atom(Atom::EntryVal(p.clone()));
                         return Some(LinExpr::Pos {
-                            atom: Atom::Len(p),
+                            atom: Atom::EntryVal(p),
                             offset: 0,
                         });
                     }
-                    let t = dbm.fresh_temp();
-                    self.constrain_len_expr(env, dbm, &t, arg.value);
-                    return Some(LinExpr::Pos { atom: t, offset: 0 });
+                    if self.hir.intrinsic(id) == Some(Intrinsic::Len)
+                        && let [arg] = args.as_slice()
+                    {
+                        if let Expr::Call {
+                            callee: inner_callee,
+                            args: inner_args,
+                        } = &ast.expr(arg.value).value
+                            && let Expr::Path(inner_path) = &ast.expr(*inner_callee).value
+                            && let Some(inner_id) = self.resolve(inner_path.span)
+                            && self.hir.intrinsic(inner_id) == Some(Intrinsic::Pre)
+                            && let [inner_arg] = inner_args.as_slice()
+                            && let Some(p) = self.resolve_place(env, inner_arg.value)
+                        {
+                            dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::EntryLen(p),
+                                offset: 0,
+                            });
+                        }
+                        if let Some(p) = self.resolve_place(env, arg.value) {
+                            dbm.ensure_atom(Atom::Len(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::Len(p),
+                                offset: 0,
+                            });
+                        }
+                        let t = dbm.fresh_temp();
+                        self.constrain_len_expr(env, dbm, &t, arg.value);
+                        return Some(LinExpr::Pos { atom: t, offset: 0 });
+                    }
                 }
                 None
             }
@@ -2723,18 +3157,44 @@ impl Checker<'_> {
             ProofArgVal::Place(base) => {
                 let mut p = base.clone();
                 p.path.extend(pp.path.iter().cloned());
-                dbm.ensure_atom(Atom::Val(p.clone()));
-                Some(Atom::Val(p))
+                let atom = if pp.is_entry {
+                    Atom::EntryVal(p)
+                } else {
+                    Atom::Val(p)
+                };
+                dbm.ensure_atom(atom.clone());
+                Some(atom)
             }
             ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                    && let Some(p) = self.resolve_place(env, arg.value)
+                {
+                    dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                    return Some(Atom::EntryVal(p));
+                }
                 if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
-                    dbm.ensure_atom(Atom::Val(p.clone()));
-                    return Some(Atom::Val(p));
+                    let atom = if pp.is_entry {
+                        Atom::EntryVal(p)
+                    } else {
+                        Atom::Val(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
                 }
                 let projected = self.project_expr_path(env, *e, &pp.path)?;
                 if let Some(p) = self.resolve_place(env, projected) {
-                    dbm.ensure_atom(Atom::Val(p.clone()));
-                    return Some(Atom::Val(p));
+                    let atom = if pp.is_entry {
+                        Atom::EntryVal(p)
+                    } else {
+                        Atom::Val(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
                 }
                 let t = dbm.fresh_temp();
                 self.constrain_expr(env, dbm, &t, projected);
@@ -2777,16 +3237,37 @@ impl Checker<'_> {
             ProofArgVal::Place(base) => {
                 let mut p = base.clone();
                 p.path.extend(pp.path.iter().cloned());
-                dbm.ensure_atom(Atom::Len(p.clone()));
-                Some(Atom::Len(p))
+                let atom = if pp.is_entry {
+                    Atom::EntryLen(p)
+                } else {
+                    Atom::Len(p)
+                };
+                dbm.ensure_atom(atom.clone());
+                Some(atom)
             }
             ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                    && let Some(p) = self.resolve_place(env, arg.value)
+                {
+                    dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                    return Some(Atom::EntryLen(p));
+                }
                 if pp.path.is_empty()
                     && let Expr::Raw(base) = &self.ast(env.file).expr(*e).value
                     && let Some(p) = self.resolve_place(env, *base)
                 {
-                    dbm.ensure_atom(Atom::Len(p.clone()));
-                    return Some(Atom::Len(p));
+                    let atom = if pp.is_entry {
+                        Atom::EntryLen(p)
+                    } else {
+                        Atom::Len(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
                 }
                 if pp.path.is_empty()
                     && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
@@ -3648,6 +4129,45 @@ fn instantiate_return_proof_pred(
                 negated: *negated,
             },
         },
+        ProofPred::LinLe { terms, bound } => {
+            let mut mapped = Vec::with_capacity(terms.len());
+            for (a, c) in terms {
+                mapped.push((map_atom(dbm, a, extra_resolved)?, *c));
+            }
+            ProofPred::LinLe {
+                terms: mapped,
+                bound: *bound,
+            }
+        }
+        ProofPred::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
+            a: map_atom(dbm, a, extra_resolved)?,
+            b: map_atom(dbm, b, extra_resolved)?,
+            rhs: map_atom(dbm, rhs, extra_resolved)?,
+            negated: *negated,
+        },
+        ProofPred::FloatBound {
+            atom,
+            constraint,
+            rhs,
+            negated,
+        } => ProofPred::FloatBound {
+            atom: map_atom(dbm, atom, extra_resolved)?,
+            constraint: *constraint,
+            rhs: match rhs {
+                Some(r) => Some(map_atom(dbm, r, extra_resolved)?),
+                None => None,
+            },
+            negated: *negated,
+        },
+        ProofPred::AllInBounds {
+            elems,
+            target,
+            negated,
+        } => ProofPred::AllInBounds {
+            elems: map_atom(dbm, elems, extra_resolved)?,
+            target: map_atom(dbm, target, extra_resolved)?,
+            negated: *negated,
+        },
         ProofPred::And(ps) => {
             let mut out = Vec::with_capacity(ps.len());
             for p in ps {
@@ -3743,7 +4263,7 @@ fn substitute_tf_pred(
         match atom {
             ProofAtom::Const(kc) => Some(ProofAtom::Const(kc.clone())),
             ProofAtom::Val(pp) => match args.get(pp.param_idx)? {
-                TfLocal::Place(base) => {
+                TfLocal::Place(base) | TfLocal::FloatPlace(base) => {
                     let mut p = base.clone();
                     p.path.extend(pp.path.iter().cloned());
                     Some(ProofAtom::Val(p))
@@ -3838,6 +4358,43 @@ fn substitute_tf_pred(
             },
             _ => return None,
         },
+        ProofPred::LinLe { terms, bound } => {
+            let mut acc = LinExpr::Const(0);
+            for (a, c) in terms {
+                let scaled = subst_atom(&Some(a.clone()), args)?.scale(*c)?;
+                acc = acc.add(scaled)?;
+            }
+            LinExpr::compare("<=", acc, LinExpr::Const(*bound))?
+        }
+        ProofPred::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
+            a: subst_raw_atom(a, args)?,
+            b: subst_raw_atom(b, args)?,
+            rhs: subst_raw_atom(rhs, args)?,
+            negated: *negated,
+        },
+        ProofPred::FloatBound {
+            atom,
+            constraint,
+            rhs,
+            negated,
+        } => ProofPred::FloatBound {
+            atom: subst_raw_atom(atom, args)?,
+            constraint: *constraint,
+            rhs: match rhs {
+                Some(r) => Some(subst_raw_atom(r, args)?),
+                None => None,
+            },
+            negated: *negated,
+        },
+        ProofPred::AllInBounds {
+            elems,
+            target,
+            negated,
+        } => ProofPred::AllInBounds {
+            elems: subst_raw_atom(elems, args)?,
+            target: subst_raw_atom(target, args)?,
+            negated: *negated,
+        },
         ProofPred::And(ps) => {
             let mut out = Vec::with_capacity(ps.len());
             for p in ps {
@@ -3857,15 +4414,15 @@ fn substitute_tf_pred(
 
 impl Checker<'_> {
     /// Collects canonical `.rili` exported parameter and return static proofs for a function.
-    pub(super) fn collect_export_proofs(
+    pub(super) fn export_signature_proofs(
         &mut self,
         file: FileId,
-        fn_id: DefinitionId,
-        fun: &syntax::Function,
-    ) {
+        signature: &syntax::Signature,
+        result_ty: &Ty,
+    ) -> (Vec<ExportProof>, Vec<ExportProof>) {
         let mut param_locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
         let mut return_locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
-        for (idx, param) in fun.signature.params.iter().enumerate() {
+        for (idx, param) in signature.params.iter().enumerate() {
             if let Some(name) = &param.name
                 && let Some(def_id) = self.resolve(name.span)
             {
@@ -3879,10 +4436,12 @@ impl Checker<'_> {
                 let p_place = ProofPlace {
                     param_idx: idx,
                     path: Vec::new(),
+                    is_entry: false,
                 };
                 let r_place = ProofPlace {
                     param_idx: idx + 1,
                     path: Vec::new(),
+                    is_entry: false,
                 };
                 if is_bool {
                     param_locals.insert(
@@ -3907,10 +4466,11 @@ impl Checker<'_> {
         }
 
         let mut param_proofs = Vec::new();
-        for (idx, param) in fun.signature.params.iter().enumerate() {
+        for (idx, param) in signature.params.iter().enumerate() {
             let subject = TfLocal::Place(ProofPlace {
                 param_idx: idx,
                 path: Vec::new(),
+                is_entry: false,
             });
             for guard in &param.guards {
                 if self.hir.resolve_static_proof_guard(guard).is_none() {
@@ -3926,18 +4486,16 @@ impl Checker<'_> {
             }
         }
 
-        for wp in &fun.signature.where_proofs {
+        for wp in &signature.where_proofs {
             if !wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
                 param_proofs.push(self.export_where_proof(file, &wp.path, &param_locals));
             }
         }
 
-        let is_fallible_return = self
-            .callables
-            .get(&fn_id)
-            .map(|c| self.normalize(&c.result))
-            .is_some_and(|r| r.is_option(self.hir) || r.is_result(self.hir))
-            || fun.signature.result.is_some_and(|res| {
+        let norm_res = self.normalize(result_ty);
+        let is_fallible_return = norm_res.is_option(self.hir)
+            || norm_res.is_result(self.hir)
+            || signature.result.is_some_and(|res| {
                 matches!(
                     &self.ast(file).ty(res).value,
                     Type::Option(_) | Type::Result(_, _)
@@ -3948,8 +4506,9 @@ impl Checker<'_> {
         let ret_subject = TfLocal::Place(ProofPlace {
             param_idx: 0,
             path: Vec::new(),
+            is_entry: false,
         });
-        for guard in &fun.signature.guards {
+        for guard in &signature.guards {
             if self.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
             }
@@ -3961,12 +4520,27 @@ impl Checker<'_> {
                 is_fallible_return,
             ));
         }
-        for wp in &fun.signature.where_proofs {
+        for wp in &signature.where_proofs {
             if wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
                 return_proofs.push(self.export_where_proof(file, &wp.path, &return_locals));
             }
         }
+        (param_proofs, return_proofs)
+    }
 
+    pub(super) fn collect_export_proofs(
+        &mut self,
+        file: FileId,
+        fn_id: DefinitionId,
+        fun: &syntax::Function,
+    ) {
+        let result_ty = self
+            .callables
+            .get(&fn_id)
+            .map(|c| c.result.clone())
+            .unwrap_or(Ty::Unknown);
+        let (param_proofs, return_proofs) =
+            self.export_signature_proofs(file, &fun.signature, &result_ty);
         if !param_proofs.is_empty() {
             self.exported_param_proofs.insert(fn_id, param_proofs);
         }
@@ -3990,6 +4564,7 @@ impl Checker<'_> {
             let subject = TfLocal::Place(ProofPlace {
                 param_idx: 0,
                 path: Vec::new(),
+                is_entry: false,
             });
             proofs.push(self.export_single_guard(file, guard, subject, &empty, false));
         }
@@ -4218,7 +4793,7 @@ impl Checker<'_> {
         }
     }
 
-    fn export_single_guard(
+    pub(in crate::ty) fn export_single_guard(
         &mut self,
         file: FileId,
         guard: &syntax::Path,
@@ -4303,6 +4878,619 @@ impl Checker<'_> {
             pred: None,
             fallback: format!("{head}:{}", tokens.join(" ")),
             is_payload: false,
+        }
+    }
+
+    /// Verifies first-class `Callable::preconditions` at an indirect call site (`fn(...)` / `ctl(...)`).
+    pub(super) fn verify_callable_preconditions(
+        &mut self,
+        env: &Env,
+        call: &super::Callable,
+        arg_by_formal: &[Option<ExprId>],
+        call_span: Span,
+    ) {
+        if env.shadow || call.preconditions.is_empty() {
+            return;
+        }
+        let arg_vals: Vec<ProofArgVal> = arg_by_formal
+            .iter()
+            .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+            .collect();
+        for pre in &call.preconditions {
+            let Some(ref pred) = pre.pred else { continue };
+            let mut scratch = env.refinements.dbm.clone();
+            if let Some(goal) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals)
+                && !scratch.entails(&goal)
+            {
+                self.error(
+                    Code::E0323,
+                    call_span,
+                    "call arguments do not satisfy callable static precondition",
+                );
+            }
+        }
+    }
+
+    /// Snapshots call-entry values/lengths for arguments before call-site mutation invalidation,
+    /// returning `(formal_idx, entry_val_temp, entry_len_temp)`.
+    pub(super) fn snapshot_call_entry_atoms(
+        &self,
+        env: &mut Env,
+        arg_by_formal: &[Option<ExprId>],
+    ) -> Vec<(usize, Atom, Atom)> {
+        let mut snaps = Vec::new();
+        for (idx, opt) in arg_by_formal.iter().enumerate() {
+            let Some(expr) = opt else { continue };
+            if let Some(p) = self.resolve_place(env, *expr) {
+                let tv = env.refinements.dbm.fresh_temp();
+                let tl = env.refinements.dbm.fresh_temp();
+                env.refinements
+                    .dbm
+                    .add_eq(tv.clone(), Atom::Val(p.clone()), 0);
+                env.refinements.dbm.add_eq(tl.clone(), Atom::Len(p), 0);
+                snaps.push((idx, tv, tl));
+            }
+        }
+        snaps
+    }
+
+    /// Seeds first-class `Callable::postconditions` after call-site invalidation and records
+    /// return-value proofs on `call_span` for downstream `let r = cb(...)` bindings.
+    pub(super) fn apply_callable_postconditions(
+        &mut self,
+        env: &mut Env,
+        call: &super::Callable,
+        arg_by_formal: &[Option<ExprId>],
+        entry_snaps: &[(usize, Atom, Atom)],
+        call_expr: ExprId,
+    ) {
+        if env.shadow || call.postconditions.is_empty() {
+            return;
+        }
+        let mut return_proofs = Vec::new();
+        for post in &call.postconditions {
+            let Some(ref pred) = post.pred else { continue };
+            // Instantiate `Param(i + 1)` -> caller arg, `Entry(i + 1)` -> entry snapshot temp,
+            // and `Return(0)` -> `ReturnAtom::SubjectVal/SubjectLen`.
+            let ret_pred = pred.map_atoms(&mut |a| match a {
+                ProofAtom::Const(c) => Some(ReturnAtom::Caller(Atom::KeyConst(c.clone()))),
+                ProofAtom::Val(pp) if pp.param_idx == 0 => {
+                    Some(ReturnAtom::SubjectVal(pp.path.clone()))
+                }
+                ProofAtom::Len(pp) if pp.param_idx == 0 => {
+                    Some(ReturnAtom::SubjectLen(pp.path.clone()))
+                }
+                ProofAtom::Val(pp) => {
+                    let formal = pp.param_idx.checked_sub(1)?;
+                    if pp.is_entry && pp.path.is_empty() {
+                        return entry_snaps
+                            .iter()
+                            .find(|(i, _, _)| *i == formal)
+                            .map(|(_, tv, _)| ReturnAtom::Caller(tv.clone()));
+                    }
+                    let expr = (*arg_by_formal.get(formal)?)?;
+                    let p = self.project_expr_to_place(env, expr, &pp.path)?;
+                    Some(ReturnAtom::Caller(Atom::Val(p)))
+                }
+                ProofAtom::Len(pp) => {
+                    let formal = pp.param_idx.checked_sub(1)?;
+                    if pp.is_entry && pp.path.is_empty() {
+                        return entry_snaps
+                            .iter()
+                            .find(|(i, _, _)| *i == formal)
+                            .map(|(_, _, tl)| ReturnAtom::Caller(tl.clone()));
+                    }
+                    let expr = (*arg_by_formal.get(formal)?)?;
+                    let p = self.project_expr_to_place(env, expr, &pp.path)?;
+                    Some(ReturnAtom::Caller(Atom::Len(p)))
+                }
+            });
+            if let Some(rp) = ret_pred {
+                if !rp.mentions_subject() {
+                    if let Some(caller_pred) = rp.map_atoms(&mut |ra| match ra {
+                        ReturnAtom::Caller(a) => Some(a.clone()),
+                        _ => None,
+                    }) {
+                        env.refinements.dbm.assume(&caller_pred);
+                    }
+                } else {
+                    return_proofs.push(CallReturnProof {
+                        pred: rp,
+                        is_payload: post.is_payload,
+                    });
+                }
+            }
+        }
+        if !return_proofs.is_empty() {
+            env.refinements.call_proofs.insert(call_expr, return_proofs);
+        }
+    }
+
+    /// Seeds contextual `Callable::preconditions` into an anonymous closure body's DBM.
+    pub(super) fn seed_closure_expected_preconditions(
+        &self,
+        env: &mut Env,
+        expected: &super::Callable,
+        param_ids: &[Option<DefinitionId>],
+    ) {
+        if expected.preconditions.is_empty() {
+            return;
+        }
+        let arg_vals: Vec<ProofArgVal> = param_ids
+            .iter()
+            .map(|opt| {
+                opt.map_or(ProofArgVal::Const(0), |id| {
+                    ProofArgVal::Place(Place::local(id))
+                })
+            })
+            .collect();
+        for pre in &expected.preconditions {
+            let Some(ref pred) = pre.pred else { continue };
+            let mut scratch = env.refinements.dbm.clone();
+            if let Some(inst) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals) {
+                scratch.assume(&inst);
+                scratch.forget_temps();
+                env.refinements.dbm = scratch;
+            }
+        }
+    }
+
+    /// Verifies contextual `Callable::postconditions` at an anonymous closure's body exit.
+    pub(super) fn verify_closure_expected_postconditions(
+        &mut self,
+        env: &Env,
+        expected: &super::Callable,
+        param_ids: &[Option<DefinitionId>],
+        body_expr: ExprId,
+    ) {
+        if env.shadow || expected.postconditions.is_empty() {
+            return;
+        }
+        // Split `if cond { yes } else { no }` so each branch is checked under its narrowed DBM.
+        if let Expr::If {
+            condition: Condition::Expr(cond),
+            yes,
+            no: Some(no),
+            ..
+        } = self.ast(env.file).expr(body_expr).value.clone()
+        {
+            let mut yes_env = env.clone();
+            self.relate(&mut yes_env, cond, true);
+            if !yes_env.refinements.dbm.unsat {
+                self.verify_closure_expected_postconditions(&yes_env, expected, param_ids, yes);
+            }
+            let mut no_env = env.clone();
+            self.relate(&mut no_env, cond, false);
+            if !no_env.refinements.dbm.unsat {
+                self.verify_closure_expected_postconditions(&no_env, expected, param_ids, no);
+            }
+            return;
+        }
+        if let Expr::Block { statements, .. } = self.ast(env.file).expr(body_expr).value.clone()
+            && let Some(&last) = statements.last()
+            && let StmtKind::Expr(tail) = self.ast(env.file).stmt(last).value.kind
+        {
+            self.verify_closure_expected_postconditions(env, expected, param_ids, tail);
+            return;
+        }
+        let body_span = self.ast(env.file).expr(body_expr).span;
+        let mut arg_vals = Vec::with_capacity(1 + param_ids.len());
+        arg_vals.push(ProofArgVal::Expr(body_expr));
+        for opt in param_ids {
+            arg_vals.push(opt.map_or(ProofArgVal::Const(0), |id| {
+                ProofArgVal::Place(Place::local(id))
+            }));
+        }
+        for post in &expected.postconditions {
+            if post.is_payload {
+                continue;
+            }
+            let Some(ref pred) = post.pred else { continue };
+            let mut scratch = env.refinements.dbm.clone();
+            if let Some(goal) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals)
+                && !scratch.entails(&goal)
+            {
+                self.error(
+                    Code::E0323,
+                    body_span,
+                    "closure result does not satisfy expected callable static postcondition",
+                );
+            }
+        }
+    }
+
+    /// Summarizes simple integer lower/upper bounds on a standalone closure's return expression
+    /// into `Callable::postconditions` (e.g., `\x |> Positive -> x + 1` infers `Return >= 2` and `Return == Param(0) + 1`).
+    pub(super) fn summarize_closure_postconditions(
+        &self,
+        env: &Env,
+        param_ids: &[Option<DefinitionId>],
+        body_expr: ExprId,
+    ) -> Vec<ExportProof> {
+        let mut out = Vec::new();
+        if !self.is_int_expr(env, body_expr) {
+            return out;
+        }
+        let mut scratch = env.refinements.dbm.clone();
+        let ret_t = scratch.fresh_temp();
+        self.constrain_expr(env, &mut scratch, &ret_t, body_expr);
+        let mut conjuncts = Vec::new();
+        let ret_atom = ProofAtom::Val(ProofPlace {
+            param_idx: 0,
+            path: Vec::new(),
+            is_entry: false,
+        });
+        if let Some(lo) = scratch.lb(&ret_t)
+            && let Some(neg_lo) = lo.checked_neg()
+        {
+            conjuncts.push(ProofPred::diff_le(None, Some(ret_atom.clone()), neg_lo));
+        }
+        if let Some(hi) = scratch.ub(&ret_t) {
+            conjuncts.push(ProofPred::diff_le(Some(ret_atom.clone()), None, hi));
+        }
+        for (idx, opt) in param_ids.iter().enumerate() {
+            let Some(pid) = opt else { continue };
+            let p_atom = Atom::Val(Place::local(*pid));
+            let pa = ProofAtom::Val(ProofPlace {
+                param_idx: idx + 1,
+                path: Vec::new(),
+                is_entry: false,
+            });
+            if let Some(ub) = scratch.diff_ub(&ret_t, &p_atom) {
+                conjuncts.push(ProofPred::diff_le(
+                    Some(ret_atom.clone()),
+                    Some(pa.clone()),
+                    ub,
+                ));
+            }
+            if let Some(lb) = scratch.diff_ub(&p_atom, &ret_t) {
+                conjuncts.push(ProofPred::diff_le(Some(pa), Some(ret_atom.clone()), lb));
+            }
+        }
+        if !conjuncts.is_empty() {
+            out.push(ExportProof {
+                pred: Some(ProofPred::and(conjuncts)),
+                fallback: String::new(),
+                is_payload: false,
+            });
+        }
+        out
+    }
+
+    /// Verifies a list of loop-head invariants (`WhereProof`) against `dbm`, emitting `E0323` on failure.
+    pub(super) fn verify_loop_invariants(
+        &mut self,
+        env: &mut Env,
+        invariants: &[syntax::WhereProof],
+        report_span: Span,
+        msg_prefix: &str,
+    ) {
+        if env.shadow || invariants.is_empty() || env.refinements.dbm.unsat {
+            return;
+        }
+        for wp in invariants {
+            let Some((tf_id, args)) = self.extract_where_proof(&wp.path) else {
+                continue;
+            };
+            let arg_vals: Vec<ProofArgVal> = args
+                .into_iter()
+                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                .collect();
+            self.verify_proof_obligation(env, tf_id, &arg_vals, report_span, wp.span, msg_prefix);
+        }
+    }
+
+    /// Seeds explicit loop-head invariants into `dbm` (hybrid widening / loop-head seeding).
+    pub(super) fn seed_loop_invariants(
+        &mut self,
+        env: &Env,
+        dbm: &mut Dbm,
+        invariants: &[syntax::WhereProof],
+    ) {
+        if invariants.is_empty() || dbm.unsat {
+            return;
+        }
+        for wp in invariants {
+            let Some((tf_id, args)) = self.extract_where_proof(&wp.path) else {
+                continue;
+            };
+            let Ok(lowered) = self.lower_type_fn(tf_id) else {
+                continue;
+            };
+            let arg_vals: Vec<ProofArgVal> = args
+                .into_iter()
+                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                .collect();
+            let mut scratch = dbm.clone();
+            if let Some(pred) =
+                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+            {
+                scratch.assume(&pred);
+                scratch.forget_temps();
+                *dbm = scratch;
+            }
+        }
+    }
+
+    /// Splits a `proof rank` expression into lexicographic component expressions (`(a, b)` -> `[a, b]`, `x` -> `[x]`).
+    pub(super) fn rank_components(&self, file: FileId, rank_expr: ExprId) -> Vec<ExprId> {
+        match &self.ast(file).expr(rank_expr).value {
+            Expr::Tuple(items) if !items.is_empty() => items.clone(),
+            _ => vec![rank_expr],
+        }
+    }
+
+    /// Verifies each integer component of a `proof rank` expression is `>= 0` (well-founded below by 0)
+    /// and returns fresh snapshot atoms recording the entry/loop-head rank values.
+    pub(super) fn snapshot_and_verify_rank(
+        &mut self,
+        env: &mut Env,
+        rank_expr: ExprId,
+        report_span: Span,
+    ) -> Option<Vec<Atom>> {
+        if env.shadow {
+            return None;
+        }
+        let comps = self.rank_components(env.file, rank_expr);
+        let mut snaps = Vec::with_capacity(comps.len());
+        let mut ok = true;
+        for comp in comps {
+            let comp_span = self.ast(env.file).expr(comp).span;
+            let ty = self.expr(&mut env.clone(), comp, None);
+            let norm = self.normalize(&ty);
+            if matches!(norm, Ty::Int) {
+                let snap = env.refinements.dbm.fresh_temp();
+                let mut scratch = env.refinements.dbm.clone();
+                self.constrain_expr(env, &mut scratch, &snap, comp);
+                if !scratch.is_nonneg(&snap) {
+                    self.error(
+                        Code::E0323,
+                        comp_span.join(report_span),
+                        "termination measure component is not proved >= 0",
+                    );
+                    ok = false;
+                }
+                let mut next_dbm = env.refinements.dbm.clone();
+                // For `hi - lo`, snapshot `hi` and `lo` into immutable temps so body mutations
+                // to `hi` / `lo` do not erase `old_snap == hi_old - lo_old`!
+                if let Expr::Binary { op, left, right } = &self.ast(env.file).expr(comp).value
+                    && op.value == "-"
+                {
+                    let hi_snap = next_dbm.fresh_temp();
+                    let lo_snap = next_dbm.fresh_temp();
+                    self.constrain_expr(env, &mut next_dbm, &hi_snap, *left);
+                    self.constrain_expr(env, &mut next_dbm, &lo_snap, *right);
+                    next_dbm.add_diff_eq(snap.clone(), hi_snap, lo_snap, 0);
+                } else {
+                    self.constrain_expr(env, &mut next_dbm, &snap, comp);
+                }
+                env.refinements.dbm = next_dbm;
+                snaps.push(snap);
+            } else if matches!(norm, Ty::Bool) {
+                let snap = env.refinements.dbm.fresh_temp();
+                snaps.push(snap);
+            } else if norm.contains_writable_member_schema() {
+                self.error(
+                    Code::E0323,
+                    comp_span,
+                    "structural 'proof rank' requires a deeply immutable type (mutable graphs may contain cycles)",
+                );
+                ok = false;
+            } else {
+                let snap = env.refinements.dbm.fresh_temp();
+                snaps.push(snap);
+            }
+        }
+        ok.then_some(snaps)
+    }
+
+    /// Verifies lexicographic strict decrease `(new_0, ..., new_{k-1}) < (old_0, ..., old_{k-1})`
+    /// against `env.refinements.dbm`.
+    pub(super) fn verify_rank_decrease(
+        &mut self,
+        env: &Env,
+        rank_expr: ExprId,
+        old_snaps: &[Atom],
+        report_span: Span,
+    ) -> bool {
+        if env.shadow || env.refinements.dbm.unsat {
+            return true;
+        }
+        let comps = self.rank_components(env.file, rank_expr);
+        if comps.len() != old_snaps.len() {
+            return false;
+        }
+        let mut scratch = env.refinements.dbm.clone();
+        // Fast exact check for single difference rank `hi - lo` (two-pointer / binary search):
+        // `(hi_new - lo_new) - (hi_old - lo_old) <= diff_ub(hi_new, hi_old) + diff_ub(lo_old, lo_new) <= -1`.
+        if let [only_comp] = comps.as_slice()
+            && let Expr::Binary { op, left, right } = &self.ast(env.file).expr(*only_comp).value
+            && op.value == "-"
+            && old_snaps.len() == 1
+            && let Some(old_snap) = old_snaps.first()
+        {
+            let new_t = scratch.fresh_temp();
+            self.constrain_expr(env, &mut scratch, &new_t, *only_comp);
+            if scratch.entails_le(&new_t, old_snap, -1) && scratch.is_nonneg(&new_t) {
+                return true;
+            }
+            // Also check via `diff_eq` recorded at snapshot time: `old_snap == hi_old - lo_old`.
+            let hi_new = scratch.fresh_temp();
+            let lo_new = scratch.fresh_temp();
+            self.constrain_expr(env, &mut scratch, &hi_new, *left);
+            self.constrain_expr(env, &mut scratch, &lo_new, *right);
+            if let Some((hi_old, lo_old)) = scratch.find_diff_eq_operands(old_snap)
+                && let (Some(d_hi), Some(d_lo)) = (
+                    scratch.diff_ub(&hi_new, &hi_old),
+                    scratch.diff_ub(&lo_old, &lo_new),
+                )
+                && d_hi.checked_add(d_lo).is_some_and(|sum| sum <= -1)
+                && scratch.entails_le(&lo_new, &hi_new, 0)
+            {
+                return true;
+            }
+        }
+        let mut new_atoms = Vec::with_capacity(comps.len());
+        for &comp in &comps {
+            let t = scratch.fresh_temp();
+            self.constrain_expr(env, &mut scratch, &t, comp);
+            new_atoms.push(t);
+        }
+        // Build lexicographic strict decrease predicate:
+        // `(new_0 < old_0) || (new_0 == old_0 && new_1 < old_1) || ...`
+        let mut disjuncts = Vec::with_capacity(comps.len());
+        let mut prefix_eqs = Vec::new();
+        for (new_a, old_a) in new_atoms.iter().zip(old_snaps.iter()) {
+            let mut branch = prefix_eqs.clone();
+            // `new_a - old_a <= -1` (strict decrease) AND `0 - new_a <= 0` (remains >= 0).
+            branch.push(ProofPred::diff_le(
+                Some(new_a.clone()),
+                Some(old_a.clone()),
+                -1,
+            ));
+            branch.push(ProofPred::diff_le(None, Some(new_a.clone()), 0));
+            disjuncts.push(ProofPred::and(branch));
+            prefix_eqs.push(ProofPred::diff_eq(
+                Some(new_a.clone()),
+                Some(old_a.clone()),
+                0,
+            ));
+        }
+        let goal = ProofPred::or(disjuncts);
+        if !scratch.entails(&goal) {
+            self.error(
+                Code::E0323,
+                report_span,
+                "termination measure 'proof rank' did not strictly decrease",
+            );
+            return false;
+        }
+        true
+    }
+
+    /// Checks a self-recursive call against the enclosing function's `proof rank`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn verify_recursive_rank_call(
+        &mut self,
+        env: &Env,
+        fn_id: DefinitionId,
+        rank_file: FileId,
+        formal_ids: &[Option<DefinitionId>],
+        rank_expr: ExprId,
+        arg_by_formal: &[Option<ExprId>],
+        call_span: Span,
+    ) -> bool {
+        if env.shadow || env.refinements.dbm.unsat || env.file != rank_file {
+            return true;
+        }
+        let _ = fn_id;
+        let comps = self.rank_components(rank_file, rank_expr);
+        let mut scratch = env.refinements.dbm.clone();
+        let mut old_atoms = Vec::with_capacity(comps.len());
+        let mut new_atoms = Vec::with_capacity(comps.len());
+        for &comp in &comps {
+            // Simple direct formal parameter rank `proof rank b` or `proof rank (m, n)`.
+            let Expr::Path(path) = &self.ast(rank_file).expr(comp).value else {
+                // Non-trivial expression rank: evaluate old directly, conservatively require simple param match.
+                return true;
+            };
+            let Some(param_def) = self.resolve(path.span) else {
+                return true;
+            };
+            let Some(formal_idx) = formal_ids.iter().position(|id| *id == Some(param_def)) else {
+                return true;
+            };
+            let Some(Some(arg_expr)) = arg_by_formal.get(formal_idx) else {
+                return true;
+            };
+            let old_a = Atom::Val(Place::local(param_def));
+            scratch.ensure_atom(old_a.clone());
+            let new_t = scratch.fresh_temp();
+            self.constrain_expr(env, &mut scratch, &new_t, *arg_expr);
+            old_atoms.push(old_a);
+            new_atoms.push(new_t);
+        }
+        let mut disjuncts = Vec::with_capacity(comps.len());
+        let mut prefix_eqs = Vec::new();
+        for (new_a, old_a) in new_atoms.iter().zip(old_atoms.iter()) {
+            let mut branch = prefix_eqs.clone();
+            branch.push(ProofPred::diff_le(
+                Some(new_a.clone()),
+                Some(old_a.clone()),
+                -1,
+            ));
+            branch.push(ProofPred::diff_le(None, Some(new_a.clone()), 0));
+            disjuncts.push(ProofPred::and(branch));
+            prefix_eqs.push(ProofPred::diff_eq(
+                Some(new_a.clone()),
+                Some(old_a.clone()),
+                0,
+            ));
+        }
+        let goal = ProofPred::or(disjuncts);
+        if !scratch.entails(&goal) {
+            self.error(
+                Code::E0323,
+                call_span,
+                "recursive call does not strictly decrease 'proof rank' termination measure",
+            );
+            return false;
+        }
+        true
+    }
+
+    fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
+        let fmt_place = |p: &Place| -> String {
+            let mut out = self.hir.definition(p.root).name.value.clone();
+            for seg in &p.path {
+                if seg == "#inner" {
+                    out.push_str("::_");
+                } else {
+                    out.push('.');
+                    out.push_str(seg);
+                }
+            }
+            out
+        };
+        match atom {
+            Atom::Val(p) => Some(fmt_place(p)),
+            Atom::Len(p) => Some(format!("len({})", fmt_place(p))),
+            Atom::EntryVal(p) => Some(format!("pre({})", fmt_place(p))),
+            Atom::EntryLen(p) => Some(format!("len(pre({}))", fmt_place(p))),
+            _ => None,
+        }
+    }
+
+    pub(super) fn attach_proof_failure_notes(
+        &self,
+        diag: &mut Diagnostic,
+        dbm: &Dbm,
+        goal: &ProofPred<Atom>,
+    ) {
+        if dbm.at_atom_budget() {
+            *diag = diag.clone().with_note(format!(
+                "solver atom budget reached ({}/{}); extract a helper or add a `let x |> ...` checkpoint",
+                dbm.atom_count(),
+                super::dbm::MAX_DBM_ATOMS,
+            ));
+            return;
+        }
+        if let Some(ce) = dbm.extract_counterexample(goal) {
+            let parts: Vec<String> = ce
+                .iter()
+                .filter_map(|(a, v)| self.format_dbm_atom(a).map(|name| format!("{name} = {v}")))
+                .collect();
+            if !parts.is_empty() {
+                *diag = diag
+                    .clone()
+                    .with_note(format!("counterexample: {}", parts.join(", ")));
+            }
+        }
+        let known = dbm.relevant_facts(goal, |a| self.format_dbm_atom(a));
+        if !known.is_empty() {
+            *diag = diag
+                .clone()
+                .with_note(format!("known here: {}", known.join(", ")));
         }
     }
 

@@ -75,7 +75,7 @@ impl Parser<'_> {
         loop {
             self.layout();
             self.continue_lines(|tok| matches!(tok, "." | "?." | "|>" | "as" | "??"));
-            if context.angle && self.text().starts_with('>') && !self.angle_is_comparison()
+            if context.angle && self.text().starts_with('>')
                 || context.for_iterable && self.is("as")
             {
                 break;
@@ -358,9 +358,10 @@ impl Parser<'_> {
             "while" => {
                 self.bump();
                 let condition = self.condition()?;
-                self.skip_lines();
+                let spec = self.loop_spec()?;
                 Expr::While {
                     condition,
+                    spec,
                     body: self.block()?,
                 }
             }
@@ -376,11 +377,12 @@ impl Parser<'_> {
                 )?;
                 self.require("as")?;
                 let pattern = self.pattern(true)?;
-                self.skip_lines();
+                let spec = self.loop_spec()?;
                 Expr::For {
                     mode,
                     iterable,
                     pattern,
+                    spec,
                     body: self.block()?,
                 }
             }

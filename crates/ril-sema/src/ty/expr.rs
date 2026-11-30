@@ -712,9 +712,28 @@ impl Checker<'_> {
                     self.join(env, span, yes, no)
                 }
             }
-            Expr::While { condition, body } => {
-                // Compute sound inductive DBM invariant via pure DBM widening fixpoint!
-                let loop_inv = self.compute_while_invariant(env, condition, *body);
+            Expr::While {
+                condition,
+                spec,
+                body,
+            } => {
+                // 1. Check loop-private `where` helpers and explicit invariants.
+                for &helper in &spec.helpers {
+                    self.statement(env, helper, false);
+                }
+                for inv in &spec.invariants {
+                    self.check_where_proof(env, &inv.path);
+                }
+                // 2. Verify explicit invariants hold on entry.
+                self.verify_loop_invariants(
+                    env,
+                    &spec.invariants,
+                    span,
+                    "loop invariant does not hold on entry for static proof",
+                );
+                // 3. Compute sound inductive DBM invariant via hybrid widening + explicit invariants!
+                let mut loop_inv = self.compute_while_invariant(env, condition, *body);
+                self.seed_loop_invariants(env, &mut loop_inv, &spec.invariants);
                 let mut body_env = env.clone();
                 body_env.refinements.dbm = loop_inv.clone();
                 self.condition(&mut body_env, condition);
@@ -729,9 +748,28 @@ impl Checker<'_> {
                         });
                 }
                 self.assumption(&mut body_env, condition, true);
+                let rank_snaps = spec.rank.and_then(|rank_expr| {
+                    self.snapshot_and_verify_rank(&mut body_env, rank_expr, span)
+                });
                 let body_result = self.expr(&mut body_env, *body, Some(&Ty::Unit));
                 let body_span = self.ast(env.file).expr(*body).span;
                 self.require(&body_env, body_span, &body_result, &Ty::Unit);
+                // 4. Verify inductive preservation of explicit invariants & termination rank at back-edge.
+                if !matches!(body_result, Ty::Never) && !body_env.refinements.dbm.unsat {
+                    self.verify_loop_invariants(
+                        &mut body_env,
+                        &spec.invariants,
+                        body_span,
+                        "loop invariant is not preserved at back-edge for static proof",
+                    );
+                    if let (Some(rank_expr), Some(snaps)) = (spec.rank, &rank_snaps)
+                        && self.verify_rank_decrease(&body_env, rank_expr, snaps, body_span)
+                    {
+                        self.proved_terminating_loops.insert(span);
+                    }
+                } else if spec.rank.is_some() && rank_snaps.is_some() {
+                    self.proved_terminating_loops.insert(span);
+                }
                 let mut exit_env = env.clone();
                 exit_env.refinements =
                     self.merge_refinements(env, &body_env, &Ty::Unit, &body_result);
@@ -761,6 +799,7 @@ impl Checker<'_> {
             Expr::For {
                 iterable,
                 pattern,
+                spec,
                 body,
                 ..
             } => {
@@ -807,8 +846,37 @@ impl Checker<'_> {
                 }
                 let mut body_env = env.clone();
                 self.pattern(&mut body_env, *pattern, &item);
-                let (for_body_dbm, for_exit_dbm) =
+                for &helper in &spec.helpers {
+                    self.statement(&mut body_env, helper, false);
+                }
+                for inv in &spec.invariants {
+                    self.check_where_proof(&mut body_env, &inv.path);
+                }
+                // Check explicit `for` invariants on entry (for `a..b as i`, with `i == a`).
+                if !spec.invariants.is_empty() {
+                    let mut entry_env = body_env.clone();
+                    if let Expr::Range {
+                        start: Some(start), ..
+                    } = &self.ast(env.file).expr(*iterable).value
+                        && let syntax::Pattern::Binding(_, name) =
+                            &self.ast(env.file).pattern(*pattern).value
+                        && let Some(pid) = self.resolve(name.span)
+                    {
+                        let p_atom = super::dbm::Atom::Val(super::dbm::Place::local(pid));
+                        let mut d = entry_env.refinements.dbm.clone();
+                        self.constrain_expr(env, &mut d, &p_atom, *start);
+                        entry_env.refinements.dbm = d;
+                    }
+                    self.verify_loop_invariants(
+                        &mut entry_env,
+                        &spec.invariants,
+                        span,
+                        "loop invariant does not hold on entry for static proof",
+                    );
+                }
+                let (mut for_body_dbm, mut for_exit_dbm) =
                     self.compute_for_invariant(env, *iterable, *pattern, *body);
+                self.seed_loop_invariants(&body_env, &mut for_body_dbm, &spec.invariants);
                 body_env.refinements.dbm = for_body_dbm;
                 let mut for_ids = Vec::new();
                 self.collect_pattern_defs(&body_env, *pattern, &mut for_ids);
@@ -824,6 +892,58 @@ impl Checker<'_> {
                 let body_ty = self.expr(&mut body_env, *body, Some(&Ty::Unit));
                 let body_span = self.ast(env.file).expr(*body).span;
                 self.require(&body_env, body_span, &body_ty, &Ty::Unit);
+                // Verify inductive preservation of `for` invariants after advancing the range counter `i += 1`.
+                if !spec.invariants.is_empty()
+                    && !matches!(body_ty, Ty::Never)
+                    && !body_env.refinements.dbm.unsat
+                {
+                    let mut back_env = body_env.clone();
+                    if let Expr::Range { .. } = &self.ast(env.file).expr(*iterable).value
+                        && let syntax::Pattern::Binding(_, name) =
+                            &self.ast(env.file).pattern(*pattern).value
+                        && let Some(pid) = self.resolve(name.span)
+                    {
+                        let p_atom = super::dbm::Atom::Val(super::dbm::Place::local(pid));
+                        back_env
+                            .refinements
+                            .dbm
+                            .assign_via_temp(p_atom.clone(), |d, t| {
+                                d.add_eq(t.clone(), p_atom.clone(), 1);
+                            });
+                    }
+                    self.verify_loop_invariants(
+                        &mut back_env,
+                        &spec.invariants,
+                        body_span,
+                        "loop invariant is not preserved at back-edge for static proof",
+                    );
+                    // On normal exit of `for a..b as i` (with `a <= b`), seed invariants at `i == b`!
+                    if let Expr::Range {
+                        start: Some(start),
+                        end: Some(end),
+                        inclusive: false,
+                    } = &self.ast(env.file).expr(*iterable).value
+                        && let syntax::Pattern::Binding(_, name) =
+                            &self.ast(env.file).pattern(*pattern).value
+                        && let Some(pid) = self.resolve(name.span)
+                    {
+                        let mut s_t = env.refinements.dbm.clone();
+                        let sa = s_t.fresh_temp();
+                        let ea = s_t.fresh_temp();
+                        self.constrain_expr(env, &mut s_t, &sa, *start);
+                        self.constrain_expr(env, &mut s_t, &ea, *end);
+                        if s_t.entails_le(&sa, &ea, 0) {
+                            let p_atom = super::dbm::Atom::Val(super::dbm::Place::local(pid));
+                            self.constrain_expr(env, &mut for_exit_dbm, &p_atom, *end);
+                            self.seed_loop_invariants(
+                                &body_env,
+                                &mut for_exit_dbm,
+                                &spec.invariants,
+                            );
+                            for_exit_dbm.project_out(|a| *a == p_atom);
+                        }
+                    }
+                }
                 let mut merged = self.merge_refinements(env, &body_env, &Ty::Unit, &body_ty);
                 merged.dbm = for_exit_dbm;
                 env.refinements = merged;
@@ -1126,7 +1246,7 @@ impl Checker<'_> {
                 return self.variant(env, id, expected, path.span);
             }
             if !called
-                && env.phase == Phase::TypeEval
+                && matches!(env.phase, Phase::TypeEval | Phase::Proof)
                 && def.kind == DefinitionKind::Type
                 && self.is_bool_proof_tf(id)
             {

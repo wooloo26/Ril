@@ -348,17 +348,19 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
     let recursive = find_recursive_functions(&collector.call_edges);
     for (fn_id, call_span) in recursive {
         let name = display_def_name(&program.hir, fn_id);
-        collector.seed(
-            Owner::Fn(fn_id),
-            BKind::Diverge,
-            RuleOrigin {
-                at: Some(call_span),
-                call: Some(name.clone()),
-                cause: Some(WitnessCause::Recursion),
-                detail: None,
-                follow_premise: None,
-            },
-        );
+        if !program.proved_terminating_fns.contains(&fn_id) {
+            collector.seed(
+                Owner::Fn(fn_id),
+                BKind::Diverge,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: Some(name.clone()),
+                    cause: Some(WitnessCause::Recursion),
+                    detail: None,
+                    follow_premise: None,
+                },
+            );
+        }
         collector.seed(
             Owner::Fn(fn_id),
             BKind::Abort,
@@ -1331,18 +1333,22 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *no_expr, all_fns);
                 }
             }
-            Expr::While { condition, body } => {
-                self.seed_in_ctx(
-                    ctx,
-                    BKind::Diverge,
-                    RuleOrigin {
-                        at: Some(span),
-                        call: None,
-                        cause: Some(WitnessCause::Loop),
-                        detail: None,
-                        follow_premise: None,
-                    },
-                );
+            Expr::While {
+                condition, body, ..
+            } => {
+                if !self.program.proved_terminating_loops.contains(&span) {
+                    self.seed_in_ctx(
+                        ctx,
+                        BKind::Diverge,
+                        RuleOrigin {
+                            at: Some(span),
+                            call: None,
+                            cause: Some(WitnessCause::Loop),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                }
                 self.walk_condition(ctx, condition, all_fns);
                 let prev_loop = ctx.in_loop;
                 ctx.in_loop = true;

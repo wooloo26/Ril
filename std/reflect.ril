@@ -237,7 +237,7 @@ pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
 pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str
 
 -- Static value check verifying that `variant` is a declared variant tag of sum type `T` (`E0323`).
-pub type VariantOf = \variant: str, T |> SumTarget -> Array::contains(sum_tags(<T>), variant)
+pub proof type VariantOf = \variant: str, T |> SumTarget -> Array::contains(sum_tags(<T>), variant)
 
 -- Returns all type-level metadata attributes of type `A` attached to declared type `target`
 -- in source order.

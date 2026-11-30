@@ -322,6 +322,9 @@ impl Walk<'_> {
             }
         }
         self.signature(&function.signature);
+        if let Some(rank) = function.rank {
+            self.expr(rank);
+        }
         self.signature = previous_barrier;
         self.exposure = Visibility::Private;
         if let Some(body) = function.body {
@@ -719,20 +722,47 @@ impl Walk<'_> {
                     self.expr(*no);
                 }
             }
-            Expr::While { condition, body } => {
+            Expr::While {
+                condition,
+                spec,
+                body,
+            } => {
+                self.frames.push(Frame::default());
+                self.hoist(&spec.helpers);
+                for &helper in &spec.helpers {
+                    self.statement(helper);
+                }
+                for inv in &spec.invariants {
+                    self.path(&inv.path);
+                }
+                if let Some(rank) = spec.rank {
+                    self.expr(rank);
+                }
                 self.loops += 1;
                 self.condition(condition, *body);
                 self.loops -= 1;
+                self.frames.pop();
             }
             Expr::For {
                 iterable,
                 pattern,
+                spec,
                 body,
                 ..
             } => {
                 self.expr(*iterable);
                 self.frames.push(Frame::default());
                 self.bind_pattern(*pattern, false);
+                self.hoist(&spec.helpers);
+                for &helper in &spec.helpers {
+                    self.statement(helper);
+                }
+                for inv in &spec.invariants {
+                    self.path(&inv.path);
+                }
+                if let Some(rank) = spec.rank {
+                    self.expr(rank);
+                }
                 self.loops += 1;
                 self.expr(*body);
                 self.loops -= 1;

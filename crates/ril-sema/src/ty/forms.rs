@@ -149,32 +149,83 @@ impl Checker<'_> {
         let node = self.ast(file).expr(expr);
         match &node.value {
             syntax::Expr::Literal(_) | syntax::Expr::Unit | syntax::Expr::Path(_) => true,
-            syntax::Expr::Unary { op, value } if op.value == "-" => {
-                match &self.ast(file).expr(*value).value {
-                    syntax::Expr::Literal(lit) if lit.kind == syntax::LiteralKind::Int => true,
-                    syntax::Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
-                        self.hir.definition(id).kind == ril_hir::DefinitionKind::Constant
-                    }),
-                    _ => {
-                        self.error(
-                            Code::E0306,
-                            node.span,
-                            "static proof arguments in `<...>` must be types, literals, constants, or parameter/field paths; move expressions into a proof type function",
-                        );
-                        false
-                    }
-                }
+            syntax::Expr::Unary { op, value } if matches!(op.value.as_str(), "-" | "!" | "~") => {
+                self.validate_static_proof_arg_expr(file, *value)
+            }
+            syntax::Expr::Binary { left, op, right }
+                if matches!(
+                    op.value.as_str(),
+                    "+" | "-"
+                        | "*"
+                        | "/"
+                        | "%"
+                        | "&"
+                        | "|"
+                        | "^"
+                        | "<<"
+                        | ">>"
+                        | "=="
+                        | "!="
+                        | "<"
+                        | "<="
+                        | ">"
+                        | ">="
+                        | "&&"
+                        | "||"
+                ) =>
+            {
+                let lhs_ok = self.validate_static_proof_arg_expr(file, *left);
+                let rhs_ok = self.validate_static_proof_arg_expr(file, *right);
+                lhs_ok && rhs_ok
             }
             syntax::Expr::Member {
                 base,
                 member: syntax::Member::Name(_) | syntax::Member::Index(_),
                 safe: false,
             } => self.validate_static_proof_arg_expr(file, *base),
+            syntax::Expr::Call { callee, args, .. } => {
+                let callee_expr = self.ast(file).expr(*callee);
+                let callee_ok = if let syntax::Expr::Path(path) = &callee_expr.value
+                    && let Some(id) = self.resolve(path.span)
+                {
+                    let def = self.hir.definition(id);
+                    match def.kind {
+                        ril_hir::DefinitionKind::Primitive(phase) => matches!(
+                            phase,
+                            ril_hir::PrimitivePhase::Static
+                                | ril_hir::PrimitivePhase::Proof
+                                | ril_hir::PrimitivePhase::Both
+                        ),
+                        ril_hir::DefinitionKind::Function => {
+                            self.is_meta_fn(id) || self.is_proof_fn(id)
+                        }
+                        _ => false,
+                    }
+                } else {
+                    false
+                };
+                if !callee_ok {
+                    self.error(
+                        Code::E0306,
+                        callee_expr.span,
+                        "only meta fn, proof fn, or dual-phase built-ins may be called in static proof arguments",
+                    );
+                    return false;
+                }
+                let args: Vec<_> = args.iter().map(|a| a.value).collect();
+                let mut ok = true;
+                for arg_expr in args {
+                    if !self.validate_static_proof_arg_expr(file, arg_expr) {
+                        ok = false;
+                    }
+                }
+                ok
+            }
             _ => {
                 self.error(
                     Code::E0306,
                     node.span,
-                    "static proof arguments in `<...>` must be types, literals, constants, or parameter/field paths; move expressions into a proof type function",
+                    "static proof arguments in `<...>` must be pure expressions (literals, paths, projections, arithmetic, meta fn, or proof fn calls)",
                 );
                 false
             }
@@ -194,11 +245,19 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let def_scope = def.scope;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            self.error(Code::E0306, span, "static proof requires a type function");
+            self.error(Code::E0306, span, "static proof requires a proof type");
             return;
         };
+        if !decl.is_proof {
+            self.error(
+                Code::E0306,
+                span,
+                "static proof requires a `proof type` declaration",
+            );
+            return;
+        }
         let TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
-            self.error(Code::E0306, span, "static proof requires a type function");
+            self.error(Code::E0306, span, "static proof requires a proof type");
             return;
         };
         let tf_params = tf_params.clone();
@@ -271,6 +330,7 @@ impl Checker<'_> {
                     .unwrap_or(Ty::Unknown);
                 let expected_arg = super::check::substitute(&param_ty, &subst);
                 let mut arg_env = env.clone();
+                arg_env.phase = Phase::Proof;
                 arg_env.shadow = true;
                 arg_env.clear_effects_seen();
                 let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
@@ -339,11 +399,19 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let def_scope = def.scope;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            self.error(Code::E0306, span, "static proof requires a type function");
+            self.error(Code::E0306, span, "static proof requires a proof type");
             return;
         };
+        if !decl.is_proof {
+            self.error(
+                Code::E0306,
+                span,
+                "static proof requires a `proof type` declaration",
+            );
+            return;
+        }
         let TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
-            self.error(Code::E0306, span, "static proof requires a type function");
+            self.error(Code::E0306, span, "static proof requires a proof type");
             return;
         };
         let tf_params = tf_params.clone();
@@ -417,6 +485,7 @@ impl Checker<'_> {
                 }
                 let expected_arg = super::check::substitute(&param_ty, &subst);
                 let mut arg_env = env.clone();
+                arg_env.phase = Phase::Proof;
                 arg_env.shadow = true;
                 arg_env.clear_effects_seen();
                 let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
@@ -1012,7 +1081,7 @@ impl Checker<'_> {
             .collect();
         let result = match signature.result {
             Some(ty) => self.type_expr(env, ty),
-            None if named => {
+            None => {
                 if let Some(guard) = signature.guards.first() {
                     self.guard_return(env, guard)
                 } else {
@@ -1024,17 +1093,26 @@ impl Checker<'_> {
                     Ty::Unknown
                 }
             }
-            None => Ty::Unknown,
         };
         if !named {
+            let result_norm = self.normalize(&result);
+            let check_subject = if let Ty::Adt(adt) = &result_norm
+                && (result_norm.is_option(self.hir) || result_norm.is_result(self.hir))
+                && let Some(crate::ty::GenericValue::Type(inner)) = adt.arguments.first()
+            {
+                inner.clone()
+            } else {
+                result_norm
+            };
             for guard in &signature.guards {
-                self.error(
-                    Code::E0534,
-                    guard.span,
-                    "callable types cannot carry return static proofs",
-                );
+                self.check_guard(env, guard, &check_subject);
+            }
+            for wp in &signature.where_proofs {
+                self.check_where_proof(env, &wp.path);
             }
         }
+        let (preconditions, postconditions) =
+            self.export_signature_proofs(env.file, signature, &result);
         for (pid, prev) in saved_bindings.into_iter().rev() {
             if let Some(old) = prev {
                 self.bindings.insert(pid, old);
@@ -1077,6 +1155,8 @@ impl Checker<'_> {
                 || effect_row.direct_open,
             state,
             open_state: signature.obligations.open_state,
+            preconditions,
+            postconditions,
         };
         if let Some(enclosing) = enclosing {
             let template = callable.has_via_inputs() || enclosing && !named;
@@ -1154,7 +1234,7 @@ impl Checker<'_> {
         Ty::Unknown
     }
 
-    fn guard_return(&mut self, env: &Env, guard: &syntax::Path) -> Ty {
+    pub(in crate::ty) fn guard_return(&mut self, env: &Env, guard: &syntax::Path) -> Ty {
         let node_span = guard.span;
         if let Some(id) = self.hir.resolve_static_proof_guard(guard) {
             let angle_args: Vec<GenericArg> = guard

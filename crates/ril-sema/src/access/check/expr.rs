@@ -752,7 +752,9 @@ impl Analyzer<'_> {
                     _ => Datum::default(),
                 }
             }
-            Expr::While { condition, body } => {
+            Expr::While {
+                condition, body, ..
+            } => {
                 let literal = match condition {
                     Condition::Expr(test) => self.literal_bool(ctx, *test),
                     Condition::Binding { .. } => None,
@@ -799,6 +801,7 @@ impl Analyzer<'_> {
                 pattern,
                 body,
                 mode,
+                ..
             } => {
                 self.check_via_pattern(ctx, *pattern, *mode);
                 let value = self.expr(ctx, ledger, *iterable);

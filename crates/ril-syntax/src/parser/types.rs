@@ -651,6 +651,7 @@ impl Parser<'_> {
                 Kind::Word(Word::Value | Word::Constant)
             )
             && let Ok(ty) = self.ty()
+            && !self.is_likely_value_expr_type(ty)
         {
             self.skip_lines();
             if self.is(",") || self.is("->") || self.at_end(">") {
@@ -667,6 +668,26 @@ impl Parser<'_> {
             },
         )?;
         Ok(GenericArg::Value(value))
+    }
+
+    fn is_likely_value_expr_type(&self, id: TypeId) -> bool {
+        match &self.ast.ty(id).value {
+            Type::Named(path) => path.segments.last().is_some_and(|seg| {
+                seg.name.value.starts_with(|c: char| c.is_ascii_lowercase())
+                    && !crate::lexer::PRIMITIVES.contains(&seg.name.value.as_str())
+            }),
+            Type::Project { base, field } => {
+                !matches!(field, crate::syntax::Member::Computed(_))
+                    || self.is_likely_value_expr_type(*base)
+            }
+            Type::Tuple(items) => items
+                .iter()
+                .any(|&(_, item)| self.is_likely_value_expr_type(item)),
+            Type::Map(k, _, v) => {
+                self.is_likely_value_expr_type(*k) || self.is_likely_value_expr_type(*v)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn generics(&mut self) -> Result<Vec<GenericParam>> {

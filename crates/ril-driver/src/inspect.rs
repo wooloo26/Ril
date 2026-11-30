@@ -34,7 +34,7 @@ const RESERVED_INCLUDES: &[&str] = &[
     "mir_summary",
 ];
 
-const SUPPORTED_INCLUDES: &[&str] = &["fix_hints"];
+const SUPPORTED_INCLUDES: &[&str] = &["fix_hints", "proofs"];
 
 #[derive(Clone, Debug, Default)]
 pub struct AtQuery {
@@ -138,6 +138,14 @@ impl InspectQuery {
             .any(|item| item == "fix_hints")
     }
 
+    pub fn wants_proofs(&self) -> bool {
+        self.includes
+            .iter()
+            .flat_map(|raw| raw.split(','))
+            .map(str::trim)
+            .any(|item| item == "proofs")
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         for raw in &self.includes {
             for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -176,6 +184,16 @@ pub struct InspectFixHint {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct InspectProofSummary {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved_ops: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved_terminating_loops: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved_terminating_fns: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct InspectReport {
     pub schema_version: u32,
     pub ok: bool,
@@ -189,6 +207,8 @@ pub struct InspectReport {
     pub sites: Vec<SiteFact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fix_hints: Vec<InspectFixHint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proofs: Option<InspectProofSummary>,
 }
 
 impl InspectReport {
@@ -818,6 +838,70 @@ pub fn build_report(
         }
     }
 
+    let proofs = if query.wants_proofs()
+        && let Some(typed) = &partial.typed
+    {
+        let mut proved_ops: Vec<((usize, usize, usize), String)> = Vec::new();
+        for &span in &typed.proved_ops {
+            if typed.hir.is_embedded_stdlib_file(span.file)
+                || !index.file_matches_filter(span.file, &query.files)
+                || !index.span_matches_at(span, &query.at)
+            {
+                continue;
+            }
+            if let Some(loc) = index.format_span(span) {
+                let key = index
+                    .span_coords(span)
+                    .map_or((usize::MAX, 0, 0), |(f, l, c, _, _)| (f, l, c));
+                proved_ops.push((key, loc));
+            }
+        }
+        proved_ops.sort();
+        proved_ops.dedup();
+        let mut proved_terminating_loops: Vec<((usize, usize, usize), String)> = Vec::new();
+        for &span in &typed.proved_terminating_loops {
+            if typed.hir.is_embedded_stdlib_file(span.file)
+                || !index.file_matches_filter(span.file, &query.files)
+                || !index.span_matches_at(span, &query.at)
+            {
+                continue;
+            }
+            if let Some(loc) = index.format_span(span) {
+                let key = index
+                    .span_coords(span)
+                    .map_or((usize::MAX, 0, 0), |(f, l, c, _, _)| (f, l, c));
+                proved_terminating_loops.push((key, loc));
+            }
+        }
+        proved_terminating_loops.sort();
+        proved_terminating_loops.dedup();
+        let mut proved_terminating_fns: Vec<String> = Vec::new();
+        for &def_id in &typed.proved_terminating_fns {
+            let def = typed.hir.definition(def_id);
+            if typed.hir.is_embedded_stdlib_file(def.name.span.file)
+                || !index.file_matches_filter(def.name.span.file, &query.files)
+            {
+                continue;
+            }
+            let sym_name = display_symbol_name(typed, def_id);
+            if symbol_matches_filter(&sym_name, &def.name.value, &query.symbols) {
+                proved_terminating_fns.push(sym_name);
+            }
+        }
+        proved_terminating_fns.sort();
+        proved_terminating_fns.dedup();
+        Some(InspectProofSummary {
+            proved_ops: proved_ops.into_iter().map(|(_, s)| s).collect(),
+            proved_terminating_loops: proved_terminating_loops
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect(),
+            proved_terminating_fns,
+        })
+    } else {
+        None
+    };
+
     InspectReport {
         schema_version: SCHEMA_VERSION,
         ok,
@@ -827,6 +911,7 @@ pub fn build_report(
         symbols: symbols.into_iter().map(|(_, s)| s).collect(),
         sites: sites.into_iter().map(|(_, s)| s).collect(),
         fix_hints,
+        proofs,
     }
 }
 

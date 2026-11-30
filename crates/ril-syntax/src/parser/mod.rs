@@ -23,10 +23,10 @@ pub enum FileKind {
 
 /// Token-level detection of whether a source file defines a top-level ordinary `fn main`.
 ///
-/// Ignores comments, string literals, nested blocks, and `meta fn main`.
+/// Ignores comments, string literals, nested blocks, `meta fn main`, and `proof fn main`.
 pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
     let mut depth = 0usize;
-    let mut prev_was_meta = false;
+    let mut prev_was_phase = false;
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
         if tok.kind == Kind::Newline {
@@ -37,16 +37,16 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
         match text {
             "{" | ".{" => {
                 depth += 1;
-                prev_was_meta = false;
+                prev_was_phase = false;
             }
             "}" => {
                 depth = depth.saturating_sub(1);
-                prev_was_meta = false;
+                prev_was_phase = false;
             }
-            "meta" if depth == 0 => {
-                prev_was_meta = true;
+            "meta" | "proof" if depth == 0 => {
+                prev_was_phase = true;
             }
-            "fn" if depth == 0 && !prev_was_meta => {
+            "fn" if depth == 0 && !prev_was_phase => {
                 let mut next_idx = i + 1;
                 while tokens
                     .get(next_idx)
@@ -60,10 +60,10 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 {
                     return FileKind::Executable;
                 }
-                prev_was_meta = false;
+                prev_was_phase = false;
             }
             _ => {
-                prev_was_meta = false;
+                prev_was_phase = false;
             }
         }
         i += 1;
@@ -498,61 +498,6 @@ impl Parser<'_> {
                     depth -= count;
                 }
                 ";" => break,
-                _ => {}
-            }
-        }
-        false
-    }
-
-    pub(super) fn angle_is_comparison(&self) -> bool {
-        let cur = self.text();
-        if !matches!(cur, ">" | ">=") {
-            return false;
-        }
-        let Some(next) = self.tokens.get(self.pos + 1) else {
-            return false;
-        };
-        let next_text = next.text(self.file);
-        let starts_expr = matches!(
-            next.kind,
-            Kind::Int
-                | Kind::Float
-                | Kind::StringStart
-                | Kind::RawString
-                | Kind::Bytes
-                | Kind::RawBytes
-                | Kind::Word(Word::Value | Word::Pascal | Word::Constant)
-        ) || matches!(next_text, "(" | "[" | "-" | "!" | "~" | "true" | "false");
-        if !starts_expr {
-            return false;
-        }
-        let Some(tokens) = self.tokens.get(self.pos + 1..) else {
-            return false;
-        };
-        let mut depth: usize = 0;
-        let mut groups = Vec::new();
-        for &tok in tokens {
-            let text = tok.text(self.file);
-            match text {
-                "(" => groups.push(")"),
-                "[" => groups.push("]"),
-                ".{" | "{" => groups.push("}"),
-                ")" | "]" | "}" => {
-                    if groups.pop() != Some(text) {
-                        return false;
-                    }
-                }
-                _ if !groups.is_empty() => {}
-                "," | ";" | "->" | "|>" | "=" => return false,
-                "<" if tok.tight_left => depth += 1,
-                "!<" => depth += 1,
-                ">" | ">>" | ">=" | ">>=" => {
-                    if depth == 0 {
-                        return true;
-                    }
-                    let count = text.bytes().take_while(|&b| b == b'>').count();
-                    depth = depth.saturating_sub(count);
-                }
                 _ => {}
             }
         }

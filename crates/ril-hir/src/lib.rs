@@ -43,6 +43,7 @@ pub enum PrimitivePhase {
     Static,
     Runtime,
     Both,
+    Proof,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -57,6 +58,10 @@ pub enum Intrinsic {
     SumTags,
     CompileErrorCode,
     HasKey,
+    Pre,
+    FloatIsNonNaN,
+    FloatIsFinite,
+    AllInBounds,
     Panic,
     Print,
     FileRead,
@@ -118,6 +123,9 @@ impl Intrinsic {
             self,
             Panic
                 | HasKey
+                | FloatIsNonNaN
+                | FloatIsFinite
+                | AllInBounds
                 | CompileErrorCode
                 | TypeName
                 | Fields

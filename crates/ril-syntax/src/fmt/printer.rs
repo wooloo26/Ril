@@ -345,6 +345,8 @@ impl<'src, 'a> Printer<'src, 'a> {
         let mut header_prefix = vec![vis];
         if fun.is_meta {
             header_prefix.push(self.arena.text("meta "));
+        } else if fun.is_proof {
+            header_prefix.push(self.arena.text("proof "));
         }
         if fun.signature.is_ctl {
             header_prefix.push(self.arena.text("ctl "));
@@ -366,8 +368,9 @@ impl<'src, 'a> Printer<'src, 'a> {
             .generics
             .last()
             .map_or(fun.name.span.end, |g| g.name.span.end);
-        let has_sig_where =
-            !fun.helpers.is_empty() || fun.signature.where_proofs.iter().any(|wp| !wp.inline);
+        let has_sig_where = !fun.helpers.is_empty()
+            || fun.rank.is_some()
+            || fun.signature.where_proofs.iter().any(|wp| !wp.inline);
         let sig_doc = self.print_signature_parts(
             &fun.signature,
             params_start,
@@ -415,6 +418,12 @@ impl<'src, 'a> Printer<'src, 'a> {
                     path_doc
                 };
                 where_items.push((wp.span.start, doc));
+            }
+            if let Some(rank_id) = fun.rank {
+                let rank_start = self.ast.expr(rank_id).span.start;
+                let kw = self.arena.text("proof rank ");
+                let e = self.print_expr(rank_id);
+                where_items.push((rank_start, self.arena.concat(&[kw, e])));
             }
             where_items.sort_by_key(|(start, _)| *start);
             let mut body_parts = Vec::new();
@@ -464,6 +473,47 @@ impl<'src, 'a> Printer<'src, 'a> {
         }
 
         self.arena.concat(&parts)
+    }
+
+    fn append_loop_spec(&mut self, parts: &mut Vec<DocId>, spec: &crate::syntax::LoopSpec) {
+        for wp in spec.invariants.iter().filter(|wp| wp.inline) {
+            parts.push(self.arena.text(" "));
+            parts.push(self.print_path(&wp.path));
+        }
+        let has_where = !spec.helpers.is_empty()
+            || spec.rank.is_some()
+            || spec.invariants.iter().any(|wp| !wp.inline);
+        if has_where {
+            parts.push(self.arena.hard_line());
+            parts.push(self.arena.text("where"));
+            let mut where_items: Vec<(usize, DocId)> = Vec::new();
+            for &h in &spec.helpers {
+                where_items.push((self.ast.stmt(h).span.start, self.print_stmt(h)));
+            }
+            for wp in spec.invariants.iter().filter(|wp| !wp.inline) {
+                where_items.push((wp.span.start, self.print_path(&wp.path)));
+            }
+            if let Some(rank_id) = spec.rank {
+                let kw = self.arena.text("proof rank ");
+                let e = self.print_expr(rank_id);
+                where_items.push((
+                    self.ast.expr(rank_id).span.start,
+                    self.arena.concat(&[kw, e]),
+                ));
+            }
+            where_items.sort_by_key(|(start, _)| *start);
+            let mut body_parts = Vec::new();
+            for (idx, (_, doc)) in where_items.into_iter().enumerate() {
+                if idx > 0 {
+                    body_parts.push(self.arena.hard_line());
+                }
+                body_parts.push(doc);
+            }
+            let hl = self.arena.hard_line();
+            let items_doc = self.arena.concat(&body_parts);
+            let block_where = self.arena.concat(&[hl, items_doc]);
+            parts.push(self.arena.indent(block_where));
+        }
     }
 
     fn print_signature_parts(
@@ -776,6 +826,9 @@ impl<'src, 'a> Printer<'src, 'a> {
         }
         if decl.is_linear {
             parts.push(self.arena.text("linear "));
+        }
+        if decl.is_proof {
+            parts.push(self.arena.text("proof "));
         }
         parts.push(self.arena.text("type "));
         parts.push(self.arena.owned(decl.name.value.clone()));
@@ -1915,17 +1968,29 @@ impl<'src, 'a> Printer<'src, 'a> {
                 yes,
                 no,
             } => self.print_if(is_meta, &condition, yes, no),
-            Expr::While { condition, body } => {
-                let kw = self.arena.text("while ");
-                let cond = self.print_condition(&condition);
-                let sp = self.arena.text(" ");
-                let b = self.print_block(body, true);
-                self.arena.concat(&[kw, cond, sp, b])
+            Expr::While {
+                condition,
+                spec,
+                body,
+            } => {
+                let mut parts = vec![self.arena.text("while "), self.print_condition(&condition)];
+                self.append_loop_spec(&mut parts, &spec);
+                let has_where = !spec.helpers.is_empty()
+                    || spec.rank.is_some()
+                    || spec.invariants.iter().any(|wp| !wp.inline);
+                parts.push(if has_where {
+                    self.arena.hard_line()
+                } else {
+                    self.arena.text(" ")
+                });
+                parts.push(self.print_block(body, true));
+                self.arena.concat(&parts)
             }
             Expr::For {
                 mode,
                 iterable,
                 pattern,
+                spec,
                 body,
             } => {
                 let mut parts = vec![self.arena.text("for ")];
@@ -1936,7 +2001,15 @@ impl<'src, 'a> Printer<'src, 'a> {
                 parts.push(self.print_expr(iterable));
                 parts.push(self.arena.text(" as "));
                 parts.push(self.print_pattern(pattern));
-                parts.push(self.arena.text(" "));
+                self.append_loop_spec(&mut parts, &spec);
+                let has_where = !spec.helpers.is_empty()
+                    || spec.rank.is_some()
+                    || spec.invariants.iter().any(|wp| !wp.inline);
+                parts.push(if has_where {
+                    self.arena.hard_line()
+                } else {
+                    self.arena.text(" ")
+                });
                 parts.push(self.print_block(body, true));
                 self.arena.concat(&parts)
             }
