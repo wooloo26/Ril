@@ -13,7 +13,7 @@ fn relay<T>(via value: T) -> infer T {
     item
 }
 
-fn make_cells() -> new []Cell |> Len<1> { [Cell.{ value: 1 }] }
+fn make_cells() -> new []Cell |> Proof::Len<1> { [Cell.{ value: 1 }] }
 
 fn receive_cells() -> () {
     let mut cells: [mut]Cell = make_cells() -- New elements receive writable access.
@@ -30,7 +30,7 @@ fn receive_cells() -> () {
 -- New containers preserve the sources of nested shared objects.
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
-type HasRows = \s: Shelf -> len(s.rows) > 0
+proof type HasRows = \s: Shelf -> Proof::len(s.rows) > 0
 
 fn shared_shelf(^mut cell: Cell) &^mut &return(^mut cell) -> new Shelf |> HasRows {
     Shelf.{ rows: [^mut cell] }
@@ -115,7 +115,7 @@ fn first_three_doubled(xs: []int) -> new []int {
 -- Linear types enforce explicit single consumption while allowing call-scoped ref/mut access.
 sub Fs {
     pub opaque linear type File(.{ path: str, var written: int })
-    pub fn open(path: str) -> new !<File, str> { Ok(File::(.{ path, written: 0 })) }
+    pub fn open(file_path: str) -> new !<File, str> { Ok(File::(.{ path: file_path, written: 0 })) }
     pub fn path(ref f: File) -> str { f::_.path }
     pub fn write(mut f: File, n: int) -> () { f::_.written += n }
     pub fn close(f: File) -> int { let File::(.{ written, .. }) = f; written }
@@ -131,17 +131,17 @@ fn log_and_close() -> new !<str, str> {
 
 ```ril
 -- Zero-cost static proofs, immutable type-level invariants, proved map indexing,
--- exact slice length conservation, and DBM-proved branch exhaustiveness.
-type Port(int) |> Between<1, 65535>
-type MinLen = \xs: T, n: int, T |> LenTarget -> len(xs) >= n
+-- exact slice length conservation, and loop invariants.
+type Port(int) |> Proof::Between<1, 65535>
+proof type MinLen = \xs: T, n: int, T |> LenTarget -> Proof::len(xs) >= n
 
-fn lookup_port(cfg: [str: Port], key |> In<cfg>) -> |> Positive {
-    let p = cfg[key]                        -- Proved present by 'In<cfg>'
-    p::_                                  -- Proved > 0 by 'Port' invariant
+fn lookup_port(cfg: [str: Port], key |> Proof::In<cfg>) -> |> Proof::Positive {
+    let p = cfg[key]                        -- Proved present by 'Proof::In<cfg>'
+    p::_                                    -- Proved > 0 by 'Port' invariant
 }
 
 fn head_pair(xs: []int |> MinLen<2>) -> int {
-    let pair = xs[0..2]                     -- Exact slice length conservation: len(pair) == 2
+    let pair = xs[0..2]                     -- Exact slice length conservation: Proof::len(pair) == 2
     pair[0] + pair[1]
 }
 ```
@@ -149,7 +149,7 @@ fn head_pair(xs: []int |> MinLen<2>) -> int {
 ```ril
 -- Schema transformations preserve both slot replacement and access modes.
 type Select = \T: .{ .. }, keys: []str -> {
-    let selected = Reflect::fields(<T>) |> Array::filter(\f -> keys |> Array::contains(f.key))
+    let selected = Meta::fields(<T>) |> Array::filter(\f -> keys |> Array::contains(f.key))
     <.{ f.slot f.access [selected as f]: T.(f.key) }>
 }
 type Model = .{ id: int, var title: str, mut rows: []int }
