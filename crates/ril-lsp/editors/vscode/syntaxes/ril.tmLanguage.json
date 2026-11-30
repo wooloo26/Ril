@@ -447,11 +447,11 @@
       "patterns": [
         {
           "name": "entity.other.attribute-name.effect.ril",
-          "match": "@(?:io|[A-Z][A-Za-z0-9_]*)\\b"
+          "match": "@(?:io|fn|[A-Z][A-Za-z0-9_]*)\\b"
         },
         {
           "name": "storage.modifier.state.ril",
-          "match": "&(?:\\^mut|mut|capture|up|return)\\b"
+          "match": "&(?:\\^mut|capture|up|return)\\b"
         },
         {
           "name": "storage.modifier.ril",
@@ -594,7 +594,7 @@
         },
         {
           "name": "support.function.ril",
-          "match": "\\b(?:len|inner|clone|derive|unwind_ctl|compile_error|compile_error_code|panic|assert)(?=(?:<[^>\n]*>)?\\()"
+          "match": "\\b(?:len|clone|derive|unwind_ctl|compile_error|compile_error_code|panic|assert)(?=(?:<[^>\n]*>)?\\()"
         },
         {
           "name": "entity.name.function.ril",

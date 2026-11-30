@@ -7,10 +7,13 @@ from doc_check.cli import PROJECT, find_root
 
 
 def main() -> int:
+    mypy_cmd = ["mypy"]
+    if sys.platform == "win32" and str(PROJECT).startswith("\\\\"):
+        mypy_cmd.append("--no-sqlite-cache")
     commands = [
         ("format", ["ruff", "format", "--check", "."]),
         ("lint", ["ruff", "check", "."]),
-        ("types", ["mypy"]),
+        ("types", mypy_cmd),
         ("tests", ["pytest"]),
         ("documents", ["doc_check", "--root", str(find_root(PROJECT))]),
     ]

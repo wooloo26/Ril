@@ -7,13 +7,22 @@ cd "$ROOT"
 
 echo "Building release ril CLI..."
 cargo build --release --locked -p ril-cli --bin ril >/dev/null
-RIL="$ROOT/target/release/ril"
+RIL="${CARGO_TARGET_DIR:-$ROOT/target}/release/ril"
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
 now_ns() {
-    date +%s%N
+    local ts
+    ts="$(date +%s%N 2>/dev/null || true)"
+    case "$ts" in
+        ''|*[!0-9]*)
+            python3 -c 'import time; print(time.monotonic_ns())'
+            ;;
+        *)
+            printf '%s\n' "$ts"
+            ;;
+    esac
 }
 
 run_bench() {
@@ -104,7 +113,7 @@ eff Yield {
 fn main() -> () {
     let mut out: []int = []
     with {
-        ctl Yield::emit = \v, new k -> {
+        ctl Yield::emit = \v, k -> {
             Array::push(mut out, v)
             k()
         }

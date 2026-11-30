@@ -123,23 +123,40 @@ pub fn discover_doc(path: &Path, stage: Stage) -> Result<Vec<Suite>, String> {
 }
 
 fn collect_ril_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut visited = std::collections::BTreeSet::new();
+    collect_ril_files_inner(path, &mut visited, out)
+}
+
+fn collect_ril_files_inner(
+    path: &Path,
+    visited: &mut std::collections::BTreeSet<PathBuf>,
+    out: &mut Vec<PathBuf>,
+) -> Result<(), String> {
     if path.is_dir() {
+        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if !visited.insert(canon) {
+            return Ok(());
+        }
         let entries =
             std::fs::read_dir(path).map_err(|err| format!("{}: {err}", path.display()))?;
         for entry in entries {
             let entry = entry.map_err(|err| format!("{}: {err}", path.display()))?;
             let child = entry.path();
             if child.is_dir() {
-                if child.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    matches!(
-                        n,
-                        ".git" | "target" | ".local" | ".ril-cache" | "node_modules"
-                    )
-                }) {
+                if child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(ril_source::is_ignored_dir_name)
+                {
                     continue;
                 }
-                collect_ril_files(&child, out)?;
-            } else if child.extension().is_some_and(|ext| ext == "ril") {
+                collect_ril_files_inner(&child, visited, out)?;
+            } else if child.extension().is_some_and(|ext| ext == "ril")
+                && !child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(".d.ril"))
+            {
                 out.push(child);
             }
         }

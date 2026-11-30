@@ -41,6 +41,7 @@ impl Program {
                 let id = file.id;
                 let items = file.ast.items.clone();
                 self.stdlib_files.insert(id);
+                self.embedded_stdlib_files.insert(id);
                 self.files.insert(id.0, file);
                 self.scope_mut(self.prelude).file = id;
                 self.roots.insert(id.0, self.prelude);
@@ -57,6 +58,7 @@ impl Program {
             let scope = self.new_scope(id, "ril".into(), None, Visibility::Public);
             self.scope_mut(scope).primitive_module = Some(module.module_name);
             self.stdlib_files.insert(id);
+            self.embedded_stdlib_files.insert(id);
             self.files.insert(id.0, file);
             self.roots.insert(id.0, scope);
             self.modules.insert(key, scope);

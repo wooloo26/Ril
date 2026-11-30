@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-EXT_NAME="ril-local.ril-lang-0.1.0"
+EXT_NAME="$(node -e 'const p = require(process.argv[1]); console.log(`${p.publisher}.${p.name}-${p.version}`);' "$SCRIPT_DIR/package.json")"
 INSTALLED=0
 
 if [ ! -d "$SCRIPT_DIR/node_modules" ]; then

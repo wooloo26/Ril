@@ -8,6 +8,7 @@ mod imports;
 mod prelude;
 mod walk;
 
+pub use builtins::stdlib_module_specs;
 pub use builtins::{PRIMITIVE_FNS, PRIMITIVE_TYPES, PrimitiveSpec, PrimitiveTypeSpec};
 pub use collect::{lower, lower_partial};
 
@@ -336,6 +337,7 @@ pub struct Program {
     std_types: BTreeMap<StdType, DefinitionId>,
     std_type_ids: HashMap<DefinitionId, StdType>,
     stdlib_files: BTreeSet<FileId>,
+    embedded_stdlib_files: BTreeSet<FileId>,
     pub entry: FileId,
     prelude: ScopeId,
 }
@@ -348,10 +350,14 @@ impl Program {
         self.stdlib_files.contains(&file)
     }
 
+    pub fn is_embedded_stdlib_file(&self, file: FileId) -> bool {
+        self.embedded_stdlib_files.contains(&file)
+    }
+
     /// Returns `true` when all embedded standard-library modules were attached
     /// unmodified (none were shadowed by user-supplied `ril/*` files).
     pub fn all_stdlib_embedded(&self) -> bool {
-        self.stdlib_files.len() == builtins::stdlib_modules().len()
+        self.embedded_stdlib_files.len() == builtins::stdlib_modules().len()
     }
 
     pub fn file_resolutions(&self, file: FileId) -> &[(Span, DefinitionId)] {

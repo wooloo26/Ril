@@ -136,7 +136,12 @@
         "ril.inlayHints.enable": {
           "type": "boolean",
           "default": true,
-          "description": "Show inferred type inlay hints on bindings/closures and implicit @panic/@abort/@div behavior effects on functions and closures."
+          "description": "Show inferred type inlay hints on bindings/closures and implicit @panic/@abort/@diverge behavior effects on functions and closures."
+        },
+        "ril.lint.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run `ril-lint` diagnostics and quick fixes in the editor using enclosing `ril.toml` configuration."
         },
         "ril.docExamples.subtleHighlight": {
           "type": "boolean",

@@ -115,9 +115,9 @@ pub meta fn type_kind<T>(target: Type<T>) -> TypeKind {
         <fn(..) @& -> _> -> TypeKind::Fn
         <ctl(..) @& -> _> -> TypeKind::Ctl
         <Derived<_>> -> TypeKind::Derived
-        <Type> | <Type<_>> -> TypeKind::Meta
         <_::(_)> -> TypeKind::Nominal
         <_::{ .. }> -> TypeKind::Sum
+        -- Covers `<Type>`, `<Type<_>>`, and any other compile-time meta type.
         _ -> TypeKind::Meta
     }
 }
@@ -279,7 +279,7 @@ pub meta fn sum_attrs<
     A,
 >(
     target: Type<T>,
-    meta variant: str |> VariantOf<T>,
+    meta variant |> VariantOf<T>,
     attr: Type<A>,
 ) -> []A
 

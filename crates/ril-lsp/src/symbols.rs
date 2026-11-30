@@ -154,7 +154,9 @@ pub(crate) fn workspace_symbols(state: &mut LspState, params: &Value) -> Value {
 
     let mut out = Vec::new();
     for (_, def) in typed.hir.definitions() {
-        if def.name.span.file == FileId::BUILTIN || typed.hir.is_stdlib_file(def.name.span.file) {
+        if def.name.span.file == FileId::BUILTIN
+            || typed.hir.is_embedded_stdlib_file(def.name.span.file)
+        {
             continue;
         }
         let kind = match def.kind {

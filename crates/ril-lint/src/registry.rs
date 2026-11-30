@@ -1,4 +1,4 @@
-//! Static registry of all Ril lint rules (36 rules + 4 directive meta-lints).
+//! Static registry of all Ril lint rules (52 rules + 4 directive meta-lints).
 
 use ril_source::fix::{DiagnosticTag, FixSafety};
 
@@ -80,7 +80,7 @@ pub const SELF_ASSIGNMENT: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Assigning a place directly to itself",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const IDENTICAL_BRANCHES: LintDescriptor = LintDescriptor {
@@ -116,7 +116,7 @@ pub const UNUSED_EFFECT_HANDLER: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Access,
     summary: "`with` effect handler is never exercised in its governed scope",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: UNNECESSARY,
 };
 pub const REDUNDANT_WITH_SHADOW: LintDescriptor = LintDescriptor {
@@ -181,7 +181,7 @@ pub const UNUSED_PRIVATE_ITEM: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Hir,
     summary: "Private declaration is never referenced",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: UNNECESSARY,
 };
 pub const UNREACHABLE_PUB: LintDescriptor = LintDescriptor {
@@ -199,7 +199,7 @@ pub const UNREACHABLE_CODE: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Statement or branch can never execute",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: UNNECESSARY,
 };
 pub const UNUSED_GENERIC_PARAM: LintDescriptor = LintDescriptor {
@@ -208,7 +208,7 @@ pub const UNUSED_GENERIC_PARAM: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Hir,
     summary: "Generic parameter on function or type alias is never used",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: UNNECESSARY,
 };
 
@@ -255,7 +255,7 @@ pub const MANUAL_QUESTION_MARK: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Trivial `match` propagating `Err`/`None` can use `?`",
-    fix_safety: Some(FixSafety::Safe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const MANUAL_FALLBACK: LintDescriptor = LintDescriptor {
@@ -282,7 +282,7 @@ pub const PREFER_LET_ELSE: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "`let x = match e { Pat(v) -> v; _ -> return ... }` can use `let ... else`",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const REDUNDANT_LET_DISCARD: LintDescriptor = LintDescriptor {
@@ -309,7 +309,7 @@ pub const MATCH_ON_BOOL: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "`match` on `bool` can be written more clearly as `if / else`",
-    fix_safety: Some(FixSafety::Safe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const SINGLE_ARM_MATCH: LintDescriptor = LintDescriptor {
@@ -318,7 +318,7 @@ pub const SINGLE_ARM_MATCH: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Single-action `match` on `?T` can use `if let`",
-    fix_safety: Some(FixSafety::Safe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const COLLAPSIBLE_IF: LintDescriptor = LintDescriptor {
@@ -327,7 +327,7 @@ pub const COLLAPSIBLE_IF: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Nested `if a { if b { ... } }` can be combined with `&&`",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const NEEDLESS_RETURN: LintDescriptor = LintDescriptor {
@@ -372,7 +372,7 @@ pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Allow,
     stage: LintStage::Typed,
     summary: "Checked `?[i]`/`?[k]` where Ril's DBM prover already proves bounds/membership",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const PANIC_IN_FALLIBLE_FN: LintDescriptor = LintDescriptor {
@@ -401,7 +401,7 @@ pub const DUPLICATE_IMPORT_MODULE: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Hir,
     summary: "Multiple `use` statements import from the same module in the same scope",
-    fix_safety: Some(FixSafety::Safe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const REDUNDANT_IMPORT_ALIAS: LintDescriptor = LintDescriptor {
@@ -437,7 +437,7 @@ pub const GLOB_IMPORT: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Syntax,
     summary: "Module-level wildcard `use M::*` risks name collisions on upstream additions",
-    fix_safety: Some(FixSafety::Unsafe),
+    fix_safety: None,
     tags: NO_TAGS,
 };
 pub const MISSING_DOC_COMMENT: LintDescriptor = LintDescriptor {

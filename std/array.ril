@@ -123,7 +123,11 @@ fn merge_order_run<
             if ia >= 0 && ia < len(ref xs) && ib >= 0 && ib < len(ref xs) {
                 let a = xs[ia]
                 let b = xs[ib]
-                a > b || (b == b && !(a == a))
+                meta if <T> == <f64> {
+                    a > b || (b == b && !(a == a))
+                } else {
+                    a > b
+                }
             } else {
                 false
             }

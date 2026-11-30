@@ -54,9 +54,14 @@ function isExecutable(filePath: string): boolean {
   }
 }
 
+function cargoBinDir(): string {
+  const cargoHome = (process.env["CARGO_HOME"] ?? "").trim();
+  return cargoHome ? path.join(cargoHome, "bin") : path.join(os.homedir(), ".cargo", "bin");
+}
+
 function resolveCargoBinary(): string {
   const ext = process.platform === "win32" ? ".exe" : "";
-  const homeCargo = path.join(os.homedir(), ".cargo", "bin", `cargo${ext}`);
+  const homeCargo = path.join(cargoBinDir(), `cargo${ext}`);
   if (isExecutable(homeCargo)) {
     return homeCargo;
   }
@@ -69,6 +74,7 @@ export function readRilSettings(): RilSettings {
     dotToPipe: cfg.get<boolean>("completion.dotToPipe", true),
     autoImport: cfg.get<boolean>("completion.autoImport", true),
     inlayHints: cfg.get<boolean>("inlayHints.enable", true),
+    lint: cfg.get<boolean>("lint.enable", true),
   };
 }
 
@@ -96,9 +102,15 @@ function resolveServerCommand(workspaceRoot: string | null): ServerCommand {
 
   const ext = process.platform === "win32" ? ".exe" : "";
   if (workspaceRoot !== null) {
+    const targetDirEnv = (process.env["CARGO_TARGET_DIR"] ?? "").trim();
+    const targetRoot = targetDirEnv
+      ? path.isAbsolute(targetDirEnv)
+        ? targetDirEnv
+        : path.join(workspaceRoot, targetDirEnv)
+      : path.join(workspaceRoot, "target");
     const candidates = [
-      path.join(workspaceRoot, "target", "debug", `ril${ext}`),
-      path.join(workspaceRoot, "target", "release", `ril${ext}`),
+      path.join(targetRoot, "debug", `ril${ext}`),
+      path.join(targetRoot, "release", `ril${ext}`),
     ];
     for (const candidate of candidates) {
       if (isExecutable(candidate)) {
@@ -117,7 +129,7 @@ function resolveServerCommand(workspaceRoot: string | null): ServerCommand {
     }
   }
 
-  const homeRil = path.join(os.homedir(), ".cargo", "bin", `ril${ext}`);
+  const homeRil = path.join(cargoBinDir(), `ril${ext}`);
   if (isExecutable(homeRil)) {
     return makeServerCommand(homeRil, ["lsp"], workspaceRoot);
   }
@@ -201,7 +213,7 @@ export class RilLspClient {
     );
 
     const env: NodeJS.ProcessEnv = { ...process.env };
-    const cargoBin = path.join(os.homedir(), ".cargo", "bin");
+    const cargoBin = cargoBinDir();
     const currentPath = env["PATH"] ?? "";
     if (fs.existsSync(cargoBin) && !currentPath.includes(cargoBin)) {
       env["PATH"] = `${cargoBin}${path.delimiter}${currentPath}`;
@@ -360,6 +372,28 @@ export class RilLspClient {
           diag.code = d.code;
         }
         diag.source = d.source ?? "ril";
+        if (Array.isArray(d.tags) && d.tags.length > 0) {
+          const tags: vscode.DiagnosticTag[] = [];
+          for (const t of d.tags) {
+            if (t === 1) tags.push(vscode.DiagnosticTag.Unnecessary);
+            if (t === 2) tags.push(vscode.DiagnosticTag.Deprecated);
+          }
+          if (tags.length > 0) {
+            diag.tags = tags;
+          }
+        }
+        if (Array.isArray(d.relatedInformation) && d.relatedInformation.length > 0) {
+          diag.relatedInformation = d.relatedInformation.map(
+            (info) =>
+              new vscode.DiagnosticRelatedInformation(
+                new vscode.Location(
+                  vscode.Uri.parse(info.location.uri),
+                  toVscodeRange(info.location.range)
+                ),
+                info.message
+              )
+          );
+        }
         return diag;
       });
       this.diagnostics.set(uri, items);
@@ -396,6 +430,12 @@ export class RilLspClient {
   didChangeConfiguration(): void {
     this.notify("workspace/didChangeConfiguration", {
       settings: { ril: readRilSettings() },
+    });
+  }
+
+  didChangeWatchedFiles(uri: vscode.Uri, type: 1 | 2 | 3): void {
+    this.notify("workspace/didChangeWatchedFiles", {
+      changes: [{ uri: uri.toString(), type }],
     });
   }
 

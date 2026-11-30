@@ -32,8 +32,9 @@ mod package;
 pub use incremental::{IncrementalCache, QueryStats};
 pub use native::worker_entry;
 pub use package::{
-    PackageManifest, find_manifest_for, infer_unit, load_package, load_package_with_paths,
-    parse_manifest,
+    LintOptionsOverlay, PackageManifest, ProjectTargets, collect_ril_files_checked,
+    detect_stdlib_file, discover_targets, find_manifest_for, find_targets_manifest, infer_unit,
+    is_stdlib_dir, load_package, load_package_with_paths, parse_manifest, resolve_lint_config_for,
 };
 
 /// Formats a `.ril` source file on disk, returning the formatted text.
@@ -42,12 +43,7 @@ pub fn format_file(path: &std::path::Path) -> Result<String, String> {
     let source =
         ril_source::span::SourceFile::from_bytes(FileId::from_path(path), path.to_owned(), &bytes)
             .map_err(|diag| diag.to_string())?;
-    let kind = match infer_unit(path) {
-        Unit::Bin => FileKind::Executable,
-        Unit::Lib => FileKind::Module,
-        Unit::Snippet => FileKind::Snippet,
-    };
-    ril_syntax::fmt::format_source(&source, kind).map_err(|diags| {
+    ril_syntax::fmt::format_source_auto(&source).map_err(|diags| {
         diags
             .into_iter()
             .map(|d| d.to_string())

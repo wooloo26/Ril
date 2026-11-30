@@ -22,12 +22,19 @@ export interface LspWorkspaceEdit {
   readonly changes?: Readonly<Record<string, readonly LspTextEdit[]>>;
 }
 
+export interface LspDiagnosticRelatedInformation {
+  readonly location: LspLocation;
+  readonly message: string;
+}
+
 export interface LspDiagnostic {
   readonly range: LspRange;
   readonly severity?: number;
   readonly code?: string | number | null;
   readonly source?: string;
   readonly message?: string;
+  readonly tags?: readonly number[];
+  readonly relatedInformation?: readonly LspDiagnosticRelatedInformation[];
 }
 
 export interface LspPublishDiagnosticsParams {
@@ -111,6 +118,7 @@ export interface LspInlayHint {
 
 export interface LspCodeAction {
   readonly title?: string;
+  readonly kind?: string;
   readonly isPreferred?: boolean;
   readonly edit?: LspWorkspaceEdit;
 }
@@ -133,4 +141,5 @@ export interface RilSettings {
   readonly dotToPipe: boolean;
   readonly autoImport: boolean;
   readonly inlayHints: boolean;
+  readonly lint: boolean;
 }

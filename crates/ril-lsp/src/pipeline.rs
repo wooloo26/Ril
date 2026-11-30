@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use crate::{
     analysis::LspState,
     protocol::{extract_doc_comment, import_insert_line, offset_to_line_col},
-    workspace::STD_MODULES,
 };
 
 /// Parsed pipeline trigger context at cursor.
@@ -594,7 +593,7 @@ fn collect_pipe_candidates(
 
 fn derive_module_alias(import_path: &str) -> Option<String> {
     let last = import_path.rsplit('/').next()?;
-    if let Some(&(_, pascal)) = STD_MODULES.iter().find(|&&(stem, _)| stem == last) {
+    if let Some((_, pascal)) = ril_hir::stdlib_module_specs().find(|&(stem, _)| stem == last) {
         return Some(pascal.to_owned());
     }
     let mut out = String::new();
@@ -1090,9 +1089,11 @@ fn ast_type_matches_concrete_depth(
 fn satisfies_known_guard(guard: &str, ty: &Ty, typed: &TypedProgram) -> bool {
     let hir = &typed.hir;
     match guard {
-        "LenTarget" => {
-            matches!(ty, Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _)) || ty.is_set(hir)
-        }
+        "LenTarget" => match ty {
+            Ty::Draft(inner) => satisfies_known_guard(guard, inner, typed),
+            Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(_, _) => true,
+            _ => ty.is_set(hir),
+        },
         "SharedObject" => !typed.is_value(ty) && !matches!(ty, Ty::Draft(_) | Ty::TypeValue(_)),
         _ => true,
     }

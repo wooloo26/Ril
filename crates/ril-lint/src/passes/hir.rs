@@ -89,10 +89,10 @@ fn check_imports_in_block(
     src: &str,
     stmts: &[StmtId],
     referenced_defs: &BTreeSet<DefinitionId>,
-    referenced_scopes: &BTreeSet<ril_hir::ScopeId>,
+    _referenced_scopes: &BTreeSet<ril_hir::ScopeId>,
     file_refs: &[(Span, Resolution)],
 ) {
-    let mut seen_modules: BTreeMap<(Visibility, String), Span> = BTreeMap::new();
+    let mut seen_modules: BTreeMap<(Visibility, String, bool), Span> = BTreeMap::new();
     for &stmt_id in stmts {
         let spanned = ast.stmt(stmt_id);
         let StmtKind::Import(imp) = &spanned.value.kind else {
@@ -100,20 +100,27 @@ fn check_imports_in_block(
         };
         let vis = spanned.value.visibility;
         let mod_key = module_path_key(imp);
+        let is_module_import = matches!(imp.target, ImportTarget::Module(_));
 
-        // `duplicate_import_module`
-        if let Some(&prev_span) = seen_modules.get(&(vis, mod_key.clone())) {
+        // `duplicate_import_module`: Ril has no `use M::(self, a)` form, so a module
+        // import (`use M`) and a member import (`use M::a`) from the same module are distinct.
+        if let Some(&prev_span) = seen_modules.get(&(vis, mod_key.clone(), is_module_import)) {
             if ctx.may_fire(&registry::DUPLICATE_IMPORT_MODULE) {
+                let help = if is_module_import {
+                    "remove the duplicate module import"
+                } else {
+                    "combine into a single `use M::(a, b)` import"
+                };
                 ctx.report(
                     &registry::DUPLICATE_IMPORT_MODULE,
                     spanned.span,
                     format!("duplicate `use` import for module `{mod_key}` in the same scope"),
                 )
                 .with_label(prev_span, "first imported here")
-                .with_help("combine into a single `use M::(a, b)` import");
+                .with_help(help);
             }
         } else {
-            seen_modules.insert((vis, mod_key.clone()), spanned.span);
+            seen_modules.insert((vis, mod_key.clone(), is_module_import), spanned.span);
         }
 
         // `redundant_import_alias`
@@ -199,25 +206,14 @@ fn check_imports_in_block(
                 };
                 // Check if any resolution outside this `use` statement references a symbol/module
                 // spelled via `bound` (or whose target scope/def came from this module).
-                let used = file_refs.iter().any(|&(ref_span, res)| {
+                let used = file_refs.iter().any(|&(ref_span, _res)| {
                     if ref_span.start >= spanned.span.start && ref_span.end <= spanned.span.end {
                         return false;
                     }
                     let tok = src.get(ref_span.start..ref_span.end).unwrap_or("");
-                    if tok == bound
+                    tok == bound
                         || tok.starts_with(&format!("{bound}::"))
                         || tok.starts_with(&format!("{bound}<"))
-                    {
-                        return true;
-                    }
-                    // Also check direct resolution against imported scope/def if available.
-                    if let Some(sc) = res.module()
-                        && referenced_scopes.contains(&sc)
-                        && tok.contains(&bound)
-                    {
-                        return true;
-                    }
-                    false
                 });
                 if !used {
                     let remove_span = line_removal_span(src, spanned.span);
@@ -710,8 +706,36 @@ fn check_pattern_binders(
                     let live = outer_is_live
                         || f.storage.variable
                         || matches!(f.storage.mode, Mode::Mut | Mode::Shared | Mode::Ref);
+                    if let Some(&prev_span) = outer_live.get(&f.name.value)
+                        && prev_span != f.name.span
+                        && ctx.may_fire(&registry::SHADOWED_LIVE_BINDING)
+                    {
+                        ctx.report(
+                            &registry::SHADOWED_LIVE_BINDING,
+                            f.name.span,
+                            format!("binding `{}` shadows an outer live binding", f.name.value),
+                        )
+                        .with_label(prev_span, "outer live binding declared here");
+                    }
                     if live {
                         outer_live.insert(f.name.value.clone(), f.name.span);
+                    }
+                    let local_plain_or_ref = check_unused
+                        && !f.storage.variable
+                        && matches!(f.storage.mode, Mode::Plain | Mode::Ref);
+                    if local_plain_or_ref
+                        && !f.name.value.starts_with('_')
+                        && ctx.may_fire(&registry::UNUSED_BINDING)
+                        && let Some(def_id) = find_def_at(hir, f.name.span)
+                        && hir.definition(def_id).kind == DefinitionKind::Local
+                        && !referenced_defs.contains(&def_id)
+                        && !is_must_consume_or_result(ctx, def_id)
+                    {
+                        ctx.report(
+                            &registry::UNUSED_BINDING,
+                            f.name.span,
+                            format!("binding `{}` is never used", f.name.value),
+                        );
                     }
                 }
             }
@@ -991,7 +1015,38 @@ fn walk_expr(
                 );
             }
         }
-        Expr::Closure { body, .. } => {
+        Expr::Closure { params, body, .. } => {
+            let mut body_live = outer_live.clone();
+            for p in params {
+                if let Some(name) = &p.name {
+                    if let Some(&prev_span) = outer_live.get(&name.value)
+                        && prev_span != name.span
+                        && ctx.may_fire(&registry::SHADOWED_LIVE_BINDING)
+                    {
+                        ctx.report(
+                            &registry::SHADOWED_LIVE_BINDING,
+                            name.span,
+                            format!("parameter `{}` shadows an outer live binding", name.value),
+                        )
+                        .with_label(prev_span, "outer live binding declared here");
+                    }
+                    if matches!(p.mode, Mode::Mut | Mode::Shared | Mode::Ref) {
+                        body_live.insert(name.value.clone(), name.span);
+                    }
+                } else if let Some(pat) = p.pattern {
+                    check_pattern_binders(
+                        ctx,
+                        hir,
+                        file_id,
+                        ast,
+                        pat,
+                        false,
+                        matches!(p.mode, Mode::Mut | Mode::Shared | Mode::Ref),
+                        referenced_defs,
+                        &mut body_live,
+                    );
+                }
+            }
             walk_expr(
                 ctx,
                 hir,
@@ -1000,7 +1055,7 @@ fn walk_expr(
                 src,
                 *body,
                 referenced_defs,
-                outer_live,
+                &body_live,
             );
         }
         Expr::Call { callee, args } => {

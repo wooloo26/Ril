@@ -13,7 +13,6 @@ use crate::{
         pipeline_completions, resolve_lhs_type,
     },
     protocol::{extract_doc_comment, extract_position, line_col_to_offset},
-    workspace::{STD_MODULES, WorkspacePackage},
 };
 
 const KEYWORDS: &[(&str, &str)] = &[
@@ -132,7 +131,7 @@ fn try_import_path_completion(
         }));
     }
     if let Some(sub) = rest.strip_prefix("ril/") {
-        for &(stem, pascal) in STD_MODULES {
+        for (stem, pascal) in ril_hir::stdlib_module_specs() {
             if stem == "prelude" {
                 continue;
             }
@@ -311,7 +310,7 @@ fn resolve_namespace_scope(hir: &Program, viewer: ScopeId, qual: &str) -> Option
         }
     }
     // Fallback: match stdlib module alias (e.g. `Array`, `String`, `File`).
-    for &(stem, pascal) in STD_MODULES {
+    for (stem, pascal) in ril_hir::stdlib_module_specs() {
         if pascal == qual {
             let key = std::path::PathBuf::from(format!("ril/{stem}"));
             if let Some((_, scope)) = hir.module_scopes().find(|(k, _)| *k == &key) {
@@ -671,6 +670,3 @@ pub(crate) fn summarize_def_detail(typed: &TypedProgram, id: DefinitionId) -> Op
         _ => None,
     }
 }
-
-#[allow(dead_code)]
-fn _keep_workspace_import(_: &WorkspacePackage) {}

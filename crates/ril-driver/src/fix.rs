@@ -184,7 +184,7 @@ pub fn collect_fix_hints(
             typed
                 .hir
                 .files()
-                .filter(|f| !typed.hir.is_stdlib_file(f.id) && !f.is_interface())
+                .filter(|f| !typed.hir.is_embedded_stdlib_file(f.id) && !f.is_interface())
                 .map(|f| f.id)
                 .collect()
         })
@@ -264,7 +264,7 @@ pub fn fix_virtual_package(
     let mut original_texts: BTreeMap<PathBuf, String> = BTreeMap::new();
     let mut original_raw: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
     for (vpath, vfile) in &pkg.files {
-        if is_editable_vpath(vpath) {
+        if is_editable_vpath(pkg, vpath) {
             original_raw.insert(vpath.clone(), vfile.bytes.clone());
             if let Ok(sf) =
                 SourceFile::from_bytes(FileId::from_path(vpath), vpath.clone(), &vfile.bytes)
@@ -564,9 +564,13 @@ fn render_lint_string(diag: &ril_lint::LintDiagnostic, sources: &SourceMap) -> S
     String::from_utf8_lossy(&buf).into_owned()
 }
 
-fn is_editable_vpath(vpath: &Path) -> bool {
-    let first = vpath.iter().next().and_then(std::ffi::OsStr::to_str);
-    if first != Some("pkg") {
+fn is_editable_vpath(pkg: &VirtualPackage, vpath: &Path) -> bool {
+    let owned = if pkg.entry.starts_with("ril/std") {
+        vpath.starts_with("ril/std")
+    } else {
+        vpath.starts_with("pkg")
+    };
+    if !owned {
         return false;
     }
     let name = vpath.to_string_lossy();
@@ -576,7 +580,7 @@ fn is_editable_vpath(vpath: &Path) -> bool {
 fn hash_editable_files(pkg: &VirtualPackage) -> [u8; 32] {
     let mut buf = Vec::new();
     for (vpath, vfile) in &pkg.files {
-        if is_editable_vpath(vpath) {
+        if is_editable_vpath(pkg, vpath) {
             buf.extend_from_slice(vpath.to_string_lossy().as_bytes());
             buf.push(0);
             buf.extend_from_slice(&vfile.bytes);
@@ -589,7 +593,7 @@ fn hash_editable_files(pkg: &VirtualPackage) -> [u8; 32] {
 fn editable_file_ids(partial: &PartialAnalysis, pkg: &VirtualPackage) -> BTreeSet<FileId> {
     pkg.files
         .keys()
-        .filter(|p| is_editable_vpath(p))
+        .filter(|p| is_editable_vpath(pkg, p))
         .filter_map(|p| {
             let id = FileId::from_path(p);
             partial.sources.get(id).map(|_| id)
@@ -599,10 +603,9 @@ fn editable_file_ids(partial: &PartialAnalysis, pkg: &VirtualPackage) -> BTreeSe
 
 fn all_edits_editable(edits: &[TextEdit], partial: &PartialAnalysis, pkg: &VirtualPackage) -> bool {
     edits.iter().all(|e| {
-        partial
-            .sources
-            .get(e.span.file)
-            .is_some_and(|sf| is_editable_vpath(sf.path()) && pkg.files.contains_key(sf.path()))
+        partial.sources.get(e.span.file).is_some_and(|sf| {
+            is_editable_vpath(pkg, sf.path()) && pkg.files.contains_key(sf.path())
+        })
     })
 }
 
@@ -662,12 +665,20 @@ fn containment_regression(
     after: &BTreeMap<String, usize>,
 ) -> Option<&'static str> {
     for code in [
-        "E0608", "E0616", "E0625", "E0526", "E0523", "E0524", "E0409", "E0910",
+        Code::E0608,
+        Code::E0616,
+        Code::E0625,
+        Code::E0526,
+        Code::E0523,
+        Code::E0524,
+        Code::E0409,
+        Code::E0910,
     ] {
-        let prev = before.get(code).copied().unwrap_or(0);
-        let next = after.get(code).copied().unwrap_or(0);
+        let key = code.as_str();
+        let prev = before.get(key).copied().unwrap_or(0);
+        let next = after.get(key).copied().unwrap_or(0);
         if next > prev {
-            return Some(code);
+            return Some(key);
         }
     }
     None
@@ -807,7 +818,7 @@ fn apply_with_guardrails(
 
 /// Phase A: collects compiler diagnostic fixes (`E0405`, `E0406`, `E0338`, `E0810`, missing stdlib `use ril/...`).
 fn collect_compiler_fixes(partial: &PartialAnalysis, out: &mut Vec<CandidateFix>) {
-    let mut added_imports: BTreeSet<(FileId, &'static str)> = BTreeSet::new();
+    let mut added_imports: BTreeSet<(FileId, String)> = BTreeSet::new();
     for diag in &partial.diagnostics {
         let code = diag.code.map_or("ERR", Code::as_str).to_owned();
         for fix in diag.fixes() {
@@ -823,8 +834,8 @@ fn collect_compiler_fixes(partial: &PartialAnalysis, out: &mut Vec<CandidateFix>
             && let Some(sf) = partial.sources.get(primary.file)
             && let Some(token) = sf.text().get(primary.start..primary.end)
             && let Some(std_mod) = stdlib_module_for_symbol(token)
-            && added_imports.insert((primary.file, std_mod))
-            && !file_has_import(partial, primary.file, std_mod)
+            && added_imports.insert((primary.file, std_mod.clone()))
+            && !file_has_import(partial, primary.file, &std_mod)
         {
             let insert_at = import_insert_offset(sf, partial.typed.as_deref().map(|t| &t.hir));
             let line = format!("use {std_mod}\n");
@@ -849,24 +860,10 @@ fn collect_compiler_fixes(partial: &PartialAnalysis, out: &mut Vec<CandidateFix>
     }
 }
 
-fn stdlib_module_for_symbol(ident: &str) -> Option<&'static str> {
-    match ident {
-        "Io" => Some("ril/io"),
-        "File" => Some("ril/file"),
-        "Math" => Some("ril/math"),
-        "Panic" => Some("ril/panic"),
-        "Time" => Some("ril/time"),
-        "Reflect" => Some("ril/reflect"),
-        "Array" => Some("ril/array"),
-        "Map" => Some("ril/map"),
-        "Set" => Some("ril/set"),
-        "String" => Some("ril/string"),
-        "Bytes" => Some("ril/bytes"),
-        "Numeric" => Some("ril/numeric"),
-        "Options" => Some("ril/options"),
-        "Results" => Some("ril/results"),
-        _ => None,
-    }
+fn stdlib_module_for_symbol(ident: &str) -> Option<String> {
+    ril_hir::stdlib_module_specs()
+        .find(|&(stem, module_name)| stem != "prelude" && module_name == ident)
+        .map(|(stem, _)| format!("ril/{stem}"))
 }
 
 fn file_has_import(partial: &PartialAnalysis, file_id: FileId, module: &str) -> bool {
@@ -956,7 +953,7 @@ fn synthesize_signature_fixes(
     for (&def_id, inferred) in &analysis.fix_meta.inferred_sigs {
         let def = typed.hir.definition(def_id);
         let file_id = def.name.span.file;
-        if typed.hir.is_stdlib_file(file_id) || typed.hir.file(file_id).is_interface() {
+        if typed.hir.is_embedded_stdlib_file(file_id) || typed.hir.file(file_id).is_interface() {
             continue;
         }
         let Some(stmt_id) = def.stmt else {

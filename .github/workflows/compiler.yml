@@ -16,15 +16,36 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo run --locked -p ril-cli --bin ril -- fmt --check std examples
+      - run: cargo build --locked -p ril-cli --bin ril
+      - run: ./target/debug/ril fmt --check
+      - run: ./target/debug/ril lint --deny warnings
       - run: cargo nextest run --workspace --locked
       - run: cargo nextest run -p ril-test --test suites --locked
         env:
           RIL_OPT_STACK_PROMOTE: '1'
-      - run: cargo run --locked -p ril-cli --bin ril -- run examples/hello
-      - run: cargo run --locked -p ril-cli --bin ril -- test --sync-spec-md --stage parse
-      - run: cargo run --locked -p ril-cli --bin ril -- test --sync-spec-md --stage access
+      - run: ./target/debug/ril run examples/hello
+      - run: ./target/debug/ril test --doc std
+      - run: ./target/debug/ril test --sync-spec-md --stage parse
+      - run: ./target/debug/ril test --sync-spec-md --stage access
       - run: cargo nextest run -p ril-test --locked --stress-count 10 -E 'test(/^concurrency_deterministic::/)'
+
+  tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv run --directory scripts --locked quality
+      - run: uv run --directory scripts --locked doc_check
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: crates/ril-lsp/editors/vscode/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile && pnpm run typecheck
+        working-directory: crates/ril-lsp/editors/vscode
 
   runtime:
     runs-on: ubuntu-latest

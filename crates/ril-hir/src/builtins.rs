@@ -563,6 +563,16 @@ pub(super) fn stdlib_modules() -> &'static [StdModule] {
     })
 }
 
+/// Returns `(stem, module_name)` pairs for all built-in standard library modules
+/// (e.g., `("prelude", "Prelude")`, `("array", "Array")`).
+pub fn stdlib_module_specs() -> impl Iterator<Item = (&'static str, &'static str)> {
+    STD_SOURCES
+        .iter()
+        .filter_map(|&(module_name, import_key, _, _)| {
+            Some((import_key.strip_prefix("ril/")?, module_name))
+        })
+}
+
 pub(super) fn module(path: &Path) -> Option<&'static str> {
     let raw = path.to_str()?;
     let stem = raw

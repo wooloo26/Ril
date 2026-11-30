@@ -1,7 +1,7 @@
 -- Multi-module Ril example showcasing stdlib combinators, algebraic `ctl` effects, and `defer`.
 
-use pkg/math
 use ril/io
+use pkg/math
 
 eff Emit {
     ctl emit(value: int) -> ()
@@ -15,7 +15,7 @@ fn emit_squares(nums: []int) @Emit -> () {
 
 fn main() @io -> () {
     let nums = [2, 3, 4, 5]
-    let squares = Array::map(nums, \x -> Math::square(x))
+    let squares = Array::map(nums, Math::square)
     assert(squares?[2] == Some(16))
     assert(Math::safe_ratio(42, 6) == Some(7))
     assert(Math::safe_ratio(42, 0) == None)

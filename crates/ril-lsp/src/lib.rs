@@ -33,7 +33,7 @@ use ril_source::{
     fix::DiagnosticTag,
     span::{FileId, SourceFile},
 };
-use ril_syntax::{directive, fmt, lexer, parser::FileKind};
+use ril_syntax::{directive, fmt, parser::FileKind};
 use serde_json::{Value, json};
 
 use crate::{
@@ -121,6 +121,18 @@ pub fn handle_session<R: BufRead, W: Write>(mut reader: R, mut writer: W) -> Res
                 if let Some(settings) = params.get("settings") {
                     let ril_cfg = settings.get("ril").unwrap_or(settings);
                     apply_config(&mut state, ril_cfg);
+                }
+                let open_uris: Vec<String> = state.documents.keys().cloned().collect();
+                for uri in open_uris {
+                    let notif = publish_diagnostics(&mut state, &uri);
+                    write_message(&mut writer, &notif)?;
+                }
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let open_uris: Vec<String> = state.documents.keys().cloned().collect();
+                for uri in open_uris {
+                    let notif = publish_diagnostics(&mut state, &uri);
+                    write_message(&mut writer, &notif)?;
                 }
             }
             "textDocument/didOpen" => {
@@ -413,16 +425,25 @@ fn publish_diagnostics(state: &mut LspState, uri: &str) -> Value {
         }
 
         // Run `ril-lint` on the active file when enabled (non-blocking, best-effort partial stage).
-        let is_std_file = uri_to_fs_path(uri)
-            .as_deref()
-            .and_then(workspace::detect_std_file)
-            .is_some();
-        if state.config.lint_enabled && !is_std_file {
-            let lint_cfg = uri_to_fs_path(uri)
+        if state.config.lint_enabled {
+            let cfg_target = uri_to_fs_path(uri).or_else(|| state.workspace_root.clone());
+            let lint_cfg = match cfg_target
                 .as_deref()
-                .and_then(ril_driver::find_manifest_for)
-                .map(|(_, m)| m.lint)
-                .unwrap_or_default();
+                .map(ril_driver::resolve_lint_config_for)
+            {
+                Some(Ok(cfg)) => cfg,
+                Some(Err(err)) => {
+                    diagnostics.push(json!({
+                        "range": zero_range(),
+                        "severity": 2,
+                        "source": "ril-lint",
+                        "code": "malformed_ril_toml",
+                        "message": err,
+                    }));
+                    ril_lint::LintConfig::default()
+                }
+                None => ril_lint::LintConfig::default(),
+            };
             let mut target_files = std::collections::BTreeSet::new();
             target_files.insert(entry_file_id);
             let report = ril_lint::run_partial(
@@ -485,20 +506,15 @@ fn formatting(state: &LspState, params: &Value) -> Option<Value> {
     let logical = uri_to_logical_path(uri);
     let source =
         SourceFile::from_bytes(FileId::from_path(&logical), logical, text.as_bytes()).ok()?;
-    let kind = if uri_to_fs_path(uri)
+    let formatted = if uri_to_fs_path(uri)
         .as_deref()
-        .and_then(workspace::detect_std_file)
+        .and_then(ril_driver::detect_stdlib_file)
         .is_some()
     {
-        FileKind::Module
+        fmt::format_source(&source, FileKind::Module).ok()?
     } else {
-        let lexed = lexer::lex_with_recovery(&source);
-        if !lexed.diagnostics.is_empty() {
-            return Some(json!([]));
-        }
-        ril_syntax::parser::infer_file_kind(&source, &lexed.tokens)
+        fmt::format_source_auto(&source).ok()?
     };
-    let formatted = fmt::format_source(&source, kind).ok()?;
     if formatted == *text {
         return Some(json!([]));
     }

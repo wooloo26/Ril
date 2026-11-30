@@ -151,7 +151,7 @@ fn walk_stmt(
             // AND `snap` is already a deeply immutable snapshot (not `ref`/`mut`/`^mut`).
             let needs_new = storage.mode == Mode::Mut || storage.mode == Mode::Shared;
             if !needs_new && ctx.may_fire(&registry::REDUNDANT_CLONE) {
-                check_redundant_clone(ctx, typed, file_id, ast, src, *val_id);
+                check_redundant_clone(ctx, typed, analysis, file_id, ast, src, *val_id);
             }
             walk_expr(ctx, typed, analysis, file_id, ast, src, *val_id, in_loop);
             if let Some(fb) = fallback {
@@ -384,6 +384,7 @@ fn walk_expr(
 fn check_redundant_clone(
     ctx: &mut LintContext<'_>,
     typed: &TypedProgram,
+    analysis: &Analysis,
     file_id: FileId,
     ast: &Ast,
     src: &str,
@@ -399,11 +400,27 @@ fn check_redundant_clone(
     let Some(arg0) = args.first() else {
         return;
     };
-    // If arg carries explicit `ref`/`mut`/`^mut` mode, cloning a live writer is meaningful!
+    // If arg carries explicit `ref`/`mut`/`^mut`/`new` mode, cloning a live writer is meaningful!
     if arg0.mode != Mode::Plain {
         return;
     }
+    // Check `via` call resolution: `clone` takes `via value: T`, so `clone(live_x)` can resolve
+    // to `Input::Mut`/`Input::Ref`/`Input::Shared`/`Input::New` even without an explicit arg mode.
+    if analysis.via_calls.iter().any(|vc| {
+        vc.span == span
+            && vc
+                .choices
+                .iter()
+                .any(|&(idx, inp)| idx == 0 && inp != ril_sema::access::Input::Plain)
+    }) {
+        return;
+    }
     let arg_span = ast.expr(arg0.value).span;
+    if typed.types.get(&arg_span).is_some_and(|ty| {
+        ty.contains_writable_member_schema() || matches!(ty, ril_sema::ty::Ty::Draft(_))
+    }) {
+        return;
+    }
     if let Some(arg_txt) = src.get(arg_span.start..arg_span.end) {
         let fix = Fix {
             id: format!("redundant_clone:{}:{}", file_id.0, span.start),

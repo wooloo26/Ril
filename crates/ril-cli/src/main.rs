@@ -89,7 +89,7 @@ enum Action {
         timings: bool,
     },
     Fmt {
-        #[arg(required_unless_present = "stdin", conflicts_with = "stdin")]
+        #[arg(conflicts_with = "stdin")]
         paths: Vec<PathBuf>,
         #[arg(long)]
         check: bool,
@@ -101,8 +101,7 @@ enum Action {
         message_format: MessageFormat,
     },
     Lint {
-        #[arg(required_unless_present = "list_rules")]
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
         #[arg(long)]
         unit: Option<Unit>,
         #[arg(long, value_name = "TOML")]
@@ -123,7 +122,7 @@ enum Action {
         timings: bool,
     },
     Fix {
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         #[arg(long)]
         unit: Option<Unit>,
         #[arg(long, value_enum, default_value = "all")]
@@ -146,6 +145,14 @@ enum Action {
         fmt: bool,
         #[arg(long, value_name = "TOML")]
         config: Option<PathBuf>,
+        #[arg(long = "allow", value_name = "RULE|CATEGORY|all")]
+        allow: Vec<String>,
+        #[arg(long = "warn", value_name = "RULE|CATEGORY|all")]
+        warn: Vec<String>,
+        #[arg(long = "deny", value_name = "RULE|CATEGORY|warnings|all")]
+        deny: Vec<String>,
+        #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
+        incremental: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "human")]
         message_format: MessageFormat,
     },
@@ -153,6 +160,8 @@ enum Action {
         path: PathBuf,
         #[arg(long)]
         unit: Option<Unit>,
+        #[arg(long, value_name = "TOML")]
+        config: Option<PathBuf>,
         #[arg(long = "file", value_name = "PATH")]
         files: Vec<String>,
         #[arg(long = "symbol", value_name = "NAME")]
@@ -188,6 +197,8 @@ enum Action {
     },
     EmitIr {
         path: PathBuf,
+        #[arg(long)]
+        unit: Option<Unit>,
         #[arg(long, value_enum, default_value = "mir")]
         format: IrFormat,
         #[arg(long)]
@@ -244,7 +255,15 @@ fn main() -> ExitCode {
     if let Some(status) = ril_driver::worker_entry() {
         std::process::exit(status);
     }
-    match run(Cli::parse().command) {
+    let matches = <Cli as clap::CommandFactory>::command().get_matches();
+    let cli =
+        <Cli as clap::FromArgMatches>::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    let lint_cli_overrides = matches
+        .subcommand_matches("lint")
+        .or_else(|| matches.subcommand_matches("fix"))
+        .map(ordered_lint_overrides)
+        .unwrap_or_default();
+    match run(cli.command, lint_cli_overrides) {
         Ok(status) => status,
         Err(error) => {
             eprintln!("{error}");
@@ -253,7 +272,30 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(action: Action) -> Result<ExitCode, String> {
+fn ordered_lint_overrides(sub: &clap::ArgMatches) -> Vec<(ril_lint::LintLevel, String)> {
+    let mut entries: Vec<(usize, ril_lint::LintLevel, String)> = Vec::new();
+    for (arg, level) in [
+        ("allow", ril_lint::LintLevel::Allow),
+        ("warn", ril_lint::LintLevel::Warn),
+        ("deny", ril_lint::LintLevel::Deny),
+    ] {
+        if let (Some(indices), Some(values)) = (sub.indices_of(arg), sub.get_many::<String>(arg)) {
+            for (idx, val) in indices.zip(values) {
+                entries.push((idx, level, val.clone()));
+            }
+        }
+    }
+    entries.sort_by_key(|(idx, _, _)| *idx);
+    entries
+        .into_iter()
+        .map(|(_, level, val)| (level, val))
+        .collect()
+}
+
+fn run(
+    action: Action,
+    lint_cli_overrides: Vec<(ril_lint::LintLevel, String)>,
+) -> Result<ExitCode, String> {
     match action {
         Action::Check {
             path,
@@ -289,7 +331,7 @@ fn run(action: Action) -> Result<ExitCode, String> {
                         }
                         MessageFormat::Json => {
                             writeln!(
-                                std::io::stderr().lock(),
+                                std::io::stdout().lock(),
                                 "{}",
                                 diagnostic.to_json_line(&checked.sources)
                             )
@@ -426,7 +468,7 @@ fn run(action: Action) -> Result<ExitCode, String> {
                                 match message_format {
                                     MessageFormat::Human => eprintln!("would reformat <stdin>"),
                                     MessageFormat::Json => {
-                                        eprintln!(
+                                        println!(
                                             "{{\"kind\":\"unformatted\",\"path\":\"<stdin>\"}}"
                                         );
                                     }
@@ -445,12 +487,20 @@ fn run(action: Action) -> Result<ExitCode, String> {
                 }
             }
 
-            let mut files = Vec::new();
-            for path in paths {
-                collect_ril_files(&path, &mut files)?;
-            }
-            files.sort();
-            files.dedup();
+            let (raw_roots, raw_excludes) = match resolve_cli_roots(paths, None) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            let files = match ril_driver::collect_ril_files_checked(&raw_roots, &raw_excludes) {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
             let mut needs_formatting = false;
             let mut had_error = false;
             for path in files {
@@ -512,7 +562,7 @@ fn run(action: Action) -> Result<ExitCode, String> {
                             MessageFormat::Json => {
                                 let escaped = serde_json::to_string(&path.display().to_string())
                                     .unwrap_or_else(|_| "\"\"".to_owned());
-                                eprintln!("{{\"kind\":\"unformatted\",\"path\":{escaped}}}");
+                                println!("{{\"kind\":\"unformatted\",\"path\":{escaped}}}");
                             }
                         }
                         needs_formatting = true;
@@ -530,12 +580,12 @@ fn run(action: Action) -> Result<ExitCode, String> {
             }
         }
         Action::Lint {
-            path,
+            paths,
             unit,
             config,
-            allow,
-            warn,
-            deny,
+            allow: _,
+            warn: _,
+            deny: _,
             message_format,
             incremental,
             list_rules,
@@ -555,125 +605,187 @@ fn run(action: Action) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let Some(path) = path else {
-                eprintln!("missing <PATH> argument");
+            let mut parsed_overrides = Vec::with_capacity(lint_cli_overrides.len());
+            for (level, raw) in lint_cli_overrides {
+                match ril_lint::LintConfig::parse_cli_override(level, &raw) {
+                    Ok(ov) => parsed_overrides.push(ov),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return Ok(ExitCode::from(2));
+                    }
+                }
+            }
+
+            let explicit_cfg = match load_explicit_config(config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            let (raw_roots, raw_excludes) = match resolve_cli_roots(paths, explicit_cfg.as_ref()) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+
+            let targets = match ril_driver::discover_targets(&raw_roots, &raw_excludes) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            if targets.is_empty() {
+                eprintln!("no lint targets found");
                 return Ok(ExitCode::from(2));
-            };
-            let mut lint_cfg = if let Some(cfg_path) = config {
-                let text = std::fs::read_to_string(&cfg_path)
-                    .map_err(|e| format!("{}: {e}", cfg_path.display()))?;
-                match ril_driver::parse_manifest(&text) {
-                    Ok(m) => m.lint,
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return Ok(ExitCode::from(2));
-                    }
-                }
-            } else {
-                ril_driver::find_manifest_for(&path)
-                    .map(|(_, m)| m.lint)
-                    .unwrap_or_default()
-            };
-            for raw in allow {
-                match ril_lint::LintConfig::parse_cli_override(ril_lint::LintLevel::Allow, &raw) {
-                    Ok(ov) => lint_cfg.cli_overrides.push(ov),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return Ok(ExitCode::from(2));
-                    }
-                }
             }
-            for raw in warn {
-                match ril_lint::LintConfig::parse_cli_override(ril_lint::LintLevel::Warn, &raw) {
-                    Ok(ov) => lint_cfg.cli_overrides.push(ov),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return Ok(ExitCode::from(2));
-                    }
-                }
-            }
-            for raw in deny {
-                match ril_lint::LintConfig::parse_cli_override(ril_lint::LintLevel::Deny, &raw) {
-                    Ok(ov) => lint_cfg.cli_overrides.push(ov),
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return Ok(ExitCode::from(2));
-                    }
-                }
+            if unit.is_some() && targets.len() > 1 {
+                eprintln!("`--unit` cannot be used when linting multiple targets");
+                return Ok(ExitCode::from(2));
             }
 
-            let t0 = Instant::now();
-            let package = load_package(&path, unit.unwrap_or_else(|| infer_unit(&path)))?;
-            let t_load = t0.elapsed();
-            let t1 = Instant::now();
+            let t_all = Instant::now();
             let compiler = compiler_for(false, OptLevel::None, incremental);
-            let linted = compiler.lint_package(&package, &lint_cfg);
-            let t_lint = t1.elapsed();
             let use_color = std::io::stderr().is_terminal();
-
-            let mut fixable_count = 0usize;
-            for diag in &linted.partial.diagnostics {
-                if diag
-                    .fixes()
-                    .iter()
-                    .any(|f| f.safety == ril_source::fix::FixSafety::Safe)
+            let cwd = std::env::current_dir().ok();
+            let display_target = |p: &Path| -> String {
+                if let Some(ref base) = cwd
+                    && let Ok(canon_base) = base.canonicalize()
+                    && let Ok(rel) = p.strip_prefix(&canon_base)
                 {
-                    fixable_count += 1;
-                }
-                render_diagnostic(diag, &linted.partial.sources, message_format, use_color)?;
-            }
-            for diag in &linted.lint.diagnostics {
-                if diag
-                    .fixes
-                    .iter()
-                    .any(|f| f.safety == ril_source::fix::FixSafety::Safe)
-                {
-                    fixable_count += 1;
-                }
-                match message_format {
-                    MessageFormat::Human => {
-                        diag.render_with_color(
-                            &linted.partial.sources,
-                            use_color,
-                            std::io::stderr().lock(),
-                        )
-                        .map_err(|e| e.to_string())?;
+                    if rel.as_os_str().is_empty() {
+                        return ".".to_owned();
                     }
-                    MessageFormat::Json => {
-                        writeln!(
+                    return rel.display().to_string();
+                }
+                p.display().to_string()
+            };
+
+            let mut any_failed = false;
+            for target in &targets {
+                let mut lint_cfg = if let Some((_, _, manifest)) = &explicit_cfg {
+                    manifest.lint.clone()
+                } else {
+                    match ril_driver::resolve_lint_config_for(target) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return Ok(ExitCode::from(2));
+                        }
+                    }
+                };
+                lint_cfg
+                    .cli_overrides
+                    .extend(parsed_overrides.iter().cloned());
+
+                let t0 = Instant::now();
+                let package = load_package(target, unit.unwrap_or_else(|| infer_unit(target)))?;
+                let t_load = t0.elapsed();
+                let t1 = Instant::now();
+                let linted = compiler.lint_package(&package, &lint_cfg);
+                let t_lint = t1.elapsed();
+
+                let mut fixable_count = 0usize;
+                for diag in &linted.partial.diagnostics {
+                    if diag
+                        .fixes()
+                        .iter()
+                        .any(|f| f.safety == ril_source::fix::FixSafety::Safe)
+                    {
+                        fixable_count += 1;
+                    }
+                    match message_format {
+                        MessageFormat::Human => diag
+                            .render_with_color(
+                                &linted.partial.sources,
+                                use_color,
+                                std::io::stderr().lock(),
+                            )
+                            .map_err(|e| e.to_string())?,
+                        MessageFormat::Json => writeln!(
                             std::io::stdout().lock(),
                             "{}",
                             diag.to_json_line(&linted.partial.sources)
                         )
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| e.to_string())?,
                     }
                 }
+                for diag in &linted.lint.diagnostics {
+                    if diag
+                        .fixes
+                        .iter()
+                        .any(|f| f.safety == ril_source::fix::FixSafety::Safe)
+                    {
+                        fixable_count += 1;
+                    }
+                    match message_format {
+                        MessageFormat::Human => {
+                            diag.render_with_color(
+                                &linted.partial.sources,
+                                use_color,
+                                std::io::stderr().lock(),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
+                        MessageFormat::Json => {
+                            writeln!(
+                                std::io::stdout().lock(),
+                                "{}",
+                                diag.to_json_line(&linted.partial.sources)
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
+                    }
+                }
+                if matches!(message_format, MessageFormat::Human) && fixable_count > 0 {
+                    eprintln!(
+                        "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
+                        display_target(target)
+                    );
+                }
+                if timings {
+                    if targets.len() == 1 {
+                        eprintln!(
+                            "timings: load={:.2}ms lint={:.2}ms total={:.2}ms",
+                            t_load.as_secs_f64() * 1000.0,
+                            t_lint.as_secs_f64() * 1000.0,
+                            t0.elapsed().as_secs_f64() * 1000.0,
+                        );
+                    } else {
+                        eprintln!(
+                            "timings [{}]: load={:.2}ms lint={:.2}ms total={:.2}ms",
+                            display_target(target),
+                            t_load.as_secs_f64() * 1000.0,
+                            t_lint.as_secs_f64() * 1000.0,
+                            t0.elapsed().as_secs_f64() * 1000.0,
+                        );
+                    }
+                }
+                let has_errors = linted
+                    .partial
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error);
+                if has_errors || linted.lint.has_denied() {
+                    any_failed = true;
+                }
             }
-            if matches!(message_format, MessageFormat::Human) && fixable_count > 0 {
+            if timings && targets.len() > 1 {
                 eprintln!(
-                    "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
-                    path.display()
+                    "timings: total={:.2}ms ({} targets)",
+                    t_all.elapsed().as_secs_f64() * 1000.0,
+                    targets.len()
                 );
             }
-            if timings {
-                eprintln!(
-                    "timings: load={:.2}ms lint={:.2}ms total={:.2}ms",
-                    t_load.as_secs_f64() * 1000.0,
-                    t_lint.as_secs_f64() * 1000.0,
-                    t0.elapsed().as_secs_f64() * 1000.0,
-                );
-            }
-            let has_errors = linted
-                .partial
-                .diagnostics
-                .iter()
-                .any(|d| d.severity == Severity::Error);
-            if has_errors || linted.lint.has_denied() {
+            if any_failed {
                 return Ok(ExitCode::FAILURE);
             }
         }
         Action::Fix {
-            path,
+            paths,
             unit,
             only,
             codes,
@@ -685,23 +797,51 @@ fn run(action: Action) -> Result<ExitCode, String> {
             diff,
             fmt,
             config,
+            allow: _,
+            warn: _,
+            deny: _,
+            incremental,
             message_format,
         } => {
-            let lint_cfg = if let Some(cfg_path) = config {
-                let text = std::fs::read_to_string(&cfg_path)
-                    .map_err(|e| format!("{}: {e}", cfg_path.display()))?;
-                match ril_driver::parse_manifest(&text) {
-                    Ok(m) => m.lint,
+            let mut parsed_overrides = Vec::with_capacity(lint_cli_overrides.len());
+            for (level, raw) in lint_cli_overrides {
+                match ril_lint::LintConfig::parse_cli_override(level, &raw) {
+                    Ok(ov) => parsed_overrides.push(ov),
                     Err(e) => {
                         eprintln!("{e}");
                         return Ok(ExitCode::from(2));
                     }
                 }
-            } else {
-                ril_driver::find_manifest_for(&path)
-                    .map(|(_, m)| m.lint)
-                    .unwrap_or_default()
+            }
+            let explicit_cfg = match load_explicit_config(config.as_deref()) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
             };
+            let (raw_roots, raw_excludes) = match resolve_cli_roots(paths, explicit_cfg.as_ref()) {
+                Ok(pair) => pair,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            let targets = match ril_driver::discover_targets(&raw_roots, &raw_excludes) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return Ok(ExitCode::from(2));
+                }
+            };
+            if targets.is_empty() {
+                eprintln!("no fix targets found");
+                return Ok(ExitCode::from(2));
+            }
+            if unit.is_some() && targets.len() > 1 {
+                eprintln!("`--unit` cannot be used when fixing multiple targets");
+                return Ok(ExitCode::from(2));
+            }
             let filter = match only {
                 FixFilterArg::All => ril_driver::fix::FixFilter::All,
                 FixFilterArg::Errors => ril_driver::fix::FixFilter::Errors,
@@ -716,89 +856,118 @@ fn run(action: Action) -> Result<ExitCode, String> {
                 allow_unsafe,
                 dry_run: dry_run || check || diff,
                 fmt_after: fmt,
-                max_passes: 12,
+                ..ril_driver::fix::FixOptions::default()
             };
-            let compiler = compiler_for(false, OptLevel::None, None);
-            let report = ril_driver::fix::fix_package_files(
-                &compiler,
-                &path,
-                unit.unwrap_or_else(|| infer_unit(&path)),
-                &options,
-                &lint_cfg,
-            )?;
-
-            match message_format {
-                MessageFormat::Json => {
-                    let json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
-                    println!("{json}");
-                }
-                MessageFormat::Human => {
-                    if !report.syntax_errors.is_empty() {
-                        eprintln!("ril fix refused: fix syntax errors first");
-                        for err in &report.syntax_errors {
-                            eprint!("{err}");
+            let compiler = compiler_for(false, OptLevel::None, incremental);
+            let mut any_syntax_err = false;
+            let mut any_failed = false;
+            for target in &targets {
+                let mut lint_cfg = if let Some((_, _, manifest)) = &explicit_cfg {
+                    manifest.lint.clone()
+                } else {
+                    match ril_driver::resolve_lint_config_for(target) {
+                        Ok(cfg) => cfg,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return Ok(ExitCode::from(2));
                         }
-                        return Ok(ExitCode::from(2));
                     }
-                    if diff {
-                        for file in &report.modified_files {
-                            print!(
-                                "{}",
-                                ril_syntax::fmt::unified_diff(
-                                    &file.path,
-                                    &file.original,
-                                    &file.updated
-                                )
+                };
+                lint_cfg
+                    .cli_overrides
+                    .extend(parsed_overrides.iter().cloned());
+
+                let report = ril_driver::fix::fix_package_files(
+                    &compiler,
+                    target,
+                    unit.unwrap_or_else(|| infer_unit(target)),
+                    &options,
+                    &lint_cfg,
+                )?;
+
+                match message_format {
+                    MessageFormat::Json => {
+                        let json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
+                        println!("{json}");
+                    }
+                    MessageFormat::Human => {
+                        if !report.syntax_errors.is_empty() {
+                            eprintln!("ril fix refused: fix syntax errors first");
+                            for err in &report.syntax_errors {
+                                eprint!("{err}");
+                            }
+                            any_syntax_err = true;
+                            continue;
+                        }
+                        if diff {
+                            for file in &report.modified_files {
+                                print!(
+                                    "{}",
+                                    ril_syntax::fmt::unified_diff(
+                                        &file.path,
+                                        &file.original,
+                                        &file.updated
+                                    )
+                                );
+                            }
+                        }
+                        if let Some(banner) = report.format_capability_banner() {
+                            eprint!("{banner}");
+                        }
+                        for skip in &report.skipped {
+                            let cause = skip
+                                .capability_delta
+                                .as_ref()
+                                .filter(|d| d.causal_chain.len() > 1)
+                                .map(|d| format!(" (via {})", d.causal_chain.join(" -> ")))
+                                .unwrap_or_default();
+                            eprintln!(
+                                "skipped [{}] {} ({}): {}{cause}",
+                                skip.code, skip.title, skip.file, skip.reason
                             );
                         }
-                    }
-                    if let Some(banner) = report.format_capability_banner() {
-                        eprint!("{banner}");
-                    }
-                    for skip in &report.skipped {
-                        let cause = skip
-                            .capability_delta
-                            .as_ref()
-                            .filter(|d| d.causal_chain.len() > 1)
-                            .map(|d| format!(" (via {})", d.causal_chain.join(" -> ")))
-                            .unwrap_or_default();
+                        if report.oscillated {
+                            eprintln!(
+                                "warning: fix loop stopped early after {} pass(es) due to edit oscillation",
+                                report.passes
+                            );
+                        }
+                        let mode_label = if options.dry_run {
+                            "would apply"
+                        } else {
+                            "applied"
+                        };
                         eprintln!(
-                            "skipped [{}] {} ({}): {}{cause}",
-                            skip.code, skip.title, skip.file, skip.reason
+                            "{mode_label} {} fix(es) across {} file(s) in {} pass(es); {} remaining error(s), {} warning(s)",
+                            report.applied.len(),
+                            report.modified_files.len(),
+                            report.passes,
+                            report.remaining_errors.len(),
+                            report.remaining_warnings.len()
                         );
                     }
-                    if report.oscillated {
-                        eprintln!(
-                            "warning: fix loop stopped early after {} pass(es) due to edit oscillation",
-                            report.passes
-                        );
-                    }
-                    let mode_label = if options.dry_run {
-                        "would apply"
-                    } else {
-                        "applied"
-                    };
-                    eprintln!(
-                        "{mode_label} {} fix(es) across {} file(s) in {} pass(es); {} remaining error(s), {} warning(s)",
-                        report.applied.len(),
-                        report.modified_files.len(),
-                        report.passes,
-                        report.remaining_errors.len(),
-                        report.remaining_warnings.len()
-                    );
+                }
+
+                if !report.syntax_errors.is_empty() {
+                    any_syntax_err = true;
+                }
+                if (check && !report.modified_files.is_empty())
+                    || !report.remaining_errors.is_empty()
+                {
+                    any_failed = true;
                 }
             }
-
-            if !report.syntax_errors.is_empty() {
+            if any_syntax_err {
                 return Ok(ExitCode::from(2));
             }
-            if (check && !report.modified_files.is_empty()) || !report.remaining_errors.is_empty() {
+            if any_failed {
                 return Ok(ExitCode::FAILURE);
             }
         }
         Action::Inspect {
             path,
             unit,
+            config,
             files,
             symbols,
             at,
@@ -821,12 +990,33 @@ fn run(action: Action) -> Result<ExitCode, String> {
                     }
                 }
             }
+            let lint_config = match load_explicit_config(config.as_deref()) {
+                Ok(Some((_, _, manifest))) => Some(manifest.lint),
+                Ok(None) => match ril_driver::resolve_lint_config_for(&path) {
+                    Ok(cfg) => Some(cfg),
+                    Err(err) => {
+                        println!(
+                            "{}",
+                            ril_driver::inspect::InspectReport::fatal_json(&err, pretty)
+                        );
+                        return Ok(ExitCode::from(2));
+                    }
+                },
+                Err(err) => {
+                    println!(
+                        "{}",
+                        ril_driver::inspect::InspectReport::fatal_json(&err, pretty)
+                    );
+                    return Ok(ExitCode::from(2));
+                }
+            };
             let query = ril_driver::inspect::InspectQuery {
                 files,
                 symbols,
                 at: parsed_at,
                 symbols_only,
                 includes,
+                lint_config,
             };
             if let Err(err) = query.validate() {
                 println!(
@@ -896,6 +1086,7 @@ fn run(action: Action) -> Result<ExitCode, String> {
         }
         Action::EmitIr {
             path,
+            unit,
             format,
             opt_stack_promote,
             release,
@@ -905,11 +1096,13 @@ fn run(action: Action) -> Result<ExitCode, String> {
             let (opt_level, default_promote) = parse_opt_level(release, opt.as_deref())?;
             let compiler =
                 compiler_for(opt_stack_promote || default_promote, opt_level, incremental);
-            let unit = if matches!(format, IrFormat::Horn) {
-                Unit::Lib
-            } else {
-                Unit::Bin
-            };
+            let unit = unit.unwrap_or_else(|| {
+                if matches!(format, IrFormat::Horn) {
+                    Unit::Lib
+                } else {
+                    infer_unit(&path)
+                }
+            });
             let package = load_package(&path, unit)?;
             let text = match format {
                 IrFormat::Mir => format!("{:#?}", compiler.lower_arc(&package).map_err(display)?),
@@ -952,30 +1145,83 @@ fn exit(status: std::process::ExitStatus) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn collect_ril_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    if path.is_dir() {
-        let entries = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| format!("{}: {e}", path.display()))?;
-            let child = entry.path();
-            if child.is_dir() {
-                if child.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                    matches!(
-                        n,
-                        ".git" | "target" | ".local" | ".ril-cache" | "node_modules"
-                    )
-                }) {
-                    continue;
-                }
-                collect_ril_files(&child, out)?;
-            } else if child.extension().is_some_and(|ext| ext == "ril") {
-                out.push(child);
-            }
-        }
-    } else {
-        out.push(path.to_owned());
+type ExplicitConfig = (PathBuf, PathBuf, ril_driver::PackageManifest);
+
+fn load_explicit_config(config: Option<&Path>) -> Result<Option<ExplicitConfig>, String> {
+    let Some(cfg_path) = config else {
+        return Ok(None);
+    };
+    let canon = cfg_path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", cfg_path.display()))?;
+    let text = std::fs::read_to_string(&canon).map_err(|e| format!("{}: {e}", canon.display()))?;
+    let manifest =
+        ril_driver::parse_manifest(&text).map_err(|e| format!("{}: {e}", canon.display()))?;
+    let dir = canon
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    Ok(Some((canon, dir, manifest)))
+}
+
+fn resolve_cli_roots(
+    paths: Vec<PathBuf>,
+    explicit_cfg: Option<&ExplicitConfig>,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    if !paths.is_empty() {
+        let excludes = explicit_cfg
+            .map(|(_, dir, m)| m.targets.exclude.iter().map(|p| dir.join(p)).collect())
+            .unwrap_or_default();
+        return Ok((paths, excludes));
     }
-    Ok(())
+    if let Some((cfg_file, dir, manifest)) = explicit_cfg {
+        if let Some(cfg_paths) = &manifest.targets.paths {
+            if cfg_paths.is_empty() {
+                return Err(format!(
+                    "`[targets].paths` in `{}` is empty",
+                    cfg_file.display()
+                ));
+            }
+            return Ok((
+                cfg_paths.iter().map(|p| dir.join(p)).collect(),
+                manifest
+                    .targets
+                    .exclude
+                    .iter()
+                    .map(|p| dir.join(p))
+                    .collect(),
+            ));
+        }
+        if manifest.is_package() {
+            return Ok((vec![dir.clone()], Vec::new()));
+        }
+        return Err(format!(
+            "missing <PATH> argument and `{}` defines no `[targets].paths`",
+            cfg_file.display()
+        ));
+    }
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let Some((dir, manifest)) = ril_driver::find_targets_manifest(&cwd)? else {
+        return Err("missing <PATH> argument (no enclosing `ril.toml` found)".to_owned());
+    };
+    if let Some(cfg_paths) = &manifest.targets.paths {
+        if cfg_paths.is_empty() {
+            return Err(format!(
+                "`[targets].paths` in `{}` is empty",
+                dir.join("ril.toml").display()
+            ));
+        }
+        Ok((
+            cfg_paths.iter().map(|p| dir.join(p)).collect(),
+            manifest
+                .targets
+                .exclude
+                .iter()
+                .map(|p| dir.join(p))
+                .collect(),
+        ))
+    } else {
+        Ok((vec![dir], Vec::new()))
+    }
 }
 
 fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -991,10 +1237,8 @@ fn watch_fingerprint(path: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
         path.parent()
             .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
     };
-    let mut files = Vec::new();
-    let _ = collect_ril_files(&root, &mut files);
-    files.sort();
-    files.dedup();
+    let files =
+        ril_driver::collect_ril_files_checked(std::slice::from_ref(&root), &[]).unwrap_or_default();
     for file in files {
         let stamp = file_stamp(&file);
         watched.push((file, stamp));
@@ -1004,6 +1248,8 @@ fn watch_fingerprint(path: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
         if manifest.is_file() {
             let stamp = file_stamp(&manifest);
             watched.push((manifest, stamp));
+        }
+        if ancestor.join(".git").exists() {
             break;
         }
     }
@@ -1024,7 +1270,7 @@ fn render_diagnostic(
             .render_with_color(sources, use_color, std::io::stderr().lock())
             .map_err(|err| err.to_string()),
         MessageFormat::Json => writeln!(
-            std::io::stderr().lock(),
+            std::io::stdout().lock(),
             "{}",
             diagnostic.to_json_line(sources)
         )

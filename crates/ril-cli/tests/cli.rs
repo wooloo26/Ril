@@ -210,6 +210,51 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
         String::from_utf8_lossy(&fmt_check.stderr)
     );
 
+    // 1b. Verify 0-arg `ril lint --deny warnings` (driven by root `ril.toml`),
+    //     multi-path `ril lint`, subdirectory CWD, and single stdlib file all pass.
+    let lint_root = Command::new(ril_bin())
+        .current_dir(&repo_root)
+        .args(["lint", "--deny", "warnings"])
+        .output()
+        .unwrap();
+    assert!(
+        lint_root.status.success(),
+        "0-arg ril lint --deny warnings from repo root failed:\n{}",
+        String::from_utf8_lossy(&lint_root.stderr)
+    );
+    let lint_from_subdir = Command::new(ril_bin())
+        .current_dir(repo_root.join("crates/ril-lint"))
+        .args(["lint", "--deny", "warnings"])
+        .output()
+        .unwrap();
+    assert!(
+        lint_from_subdir.status.success(),
+        "0-arg ril lint --deny warnings from subdir failed:\n{}",
+        String::from_utf8_lossy(&lint_from_subdir.stderr)
+    );
+    let lint_multi = Command::new(ril_bin())
+        .args(["lint", "--deny", "warnings"])
+        .arg(&std_dir)
+        .arg(&examples_dir)
+        .arg(&hello_dir)
+        .output()
+        .unwrap();
+    assert!(
+        lint_multi.status.success(),
+        "multi-path ril lint --deny warnings failed:\n{}",
+        String::from_utf8_lossy(&lint_multi.stderr)
+    );
+    let lint_prelude = Command::new(ril_bin())
+        .args(["lint", "--deny", "warnings"])
+        .arg(std_dir.join("prelude.ril"))
+        .output()
+        .unwrap();
+    assert!(
+        lint_prelude.status.success(),
+        "ril lint --deny warnings std/prelude.ril failed:\n{}",
+        String::from_utf8_lossy(&lint_prelude.stderr)
+    );
+
     // 2. Run multi-module `examples/hello` package via `ril run`
     let run_hello = Command::new(ril_bin())
         .arg("run")
@@ -335,6 +380,100 @@ fn cli_test_doc_validates_stdlib_and_rejects_broken_examples() {
     assert_eq!(
         String::from_utf8_lossy(&ok_out.stdout),
         "1 passed, 0 failed\n"
+    );
+}
+
+#[test]
+fn cli_lint_config_targets_cli_order_and_missing_path_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join(".git")).unwrap();
+    fs::create_dir_all(root.join("apps/demo/src")).unwrap();
+    fs::write(root.join("ril.toml"), "[targets]\npaths = [\"apps\"]\n").unwrap();
+    fs::write(
+        root.join("apps/demo/ril.toml"),
+        "[package]\nname = \"demo\"\nentry = \"src/main.ril\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("apps/demo/src/main.ril"),
+        "fn inc(x: int) -> int { x + 1 }\nfn main() -> () {\n    let xs = Array::map([1, 2], \\x -> inc(x))\n    let _ = xs\n}\n",
+    )
+    .unwrap();
+
+    // Left-to-right CLI overrides: `--deny warnings --allow redundant_closure` passes.
+    let allowed = Command::new(ril_bin())
+        .current_dir(root)
+        .args(["lint", "--deny", "warnings", "--allow", "redundant_closure"])
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "expected `--deny warnings --allow redundant_closure` to succeed:\n{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+
+    // Reversed order: `--allow redundant_closure --deny redundant_closure` fails with exit 1.
+    let denied = Command::new(ril_bin())
+        .current_dir(root)
+        .args([
+            "lint",
+            "--allow",
+            "redundant_closure",
+            "--deny",
+            "redundant_closure",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(denied.status.code(), Some(1));
+
+    // Explicit `--config` with a nonexistent target path exits with code 2.
+    let bad_cfg = root.join("bad.toml");
+    fs::write(&bad_cfg, "[targets]\npaths = [\"does_not_exist\"]\n").unwrap();
+    let missing = Command::new(ril_bin())
+        .args(["lint", "--config"])
+        .arg(&bad_cfg)
+        .output()
+        .unwrap();
+    assert_eq!(
+        missing.status.code(),
+        Some(2),
+        "expected exit 2 on missing configured path, stderr: {}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+
+    // Zero-arg `ril fmt --check`, `ril inspect std`, and `ril fix --check` all work cleanly.
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let fmt_zero = Command::new(ril_bin())
+        .current_dir(&repo_root)
+        .args(["fmt", "--check"])
+        .output()
+        .unwrap();
+    assert!(
+        fmt_zero.status.success(),
+        "0-arg ril fmt --check failed:\n{}",
+        String::from_utf8_lossy(&fmt_zero.stderr)
+    );
+    let inspect_std = Command::new(ril_bin())
+        .args(["inspect", "--symbols-only"])
+        .arg(repo_root.join("std/array.ril"))
+        .output()
+        .unwrap();
+    assert!(inspect_std.status.success());
+    let inspect_json = String::from_utf8_lossy(&inspect_std.stdout);
+    assert!(
+        inspect_json.contains("\"Array::map\"") || inspect_json.contains("\"map\""),
+        "expected std/array.ril symbols in ril inspect output, got: {inspect_json}"
+    );
+    let fix_std = Command::new(ril_bin())
+        .args(["fix", "--check"])
+        .arg(repo_root.join("std"))
+        .output()
+        .unwrap();
+    assert!(
+        fix_std.status.success(),
+        "ril fix --check std failed:\n{}",
+        String::from_utf8_lossy(&fix_std.stderr)
     );
 }
 

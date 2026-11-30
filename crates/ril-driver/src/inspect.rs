@@ -29,7 +29,7 @@ const RESERVED_INCLUDES: &[&str] = &[
     "call_graph",
     "provenance",
     "effect_flow",
-    "ownership",
+    "access_modes",
     "horn",
     "mir_summary",
 ];
@@ -126,6 +126,7 @@ pub struct InspectQuery {
     pub at: Vec<AtQuery>,
     pub symbols_only: bool,
     pub includes: Vec<String>,
+    pub lint_config: Option<ril_lint::LintConfig>,
 }
 
 impl InspectQuery {
@@ -362,7 +363,7 @@ impl<'a> FileIndex<'a> {
         let mut rest: Vec<(FileId, String)> = Vec::new();
         if let Some(hir) = hir {
             for f in hir.files() {
-                if !hir.is_stdlib_file(f.id) && seen.insert(f.id) {
+                if !hir.is_embedded_stdlib_file(f.id) && seen.insert(f.id) {
                     rest.push((f.id, normalize_path(&f.path)));
                 }
             }
@@ -526,7 +527,7 @@ pub fn build_report(
         // Collect user-file functions (including local/where functions and effect ops).
         for (&def_id, callable) in &typed.callables {
             let def = typed.hir.definition(def_id);
-            if typed.hir.is_stdlib_file(def.name.span.file) {
+            if typed.hir.is_embedded_stdlib_file(def.name.span.file) {
                 continue;
             }
             if !index.file_matches_filter(def.name.span.file, &query.files) {
@@ -738,7 +739,7 @@ pub fn build_report(
 
             // Narrowing invalidation sites from `TypedProgram`.
             for nd in &typed.narrow_drops {
-                if typed.hir.is_stdlib_file(nd.span.file)
+                if typed.hir.is_embedded_stdlib_file(nd.span.file)
                     || !index.file_matches_filter(nd.span.file, &query.files)
                     || !index.span_matches_at(nd.span, &query.at)
                 {
@@ -778,7 +779,9 @@ pub fn build_report(
 
     let mut fix_hints = Vec::new();
     if query.wants_fix_hints() {
-        let candidates = crate::fix::collect_fix_hints(partial, &ril_lint::LintConfig::default());
+        let default_cfg = ril_lint::LintConfig::default();
+        let lint_cfg = query.lint_config.as_ref().unwrap_or(&default_cfg);
+        let candidates = crate::fix::collect_fix_hints(partial, lint_cfg);
         for cand in candidates {
             let matches = cand.fix.edits.iter().any(|edit| {
                 index.file_matches_filter(edit.span.file, &query.files)

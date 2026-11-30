@@ -3,29 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use ril_driver::{infer_unit, load_package};
+use ril_driver::{detect_stdlib_file, infer_unit, is_stdlib_dir, load_package_with_paths};
 use ril_test::{Unit, VirtualPackage};
 
 use crate::protocol::{fs_path_to_uri, uri_to_fs_path, uri_to_logical_path};
-
-pub(crate) const STD_MODULES: &[(&str, &str)] = &[
-    ("prelude", "Prelude"),
-    ("numeric", "Numeric"),
-    ("array", "Array"),
-    ("map", "Map"),
-    ("set", "Set"),
-    ("string", "String"),
-    ("bytes", "Bytes"),
-    ("reflect", "Reflect"),
-    ("options", "Options"),
-    ("results", "Results"),
-    ("io", "Io"),
-    ("file", "File"),
-    ("math", "Math"),
-    ("panic", "Panic"),
-    ("time", "Time"),
-    ("platform", "Platform"),
-];
 
 #[derive(Clone, Debug)]
 pub(crate) struct LspConfig {
@@ -53,22 +34,6 @@ pub(crate) struct WorkspacePackage {
     pub(crate) logical_to_uri: BTreeMap<PathBuf, String>,
 }
 
-/// Detects whether `fs_path` is one of Ril's standard library source files
-/// (`<repo>/std/<stem>.ril`), returning `(std_dir, stem)`.
-pub(crate) fn detect_std_file(fs_path: &Path) -> Option<(PathBuf, &'static str)> {
-    let file_name = fs_path.file_name()?.to_str()?;
-    let stem_raw = file_name.strip_suffix(".ril")?;
-    let &(stem, _) = STD_MODULES.iter().find(|&&(s, _)| s == stem_raw)?;
-    let parent = fs_path.parent()?;
-    if parent.file_name()?.to_str()? != "std" {
-        return None;
-    }
-    let repo_root = parent.parent()?;
-    let looks_like_std_repo =
-        parent.join("prelude.ril").is_file() || repo_root.join("crates").join("ril-hir").is_dir();
-    looks_like_std_repo.then(|| (parent.to_path_buf(), stem))
-}
-
 pub(crate) fn build_package_with_override(
     documents: &BTreeMap<String, String>,
     uri: &str,
@@ -81,7 +46,7 @@ pub(crate) fn build_package_with_override(
     {
         // Live stdlib source editing: mount as `ril/std/<stem>.ril` so bodyless primitives
         // and compiler-known opaque types validate cleanly without false E0902 errors.
-        if let Some((std_dir, stem)) = detect_std_file(&fs_path) {
+        if let Some((std_dir, stem)) = detect_stdlib_file(&fs_path) {
             let entry_logical = PathBuf::from(format!("ril/std/{stem}.ril"));
             let mut pkg = VirtualPackage::new(Unit::Lib);
             pkg.entry = entry_logical.clone();
@@ -90,7 +55,7 @@ pub(crate) fn build_package_with_override(
             let mut logical_to_uri = BTreeMap::new();
             logical_to_uri.insert(entry_logical.clone(), uri.to_owned());
 
-            for &(other_stem, _) in STD_MODULES {
+            for (other_stem, _) in ril_hir::stdlib_module_specs() {
                 let logical = PathBuf::from(format!("ril/std/{other_stem}.ril"));
                 if logical == entry_logical {
                     continue;
@@ -113,7 +78,7 @@ pub(crate) fn build_package_with_override(
             });
         }
 
-        if let Ok(mut pkg) = load_package(&fs_path, infer_unit(&fs_path)) {
+        if let Ok((mut pkg, disk_paths)) = load_package_with_paths(&fs_path, infer_unit(&fs_path)) {
             let entry_logical = pkg.entry.clone();
             let canonical = fs_path.canonicalize().unwrap_or(fs_path);
             let package_dir = entry_logical
@@ -129,20 +94,16 @@ pub(crate) fn build_package_with_override(
             logical_to_uri.insert(entry_logical.clone(), uri.to_owned());
 
             pkg.insert(entry_logical.clone(), text.as_bytes().to_vec());
-            if let Some(ref root_dir) = package_dir {
-                let keys: Vec<PathBuf> = pkg.files.keys().cloned().collect();
-                for logical in keys {
-                    if let Ok(rel) = logical.strip_prefix("pkg") {
-                        let disk = root_dir.join(rel);
-                        if disk.is_file() {
-                            let disk_uri = fs_path_to_uri(&disk);
-                            if let Some(open_text) = documents.get(&disk_uri) {
-                                pkg.insert(logical.clone(), open_text.as_bytes().to_vec());
-                            }
-                            logical_to_uri.entry(logical).or_insert(disk_uri);
-                        }
-                    }
+            for (logical, disk) in disk_paths {
+                if logical == entry_logical {
+                    continue;
                 }
+                let canonical_disk = disk.canonicalize().unwrap_or(disk);
+                let disk_uri = fs_path_to_uri(&canonical_disk);
+                if let Some(open_text) = documents.get(&disk_uri) {
+                    pkg.insert(logical.clone(), open_text.as_bytes().to_vec());
+                }
+                logical_to_uri.entry(logical).or_insert(disk_uri);
             }
             return Some(WorkspacePackage {
                 pkg,
@@ -206,7 +167,7 @@ pub(crate) fn resolve_std_uri(
     }
     candidates
         .into_iter()
-        .find(|p| p.is_file())
+        .find(|p| p.is_file() && p.parent().is_some_and(is_stdlib_dir))
         .map(|p| fs_path_to_uri(&p.canonicalize().unwrap_or(p)))
 }
 

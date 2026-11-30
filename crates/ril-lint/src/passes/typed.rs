@@ -1,7 +1,7 @@
 //! TypedProgram lint pass: type-aware correctness, idiom, and performance rules.
 
 use ril_hir::{DefinitionId, DefinitionKind, Intrinsic};
-use ril_sema::ty::{Callable, Ty, TypedProgram};
+use ril_sema::ty::{Callable, GenericValue, Ty, TypedProgram};
 use ril_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
@@ -63,6 +63,7 @@ fn walk_stmt(
                 fun,
                 fn_callable.map(|v| &**v),
             );
+            check_redundant_generic_proof_base_types(ctx, typed, file_id, src, &fun.generics);
             check_proof_placement(ctx, typed, ast, src, fun);
             for &h in &fun.helpers {
                 walk_stmt(ctx, typed, file_id, ast, src, h, false, false);
@@ -72,7 +73,18 @@ fn walk_stmt(
                 walk_expr(ctx, typed, file_id, ast, src, body, false, fn_fallible);
             }
         }
-        StmtKind::Effect { operations, .. } => {
+        StmtKind::Type(decl) => {
+            check_redundant_generic_proof_base_types(ctx, typed, file_id, src, &decl.generics);
+            if let TypeDefinition::Function(params, _) = &decl.definition {
+                check_redundant_generic_proof_base_types(ctx, typed, file_id, src, params);
+            }
+        }
+        StmtKind::Effect {
+            generics,
+            operations,
+            ..
+        } => {
+            check_redundant_generic_proof_base_types(ctx, typed, file_id, src, generics);
             for &op in operations {
                 walk_stmt(ctx, typed, file_id, ast, src, op, false, false);
             }
@@ -84,10 +96,15 @@ fn walk_stmt(
         }
         StmtKind::Binding {
             pattern,
+            ty,
+            guards,
             value: Some(val_id),
             fallback,
             ..
         } => {
+            check_redundant_binding_proof_base_type(
+                ctx, typed, file_id, ast, src, *pattern, *ty, guards,
+            );
             // `redundant_let_discard`: `let _ = expr` where `ty(expr) == Ty::Unit`.
             if matches!(ast.pattern(*pattern).value, Pattern::Wildcard)
                 && fallback.is_none()
@@ -343,14 +360,15 @@ fn walk_expr(
                 }
             }
 
-            // `self_comparison`: exempt `f64` `==` / `!=` (IEEE-754 NaN test).
+            // `self_comparison`: exempt `f64` (and generic/composite types that may contain `f64`)
+            // for `==` / `!=` (IEEE-754 NaN test).
             if matches!(op.value.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=")
                 && l_txt == r_txt
                 && is_pure_syntactic(ast, *left)
                 && ctx.may_fire(&registry::SELF_COMPARISON)
             {
                 let is_f64_eq = matches!(op.value.as_str(), "==" | "!=")
-                    && matches!(typed.types.get(&l_span), Some(Ty::F64));
+                    && typed.types.get(&l_span).is_some_and(may_contain_f64);
                 if !is_f64_eq {
                     ctx.report(
                         &registry::SELF_COMPARISON,
@@ -1491,9 +1509,6 @@ fn check_redundant_proof_base_types(
         return;
     }
     for param in &fun.signature.params {
-        if param.is_meta {
-            continue;
-        }
         let Some(first_guard) = param.guards.first() else {
             continue;
         };
@@ -1538,11 +1553,27 @@ fn check_redundant_proof_base_types(
         } else {
             let ty_span = ast.ty(ty_id).span;
             let full_span = Span::new(file_id, ty_span.start, guard_span.end);
+            let fix = Fix {
+                id: format!(
+                    "redundant_proof_base_type:{}:{}",
+                    file_id.0, full_span.start
+                ),
+                title: format!("Simplify to `|> {guard_txt}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(full_span, format!("|> {guard_txt}"))],
+                delta: None,
+            };
             ctx.report(
                 &registry::REDUNDANT_PROOF_BASE_TYPE,
                 full_span,
-                format!("redundant base type before `|> {guard_txt}`"),
-            );
+                format!(
+                    "redundant base type before `|> {guard_txt}`; write `|> {guard_txt}` directly"
+                ),
+            )
+            .with_fix(fix);
         }
     }
 
@@ -1592,6 +1623,123 @@ fn check_redundant_proof_base_types(
         ),
     )
     .with_fix(fix);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_redundant_binding_proof_base_type(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    pattern: ril_syntax::syntax::PatternId,
+    ty: Option<ril_syntax::syntax::TypeId>,
+    guards: &[ril_syntax::syntax::Path],
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
+        return;
+    }
+    let (Some(_ty_id), Some(first_guard)) = (ty, guards.first()) else {
+        return;
+    };
+    let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
+        return;
+    };
+    if !static_proof_uniquely_determines_subject(typed, tf_id) {
+        return;
+    }
+    let guard_span = first_guard.span;
+    let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
+        return;
+    };
+    let pat_span = ast.pattern(pattern).span;
+    let pat_txt = src.get(pat_span.start..pat_span.end).unwrap_or("_");
+    let replace_span = Span::new(file_id, pat_span.end, guard_span.end);
+    let full_span = Span::new(file_id, pat_span.start, guard_span.end);
+    let fix = Fix {
+        id: format!(
+            "redundant_proof_base_type:{}:{}",
+            file_id.0, full_span.start
+        ),
+        title: format!("Simplify to `{pat_txt} |> {guard_txt}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
+        delta: None,
+    };
+    ctx.report(
+        &registry::REDUNDANT_PROOF_BASE_TYPE,
+        full_span,
+        format!(
+            "redundant base type before `|> {guard_txt}`; write `{pat_txt} |> {guard_txt}` directly"
+        ),
+    )
+    .with_fix(fix);
+}
+
+fn check_redundant_generic_proof_base_types(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    src: &str,
+    params: &[ril_syntax::syntax::GenericParam],
+) {
+    if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
+        return;
+    }
+    for param in params {
+        // Only value generic parameters (`x: T |> Proof`); type parameters (`T |> Check`)
+        // have no base value type to omit.
+        if !param
+            .name
+            .value
+            .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        {
+            continue;
+        }
+        if param.bound.is_empty() {
+            continue;
+        }
+        let Some(first_guard) = param.guards.first() else {
+            continue;
+        };
+        let Some(tf_id) = typed.hir.resolve_static_proof_guard(first_guard) else {
+            continue;
+        };
+        if !static_proof_uniquely_determines_subject(typed, tf_id) {
+            continue;
+        }
+        let guard_span = first_guard.span;
+        let Some(guard_txt) = src.get(guard_span.start..guard_span.end) else {
+            continue;
+        };
+        let replace_span = Span::new(file_id, param.name.span.end, guard_span.end);
+        let full_span = Span::new(file_id, param.name.span.start, guard_span.end);
+        let fix = Fix {
+            id: format!(
+                "redundant_proof_base_type:{}:{}",
+                file_id.0, full_span.start
+            ),
+            title: format!("Simplify to `{} |> {guard_txt}`", param.name.value),
+            safety: FixSafety::Safe,
+            kind: FixKind::Lint,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![TextEdit::new(replace_span, format!(" |> {guard_txt}"))],
+            delta: None,
+        };
+        ctx.report(
+            &registry::REDUNDANT_PROOF_BASE_TYPE,
+            full_span,
+            format!(
+                "redundant base type before `|> {guard_txt}`; write `{} |> {guard_txt}` directly",
+                param.name.value
+            ),
+        )
+        .with_fix(fix);
+    }
 }
 
 fn expr_references_other_param(
@@ -1697,7 +1845,13 @@ fn check_proof_placement(
                 let Some(&param_name) = param_defs.get(&arg_def) else {
                     continue;
                 };
-                let proof_name = &last_seg.name.value;
+                let proof_name = wp
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.name.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
                 let rest_args: Vec<&str> = last_seg
                     .arguments
                     .iter()
@@ -1752,7 +1906,12 @@ fn check_proof_placement(
                         _ => false,
                     });
                     if refs_other {
-                        let proof_name = &last_seg.name.value;
+                        let proof_name = guard
+                            .segments
+                            .iter()
+                            .map(|s| s.name.value.as_str())
+                            .collect::<Vec<_>>()
+                            .join("::");
                         let args_txt: Vec<&str> = last_seg
                             .arguments
                             .iter()
@@ -1797,5 +1956,29 @@ fn check_proof_placement(
             }
         }
         ProofPlacement::Any => {}
+    }
+}
+
+fn may_contain_f64(ty: &Ty) -> bool {
+    match ty {
+        Ty::F64 | Ty::Param(_) | Ty::Projection(_, _) | Ty::Infer(_) | Ty::Unknown => true,
+        Ty::Domain(members) => members.iter().any(may_contain_f64),
+        Ty::Tuple(members) => members.iter().any(|m| may_contain_f64(&m.ty)),
+        Ty::Record(fields, _) => fields.values().any(|m| may_contain_f64(&m.ty)),
+        Ty::Array(member) => may_contain_f64(&member.ty),
+        Ty::Map(k, v) => may_contain_f64(k) || may_contain_f64(&v.ty),
+        Ty::Adt(adt) => adt
+            .arguments
+            .iter()
+            .any(|arg| matches!(arg, GenericValue::Type(t) if may_contain_f64(t))),
+        Ty::Draft(inner) => may_contain_f64(inner),
+        Ty::Unit
+        | Ty::Bool
+        | Ty::Int
+        | Ty::Str
+        | Ty::Bytes
+        | Ty::Never
+        | Ty::Callable(_)
+        | Ty::TypeValue(_) => false,
     }
 }

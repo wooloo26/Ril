@@ -50,6 +50,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         std_types: BTreeMap::new(),
         std_type_ids: HashMap::new(),
         stdlib_files: BTreeSet::new(),
+        embedded_stdlib_files: BTreeSet::new(),
         entry,
         prelude: ScopeId(0),
     };

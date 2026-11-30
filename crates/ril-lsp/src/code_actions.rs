@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use crate::{
     analysis::LspState,
     protocol::{import_insert_line, span_to_lsp_range},
-    workspace::STD_MODULES,
 };
 
 pub(crate) fn code_actions(state: &LspState, params: &Value) -> Value {
@@ -155,7 +154,8 @@ pub(crate) fn code_actions(state: &LspState, params: &Value) -> Value {
                 && let Some(sym) = msg.strip_prefix("cannot resolve ")
             {
                 let sym = sym.trim();
-                if let Some(&(stem, pascal)) = STD_MODULES.iter().find(|&&(_, p)| p == sym)
+                if let Some((stem, pascal)) =
+                    ril_hir::stdlib_module_specs().find(|&(_, p)| p == sym)
                     && stem != "prelude"
                 {
                     let import_stmt = format!("use ril/{stem}\n");

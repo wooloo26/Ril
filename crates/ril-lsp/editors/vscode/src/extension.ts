@@ -161,6 +161,18 @@ export function activate(context: vscode.ExtensionContext): void {
   context.subscriptions.push(output, diagnostics, docExampleDecoration);
 
   const selector: vscode.DocumentSelector = { language: "ril" };
+  const manifestWatcher = vscode.workspace.createFileSystemWatcher("**/ril.toml");
+  const notifyManifestChange = (uri: vscode.Uri, kind: 1 | 2 | 3): void => {
+    if (activeClient?.initialized) {
+      activeClient.didChangeWatchedFiles(uri, kind);
+    }
+  };
+  context.subscriptions.push(
+    manifestWatcher,
+    manifestWatcher.onDidCreate((uri) => notifyManifestChange(uri, 1)),
+    manifestWatcher.onDidChange((uri) => notifyManifestChange(uri, 2)),
+    manifestWatcher.onDidDelete((uri) => notifyManifestChange(uri, 3))
+  );
 
   context.subscriptions.push(
     vscode.commands.registerCommand("ril.restartServer", async () => {
@@ -519,25 +531,30 @@ export function activate(context: vscode.ExtensionContext): void {
           try {
             const client = await ensureReady();
             if (!client) return [];
+            const contextPayload: Record<string, unknown> = {
+              diagnostics: (ctx.diagnostics ?? []).map((d) => ({
+                range: toLspRange(d.range),
+                severity: toLspSeverity(d.severity),
+                code: d.code,
+                source: d.source,
+                message: d.message,
+              })),
+            };
+            if (ctx.only !== undefined) {
+              contextPayload["only"] = [ctx.only.value];
+            }
             const res = await client.request<LspCodeAction[] | null>("textDocument/codeAction", {
               textDocument: { uri: doc.uri.toString() },
               range: toLspRange(range),
-              context: {
-                diagnostics: (ctx.diagnostics ?? []).map((d) => ({
-                  range: toLspRange(d.range),
-                  severity: toLspSeverity(d.severity),
-                  code: d.code,
-                  source: d.source,
-                  message: d.message,
-                })),
-              },
+              context: contextPayload,
             });
             if (!Array.isArray(res)) return [];
             return res.map((a) => {
-              const action = new vscode.CodeAction(
-                a.title ?? "Quick Fix",
-                vscode.CodeActionKind.QuickFix
-              );
+              const kind =
+                typeof a.kind === "string" && a.kind.length > 0
+                  ? vscode.CodeActionKind.Empty.append(a.kind)
+                  : vscode.CodeActionKind.QuickFix;
+              const action = new vscode.CodeAction(a.title ?? "Quick Fix", kind);
               action.isPreferred = Boolean(a.isPreferred);
               if (a.edit) {
                 action.edit = toVscodeWorkspaceEdit(a.edit);
@@ -549,7 +566,13 @@ export function activate(context: vscode.ExtensionContext): void {
           }
         },
       },
-      { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }
+      {
+        providedCodeActionKinds: [
+          vscode.CodeActionKind.QuickFix,
+          vscode.CodeActionKind.SourceFixAll.append("ril"),
+          vscode.CodeActionKind.SourceOrganizeImports,
+        ],
+      }
     ),
     vscode.languages.registerDocumentFormattingEditProvider(selector, {
       async provideDocumentFormattingEdits(doc, options) {

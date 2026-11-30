@@ -336,8 +336,16 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                 && let Some(seg) = path.segments.first()
                 && ctx.may_fire(&registry::NON_CANONICAL_FALLIBLE_TYPE)
             {
+                let is_prelude_std = |expected: ril_hir::StdType| {
+                    ctx.hir.is_none_or(|hir| {
+                        hir.resolve(path.span)
+                            .and_then(ril_hir::Resolution::definition)
+                            .is_some_and(|id| hir.std_type(id) == Some(expected))
+                    })
+                };
                 if seg.name.value == "Option"
                     && seg.arguments.len() == 1
+                    && is_prelude_std(ril_hir::StdType::Option)
                     && let Some(GenericArg::Type(inner)) = seg.arguments.first()
                 {
                     let inner_txt = src
@@ -363,6 +371,7 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                     }
                 } else if seg.name.value == "Result"
                     && seg.arguments.len() == 2
+                    && is_prelude_std(ril_hir::StdType::Result)
                     && let (Some(GenericArg::Type(ok)), Some(GenericArg::Type(err))) =
                         (seg.arguments.first(), seg.arguments.get(1))
                 {
@@ -634,8 +643,17 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, arm.body, next_nesting);
             }
         }
-        Expr::Transfer { value: Some(v), .. } => {
-            check_redundant_parens_on(ctx, file_id, ast, src, *v, "return expression");
+        Expr::Transfer {
+            kind,
+            value: Some(v),
+            ..
+        } => {
+            let label = match kind {
+                ril_syntax::syntax::Transfer::Return => "return expression",
+                ril_syntax::syntax::Transfer::Break => "break expression",
+                ril_syntax::syntax::Transfer::Continue => "continue expression",
+            };
+            check_redundant_parens_on(ctx, file_id, ast, src, *v, label);
             walk_expr(ctx, file_id, ast, tokens, src, *v, nesting);
         }
         Expr::Record { fields, .. } => {
@@ -721,7 +739,12 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, arg.value, nesting);
             }
         }
-        Expr::Closure { body, .. } => {
+        Expr::Closure { params, body, .. } => {
+            for p in params {
+                if let Some(ty) = p.ty {
+                    walk_type(ctx, file_id, ast, src, ty);
+                }
+            }
             // `unnecessary_closure_braces`: `\x -> { e }` → `\x -> e`
             // CRITICAL Ril grammar guard: NEVER fire when next token is `|>` or `?`!
             if ctx.may_fire(&registry::UNNECESSARY_CLOSURE_BRACES)
@@ -768,7 +791,11 @@ fn walk_expr(
             }
             walk_expr(ctx, file_id, ast, tokens, src, *body, nesting);
         }
-        Expr::Unary { value, .. } | Expr::Meta(value) | Expr::Cast { value, .. } => {
+        Expr::Cast { value, target } => {
+            walk_type(ctx, file_id, ast, src, *target);
+            walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
+        }
+        Expr::Unary { value, .. } | Expr::Meta(value) => {
             walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
         }
         Expr::Binary { left, right, .. } => {

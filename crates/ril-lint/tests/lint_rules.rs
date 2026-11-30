@@ -255,3 +255,222 @@ fn proof_placement_where_multi_and_any_modes() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn generic_orderable_self_equality_is_exempt_while_ordering_flags() -> Result<(), String> {
+    let src = concat!(
+        "pub fn cmp<T: Orderable>(a: T) -> (bool, bool) {\n",
+        "    (a == a, a < a)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let self_cmps: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "self_comparison")
+        .collect();
+    assert_eq!(
+        self_cmps.len(),
+        1,
+        "only `a < a` should fire on generic Orderable: {self_cmps:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn duplicate_import_module_distinguishes_module_and_member_imports() -> Result<(), String> {
+    let ok_src = concat!(
+        "pub use ril/set\n",
+        "pub use ril/set::Set\n",
+        "pub fn empty() -> new Set<int> { Set::new() }\n",
+    );
+    let ok_report = run(ok_src, &LintConfig::default())?;
+    let ok_dups: Vec<_> = ok_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "duplicate_import_module")
+        .collect();
+    assert!(
+        ok_dups.is_empty(),
+        "module + item import from same module should be allowed: {ok_dups:?}"
+    );
+
+    let dup_items_src = concat!(
+        "use ril/math::sin\n",
+        "use ril/math::cos\n",
+        "pub fn f(x: f64) -> f64 { sin(x) + cos(x) }\n",
+    );
+    let dup_items_report = run(dup_items_src, &LintConfig::default())?;
+    let dup_items: Vec<_> = dup_items_report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "duplicate_import_module")
+        .collect();
+    assert_eq!(
+        dup_items.len(),
+        1,
+        "two member imports from same module should still fire: {dup_items:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Result<(), String> {
+    let src = concat!(
+        "pub meta fn bad_variant<T |> Reflect::SumTarget>(meta variant: str |> Reflect::VariantOf<T>) -> str {\n",
+        "    variant\n",
+        "}\n",
+        "pub meta fn ok_key<T |> Reflect::NominalRecordTarget>(meta key: str |> KeyOf<T>) -> str {\n",
+        "    key\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_proof_base_type")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "only `meta variant: str |> Reflect::VariantOf<T>` should flag: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_proof_base_type_covers_let_generics_and_type_fn() -> Result<(), String> {
+    let src = concat!(
+        "pub type PositivePair = \\n: int |> Positive -> n > 0\n",
+        "pub fn demo<cap: int |> Positive>() -> int {\n",
+        "    let x: int |> Nat = cap\n",
+        "    x\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_proof_base_type")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected type-fn param, generic param, and let binding to flag: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_clone_exempts_live_mut_binding_via_clone() -> Result<(), String> {
+    let src = concat!(
+        "pub fn snap_from_mut() -> []int {\n",
+        "    let mut xs: []int = [1, 2]\n",
+        "    let snap = clone(ref xs)\n",
+        "    Array::push(mut xs, 3)\n",
+        "    snap\n",
+        "}\n",
+        "pub fn snap_from_plain(xs: []int) -> []int {\n",
+        "    let snap = clone(xs)\n",
+        "    snap\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let clones: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_clone")
+        .collect();
+    assert_eq!(
+        clones.len(),
+        1,
+        "only cloning plain immutable snapshot should flag: {clones:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn non_canonical_fallible_type_ignores_shadowed_option() -> Result<(), String> {
+    let src = concat!(
+        "pub type Option<T>(T)\n",
+        "pub fn wrap(x: int) -> Option<int> { Option::(x) }\n",
+    );
+    let mut cfg = LintConfig::default();
+    cfg.rules
+        .insert("non_canonical_fallible_type".to_owned(), LintLevel::Warn);
+    let report = run(src, &cfg)?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "non_canonical_fallible_type")
+        .collect();
+    assert!(
+        hits.is_empty(),
+        "shadowed user Option<T> must not trigger non_canonical_fallible_type: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
+    let std_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../std");
+    let mut sources = ril_source::span::SourceMap::default();
+    let mut hir_files = Vec::new();
+    let mut targets = std::collections::BTreeSet::new();
+    let mut entry = None;
+    for (stem, _) in ril_hir::stdlib_module_specs() {
+        let disk = std_dir.join(format!("{stem}.ril"));
+        let bytes = std::fs::read(&disk).map_err(|e| format!("{}: {e}", disk.display()))?;
+        let logical = PathBuf::from(format!("ril/std/{stem}.ril"));
+        let id = FileId::from_path(&logical);
+        if stem == "prelude" {
+            entry = Some(id);
+        }
+        let id = sources
+            .add_with_id(id, logical, &bytes)
+            .map_err(|d| d.message)?;
+        let source = sources
+            .get(id)
+            .ok_or_else(|| format!("missing stdlib source {stem}"))?
+            .clone();
+        let lexed = ril_syntax::lexer::lex_with_recovery(&source);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "lex diagnostics in std/{stem}.ril: {:?}",
+            lexed.diagnostics
+        );
+        let parsed =
+            ril_syntax::parser::parse_with_recovery(&source, &lexed.tokens, FileKind::Module);
+        assert!(
+            parsed.diagnostics.is_empty(),
+            "parse diagnostics in std/{stem}.ril: {:?}",
+            parsed.diagnostics
+        );
+        hir_files.push(ril_hir::File::new(
+            source,
+            FileKind::Module,
+            parsed.ast,
+            lexed.tokens,
+        ));
+        targets.insert(id);
+    }
+    let entry = entry.ok_or("missing std/prelude.ril")?;
+    let hir = ril_hir::lower(hir_files, entry).map_err(|diags| format!("hir failed: {diags:?}"))?;
+    let typed =
+        ril_sema::ty::check(hir, None).map_err(|diags| format!("type failed: {diags:?}"))?;
+    let analysis =
+        ril_sema::access::check(&typed).map_err(|diags| format!("access failed: {diags:?}"))?;
+    let report = ril_lint::run_partial(
+        &sources,
+        &targets,
+        Some(&typed),
+        Some(&analysis),
+        &LintConfig::default(),
+    );
+    assert!(
+        report.diagnostics.is_empty(),
+        "stdlib must satisfy default lint rules with zero diagnostics, got: {:#?}",
+        report.diagnostics
+    );
+    Ok(())
+}

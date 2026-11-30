@@ -146,7 +146,7 @@ pub(crate) fn rename(state: &mut LspState, params: &Value) -> Option<Value> {
 fn is_renameable(typed: &TypedProgram, id: DefinitionId) -> bool {
     let def = typed.hir.definition(id);
     def.name.span.file != FileId::BUILTIN
-        && !typed.hir.is_stdlib_file(def.name.span.file)
+        && !typed.hir.is_embedded_stdlib_file(def.name.span.file)
         && !matches!(def.kind, DefinitionKind::Primitive(_))
 }
 
@@ -194,7 +194,7 @@ fn collect_symbol_spans(
         }
     }
     for (span, res) in typed.hir.resolutions() {
-        if span.file == FileId::BUILTIN || typed.hir.is_stdlib_file(span.file) {
+        if span.file == FileId::BUILTIN || typed.hir.is_embedded_stdlib_file(span.file) {
             continue;
         }
         if res.definition() == Some(target_id) {

@@ -1,0 +1,5 @@
+# Repository-level Ril target & lint configuration.
+# Shared by `ril lint`, `ril fmt`, `ril fix`, and `ril check`.
+
+[targets]
+paths = ["std", "examples"]

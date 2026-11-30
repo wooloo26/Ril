@@ -6,6 +6,14 @@ pub mod fix;
 pub mod span;
 pub mod symbol;
 
+/// Directory names skipped during recursive repository / source discovery.
+pub fn is_ignored_dir_name(name: &str) -> bool {
+    matches!(
+        name,
+        ".git" | "target" | ".local" | ".ril-cache" | "node_modules" | ".lake"
+    )
+}
+
 #[macro_export]
 macro_rules! ice {
     ($($arg:tt)*) => {{

@@ -70,9 +70,19 @@ fn collect_paths(path: &Path, paths: &mut Vec<PathBuf>) -> io::Result<()> {
     if path.is_dir() {
         for entry in fs::read_dir(path)? {
             let entry = entry?;
-            if !entry.file_type()?.is_symlink() {
-                collect_paths(&entry.path(), paths)?;
+            let child = entry.path();
+            if entry.file_type()?.is_symlink() {
+                continue;
             }
+            if child.is_dir()
+                && child
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(ril_source::is_ignored_dir_name)
+            {
+                continue;
+            }
+            collect_paths(&child, paths)?;
         }
     } else if path.extension().is_some_and(|ext| ext == "ril") {
         paths.push(path.into());

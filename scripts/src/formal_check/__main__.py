@@ -6,7 +6,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-FORMAL = Path(__file__).resolve().parents[3] / "formal"
+
+def _find_formal_dir() -> Path:
+    here = Path(__file__).resolve()
+    for parent in here.parents:
+        if (parent / "Cargo.toml").is_file() and (parent / "formal").is_dir():
+            return parent / "formal"
+    return here.parents[3] / "formal"
+
+
+FORMAL = _find_formal_dir()
 
 
 def run(*command: str) -> None:
