@@ -4,10 +4,8 @@ namespace RilAccess.Examples.VisibilityExamples
 
 open VisibilityModel
 
-def rilExtIoError : SumDef := ⟨.pubExport, .transparent, true, [0, 1]⟩
-def pkgExtErrno : SumDef := ⟨.pubExport, .transparent, true, [1, 2, 3]⟩
-def emptyOpenFuture : SumDef := ⟨.pubExport, .transparent, true, []⟩
-def opaqueScopeSecret : SumDef := ⟨.pubExport, .opaqueScope, false, [0, 1]⟩
+def pubSumColor : SumDef := ⟨.pubExport, .transparent, [0, 1]⟩
+def opaqueScopeSecret : SumDef := ⟨.pubExport, .opaqueScope, [0, 1]⟩
 
 def publicRoot : DeclarationVisibility := ⟨true, [], .pubExport⟩
 def packageRoot : DeclarationVisibility := ⟨true, [], .pubPkg⟩
@@ -40,21 +38,13 @@ def examples : List (String × Bool) :=
       validTopLevelBinding .pureConst &&
       validTopLevelBinding .metaConst &&
       !validTopLevelBinding .mutableOrLiveState),
-   ("sum: .ril extensible sum closed inside package without wildcard",
-      exhaustiveMatch rilExtIoError .samePkg [0, 1] false),
-   ("sum: .ril extensible sum rejects redundant wildcard inside package when all covered (E0304)",
-      !exhaustiveMatch rilExtIoError .samePkg [0, 1] true),
-   ("sum: .ril extensible sum requires wildcard outside package (E0303)",
-      !exhaustiveMatch rilExtIoError .externalPkg [0, 1] false &&
-      exhaustiveMatch rilExtIoError .externalPkg [0, 1] true),
-   ("sum: extensible sum requires wildcard only outside the defining package when variants are covered",
-      exhaustiveMatch pkgExtErrno .samePkg [1, 2, 3] false &&
-      !exhaustiveMatch pkgExtErrno .samePkg [1, 2, 3] true &&
-      !exhaustiveMatch pkgExtErrno .externalPkg [1, 2, 3] false &&
-      exhaustiveMatch pkgExtErrno .externalPkg [1, 2, 3] true),
-   ("sum: empty extensible { .. } sum admits wildcard externally",
-      exhaustiveMatch emptyOpenFuture .externalPkg [] true &&
-      !exhaustiveMatch emptyOpenFuture .externalPkg [] false),
+   ("sum: public closed sum is exhaustive without wildcard and rejects redundant wildcard (E0304)",
+      exhaustiveMatch pubSumColor .samePkg [0, 1] false &&
+      !exhaustiveMatch pubSumColor .samePkg [0, 1] true &&
+      exhaustiveMatch pubSumColor .externalPkg [0, 1] false &&
+      !exhaustiveMatch pubSumColor .externalPkg [0, 1] true &&
+      exhaustiveMatch pubSumColor .externalPkg [0] true &&
+      !exhaustiveMatch pubSumColor .externalPkg [0] false),
    ("sum: pub opaque sum permits matching within its defining scope (E0308)",
       exhaustiveMatch opaqueScopeSecret .sameScope [0, 1] false &&
       !exhaustiveMatch opaqueScopeSecret .samePkg [0, 1] false &&

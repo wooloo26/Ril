@@ -3468,7 +3468,7 @@ fn access_ledger_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Er
 
 #[test]
 fn visibility_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    check_access_examples("visibility", 12)
+    check_access_examples("visibility", 8)
 }
 
 #[test]

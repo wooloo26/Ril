@@ -1,10 +1,10 @@
 import RilAccess.Model
 
-/-! Package visibility lattice (`private` < `pub(pkg)` < `pub`), contextual package
+/-! Package visibility lattice (`private` < `pkg` < `pub`), contextual package
 import anchors (`pkg`, `ril`, external dependencies), module representation opacity
 (`transparent` vs `opaque`), top-level module purity (`E0906`), exported signature
-and `use` cleanup declaration leak detection (`E0910`), and extensible sum (`..`)
-exhaustiveness across package and `.d.ril` boundaries (`E0303`, `E0304`, `E0308`). -/
+leak detection (`E0910`), and closed sum exhaustiveness across package and `.rili`
+boundaries (`E0303`, `E0304`, `E0308`). -/
 namespace RilAccess.VisibilityModel
 
 inductive Visibility where
@@ -103,27 +103,19 @@ def validTopLevelBinding : TopLevelBindingKind → Bool
 structure SumDef where
   vis : Visibility
   op : Opacity
-  extensible : Bool
   variants : List Nat
   deriving Repr, DecidableEq
 
 def canMatchVariants (s : SumDef) (ctx : ObserverContext) : Bool :=
   representationTransparent s.vis s.op ctx
 
-def requiresWildcard (s : SumDef) (ctx : ObserverContext) : Bool :=
-  s.extensible && decide (ctx = .externalPkg)
-
-/-- Exhaustiveness and non-redundancy check for sum pattern matching:
-- Open sums (`requiresWildcard = true`) require a wildcard arm even if all currently
-  declared variants are listed.
-- Closed sums (`requiresWildcard = false`) require either every declared variant
-  without a redundant wildcard, or a proper subset with a wildcard arm. -/
+/-- Exhaustiveness and non-redundancy check for closed sum pattern matching:
+matching requires either every declared variant without a redundant wildcard,
+or a proper subset with a wildcard arm. -/
 def exhaustiveMatch (s : SumDef) (ctx : ObserverContext) (covered : List Nat) (hasWildcard : Bool) : Bool :=
   canMatchVariants s ctx &&
   let allDeclaredCovered := s.variants.all (fun v => decide (v ∈ covered))
-  if requiresWildcard s ctx then
-    hasWildcard
-  else if hasWildcard then
+  if hasWildcard then
     !allDeclaredCovered
   else
     allDeclaredCovered
@@ -161,26 +153,14 @@ theorem topLevel_rejects_mutable_and_live_state :
     validTopLevelBinding .mutableOrLiveState = false := by
   decide
 
-theorem extensible_closed_inside_pkg {s : SumDef} {ctx : ObserverContext} {covered : List Nat}
-    (hctx : ctx = .sameScope ∨ ctx = .samePkg)
+theorem closed_sum_exhaustiveness {s : SumDef} {ctx : ObserverContext} {covered : List Nat}
     (hcan : canMatchVariants s ctx = true)
     (hall : ∀ v ∈ s.variants, v ∈ covered) :
     exhaustiveMatch s ctx covered false = true ∧
       exhaustiveMatch s ctx covered true = false := by
-  have hreq : requiresWildcard s ctx = false := by
-    rcases hctx with rfl | rfl <;> simp [requiresWildcard]
   have hallBool : (s.variants.all fun v => decide (v ∈ covered)) = true :=
     List.all_eq_true.mpr (fun v hv => decide_eq_true (hall v hv))
-  simp [exhaustiveMatch, hcan, hreq, hallBool]
-
-theorem extensible_open_outside_pkg {s : SumDef} {covered : List Nat}
-    (hext : s.extensible = true)
-    (hcan : canMatchVariants s .externalPkg = true) :
-    exhaustiveMatch s .externalPkg covered false = false ∧
-      exhaustiveMatch s .externalPkg covered true = true := by
-  have hreq : requiresWildcard s .externalPkg = true := by
-    simp [requiresWildcard, hext]
-  simp [exhaustiveMatch, hcan, hreq]
+  simp [exhaustiveMatch, hcan, hallBool]
 
 theorem opaqueScope_sum_blocks_outside_scope_match {s : SumDef} {ctx : ObserverContext}
     {covered : List Nat} {hasWildcard : Bool}

@@ -72,7 +72,7 @@ def cases : List (String × Bool × Bool) :=
     [some "Ok", none []].all (canExit · [outer, fallback]), false),
    ("returned_nominal_field_keeps_its_result_obligation",
     canExit (receive [⟨[0], "Ok", Option.some 1⟩]) [fallback], false),
-   ("specialized_nominal_layout_exposes_the_result_to_inner",
+   ("specialized_nominal_layout_exposes_the_result_to_raw",
     canExit (receive [⟨[0], "Ok", Option.some 1⟩, ⟨[1, 0], "Ok", Option.some 2⟩])
       [⟨[([0], "Ok"), ([1, 0], "Ok")], true⟩], true),
    ("returned_option_can_be_inspected_in_both_variants",

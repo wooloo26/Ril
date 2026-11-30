@@ -231,16 +231,10 @@ structure VisibilityGuarantees : Prop where
     VisibilityModel.validTopLevelBinding .pureConst = true ∧
     VisibilityModel.validTopLevelBinding .metaConst = true ∧
     VisibilityModel.validTopLevelBinding .mutableOrLiveState = false
-  sumClosedInPkg : ∀ (s : VisibilityModel.SumDef) ctx covered,
-    (ctx = .sameScope ∨ ctx = .samePkg) →
+  closedSumExhaustiveness : ∀ (s : VisibilityModel.SumDef) ctx covered,
     VisibilityModel.canMatchVariants s ctx = true → (∀ v ∈ s.variants, v ∈ covered) →
       VisibilityModel.exhaustiveMatch s ctx covered false = true ∧
         VisibilityModel.exhaustiveMatch s ctx covered true = false
-  extensibleOpenExternally : ∀ (s : VisibilityModel.SumDef) covered,
-    s.extensible = true →
-    VisibilityModel.canMatchVariants s .externalPkg = true →
-      VisibilityModel.exhaustiveMatch s .externalPkg covered false = false ∧
-        VisibilityModel.exhaustiveMatch s .externalPkg covered true = true
   opaqueScopeSumBlocksOutsideMatch : ∀ (s : VisibilityModel.SumDef) ctx covered hasWildcard,
     s.op = .opaqueScope → ctx ≠ .sameScope →
       VisibilityModel.exhaustiveMatch s ctx covered hasWildcard = false
@@ -396,8 +390,7 @@ theorem verified : Guarantees where
   visibility := ⟨VisibilityModel.opaqueScope_boundary,
     VisibilityModel.signature_visibility_iff,
     VisibilityModel.topLevel_rejects_mutable_and_live_state,
-    fun _ _ _ => VisibilityModel.extensible_closed_inside_pkg,
-    fun _ _ => VisibilityModel.extensible_open_outside_pkg,
+    fun _ _ _ => VisibilityModel.closed_sum_exhaustiveness,
     fun _ _ _ _ hop hout => VisibilityModel.opaqueScope_sum_blocks_outside_scope_match hop hout,
     VisibilityModel.pkg_anchor_isolates_package_visibility,
     fun _ _ _ _ hmem => VisibilityModel.enclosing_sub_caps_pathVisibility hmem⟩

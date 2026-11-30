@@ -549,11 +549,7 @@ def visibilityCases : List (String × Bool) :=
    ("public_signature_cannot_expose_package_item", signatureWellFormed publicRoot [packageRoot]),
    ("opaque_converts_inside_scope", representationTransparent .priv .opaqueScope .sameScope),
    ("opaque_member_outside_scope", representationTransparent .pubExport .opaqueScope .samePkg),
-   ("no_top_level_var", validTopLevelBinding .mutableOrLiveState),
-   ("extensible_sum_closes_inside_package", exhaustiveMatch rilExtIoError .samePkg [0, 1] false),
-   ("extensible_sum_redundant_wildcard_inside_package", exhaustiveMatch rilExtIoError .samePkg [0, 1] true),
-   ("extensible_sum_needs_wildcard_across_packages", exhaustiveMatch rilExtIoError .externalPkg [0, 1] false),
-   ("extensible_sum_wildcard_covers_other_packages", exhaustiveMatch pkgExtErrno .externalPkg [1, 2, 3] true)]
+   ("no_top_level_var", validTopLevelBinding .mutableOrLiveState)]
 
 def main (args : List String) : IO Unit := do
   let stdin ← IO.getStdin
