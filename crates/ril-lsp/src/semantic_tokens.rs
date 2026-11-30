@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, HashSet};
 
 use ril_hir::{DefinitionId, DefinitionKind, Program};
 use ril_sema::ty::TypedProgram;
-use ril_source::span::{FileId, Span};
+use ril_source::span::{FileId, SourceFile, Span};
 use ril_syntax::{
-    lexer::Kind,
-    syntax::{Expr, Member, Pattern, StmtKind},
+    lexer::{self, Kind, Token, Trivia, TriviaKind, Word},
+    syntax::{Expr, Member, Pattern, StmtKind, Type},
 };
 use serde_json::{Value, json};
 
-use crate::{analysis::LspState, protocol::offset_to_line_col};
+use crate::{analysis::LspState, protocol::uri_to_logical_path};
 
 pub(crate) const TOKEN_TYPES: &[&str] = &[
     "namespace",     // 0
@@ -20,7 +20,13 @@ pub(crate) const TOKEN_TYPES: &[&str] = &[
     "variable",      // 5
     "property",      // 6
     "enumMember",    // 7
-    "macro",         // 8
+    "macro",         // 8 (effects: @io, @fn, @Eff, eff decls)
+    "keyword",       // 9
+    "modifier",      // 10 (mut, ^mut, ref, new, via, infer, pub, pkg, meta, opaque, linear, &...)
+    "comment",       // 11
+    "string",        // 12
+    "number",        // 13
+    "operator",      // 14
 ];
 
 pub(crate) const TOKEN_MODIFIERS: &[&str] = &[
@@ -28,6 +34,7 @@ pub(crate) const TOKEN_MODIFIERS: &[&str] = &[
     "readonly",       // bit 1 (2)
     "modification",   // bit 2 (4)
     "defaultLibrary", // bit 3 (8)
+    "documentation",  // bit 4 (16)
 ];
 
 const TT_NAMESPACE: u32 = 0;
@@ -39,11 +46,18 @@ const TT_VARIABLE: u32 = 5;
 const TT_PROPERTY: u32 = 6;
 const TT_ENUM_MEMBER: u32 = 7;
 const TT_MACRO: u32 = 8;
+const TT_KEYWORD: u32 = 9;
+const TT_MODIFIER: u32 = 10;
+const TT_COMMENT: u32 = 11;
+const TT_STRING: u32 = 12;
+const TT_NUMBER: u32 = 13;
+const TT_OPERATOR: u32 = 14;
 
 const MOD_DECLARATION: u32 = 1 << 0;
 const MOD_READONLY: u32 = 1 << 1;
 const MOD_MODIFICATION: u32 = 1 << 2;
 const MOD_DEFAULT_LIB: u32 = 1 << 3;
+const MOD_DOCUMENTATION: u32 = 1 << 4;
 
 pub(crate) fn legend_json() -> Value {
     json!({
@@ -64,26 +78,51 @@ pub(crate) fn semantic_tokens_full(state: &mut LspState, params: &Value) -> Valu
     let Some(uri) = params.pointer("/textDocument/uri").and_then(Value::as_str) else {
         return json!({ "data": [] });
     };
-    let Some((ws, typed)) = state.best_typed(uri) else {
+    let Some(live_text) = state.documents.get(uri).cloned() else {
         return json!({ "data": [] });
     };
-    let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical) else {
+    let logical = uri_to_logical_path(uri);
+    let Ok(live_source) =
+        SourceFile::from_bytes(FileId::from_path(&logical), logical, live_text.as_bytes())
+    else {
         return json!({ "data": [] });
     };
-    let data = compute_tokens_for_file(&typed, file.id);
+
+    // Only overlay HIR/AST semantic tokens when the cached `TypedProgram` matches `live_text`
+    // byte-for-byte; otherwise fall back cleanly to the live lexer+trivia pass (zero stale drift).
+    let data = if let Some((ws, typed)) = state.best_typed(uri)
+        && let Some(file) = typed.hir.files().find(|f| f.path == ws.entry_logical)
+        && file.source_text() == live_text
+    {
+        compute_tokens_for_file(&typed, file.id, &live_source)
+    } else {
+        compute_lexical_tokens_only(&live_source)
+    };
     json!({ "data": data })
 }
 
-pub(crate) fn compute_tokens_for_file(typed: &TypedProgram, file_id: FileId) -> Vec<u32> {
+fn compute_lexical_tokens_only(source: &SourceFile) -> Vec<u32> {
+    let text = source.text();
+    let lexed = lexer::lex_with_recovery(source);
+    let mut tokens_by_start: BTreeMap<usize, RawToken> = BTreeMap::new();
+    collect_lexical_tokens(text, &lexed.tokens, &lexed.trivia, &mut tokens_by_start);
+    encode_tokens(text, &tokens_by_start)
+}
+
+pub(crate) fn compute_tokens_for_file(
+    typed: &TypedProgram,
+    file_id: FileId,
+    live_source: &SourceFile,
+) -> Vec<u32> {
     let hir = &typed.hir;
     let file = hir.file(file_id);
     let text = file.source_text();
 
-    // Collect parameter DefinitionIds & mutable/var local DefinitionIds from AST.
     let mut param_defs: HashSet<DefinitionId> = HashSet::new();
     let mut mutable_defs: HashSet<DefinitionId> = HashSet::new();
     let mut tokens_by_start: BTreeMap<usize, RawToken> = BTreeMap::new();
 
+    // Layer 1 (highest priority): AST structural roles & HIR semantic declarations/resolutions.
     collect_ast_roles(
         hir,
         file,
@@ -92,7 +131,7 @@ pub(crate) fn compute_tokens_for_file(typed: &TypedProgram, file_id: FileId) -> 
         &mut tokens_by_start,
     );
 
-    // 1. Classify all declarations in this file.
+    // 1a. All declarations in this file.
     for (def_id, def) in hir.definitions() {
         if def.name.span.file != file_id || def.name.value == "_" {
             continue;
@@ -102,120 +141,292 @@ pub(crate) fn compute_tokens_for_file(typed: &TypedProgram, file_id: FileId) -> 
             continue;
         };
         mods |= MOD_DECLARATION;
-        insert_single_line_token(&mut tokens_by_start, text, def.name.span, tt, mods);
+        insert_token(&mut tokens_by_start, text, def.name.span, tt, mods);
     }
 
-    // 2. Classify all resolved references in this file.
-    for (span, res) in hir.resolutions() {
+    // 1b. Single-segment resolved references first (so `Shape` in `Shape::Rect` stays `type`
+    // and `Eff` in `Eff::op` stays `macro` before multi-segment fallback runs).
+    let mut multi_segment_refs: Vec<(Span, ril_hir::Resolution)> = Vec::new();
+    for (&span, &res) in hir.resolutions() {
         if span.file != file_id {
             continue;
         }
-        // Only highlight single-identifier spans (skip multi-segment paths like `Array::map`;
-        // individual segments carry their own resolution or are handled below).
         let Some(slice) = text.get(span.start..span.end) else {
             continue;
         };
-        if slice.is_empty() || slice.contains("::") || slice.contains('\n') {
-            // For `Mod::member` resolved as a whole path span, highlight the trailing member segment!
-            if let Some(colon_idx) = slice.rfind("::") {
-                let member_start = span.start + colon_idx + 2;
-                let member_span = Span::new(file_id, member_start, span.end);
-                if let Some(def_id) = res.definition()
-                    && let Some((tt, mods)) =
-                        classify_definition(hir, def_id, &param_defs, &mutable_defs)
-                {
-                    insert_single_line_token(&mut tokens_by_start, text, member_span, tt, mods);
-                }
-                // Highlight leading module segment(s) as namespace if not already classified.
-                let head_end = span.start + colon_idx;
-                if let Some(head_str) = text.get(span.start..head_end) {
-                    let mut seg_offset = span.start;
-                    for seg in head_str.split("::") {
-                        let seg_end = seg_offset + seg.len();
-                        if !seg.is_empty() && !tokens_by_start.contains_key(&seg_offset) {
-                            insert_single_line_token(
-                                &mut tokens_by_start,
-                                text,
-                                Span::new(file_id, seg_offset, seg_end),
-                                TT_NAMESPACE,
-                                0,
-                            );
-                        }
-                        seg_offset = seg_end + 2;
+        if slice.is_empty() || slice.contains('\n') {
+            continue;
+        }
+        if slice.contains("::") {
+            multi_segment_refs.push((span, res));
+            continue;
+        }
+        if let Some((tt, mods)) = classify_resolution(hir, res, &param_defs, &mutable_defs) {
+            insert_token(&mut tokens_by_start, text, span, tt, mods);
+        }
+    }
+
+    // 1c. Multi-segment resolved paths: highlight the trailing member segment.
+    for (span, res) in multi_segment_refs {
+        let Some(slice) = text.get(span.start..span.end) else {
+            continue;
+        };
+        if let Some(colon_idx) = slice.rfind("::") {
+            let tail_start = span.start + colon_idx + 2;
+            let tail_span = Span::new(file_id, tail_start, span.end);
+            if let Some((tt, mods)) = classify_resolution(hir, res, &param_defs, &mutable_defs) {
+                insert_token(&mut tokens_by_start, text, tail_span, tt, mods);
+            }
+        }
+    }
+
+    // Layer 2 (lexical fill): exact `ril-syntax` lexer tokens & trivia (comments, strings,
+    // interpolations, numbers, keywords, modifiers, @effects, &state clauses, operators).
+    let lexed = lexer::lex_with_recovery(live_source);
+    collect_lexical_tokens(text, &lexed.tokens, &lexed.trivia, &mut tokens_by_start);
+
+    encode_tokens(text, &tokens_by_start)
+}
+
+fn classify_resolution(
+    hir: &Program,
+    res: ril_hir::Resolution,
+    param_defs: &HashSet<DefinitionId>,
+    mutable_defs: &HashSet<DefinitionId>,
+) -> Option<(u32, u32)> {
+    match res {
+        ril_hir::Resolution::Definition(def_id) => {
+            classify_definition(hir, def_id, param_defs, mutable_defs)
+        }
+        ril_hir::Resolution::Module(_) => Some((TT_NAMESPACE, 0)),
+        ril_hir::Resolution::TypeAndModule(def_id, _) => {
+            classify_definition(hir, def_id, param_defs, mutable_defs)
+        }
+    }
+}
+
+fn collect_lexical_tokens(
+    text: &str,
+    tokens: &[Token],
+    trivia: &[Trivia],
+    tokens_by_start: &mut BTreeMap<usize, RawToken>,
+) {
+    // 1. Comments & doc-comment fenced example preservation.
+    collect_comment_tokens(text, trivia, tokens_by_start);
+
+    // 2. Lexer tokens in exact token order.
+    let len = tokens.len();
+    let mut i = 0usize;
+    while i < len {
+        let Some(tok) = tokens.get(i) else {
+            break;
+        };
+        let tok_txt = text.get(tok.span.start..tok.span.end).unwrap_or("");
+
+        match tok.kind {
+            Kind::Word(Word::Keyword) => {
+                let (tt, mods) = match tok_txt {
+                    "let" | "var" | "fn" | "ctl" | "type" | "eff" | "sub" => {
+                        (TT_KEYWORD, MOD_DECLARATION)
                     }
+                    "true" | "false" => (TT_KEYWORD, MOD_READONLY),
+                    "pub" | "pkg" | "meta" | "mut" | "ref" | "new" | "via" | "infer" => {
+                        (TT_MODIFIER, 0)
+                    }
+                    _ => (TT_KEYWORD, 0),
+                };
+                insert_token(tokens_by_start, text, tok.span, tt, mods);
+            }
+            Kind::Word(Word::Primitive) => {
+                insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
+            }
+            Kind::Word(Word::Value) => {
+                // Contextual `opaque` / `linear` modifiers before `type` (e.g. `opaque linear type`).
+                if is_contextual_type_modifier(text, tokens, i) {
+                    insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
                 }
             }
-            continue;
-        }
-        if tokens_by_start.contains_key(&span.start) {
-            continue;
-        }
-        if let Some(def_id) = res.definition() {
-            if let Some((tt, mods)) = classify_definition(hir, def_id, &param_defs, &mutable_defs) {
-                insert_single_line_token(&mut tokens_by_start, text, *span, tt, mods);
+            Kind::Word(Word::Pascal) => {
+                if tok_txt == "Type" {
+                    insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
+                } else if tok_txt == "Super" {
+                    insert_token(tokens_by_start, text, tok.span, TT_NAMESPACE, 0);
+                }
             }
-        } else if res.module().is_some() {
-            insert_single_line_token(&mut tokens_by_start, text, *span, TT_NAMESPACE, 0);
+            Kind::Int | Kind::Float | Kind::TupleIndex => {
+                insert_token(tokens_by_start, text, tok.span, TT_NUMBER, 0);
+            }
+            Kind::StringStart => {
+                // If unterminated on this line, color to EOL so syntax-broken strings still look right.
+                let has_end_same_line = tokens.get(i + 1..).is_some_and(|rest| {
+                    for next in rest {
+                        if next.kind == Kind::Newline {
+                            return false;
+                        }
+                        if next.kind == Kind::StringEnd {
+                            return true;
+                        }
+                    }
+                    false
+                });
+                if has_end_same_line {
+                    insert_token(tokens_by_start, text, tok.span, TT_STRING, 0);
+                } else {
+                    let line_end = text
+                        .get(tok.span.start..)
+                        .and_then(|s| s.find('\n'))
+                        .map_or(text.len(), |rel| tok.span.start + rel);
+                    insert_token(
+                        tokens_by_start,
+                        text,
+                        Span::new(tok.span.file, tok.span.start, line_end),
+                        TT_STRING,
+                        0,
+                    );
+                }
+            }
+            Kind::StringChunk
+            | Kind::StringEnd
+            | Kind::RawString
+            | Kind::Bytes
+            | Kind::RawBytes => {
+                insert_token(tokens_by_start, text, tok.span, TT_STRING, 0);
+            }
+            Kind::InterpolationStart | Kind::InterpolationEnd => {
+                insert_token(tokens_by_start, text, tok.span, TT_OPERATOR, 0);
+            }
+            Kind::Punctuation => {
+                if tok_txt == "^mut" {
+                    insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
+                } else if tok_txt == "@" {
+                    if let Some(next) = tokens.get(i + 1)
+                        && next.tight_left
+                    {
+                        let next_txt = text.get(next.span.start..next.span.end).unwrap_or("");
+                        if matches!(next_txt, "io" | "fn") {
+                            let merged = Span::new(tok.span.file, tok.span.start, next.span.end);
+                            insert_token(tokens_by_start, text, merged, TT_MACRO, MOD_DEFAULT_LIB);
+                            i += 2;
+                            continue;
+                        }
+                        if next_txt == "&" {
+                            insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
+                            insert_token(tokens_by_start, text, next.span, TT_MODIFIER, 0);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    // For `@Eff` / `@Mod::Eff` / bare `@`, color `@` alone as `macro` so HIR
+                    // colors `Mod` as `namespace` and `Eff` as `macro` with zero span overlap.
+                    insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
+                } else if tok_txt == "&" {
+                    if let Some(next) = tokens.get(i + 1)
+                        && next.tight_left
+                    {
+                        let next_txt = text.get(next.span.start..next.span.end).unwrap_or("");
+                        if matches!(next_txt, "^mut" | "capture" | "up" | "return") {
+                            let merged = Span::new(tok.span.file, tok.span.start, next.span.end);
+                            insert_token(tokens_by_start, text, merged, TT_MODIFIER, 0);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                    insert_token(tokens_by_start, text, tok.span, TT_OPERATOR, 0);
+                } else if is_operator_punctuation(tok_txt) {
+                    insert_token(tokens_by_start, text, tok.span, TT_OPERATOR, 0);
+                }
+            }
+            Kind::Word(Word::Constant | Word::Wildcard)
+            | Kind::Newline
+            | Kind::Unknown
+            | Kind::Eof => {}
         }
+        i += 1;
     }
+}
 
-    // 3. Highlight `@io` / `@Effect` annotations via lexer tokens.
-    let lex_tokens = file.tokens();
-    for pair in lex_tokens.windows(2) {
-        if let [at_tok, name_tok] = pair
-            && at_tok.text(file.source()) == "@"
-            && matches!(name_tok.kind, Kind::Word(_))
-            && at_tok.span.end == name_tok.span.start
-        {
-            let full = Span::new(file_id, at_tok.span.start, name_tok.span.end);
-            insert_single_line_token(&mut tokens_by_start, text, full, TT_MACRO, 0);
-        }
-    }
-
-    // Delta-encode tokens in strict non-overlapping sorted order (UTF-16 columns).
-    let mut encoded = Vec::with_capacity(tokens_by_start.len() * 5);
-    let mut prev_line = 0u32;
-    let mut prev_col = 0u32;
-    let mut prev_end_byte = 0usize;
-
-    for tok in tokens_by_start.values() {
-        if tok.start < prev_end_byte || tok.end <= tok.start {
+fn collect_comment_tokens(
+    text: &str,
+    trivia: &[Trivia],
+    tokens_by_start: &mut BTreeMap<usize, RawToken>,
+) {
+    let mut in_doc_fence = false;
+    for tr in trivia {
+        if tr.kind != TriviaKind::LineComment {
             continue;
         }
-        let Some(slice) = text.get(tok.start..tok.end) else {
+        let Some(slice) = text.get(tr.span.start..tr.span.end) else {
             continue;
         };
-        if slice.contains('\n') {
-            continue;
-        }
-        let (line, col) = offset_to_line_col(text, tok.start);
-        let utf16_len: usize = slice.chars().map(char::len_utf16).sum();
-        if utf16_len == 0 {
-            continue;
-        }
-        let line_u32 = u32::try_from(line).unwrap_or(0);
-        let col_u32 = u32::try_from(col).unwrap_or(0);
-        let len_u32 = u32::try_from(utf16_len).unwrap_or(0);
-
-        let delta_line = line_u32.saturating_sub(prev_line);
-        let delta_start = if delta_line == 0 {
-            col_u32.saturating_sub(prev_col)
+        let body = slice.strip_prefix("--").unwrap_or("").trim();
+        if !in_doc_fence {
+            if body.starts_with("```ril") {
+                in_doc_fence = true;
+                insert_token(
+                    tokens_by_start,
+                    text,
+                    tr.span,
+                    TT_COMMENT,
+                    MOD_DOCUMENTATION,
+                );
+            } else {
+                insert_token(tokens_by_start, text, tr.span, TT_COMMENT, 0);
+            }
+        } else if body == "```" {
+            in_doc_fence = false;
+            insert_token(
+                tokens_by_start,
+                text,
+                tr.span,
+                TT_COMMENT,
+                MOD_DOCUMENTATION,
+            );
         } else {
-            col_u32
-        };
-        encoded.extend_from_slice(&[
-            delta_line,
-            delta_start,
-            len_u32,
-            tok.token_type,
-            tok.modifiers,
-        ]);
-        prev_line = line_u32;
-        prev_col = col_u32;
-        prev_end_byte = tok.end;
+            // Inside a `-- ```ril` doc example: only tag the leading `--` as comment so
+            // TextMate's embedded `source.ril` highlighting stays visible on the example body.
+            let prefix_end = (tr.span.start + 2).min(tr.span.end);
+            insert_token(
+                tokens_by_start,
+                text,
+                Span::new(tr.span.file, tr.span.start, prefix_end),
+                TT_COMMENT,
+                MOD_DOCUMENTATION,
+            );
+        }
     }
+}
 
-    encoded
+fn is_contextual_type_modifier(text: &str, tokens: &[Token], idx: usize) -> bool {
+    let Some(tok) = tokens.get(idx) else {
+        return false;
+    };
+    let tok_txt = text.get(tok.span.start..tok.span.end).unwrap_or("");
+    if !matches!(tok_txt, "opaque" | "linear") {
+        return false;
+    }
+    let next_word = |offset: usize| -> Option<&str> {
+        let mut cursor = idx + 1;
+        let mut seen = 0usize;
+        while let Some(t) = tokens.get(cursor) {
+            if t.kind == Kind::Newline {
+                return None;
+            }
+            if seen == offset {
+                return text.get(t.span.start..t.span.end);
+            }
+            seen += 1;
+            cursor += 1;
+        }
+        None
+    };
+    matches!(next_word(0), Some("type"))
+        || (matches!(next_word(0), Some("linear" | "opaque"))
+            && matches!(next_word(1), Some("type")))
+}
+
+fn is_operator_punctuation(tok: &str) -> bool {
+    // Exclude pure structural brackets & separators so VS Code's Bracket Pair Colorization works cleanly.
+    !matches!(tok, "(" | ")" | "[" | "]" | "{" | "}" | ".{" | "," | ";")
 }
 
 fn collect_ast_roles(
@@ -225,48 +436,81 @@ fn collect_ast_roles(
     mutable_defs: &mut HashSet<DefinitionId>,
     tokens_by_start: &mut BTreeMap<usize, RawToken>,
 ) {
-    let text = file.source_text();
     let file_id = file.id;
+    let text = file.source_text();
 
-    // Function & closure parameters -> `parameter` (orange italic in Monokai!).
-    for stmt in file.ast.statements() {
-        match &stmt.value.kind {
-            StmtKind::Function(fun) => {
-                for p in &fun.signature.params {
-                    if let Some(name) = &p.name {
-                        if let Some(id) = hir.resolve(name.span).and_then(|r| r.definition()) {
-                            param_defs.insert(id);
-                            if matches!(
-                                p.mode,
+    let mut def_by_span: BTreeMap<(usize, usize), DefinitionId> = BTreeMap::new();
+    for (id, def) in hir.definitions() {
+        if def.name.span.file == file_id {
+            def_by_span.insert((def.name.span.start, def.name.span.end), id);
+        }
+    }
+
+    // Track ALL mutable/shared/var pattern bindings (bindings, destructuring, for, if let, match).
+    for pat in file.ast.patterns() {
+        match &pat.value {
+            Pattern::Binding(storage, name) => {
+                if (storage.variable
+                    || matches!(
+                        storage.mode,
+                        ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
+                    ))
+                    && let Some(&id) = def_by_span.get(&(name.span.start, name.span.end))
+                {
+                    mutable_defs.insert(id);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for f in fields {
+                    if f.name.span.file == file_id {
+                        if f.pattern.is_some() {
+                            insert_token(tokens_by_start, text, f.name.span, TT_PROPERTY, 0);
+                        } else if (f.storage.variable
+                            || matches!(
+                                f.storage.mode,
                                 ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
-                            ) {
-                                mutable_defs.insert(id);
-                            }
-                        } else if name.value != "_" {
-                            insert_single_line_token(
-                                tokens_by_start,
-                                text,
-                                name.span,
-                                TT_PARAMETER,
-                                MOD_DECLARATION,
-                            );
+                            ))
+                            && let Some(&id) =
+                                def_by_span.get(&(f.name.span.start, f.name.span.end))
+                        {
+                            mutable_defs.insert(id);
                         }
                     }
                 }
             }
-            StmtKind::Binding {
-                storage, pattern, ..
-            } => {
-                let is_mut = storage.variable
-                    || matches!(
-                        storage.mode,
-                        ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
-                    );
-                if is_mut
-                    && let Pattern::Binding(_, name) = &file.ast.pattern(*pattern).value
-                    && let Some(id) = hir.resolve(name.span).and_then(|r| r.definition())
-                {
-                    mutable_defs.insert(id);
+            _ => {}
+        }
+    }
+
+    for stmt in file.ast.statements() {
+        match &stmt.value.kind {
+            StmtKind::Function(fun) => {
+                for param in &fun.signature.params {
+                    if let Some(name) = &param.name
+                        && let Some(&id) = def_by_span.get(&(name.span.start, name.span.end))
+                    {
+                        param_defs.insert(id);
+                        if matches!(
+                            param.mode,
+                            ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
+                        ) {
+                            mutable_defs.insert(id);
+                        }
+                    }
+                }
+            }
+            StmtKind::Import(imp) => {
+                if let Some(file_segs) = &imp.file {
+                    for seg in file_segs {
+                        if seg.span.file == file_id {
+                            insert_token(tokens_by_start, text, seg.span, TT_NAMESPACE, 0);
+                        }
+                    }
+                }
+                for seg in &imp.modules {
+                    if seg.span.file == file_id {
+                        insert_token(tokens_by_start, text, seg.span, TT_NAMESPACE, 0);
+                    }
                 }
             }
             _ => {}
@@ -276,31 +520,16 @@ fn collect_ast_roles(
     for expr in file.ast.expressions() {
         match &expr.value {
             Expr::Closure { params, .. } => {
-                for p in params {
-                    if let Some(name) = &p.name {
-                        if let Some(id) = hir.resolve(name.span).and_then(|r| r.definition()) {
-                            param_defs.insert(id);
-                            if matches!(
-                                p.mode,
-                                ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
-                            ) {
-                                mutable_defs.insert(id);
-                            }
-                        } else if name.value != "_" {
-                            let mut mods = MOD_DECLARATION;
-                            if matches!(
-                                p.mode,
-                                ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
-                            ) {
-                                mods |= MOD_MODIFICATION;
-                            }
-                            insert_single_line_token(
-                                tokens_by_start,
-                                text,
-                                name.span,
-                                TT_PARAMETER,
-                                mods,
-                            );
+                for param in params {
+                    if let Some(name) = &param.name
+                        && let Some(&id) = def_by_span.get(&(name.span.start, name.span.end))
+                    {
+                        param_defs.insert(id);
+                        if matches!(
+                            param.mode,
+                            ril_syntax::syntax::Mode::Mut | ril_syntax::syntax::Mode::Shared
+                        ) {
+                            mutable_defs.insert(id);
                         }
                     }
                 }
@@ -310,19 +539,31 @@ fn collect_ast_roles(
                 ..
             } => {
                 if name.span.file == file_id {
-                    insert_single_line_token(tokens_by_start, text, name.span, TT_PROPERTY, 0);
+                    insert_token(tokens_by_start, text, name.span, TT_PROPERTY, 0);
+                }
+            }
+            Expr::Accessor(steps) => {
+                for step in steps {
+                    if let (_, Member::Name(name)) = step
+                        && name.span.file == file_id
+                    {
+                        insert_token(tokens_by_start, text, name.span, TT_PROPERTY, 0);
+                    }
                 }
             }
             Expr::Record { fields, .. } => {
                 for f in fields {
-                    if f.name.span.file == file_id {
-                        insert_single_line_token(
-                            tokens_by_start,
-                            text,
-                            f.name.span,
-                            TT_PROPERTY,
-                            0,
-                        );
+                    if f.name.span.file == file_id && f.value.is_some() {
+                        insert_token(tokens_by_start, text, f.name.span, TT_PROPERTY, 0);
+                    }
+                }
+            }
+            Expr::Call { args, .. } | Expr::Wrap { args, .. } => {
+                for arg in args {
+                    if let Some(name) = &arg.name
+                        && name.span.file == file_id
+                    {
+                        insert_token(tokens_by_start, text, name.span, TT_PARAMETER, 0);
                     }
                 }
             }
@@ -331,18 +572,27 @@ fn collect_ast_roles(
     }
 
     for ty_node in file.ast.types_iter() {
-        if let ril_syntax::syntax::Type::Record { fields, .. } = &ty_node.value {
-            for f in fields {
-                if f.name.span.file == file_id {
-                    insert_single_line_token(
-                        tokens_by_start,
-                        text,
-                        f.name.span,
-                        TT_PROPERTY,
-                        MOD_DECLARATION,
-                    );
+        match &ty_node.value {
+            Type::Record { fields, .. } => {
+                for f in fields {
+                    if f.name.span.file == file_id {
+                        insert_token(
+                            tokens_by_start,
+                            text,
+                            f.name.span,
+                            TT_PROPERTY,
+                            MOD_DECLARATION,
+                        );
+                    }
                 }
             }
+            Type::Project {
+                field: Member::Name(name),
+                ..
+            } if name.span.file == file_id => {
+                insert_token(tokens_by_start, text, name.span, TT_PROPERTY, 0);
+            }
+            _ => {}
         }
     }
 }
@@ -354,25 +604,20 @@ fn classify_definition(
     mutable_defs: &HashSet<DefinitionId>,
 ) -> Option<(u32, u32)> {
     let def = hir.definition(def_id);
-    let is_std = def.name.span.file == FileId::BUILTIN || hir.is_stdlib_file(def.name.span.file);
+    let is_std =
+        def.name.span.file == FileId::BUILTIN || hir.is_embedded_stdlib_file(def.name.span.file);
     let std_mod = if is_std { MOD_DEFAULT_LIB } else { 0 };
 
     match def.kind {
         DefinitionKind::Function => Some((TT_FUNCTION, std_mod)),
         DefinitionKind::Primitive(_) => {
-            // Distinguish primitive types (`int`, `str`, `Draft`) from primitive functions (`len`, `push`).
             let first_upper = def
                 .name
                 .value
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_uppercase());
-            if first_upper
-                || matches!(
-                    def.name.value.as_str(),
-                    "bool" | "int" | "f64" | "str" | "bytes" | "never"
-                )
-            {
+            if first_upper || lexer::PRIMITIVES.contains(&def.name.value.as_str()) {
                 Some((TT_TYPE, MOD_DEFAULT_LIB))
             } else {
                 Some((TT_FUNCTION, MOD_DEFAULT_LIB))
@@ -403,25 +648,293 @@ fn classify_definition(
     }
 }
 
-fn insert_single_line_token(
+/// Inserts a token span into `map`, splitting multiline spans (e.g. raw strings) per line and
+/// skipping any sub-span that overlaps an already-inserted higher-priority token.
+fn insert_token(
     map: &mut BTreeMap<usize, RawToken>,
     text: &str,
     span: Span,
     token_type: u32,
     modifiers: u32,
 ) {
-    if span.end <= span.start || span.end > text.len() {
+    if span.start >= span.end || span.end > text.len() {
         return;
     }
-    if text
-        .get(span.start..span.end)
-        .is_some_and(|s| !s.contains('\n'))
+    let Some(slice) = text.get(span.start..span.end) else {
+        return;
+    };
+    if !slice.contains('\n') {
+        insert_if_unoccupied(map, span.start, span.end, token_type, modifiers);
+        return;
+    }
+    let mut line_start = span.start;
+    for segment in slice.split('\n') {
+        let seg_trimmed = segment.strip_suffix('\r').unwrap_or(segment);
+        if !seg_trimmed.is_empty() {
+            let seg_end = line_start + seg_trimmed.len();
+            insert_if_unoccupied(map, line_start, seg_end, token_type, modifiers);
+        }
+        line_start += segment.len() + 1;
+    }
+}
+
+fn insert_if_unoccupied(
+    map: &mut BTreeMap<usize, RawToken>,
+    start: usize,
+    end: usize,
+    token_type: u32,
+    modifiers: u32,
+) {
+    if start >= end {
+        return;
+    }
+    if let Some((_, prev)) = map.range(..=start).next_back()
+        && prev.end > start
     {
-        map.entry(span.start).or_insert(RawToken {
-            start: span.start,
-            end: span.end,
+        return;
+    }
+    if let Some((&next_start, _)) = map.range(start..end).next()
+        && next_start < end
+    {
+        return;
+    }
+    map.insert(
+        start,
+        RawToken {
+            start,
+            end,
             token_type,
             modifiers,
-        });
+        },
+    );
+}
+
+/// Delta-encodes sorted non-overlapping single-line tokens in O(N) using UTF-16 code units.
+fn encode_tokens(text: &str, tokens_by_start: &BTreeMap<usize, RawToken>) -> Vec<u32> {
+    let mut data = Vec::with_capacity(tokens_by_start.len() * 5);
+    let mut cursor_byte = 0usize;
+    let mut cursor_line = 0u32;
+    let mut cursor_col = 0u32;
+    let mut prev_line = 0u32;
+    let mut prev_col = 0u32;
+
+    for tok in tokens_by_start.values() {
+        if tok.start < cursor_byte || tok.end > text.len() {
+            continue;
+        }
+        if let Some(gap) = text.get(cursor_byte..tok.start) {
+            for ch in gap.chars() {
+                if ch == '\n' {
+                    cursor_line += 1;
+                    cursor_col = 0;
+                } else {
+                    cursor_col += ch.len_utf16() as u32;
+                }
+            }
+            cursor_byte = tok.start;
+        }
+        let Some(slice) = text.get(tok.start..tok.end) else {
+            continue;
+        };
+        let utf16_len: u32 = slice.chars().map(|c| c.len_utf16() as u32).sum();
+        if utf16_len == 0 {
+            continue;
+        }
+        let delta_line = cursor_line.saturating_sub(prev_line);
+        let delta_start = if delta_line == 0 {
+            cursor_col.saturating_sub(prev_col)
+        } else {
+            cursor_col
+        };
+        data.push(delta_line);
+        data.push(delta_start);
+        data.push(utf16_len);
+        data.push(tok.token_type);
+        data.push(tok.modifiers);
+        prev_line = cursor_line;
+        prev_col = cursor_col;
+    }
+    data
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use ril_source::span::{FileId, SourceFile};
+    use ril_syntax::lexer;
+
+    use super::{
+        TOKEN_TYPES, TT_COMMENT, TT_KEYWORD, TT_MACRO, TT_MODIFIER, TT_NUMBER, TT_OPERATOR,
+        TT_STRING, compute_lexical_tokens_only,
+    };
+
+    fn decode(text: &str, data: &[u32]) -> Vec<(u32, u32, u32, u32, u32, String)> {
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut out = Vec::new();
+        let mut line = 0u32;
+        let mut col = 0u32;
+        for chunk in data.chunks_exact(5) {
+            let dl = chunk.first().copied().unwrap_or(0);
+            let ds = chunk.get(1).copied().unwrap_or(0);
+            let len = chunk.get(2).copied().unwrap_or(0);
+            let tt = chunk.get(3).copied().unwrap_or(0);
+            let mods = chunk.get(4).copied().unwrap_or(0);
+            line += dl;
+            col = if dl == 0 { col + ds } else { ds };
+            let line_str = lines.get(line as usize).copied().unwrap_or("");
+            let mut u16_pos = 0u32;
+            let mut byte_start = line_str.len();
+            let mut byte_end = line_str.len();
+            for (b, ch) in line_str.char_indices() {
+                if u16_pos == col {
+                    byte_start = b;
+                }
+                u16_pos += ch.len_utf16() as u32;
+                if u16_pos == col + len {
+                    byte_end = b + ch.len_utf8();
+                    break;
+                }
+            }
+            let slice = line_str.get(byte_start..byte_end).unwrap_or("").to_owned();
+            out.push((line, col, len, tt, mods, slice));
+        }
+        out
+    }
+
+    #[test]
+    fn lexical_fallback_covers_comments_multiline_strings_effects_modifiers_and_utf16() {
+        let src_text = concat!(
+            "-- 中文注释 π\n",
+            "-- ```ril\n",
+            "-- let example = 42\n",
+            "-- ```\n",
+            "pub opaque linear type Box(int)\n",
+            "pub fn f(mut x: int, ^mut y: int) @io &^mut -> str {\n",
+            "    let s = #\"line1\n",
+            "line2\"#\n",
+            "    \"hi {x + 1}\"\n",
+            "}\n",
+        );
+        let source = SourceFile::from_bytes(
+            FileId(1),
+            PathBuf::from("pkg/test.ril"),
+            src_text.as_bytes(),
+        )
+        .expect("source");
+        let data = compute_lexical_tokens_only(&source);
+        let decoded = decode(src_text, &data);
+
+        // 1. Regular comment is highlighted with UTF-16 length.
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 0 && t.3 == TT_COMMENT && t.5 == "-- 中文注释 π"),
+            "missing CJK comment: {decoded:?}"
+        );
+        // 2. Inside `-- ```ril` fence, only leading `--` gets comment token (body left for embedded grammar).
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 2 && t.3 == TT_COMMENT && t.5 == "--"),
+            "expected only `--` inside doc fence: {decoded:?}"
+        );
+        assert!(
+            !decoded
+                .iter()
+                .any(|t| t.0 == 2 && t.5.contains("let example")),
+            "doc fence body must not be overridden by comment semantic token: {decoded:?}"
+        );
+        // 3. Contextual `opaque` and `linear` before `type` are modifiers; `type` is keyword.
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.3 == TT_MODIFIER && t.5 == "opaque")
+        );
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.3 == TT_MODIFIER && t.5 == "linear")
+        );
+        assert!(decoded.iter().any(|t| t.3 == TT_KEYWORD && t.5 == "type"));
+        // 4. `^mut`, `@io`, `&^mut` are cleanly classified.
+        assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "^mut"));
+        assert!(decoded.iter().any(|t| t.3 == TT_MACRO && t.5 == "@io"));
+        assert!(decoded.iter().any(|t| t.3 == TT_MODIFIER && t.5 == "&^mut"));
+        // 5. Multiline raw string emits per-line `string` tokens.
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 6 && t.3 == TT_STRING && t.5 == "#\"line1"),
+            "missing multiline raw string line 1: {decoded:?}"
+        );
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 7 && t.3 == TT_STRING && t.5 == "line2\"#"),
+            "missing multiline raw string line 2: {decoded:?}"
+        );
+        // 6. Interpolation delimiters and inner expr are highlighted separately from string chunks.
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 8 && t.3 == TT_OPERATOR && t.5 == "{")
+        );
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 8 && t.3 == TT_NUMBER && t.5 == "1")
+        );
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 8 && t.3 == TT_OPERATOR && t.5 == "}")
+        );
+        // 7. Legend preserves indices 0..=8 for backward stability.
+        assert_eq!(TOKEN_TYPES.get(4), Some(&"parameter"));
+    }
+
+    #[test]
+    fn tmlanguage_keyword_and_primitive_fallback_stays_in_sync_with_lexer() {
+        let tm_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("editors/vscode/syntaxes/ril.tmLanguage.json");
+        let text = std::fs::read_to_string(&tm_path).expect("read ril.tmLanguage.json");
+        let json: serde_json::Value =
+            serde_json::from_str(&text).expect("ril.tmLanguage.json must be valid JSON");
+        let patterns = json
+            .get("repository")
+            .and_then(|r| r.get("keywords"))
+            .and_then(|k| k.get("patterns"))
+            .and_then(|p| p.as_array())
+            .expect("repository.keywords.patterns array");
+
+        let mut tm_words = std::collections::BTreeSet::new();
+        for pat in patterns {
+            let Some(regex) = pat.get("match").and_then(|m| m.as_str()) else {
+                continue;
+            };
+            for tok in regex.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                if !tok.is_empty()
+                    && tok
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                {
+                    tm_words.insert(tok.to_string());
+                }
+            }
+        }
+
+        for &kw in lexer::KEYWORDS {
+            assert!(
+                tm_words.contains(kw),
+                "lexer keyword `{kw}` missing from slim ril.tmLanguage.json #keywords fallback"
+            );
+        }
+        for &prim in lexer::PRIMITIVES {
+            assert!(
+                tm_words.contains(prim),
+                "lexer primitive `{prim}` missing from slim ril.tmLanguage.json #keywords fallback"
+            );
+        }
     }
 }

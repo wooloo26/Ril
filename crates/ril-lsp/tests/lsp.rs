@@ -1005,3 +1005,200 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn lsp_semantic_tokens_full_coverage_legend_and_stale_buffer_guard()
+-> Result<(), Box<dyn std::error::Error>> {
+    let uri = "file:///sem_full.ril";
+    let valid_source = "\
+-- Header comment
+pub type Boxed = .{ count: int }
+pub fn bump(mut b: Boxed) -> str {
+  b.count = b.count + 1
+  \"val={b.count}\"
+}
+";
+    // Introduce a syntax error and shift lines down so stale AST offsets would be wrong.
+    let broken_source = "\
+-- New top comment
+fn broken(
+-- Second comment
+let x = 42
+";
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "rootUri": null, "capabilities": {} }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {}
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": valid_source
+            }
+        }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/semanticTokens/full",
+        "params": { "textDocument": { "uri": uri } }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didChange",
+        "params": {
+            "textDocument": { "uri": uri, "version": 2 },
+            "contentChanges": [{ "text": broken_source }]
+        }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 3,
+        "method": "textDocument/semanticTokens/full",
+        "params": { "textDocument": { "uri": uri } }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 4, "method": "shutdown", "params": null }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    ril_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+
+    // 1. Initialize response advertises full 15-type / 5-modifier legend.
+    let init_frame = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(1))
+        .ok_or("missing initialize response")?;
+    let token_types: Vec<&str> = init_frame
+        .pointer("/result/capabilities/semanticTokensProvider/legend/tokenTypes")
+        .and_then(Value::as_array)
+        .ok_or("missing legend.tokenTypes")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    let token_mods: Vec<&str> = init_frame
+        .pointer("/result/capabilities/semanticTokensProvider/legend/tokenModifiers")
+        .and_then(Value::as_array)
+        .ok_or("missing legend.tokenModifiers")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        token_types.len(),
+        15,
+        "unexpected legend types: {token_types:?}"
+    );
+    assert_eq!(token_types.get(4), Some(&"parameter"));
+    assert!(token_types.contains(&"keyword"));
+    assert!(token_types.contains(&"modifier"));
+    assert!(token_types.contains(&"comment"));
+    assert!(token_types.contains(&"string"));
+    assert!(token_types.contains(&"number"));
+    assert!(token_types.contains(&"operator"));
+    assert!(token_mods.contains(&"documentation"));
+
+    let decode = |data: &[Value], src: &str| -> Vec<(usize, &str, String)> {
+        let lines: Vec<&str> = src.lines().collect();
+        let mut line = 0usize;
+        let mut col = 0usize;
+        let mut out = Vec::new();
+        for chunk in data.chunks_exact(5) {
+            let dl = chunk[0].as_u64().unwrap_or(0) as usize;
+            let ds = chunk[1].as_u64().unwrap_or(0) as usize;
+            let len = chunk[2].as_u64().unwrap_or(0) as usize;
+            let ty_idx = chunk[3].as_u64().unwrap_or(0) as usize;
+            if dl > 0 {
+                line += dl;
+                col = ds;
+            } else {
+                col += ds;
+            }
+            let slice: String = lines
+                .get(line)
+                .copied()
+                .unwrap_or("")
+                .chars()
+                .skip(col)
+                .take(len)
+                .collect();
+            let ty_name = token_types.get(ty_idx).copied().unwrap_or("?");
+            out.push((line, ty_name, slice));
+        }
+        out
+    };
+
+    // 2. Valid source produces both semantic and lexical tokens with no overlap.
+    let valid_data = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(2))
+        .and_then(|f| f.pointer("/result/data"))
+        .and_then(Value::as_array)
+        .ok_or("missing valid semanticTokens")?;
+    let valid_toks = decode(valid_data, valid_source);
+    assert!(
+        valid_toks
+            .iter()
+            .any(|t| t.1 == "comment" && t.2 == "-- Header comment")
+    );
+    assert!(valid_toks.iter().any(|t| t.1 == "modifier" && t.2 == "pub"));
+    assert!(valid_toks.iter().any(|t| t.1 == "keyword" && t.2 == "type"));
+    assert!(valid_toks.iter().any(|t| t.1 == "type" && t.2 == "Boxed"));
+    assert!(
+        valid_toks
+            .iter()
+            .any(|t| t.1 == "function" && t.2 == "bump")
+    );
+    assert!(valid_toks.iter().any(|t| t.1 == "parameter" && t.2 == "b"));
+    assert!(
+        valid_toks
+            .iter()
+            .any(|t| t.1 == "property" && t.2 == "count")
+    );
+    assert!(valid_toks.iter().any(|t| t.1 == "number" && t.2 == "1"));
+    assert!(
+        valid_toks
+            .iter()
+            .any(|t| t.1 == "string" && t.2.contains("val="))
+    );
+
+    // 3. Broken edit immediately falls back to live lexical tokens aligned to broken_source.
+    let broken_data = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(3))
+        .and_then(|f| f.pointer("/result/data"))
+        .and_then(Value::as_array)
+        .ok_or("missing broken semanticTokens")?;
+    let broken_toks = decode(broken_data, broken_source);
+    assert!(
+        broken_toks
+            .iter()
+            .any(|t| t.0 == 0 && t.1 == "comment" && t.2 == "-- New top comment"),
+        "expected live comment on line 0: {broken_toks:?}"
+    );
+    assert!(
+        broken_toks
+            .iter()
+            .any(|t| t.0 == 3 && t.1 == "number" && t.2 == "42"),
+        "expected live number on line 3: {broken_toks:?}"
+    );
+    assert!(
+        !broken_toks.iter().any(|t| t.2 == "Boxed" || t.2 == "bump"),
+        "stale AST tokens leaked into broken buffer: {broken_toks:?}"
+    );
+
+    Ok(())
+}

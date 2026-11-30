@@ -5,12 +5,13 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import type {
   JsonRpcMessage,
+  LspInitializeResult,
   LspPublishDiagnosticsParams,
   LspRange,
   RilSettings,
 } from "./lspTypes.js";
 
-export const SEMANTIC_TOKEN_TYPES = [
+const CLIENT_SEMANTIC_TOKEN_TYPES = [
   "namespace",
   "type",
   "typeParameter",
@@ -20,19 +21,25 @@ export const SEMANTIC_TOKEN_TYPES = [
   "property",
   "enumMember",
   "macro",
+  "keyword",
+  "modifier",
+  "comment",
+  "string",
+  "number",
+  "operator",
 ] as const;
 
-export const SEMANTIC_TOKEN_MODIFIERS = [
+const CLIENT_SEMANTIC_TOKEN_MODIFIERS = [
   "declaration",
   "readonly",
   "modification",
   "defaultLibrary",
+  "documentation",
 ] as const;
 
-export const SEMANTIC_LEGEND = new vscode.SemanticTokensLegend(
-  [...SEMANTIC_TOKEN_TYPES],
-  [...SEMANTIC_TOKEN_MODIFIERS]
-);
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
 
 interface ServerCommand {
   readonly command: string;
@@ -188,6 +195,7 @@ export class RilLspClient {
   public ready: Promise<void> | null = null;
   public initialized = false;
   public disposed = false;
+  public semanticTokensLegend: vscode.SemanticTokensLegend | null = null;
 
   private readonly workspaceRoot: string | null;
   private readonly out: vscode.OutputChannel;
@@ -240,6 +248,7 @@ export class RilLspClient {
       this.rejectAll(new Error(`ril lsp exited (${String(code)})`));
       this.proc = null;
       this.initialized = false;
+      this.semanticTokensLegend = null;
     });
 
     const rootUri =
@@ -247,7 +256,7 @@ export class RilLspClient {
         ? vscode.Uri.file(this.workspaceRoot).toString()
         : null;
 
-    this.ready = this.request("initialize", {
+    this.ready = this.request<LspInitializeResult | null>("initialize", {
       processId: process.pid,
       rootUri,
       initializationOptions: readRilSettings(),
@@ -258,12 +267,24 @@ export class RilLspClient {
           },
           semanticTokens: {
             requests: { full: true },
-            tokenTypes: SEMANTIC_TOKEN_TYPES,
-            tokenModifiers: SEMANTIC_TOKEN_MODIFIERS,
+            tokenTypes: CLIENT_SEMANTIC_TOKEN_TYPES,
+            tokenModifiers: CLIENT_SEMANTIC_TOKEN_MODIFIERS,
+            formats: ["relative"],
           },
         },
       },
-    }).then(() => {
+    }).then((initResult) => {
+      const legend = initResult?.capabilities?.semanticTokensProvider?.legend;
+      if (
+        legend &&
+        isStringArray(legend.tokenTypes) &&
+        isStringArray(legend.tokenModifiers)
+      ) {
+        this.semanticTokensLegend = new vscode.SemanticTokensLegend(
+          [...legend.tokenTypes],
+          [...legend.tokenModifiers]
+        );
+      }
       this.notify("initialized", {});
       this.initialized = true;
       for (const doc of vscode.workspace.textDocuments) {
@@ -442,6 +463,7 @@ export class RilLspClient {
   async stop(): Promise<void> {
     this.disposed = true;
     this.initialized = false;
+    this.semanticTokensLegend = null;
     if (!this.proc) {
       return;
     }

@@ -3,48 +3,22 @@
   "name": "Ril",
   "scopeName": "source.ril",
   "patterns": [
-    {
-      "include": "#comments"
-    },
-    {
-      "include": "#strings"
-    },
-    {
-      "include": "#declarations"
-    },
-    {
-      "include": "#closures"
-    },
-    {
-      "include": "#effects-and-state"
-    },
-    {
-      "include": "#keywords"
-    },
-    {
-      "include": "#numbers"
-    },
-    {
-      "include": "#operators"
-    },
-    {
-      "include": "#identifiers"
-    }
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#keywords" },
+    { "include": "#identifiers" }
   ],
   "repository": {
     "comments": {
       "patterns": [
-        {
-          "include": "#doc-code-block"
-        },
+        { "include": "#doc-code-block" },
         {
           "name": "comment.line.double-dash.ril",
           "begin": "--",
           "end": "$",
           "beginCaptures": {
-            "0": {
-              "name": "punctuation.definition.comment.ril"
-            }
+            "0": { "name": "punctuation.definition.comment.ril" }
           }
         }
       ]
@@ -53,26 +27,24 @@
       "name": "meta.embedded.block.ril.doc-example",
       "begin": "^(\\s*)(--)(\\s*)(`{3,})\\s*(ril(?:,(?:no_run|ignore))?)\\s*$",
       "beginCaptures": {
-        "2": {
-          "name": "punctuation.definition.comment.ril"
-        },
-        "4": {
-          "name": "comment.line.double-dash.ril"
-        },
-        "5": {
-          "name": "comment.line.double-dash.ril"
-        }
+        "2": { "name": "punctuation.definition.comment.ril" },
+        "4": { "name": "comment.line.double-dash.ril" },
+        "5": { "name": "comment.line.double-dash.ril" }
       },
       "while": "^(\\s*)(--)(?!\\s*`{3,}\\s*$)",
       "whileCaptures": {
-        "2": {
-          "name": "punctuation.definition.comment.ril"
-        }
+        "2": { "name": "punctuation.definition.comment.ril" }
       },
       "patterns": [
-        {
-          "include": "$self"
-        }
+        { "include": "$self" }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "end": "\\}|$",
+      "patterns": [
+        { "include": "#braces" },
+        { "include": "$self" }
       ]
     },
     "strings": {
@@ -82,23 +54,13 @@
           "begin": "\\b(bytes)(#+)(\")",
           "end": "(\")(\\2)",
           "beginCaptures": {
-            "1": {
-              "name": "storage.type.string.ril"
-            },
-            "2": {
-              "name": "punctuation.definition.string.begin.ril"
-            },
-            "3": {
-              "name": "punctuation.definition.string.begin.ril"
-            }
+            "1": { "name": "storage.type.string.ril" },
+            "2": { "name": "punctuation.definition.string.begin.ril" },
+            "3": { "name": "punctuation.definition.string.begin.ril" }
           },
           "endCaptures": {
-            "1": {
-              "name": "punctuation.definition.string.end.ril"
-            },
-            "2": {
-              "name": "punctuation.definition.string.end.ril"
-            }
+            "1": { "name": "punctuation.definition.string.end.ril" },
+            "2": { "name": "punctuation.definition.string.end.ril" }
           }
         },
         {
@@ -106,26 +68,16 @@
           "begin": "\\b(bytes)(\")",
           "end": "\"|$",
           "beginCaptures": {
-            "1": {
-              "name": "storage.type.string.ril"
-            },
-            "2": {
-              "name": "punctuation.definition.string.begin.ril"
-            }
+            "1": { "name": "storage.type.string.ril" },
+            "2": { "name": "punctuation.definition.string.begin.ril" }
           },
           "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.string.end.ril"
-            }
+            "0": { "name": "punctuation.definition.string.end.ril" }
           },
           "patterns": [
             {
               "name": "constant.character.escape.ril",
-              "match": "\\\\(?:[\\\\\"nrt0]|x[0-9a-fA-F]{2})"
-            },
-            {
-              "name": "invalid.illegal.escape.ril",
-              "match": "\\\\."
+              "match": "\\\\(?:x[0-9a-fA-F]{2}|[nrt0\"\\\\])"
             }
           ]
         },
@@ -134,20 +86,12 @@
           "begin": "(#+)(\")",
           "end": "(\")(\\1)",
           "beginCaptures": {
-            "1": {
-              "name": "punctuation.definition.string.begin.ril"
-            },
-            "2": {
-              "name": "punctuation.definition.string.begin.ril"
-            }
+            "1": { "name": "punctuation.definition.string.begin.ril" },
+            "2": { "name": "punctuation.definition.string.begin.ril" }
           },
           "endCaptures": {
-            "1": {
-              "name": "punctuation.definition.string.end.ril"
-            },
-            "2": {
-              "name": "punctuation.definition.string.end.ril"
-            }
+            "1": { "name": "punctuation.definition.string.end.ril" },
+            "2": { "name": "punctuation.definition.string.end.ril" }
           }
         },
         {
@@ -155,342 +99,60 @@
           "begin": "\"",
           "end": "\"|$",
           "beginCaptures": {
-            "0": {
-              "name": "punctuation.definition.string.begin.ril"
-            }
+            "0": { "name": "punctuation.definition.string.begin.ril" }
           },
           "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.string.end.ril"
-            }
+            "0": { "name": "punctuation.definition.string.end.ril" }
           },
           "patterns": [
             {
               "name": "constant.character.escape.ril",
-              "match": "\\{\\{|\\}\\}|\\\\(?:[\\\\\"nrt0]|u\\{[0-9a-fA-F]{1,6}\\})"
+              "match": "\\\\(?:u\\{[0-9a-fA-F]+\\}|x[0-9a-fA-F]{2}|.)|\\{\\{|\\}\\}"
             },
             {
-              "name": "invalid.illegal.escape.ril",
-              "match": "\\\\."
-            },
-            {
-              "name": "meta.template.expression.ril",
+              "name": "meta.embedded.line.ril",
               "begin": "\\{",
-              "end": "\\}",
+              "end": "\\}|$",
               "beginCaptures": {
-                "0": {
-                  "name": "punctuation.definition.template-expression.begin.ril"
-                }
+                "0": { "name": "punctuation.section.interpolation.begin.ril" }
               },
               "endCaptures": {
-                "0": {
-                  "name": "punctuation.definition.template-expression.end.ril"
-                }
+                "0": { "name": "punctuation.section.interpolation.end.ril" }
               },
               "patterns": [
-                {
-                  "include": "$self"
-                }
+                { "include": "#braces" },
+                { "include": "$self" }
               ]
             }
           ]
         }
       ]
     },
-    "declarations": {
+    "numbers": {
       "patterns": [
         {
-          "name": "meta.function.ril",
-          "begin": "\\b(fn|ctl)\\s+([a-z_][a-z0-9_]*)\\s*(?:(<)([^>\n]*)(>))?\\s*(\\()",
-          "beginCaptures": {
-            "1": {
-              "name": "storage.type.function.ril"
-            },
-            "2": {
-              "name": "entity.name.function.ril"
-            },
-            "3": {
-              "name": "punctuation.definition.typeparameters.begin.ril"
-            },
-            "4": {
-              "patterns": [
-                {
-                  "include": "#generic-params"
-                }
-              ]
-            },
-            "5": {
-              "name": "punctuation.definition.typeparameters.end.ril"
-            },
-            "6": {
-              "name": "punctuation.definition.parameters.begin.ril"
-            }
-          },
-          "end": "\\)",
-          "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.parameters.end.ril"
-            }
-          },
-          "patterns": [
-            {
-              "include": "#function-parameters"
-            }
-          ]
+          "name": "constant.numeric.integer.ril",
+          "match": "\\b0(?:[xX][0-9a-fA-F_]+|[bB][01_]+|[oO][0-7_]+)\\b"
         },
         {
-          "match": "\\b(fn)\\s+([A-Z][A-Za-z0-9_]*)",
-          "captures": {
-            "1": {
-              "name": "storage.type.function.ril"
-            },
-            "2": {
-              "name": "entity.name.type.ril"
-            }
-          }
-        },
-        {
-          "match": "\\b(opaque)\\s+(linear)\\s+(type)\\s+([A-Z][A-Za-z0-9_]*)",
-          "captures": {
-            "1": {
-              "name": "storage.modifier.ril"
-            },
-            "2": {
-              "name": "storage.modifier.ril"
-            },
-            "3": {
-              "name": "storage.type.type.ril"
-            },
-            "4": {
-              "name": "entity.name.type.ril"
-            }
-          }
-        },
-        {
-          "match": "\\b(opaque|linear)\\s+(type)\\s+([A-Z][A-Za-z0-9_]*)",
-          "captures": {
-            "1": {
-              "name": "storage.modifier.ril"
-            },
-            "2": {
-              "name": "storage.type.type.ril"
-            },
-            "3": {
-              "name": "entity.name.type.ril"
-            }
-          }
-        },
-        {
-          "match": "\\b(type|eff|sub)\\s+([A-Z][A-Za-z0-9_]*)",
-          "captures": {
-            "1": {
-              "name": "storage.type.ril"
-            },
-            "2": {
-              "name": "entity.name.type.ril"
-            }
-          }
-        },
-        {
-          "match": "\\b(use)\\s+([a-z_][a-z0-9_]*(?:/[a-z_][a-z0-9_]*)+)",
-          "captures": {
-            "1": {
-              "name": "keyword.control.import.ril"
-            },
-            "2": {
-              "name": "support.class.ril"
-            }
-          }
-        },
-        {
-          "match": "\\b(meta)\\s+(let)\\s+([A-Z][A-Z0-9_]*)",
-          "captures": {
-            "1": {
-              "name": "storage.modifier.ril"
-            },
-            "2": {
-              "name": "storage.type.ril"
-            },
-            "3": {
-              "name": "constant.other.constant.ril"
-            }
-          }
-        }
-      ]
-    },
-    "generic-params": {
-      "patterns": [
-        {
-          "name": "keyword.operator.pipeline.ril",
-          "match": "\\|>"
-        },
-        {
-          "name": "keyword.operator.ril",
-          "match": "\\||:|="
-        },
-        {
-          "name": "support.type.primitive.ril",
-          "match": "\\b(?:bool|int|f64|str|bytes|never|Type)\\b"
-        },
-        {
-          "name": "support.type.ril",
-          "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
-        }
-      ]
-    },
-    "function-parameters": {
-      "patterns": [
-        {
-          "include": "#comments"
-        },
-        {
-          "include": "#strings"
-        },
-        {
-          "name": "meta.type.callable.ril",
-          "begin": "\\b(fn|ctl)\\s*(\\()",
-          "beginCaptures": {
-            "1": {
-              "name": "storage.type.function.ril"
-            },
-            "2": {
-              "name": "punctuation.definition.parameters.begin.ril"
-            }
-          },
-          "end": "\\)",
-          "endCaptures": {
-            "0": {
-              "name": "punctuation.definition.parameters.end.ril"
-            }
-          },
-          "patterns": [
-            {
-              "include": "$self"
-            }
-          ]
-        },
-        {
-          "match": "(?:\\b(meta)\\s+)?(?:(\\^mut|\\b(?:mut|ref|new|via)\\b)\\s+)?([a-z_][a-z0-9_]*)\\s*(:)",
-          "captures": {
-            "1": {
-              "name": "storage.modifier.ril"
-            },
-            "2": {
-              "name": "storage.modifier.ril"
-            },
-            "3": {
-              "name": "variable.parameter.ril"
-            },
-            "4": {
-              "name": "keyword.operator.type.annotation.ril"
-            }
-          }
-        },
-        {
-          "include": "#effects-and-state"
-        },
-        {
-          "include": "#keywords"
-        },
-        {
-          "include": "#numbers"
-        },
-        {
-          "include": "#operators"
-        },
-        {
-          "include": "#identifiers"
-        }
-      ]
-    },
-    "closures": {
-      "patterns": [
-        {
-          "name": "meta.closure.ril",
-          "begin": "(\\\\)(?=[\\sA-Za-z_\\-^])",
-          "beginCaptures": {
-            "1": {
-              "name": "storage.type.function.ril"
-            }
-          },
-          "end": "->",
-          "endCaptures": {
-            "0": {
-              "name": "storage.type.function.arrow.ril"
-            }
-          },
-          "patterns": [
-            {
-              "include": "#effects-and-state"
-            },
-            {
-              "name": "storage.modifier.ril",
-              "match": "\\^mut\\b|\\b(?:mut|ref|new|via)\\b"
-            },
-            {
-              "name": "variable.parameter.ril",
-              "match": "\\b[a-z_][a-z0-9_]*\\b"
-            },
-            {
-              "name": "support.type.ril",
-              "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
-            },
-            {
-              "name": "keyword.operator.type.annotation.ril",
-              "match": ":"
-            }
-          ]
-        }
-      ]
-    },
-    "effects-and-state": {
-      "patterns": [
-        {
-          "name": "entity.other.attribute-name.effect.ril",
-          "match": "@(?:io|fn|[A-Z][A-Za-z0-9_]*)\\b"
-        },
-        {
-          "name": "storage.modifier.state.ril",
-          "match": "&(?:\\^mut|capture|up|return)\\b"
-        },
-        {
-          "name": "storage.modifier.ril",
-          "match": "\\^mut\\b"
+          "name": "constant.numeric.ril",
+          "match": "\\b[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?\\b"
         }
       ]
     },
     "keywords": {
       "patterns": [
         {
-          "match": "\\b(meta)\\s+(if|match)\\b",
-          "captures": {
-            "1": {
-              "name": "storage.modifier.ril"
-            },
-            "2": {
-              "name": "keyword.control.flow.ril"
-            }
-          }
-        },
-        {
-          "name": "keyword.control.flow.ril",
-          "match": "\\b(?:if|else|match|while|for|break|continue|return|defer)\\b"
-        },
-        {
           "name": "keyword.control.ril",
-          "match": "\\b(?:as|use|with|where)\\b"
+          "match": "\\b(?:as|break|continue|defer|else|for|if|match|return|typeof|use|where|while|with)\\b"
         },
         {
           "name": "storage.type.ril",
-          "match": "\\b(?:let|var|fn|ctl|type|eff|sub)\\b"
+          "match": "\\b(?:ctl|eff|fn|let|sub|type|var)\\b"
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\b(?:pub|pkg|meta|mut|ref|new|via|infer)\\b"
-        },
-        {
-          "name": "keyword.operator.expression.typeof.ril",
-          "match": "\\btypeof\\b"
+          "match": "\\^mut\\b|&(?:\\^mut|capture|return|up)\\b|\\b(?:infer|meta|mut|new|pkg|pub|ref|via)\\b|\\b(?:opaque|linear)\\b(?=\\s+(?:linear\\s+)?type\\b)"
         },
         {
           "name": "constant.language.boolean.ril",
@@ -498,115 +160,27 @@
         },
         {
           "name": "support.type.primitive.ril",
-          "match": "\\b(?:bool|int|f64|str|bytes|never|Type|Super)\\b"
-        }
-      ]
-    },
-    "numbers": {
-      "patterns": [
-        {
-          "name": "constant.numeric.hex.ril",
-          "match": "\\b0[xX][0-9a-fA-F][0-9a-fA-F_]*\\b"
+          "match": "\\b(?:bool|int|f64|str|bytes|never)\\b"
         },
         {
-          "name": "constant.numeric.octal.ril",
-          "match": "\\b0[oO][0-7][0-7_]*\\b"
-        },
-        {
-          "name": "constant.numeric.binary.ril",
-          "match": "\\b0[bB][01][01_]*\\b"
-        },
-        {
-          "name": "constant.numeric.float.ril",
-          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*(?:[eE][+-]?[0-9][0-9_]*)?\\b|\\b[0-9][0-9_]*[eE][+-]?[0-9][0-9_]*\\b"
-        },
-        {
-          "name": "constant.numeric.decimal.ril",
-          "match": "\\b[0-9][0-9_]*\\b"
-        }
-      ]
-    },
-    "operators": {
-      "patterns": [
-        {
-          "name": "keyword.operator.pipeline.ril",
-          "match": "\\|\\?>|\\|>"
-        },
-        {
-          "name": "storage.type.function.arrow.ril",
-          "match": "->"
-        },
-        {
-          "name": "keyword.operator.fallback.ril",
-          "match": "\\?\\?"
-        },
-        {
-          "name": "keyword.operator.range.ril",
-          "match": "\\.\\.=|\\.\\."
-        },
-        {
-          "name": "keyword.operator.comparison.ril",
-          "match": "==|!=|<=|>="
-        },
-        {
-          "name": "keyword.operator.assignment.compound.ril",
-          "match": "(?:\\+|-|\\*|/|%|<<|>>|&|\\||\\^)="
-        },
-        {
-          "name": "keyword.operator.logical.ril",
-          "match": "&&|\\|\\|"
-        },
-        {
-          "name": "keyword.operator.bitwise.ril",
-          "match": "<<|>>"
-        },
-        {
-          "name": "punctuation.accessor.optional.ril",
-          "match": "\\?\\."
-        },
-        {
-          "name": "punctuation.separator.namespace.ril",
-          "match": "::"
-        },
-        {
-          "name": "keyword.operator.ril",
-          "match": "!<|@&|@|&|!|~|\\+|-|\\*|/|%|<|>|=|\\||\\^|\\?"
+          "name": "entity.other.attribute-name.effect.ril",
+          "match": "@(?:io|fn)\\b|@[A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*"
         }
       ]
     },
     "identifiers": {
       "patterns": [
         {
-          "name": "support.class.ril",
-          "match": "\\b[A-Z][A-Za-z0-9_]*(?=::)"
-        },
-        {
-          "name": "constant.other.enum.ril",
-          "match": "\\b(?:Some|None|Ok|Err)\\b"
-        },
-        {
           "name": "constant.other.constant.ril",
-          "match": "\\b[A-Z][A-Z0-9_]*_[A-Z0-9_]*\\b|\\b[A-Z]{2,}[A-Z0-9]*\\b"
+          "match": "\\b[A-Z][A-Z0-9]*_[A-Z0-9_]*\\b"
         },
         {
           "name": "support.type.ril",
           "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
         },
         {
-          "name": "support.function.ril",
-          "match": "\\b(?:len|clone|derive|unwind_ctl|compile_error|compile_error_code|panic|assert)(?=(?:<[^>\n]*>)?\\()"
-        },
-        {
           "name": "entity.name.function.ril",
-          "match": "\\b[a-z_][a-z0-9_]*(?=(?:<[^>\n]*>)?\\()"
-        },
-        {
-          "name": "variable.other.property.ril",
-          "match": "(?<=\\.)[a-z_][a-z0-9_]*\\b"
-        },
-        {
-          "name": "variable.other.readwrite.ril",
-          "match": "\\b[a-z_][a-z0-9_]*\\b"
+          "match": "\\b[a-z_][a-z0-9_]*(?=\\s*\\()"
         }
       ]
     }

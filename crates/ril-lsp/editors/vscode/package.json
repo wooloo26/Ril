@@ -69,6 +69,9 @@
           "type.declaration": [
             "entity.name.type.ril"
           ],
+          "type.defaultLibrary": [
+            "support.type.primitive.ril"
+          ],
           "type": [
             "support.type.ril"
           ],
@@ -95,6 +98,33 @@
           ],
           "property": [
             "variable.other.property.ril"
+          ],
+          "keyword.declaration": [
+            "storage.type.ril"
+          ],
+          "keyword.readonly": [
+            "constant.language.boolean.ril"
+          ],
+          "keyword": [
+            "keyword.control.ril"
+          ],
+          "modifier": [
+            "storage.modifier.ril"
+          ],
+          "comment.documentation": [
+            "comment.block.documentation.ril"
+          ],
+          "comment": [
+            "comment.line.double-dash.ril"
+          ],
+          "string": [
+            "string.quoted.double.ril"
+          ],
+          "number": [
+            "constant.numeric.ril"
+          ],
+          "operator": [
+            "keyword.operator.ril"
           ]
         }
       }

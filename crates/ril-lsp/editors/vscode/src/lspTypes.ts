@@ -79,6 +79,24 @@ export interface LspSignatureHelp {
   readonly activeParameter?: number;
 }
 
+export interface LspSemanticTokensLegend {
+  readonly tokenTypes?: readonly string[];
+  readonly tokenModifiers?: readonly string[];
+}
+
+export interface LspSemanticTokensOptions {
+  readonly legend?: LspSemanticTokensLegend;
+  readonly full?: boolean | { readonly delta?: boolean };
+}
+
+export interface LspServerCapabilities {
+  readonly semanticTokensProvider?: LspSemanticTokensOptions;
+}
+
+export interface LspInitializeResult {
+  readonly capabilities?: LspServerCapabilities;
+}
+
 export interface LspSemanticTokens {
   readonly data?: readonly number[];
 }

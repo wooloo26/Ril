@@ -13,13 +13,13 @@ pub enum Word {
     Primitive,
 }
 
-const KEYWORDS: &[&str] = &[
+pub const KEYWORDS: &[&str] = &[
     "as", "break", "continue", "ctl", "defer", "eff", "else", "false", "fn", "for", "if", "infer",
     "let", "match", "meta", "mut", "new", "pkg", "pub", "ref", "return", "sub", "true", "type",
     "typeof", "use", "var", "via", "where", "while", "with",
 ];
 
-const PRIMITIVES: &[&str] = &["bool", "int", "f64", "str", "bytes", "never"];
+pub const PRIMITIVES: &[&str] = &["bool", "int", "f64", "str", "bytes", "never"];
 
 pub fn word_kind(word: &str) -> Option<Word> {
     if KEYWORDS.contains(&word) {

@@ -1,7 +1,6 @@
 import * as vscode from "vscode";
 import {
   RilLspClient,
-  SEMANTIC_LEGEND,
   toLspRange,
   toLspSeverity,
   toVscodeRange,
@@ -26,6 +25,9 @@ let activeClient: RilLspClient | null = null;
 let output: vscode.OutputChannel | null = null;
 let diagnostics: vscode.DiagnosticCollection | null = null;
 let docExampleDecoration: vscode.TextEditorDecorationType | null = null;
+let semanticTokensRegistration: vscode.Disposable | null = null;
+let semanticTokensChanged: vscode.EventEmitter<void> | null = null;
+let clientGeneration = 0;
 
 const DOC_FENCE_OPEN_RE = /^\s*--\s*`{3,}\s*ril(?:,(?:no_run|ignore))?\s*$/;
 const DOC_FENCE_CLOSE_RE = /^\s*--\s*`{3,}\s*$/;
@@ -117,12 +119,68 @@ function toVscodeWorkspaceEdit(lspEdit: LspWorkspaceEdit | null | undefined): vs
   return edit;
 }
 
+function disposeSemanticTokensProvider(): void {
+  semanticTokensRegistration?.dispose();
+  semanticTokensRegistration = null;
+}
+
+function registerSemanticTokensProvider(client: RilLspClient): void {
+  disposeSemanticTokensProvider();
+  const legend = client.semanticTokensLegend;
+  if (!legend) {
+    return;
+  }
+  const selector: vscode.DocumentSelector = { language: "ril" };
+  const provider: vscode.DocumentSemanticTokensProvider = {
+    ...(semanticTokensChanged
+      ? { onDidChangeSemanticTokens: semanticTokensChanged.event }
+      : {}),
+    async provideDocumentSemanticTokens(doc, token) {
+      if (
+        token.isCancellationRequested ||
+        activeClient !== client ||
+        !client.proc ||
+        !client.initialized
+      ) {
+        return null;
+      }
+      try {
+        const res = await client.request<LspSemanticTokens | null>(
+          "textDocument/semanticTokens/full",
+          {
+            textDocument: { uri: doc.uri.toString() },
+          }
+        );
+        if (
+          token.isCancellationRequested ||
+          activeClient !== client ||
+          !res ||
+          !isReadonlyArray(res.data)
+        ) {
+          return null;
+        }
+        return new vscode.SemanticTokens(new Uint32Array(res.data));
+      } catch {
+        return null;
+      }
+    },
+  };
+  semanticTokensRegistration =
+    vscode.languages.registerDocumentSemanticTokensProvider(
+      selector,
+      provider,
+      legend
+    );
+}
+
 async function startClient(): Promise<void> {
+  const generation = ++clientGeneration;
+  disposeSemanticTokensProvider();
   if (activeClient) {
     await activeClient.stop();
     activeClient = null;
   }
-  if (!output || !diagnostics) {
+  if (generation !== clientGeneration || !output || !diagnostics) {
     return;
   }
   const folders = vscode.workspace.workspaceFolders;
@@ -131,7 +189,19 @@ async function startClient(): Promise<void> {
   activeClient = client;
   try {
     await client.start();
+    if (generation !== clientGeneration || activeClient !== client) {
+      await client.stop();
+      return;
+    }
+    registerSemanticTokensProvider(client);
+    semanticTokensChanged?.fire();
   } catch (err) {
+    if (activeClient === client) {
+      activeClient = null;
+    }
+    if (generation !== clientGeneration) {
+      return;
+    }
     const msg = err instanceof Error ? err.message : String(err);
     output.appendLine(`[ril-lsp] failed to start: ${msg}`);
     void vscode.window.showWarningMessage(
@@ -158,13 +228,21 @@ export function activate(context: vscode.ExtensionContext): void {
     backgroundColor: "rgba(128, 128, 128, 0.06)",
     opacity: "0.82",
   });
-  context.subscriptions.push(output, diagnostics, docExampleDecoration);
+  semanticTokensChanged = new vscode.EventEmitter<void>();
+  context.subscriptions.push(
+    output,
+    diagnostics,
+    docExampleDecoration,
+    semanticTokensChanged,
+    { dispose: () => disposeSemanticTokensProvider() }
+  );
 
   const selector: vscode.DocumentSelector = { language: "ril" };
   const manifestWatcher = vscode.workspace.createFileSystemWatcher("**/ril.toml");
   const notifyManifestChange = (uri: vscode.Uri, kind: 1 | 2 | 3): void => {
     if (activeClient?.initialized) {
       activeClient.didChangeWatchedFiles(uri, kind);
+      semanticTokensChanged?.fire();
     }
   };
   context.subscriptions.push(
@@ -190,6 +268,7 @@ export function activate(context: vscode.ExtensionContext): void {
         updateAllVisibleDocDecorations();
         if (activeClient?.initialized) {
           activeClient.didChangeConfiguration();
+          semanticTokensChanged?.fire();
         }
       }
     }),
@@ -322,28 +401,6 @@ export function activate(context: vscode.ExtensionContext): void {
       },
       "(",
       ","
-    ),
-    vscode.languages.registerDocumentSemanticTokensProvider(
-      selector,
-      {
-        async provideDocumentSemanticTokens(doc) {
-          try {
-            const client = await ensureReady();
-            if (!client) return null;
-            const res = await client.request<LspSemanticTokens | null>(
-              "textDocument/semanticTokens/full",
-              {
-                textDocument: { uri: doc.uri.toString() },
-              }
-            );
-            if (!res || !isReadonlyArray(res.data)) return null;
-            return new vscode.SemanticTokens(new Uint32Array(res.data));
-          } catch {
-            return null;
-          }
-        },
-      },
-      SEMANTIC_LEGEND
     ),
     vscode.languages.registerHoverProvider(selector, {
       async provideHover(doc, position) {
@@ -602,6 +659,9 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 
 export async function deactivate(): Promise<void> {
+  clientGeneration++;
+  disposeSemanticTokensProvider();
+  semanticTokensChanged = null;
   if (activeClient) {
     await activeClient.stop();
     activeClient = null;
