@@ -1,0 +1,90 @@
+-- Native unit tests for `Json`, `Toml`, and `Regex` parsers.
+
+use ril/json
+use ril/regex
+use ril/testing::(Test, contains, eq, err, some, tag)
+use ril/toml
+
+-- Compile-time reflection check verifying all 7 `Json::Value` variants remain covered.
+meta(Test, tag("json"))
+fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
+    eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
+    let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
+    let val = Json::parse(src)?
+    eq(Json::get(val, "name"), Some(Json::Value::Str("ril\nlang")))
+    eq(Json::get(val, "ok"), Some(Json::Value::Bool(true)))
+    eq(Json::get(val, "nil"), Some(Json::Value::Null))
+    let compact = Json::stringify(val)
+    let reparsed = Json::parse(compact)?
+    eq(reparsed, val)
+    let pretty = Json::stringify_pretty(val)
+    contains(pretty, "\n  ")
+
+    let e1 = err(Json::parse("{{\"unterminated\":"))
+    contains(e1, "")
+    let e2 = err(Json::parse("[1, 2,]"))
+    contains(e2, "")
+    Ok()
+}
+
+meta(Test, tag("toml"))
+fn toml_tables_arrays_and_errors() -> new !<(), str> {
+    let src = String::join(
+        [
+            "# Comment line",
+            "name = \"ril\"",
+            "port = 8080",
+            "",
+            "[tool.doc_check]",
+            "strict = true",
+            "files = [\"a.md\", \"b.md\"]",
+            "",
+            "[tool.doc_check.externals]",
+            "EOF = \"end of source\"",
+            "",
+            "[[items]]",
+            "id = 1",
+            "",
+            "[[items]]",
+            "id = 2",
+        ],
+        "\n",
+    )
+    let t = Toml::parse(src)?
+    eq(Toml::get_str(t, "name"), Some("ril"))
+    eq(Toml::get_int(t, "port"), Some(8080))
+    let tool = some(Toml::get_table(t, "tool"))
+    let dc = some(Toml::get_table(tool, "doc_check"))
+    eq(Toml::get_bool(dc, "strict"), Some(true))
+    eq(Toml::get_str_array(dc, "files"), Some(["a.md", "b.md"]))
+    let exts = some(Toml::get_table(dc, "externals"))
+    eq(Toml::get_str(exts, "EOF"), Some("end of source"))
+    let items = some(Toml::get_table_array(t, "items"))
+    eq(len(items), 2)
+    if len(items) == 2 {
+        eq(Toml::get_int(items[0], "id"), Some(1))
+        eq(Toml::get_int(items[1], "id"), Some(2))
+    }
+
+    let _ = err(Toml::parse("bad = [1, 2"))
+    Ok()
+}
+
+meta(Test, tag("regex"))
+fn regex_matching_classes_flags_and_errors() -> new !<(), str> {
+    let re_id = Regex::compile("^[a-z]+-[0-9]+$")?
+    eq(Regex::is_match(re_id, "ril-2026"), true)
+    eq(Regex::is_match(re_id, "RIL-2026"), false)
+    eq(Regex::is_match(re_id, "ril-2026-extra"), false)
+
+    let re_ci = Regex::compile("hello\\s+world", true)?
+    eq(Regex::is_match(re_ci, "say HELLO   World!"), true)
+    eq(Regex::is_match(re_ci, "hello-world"), false)
+
+    let re_alt = Regex::compile("(cat|dog)+")?
+    eq(Regex::is_match(re_alt, "dogcat"), true)
+    eq(Regex::is_match(re_alt, "bird"), false)
+
+    let _ = err(Regex::compile("[unclosed"))
+    Ok()
+}

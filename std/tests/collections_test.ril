@@ -1,0 +1,71 @@
+-- Native unit tests for `Array`, `Map`, `Set`, `Numeric`, `Math`, `Options`, and `Results`.
+
+use ril/testing::(GcStress, Test, approx_eq, check_eq, collect_checks, eq, err, ne, none, ok, some)
+
+meta(Test)
+fn array_combinators_and_mutations() -> () {
+    let base = [3, 1, 4, 1, 5]
+    eq(Array::first(base), Some(3))
+    eq(Array::last(base), Some(5))
+    let mut xs = clone(base)
+    Array::sort(mut xs)
+    eq(ref xs, [1, 1, 3, 4, 5])
+    Array::reverse(mut xs)
+    eq(ref xs, [5, 4, 3, 1, 1])
+    eq(Array::pop(mut xs), Some(1))
+    eq(Array::pop_front(mut xs), Some(5))
+    eq(len(ref xs), 3)
+    Array::clear(mut xs)
+    eq(len(ref xs), 0)
+    none(Array::first(ref xs))
+}
+
+meta(Test, GcStress)
+fn map_and_set_operations_under_gc_stress() -> () {
+    let mut m: [str: int] = ["a": 1, "b": 2]
+    eq(Map::get_or(ref m, "a", 0), 1)
+    eq(Map::get_or(ref m, "missing", 99), 99)
+    Map::insert(mut m, "c", 3)
+    eq(len(ref m), 3)
+    eq(Map::remove(mut m, "b"), Some(2))
+    eq(len(ref m), 2)
+    Map::clear(mut m)
+    eq(len(ref m), 0)
+
+    let mut s: Set<str> = Set::empty<str>()
+    Set::insert(mut s, "alpha")
+    Set::insert(mut s, "beta")
+    Set::insert(mut s, "alpha")
+    eq(Set::contains(ref s, "alpha"), true)
+    eq(Set::contains(ref s, "gamma"), false)
+    eq(len(Set::to_array(ref s)), 2)
+    eq(Set::remove(mut s, "alpha"), true)
+    eq(Set::contains(ref s, "alpha"), false)
+}
+
+meta(Test)
+fn numeric_and_math_helpers() -> () {
+    collect_checks \-> {
+        check_eq(Numeric::parse_int("42"), Some(42), "pos")
+        check_eq(Numeric::parse_int("-98765432101234567890"), Some(-98765432101234567890), "bigint")
+        check_eq(Numeric::parse_int("not-a-num"), None, "invalid")
+        check_eq(Numeric::parse_int_radix("deadbeef", 16), Some(0xdeadbeef), "hex")
+        check_eq(Numeric::parse_int_radix("-1011", 2), Some(-11), "bin")
+        check_eq(Numeric::clamp(15, 0, 10), 10, "clamp-hi")
+        check_eq(Numeric::clamp(-3, 0, 10), 0, "clamp-lo")
+    }
+    approx_eq(Numeric::to_f64(7) / 2.0, 3.5)
+    ne(Numeric::to_f64(1), 2.0)
+    eq(Math::is_finite(3.25), true)
+}
+
+meta(Test)
+fn options_and_results_unwrappers() -> () {
+    let good: !<int, str> = Ok(42)
+    let bad: !<int, str> = Err("nope")
+    eq(ok(good), 42)
+    eq(err(bad), "nope")
+    eq(some(Some("hi")), "hi")
+    let empty: ?int = None
+    none(empty)
+}

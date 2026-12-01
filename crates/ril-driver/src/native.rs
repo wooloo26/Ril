@@ -261,7 +261,11 @@ pub(crate) fn link_objects(objects: &[Vec<u8>], links: &[PathBuf], output: &Path
 
 pub fn worker_entry() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(OsStr::new("--__ril_worker")) {
+    let first = args.next()?;
+    if first == OsStr::new("--__ril_test_worker") {
+        return Some(crate::test_runner::test_worker_entry(args));
+    }
+    if first != OsStr::new("--__ril_worker") {
         return None;
     }
     let result = args
@@ -316,7 +320,7 @@ fn runtime_archive() -> Result<PathBuf> {
 
     let manifest = root.join("runtime/ril-rt-static/Cargo.toml");
     let target = root.join("target/ril-runtime");
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let cargo = find_cargo();
     let build = Command::new(cargo)
         .args(["build", "--release", "--locked", "--manifest-path"])
         .arg(manifest)
@@ -336,6 +340,28 @@ fn runtime_archive() -> Result<PathBuf> {
     fs::copy(&built, &tmp).map_err(failure)?;
     fs::rename(&tmp, &cached).map_err(failure)?;
     Ok(cached)
+}
+
+fn find_cargo() -> std::ffi::OsString {
+    if let Some(cargo) = std::env::var_os("CARGO") {
+        return cargo;
+    }
+    if Command::new("cargo")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+    {
+        return "cargo".into();
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home).join(".cargo/bin/cargo");
+        if candidate.is_file() {
+            return candidate.into_os_string();
+        }
+    }
+    "cargo".into()
 }
 
 static ARCHIVE_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

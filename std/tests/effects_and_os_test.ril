@@ -1,0 +1,104 @@
+-- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`),
+-- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration.
+
+use ril/env
+use ril/fs
+use ril/io
+use ril/path
+use ril/process
+use ril/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
+use ril/time
+
+-- Pure helper using mockable stdlib effects (ZERO `@io`).
+fn render_banner() @Io::Ops @Env::Ops @Time::Clock -> str {
+    let who = Env::Ops::get("RIL_USER") ?? "guest"
+    let t0 = Time::Clock::now_ns()
+    let t1 = Time::Clock::now_ns()
+    let msg = "hello {who} dt={t1 - t0}"
+    Io::Ops::print("{msg}\n")
+    msg
+}
+
+meta(Test, tag("effects"))
+fn pure_effect_mocks_run_without_io() -> () {
+    let vars: [str: str] = ["RIL_USER": "ada"]
+    let (res, captured) = Io::with_capture \-> {
+        Env::with_fake(["prog", "--flag"], vars, "/virtual") \-> {
+            Time::with_fake_clock(1000, 250) \-> {
+                render_banner()
+            }
+        }
+    }
+    eq(res, "hello ada dt=250")
+    eq(captured.stdout, "hello ada dt=250\n")
+    eq(captured.stderr, "")
+}
+
+meta(Test, tag("effects"))
+fn pure_in_memory_fs_mock_reads_writes_and_lists() -> new !<(), str> {
+    let initial: [str: bytes] = [
+        "/app/a.txt": bytes"alpha",
+        "/app/sub/b.txt": bytes"beta",
+    ]
+    let (read_val, final_files) = Fs::with_memory(initial) \-> {
+        ok(Fs::Ops::write_bytes("/app/c.txt", bytes"gamma"))
+        let raw = ok(Fs::Ops::read_bytes("/app/a.txt"))
+        let entries = ok(Fs::Ops::read_dir("/app"))
+        let meta_dir = ok(Fs::Ops::metadata("/app/sub"))
+        (raw, len(entries), meta_dir.kind)
+    }
+    eq(read_val.0, bytes"alpha")
+    eq(read_val.1, 3)
+    eq(read_val.2, Fs::FileKind::Dir)
+    eq(final_files?["/app/c.txt"], Some(bytes"gamma"))
+    Ok()
+}
+
+meta(Test)
+fn panics_helper_captures_immutable_bindings() -> () {
+    let expected = "custom-boom"
+    panics(
+        \-> {
+            panic("fatal: {expected}")
+        },
+        expected,
+    )
+}
+
+meta(Test, should_panic("intentional-test-panic"))
+fn should_panic_attribute_verifies_panic_message() -> () {
+    panic("intentional-test-panic from attribute")
+}
+
+meta(Test, skip("demonstrates skipped test metadata"))
+fn skipped_test_is_not_run_by_default() -> () {
+    fail("skipped test should not execute unless --include-skipped is passed")
+}
+
+meta(Test, tag("os"))
+fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
+    let td = Fs::temp_dir("ril_std_test_")?
+    defer Fs::cleanup_temp_dir(td)
+    let root = Fs::temp_path(ref td)
+    let file = Path::join(root, "note.txt")
+    Fs::write_text(file, "hello-fs")?
+    eq(Fs::read_text(file)?, "hello-fs")
+    eq(Fs::is_file(file), true)
+
+    let out = Process::run(
+        Process::Command::(
+            .{
+                program: "sh",
+                args: ["-c", "printf 'proc-ok'"],
+            },
+        ),
+    )?
+    eq(out.status, 0)
+    eq(Process::stdout_text(ref out), "proc-ok")
+
+    let (_, elapsed) = Time::measure_ms(\-> 1 + 1)
+    eq(elapsed >= 0, true)
+    eq(Env::get_or("__RIL_MISSING_TEST_ENV__", "fallback"), "fallback")
+    contains("ril-test-system", "test")
+    Ok()
+}

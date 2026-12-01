@@ -39,9 +39,28 @@ pub eff Ops {
     fn eprint(text: str) -> ()
 }
 
+-- Captured output returned by `Io::with_capture`.
+pub type Captured = .{ stdout: str, stderr: str }
+
 -- Executes `action` with `Io::Ops` bridged to host stdout/stderr (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
     with Ops::print = \text -> print(text)
     with Ops::eprint = \text -> eprint(text)
     action()
+}
+
+-- Executes `action` with `Io::Ops` captured into in-memory strings without `@io`.
+pub fn with_capture<T, @E>(action: fn() @Ops @E & -> T) @E -> new (T, Captured) {
+    let mut out_buf = String::builder()
+    let mut err_buf = String::builder()
+    let res = with {
+        Ops::print = \text -> String::push_str(mut out_buf, text)
+        Ops::eprint = \text -> String::push_str(mut err_buf, text)
+        action()
+    }
+    let captured = Captured.{
+        stdout: String::finish_builder(ref out_buf),
+        stderr: String::finish_builder(ref err_buf),
+    }
+    (res, captured)
 }

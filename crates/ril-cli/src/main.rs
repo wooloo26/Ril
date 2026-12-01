@@ -46,6 +46,13 @@ enum FixFilterArg {
     Sigs,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum TestFormatArg {
+    Pretty,
+    Compact,
+    Json,
+}
+
 #[derive(Subcommand)]
 enum Action {
     Check {
@@ -214,14 +221,49 @@ enum Action {
     },
     Test {
         path: Option<PathBuf>,
+        filter_pos: Option<String>,
         #[arg(long, conflicts_with = "doc")]
         sync_spec_md: bool,
         #[arg(long, conflicts_with = "sync_spec_md")]
         doc: bool,
+        #[arg(long, conflicts_with_all = ["doc", "sync_spec_md"])]
+        suite: bool,
         #[arg(long)]
         stage: Option<Stage>,
+        #[arg(short = 'f', long = "filter")]
+        filters: Vec<String>,
+        #[arg(long)]
+        exact: bool,
+        #[arg(long = "tag")]
+        tags: Vec<String>,
+        #[arg(long = "exclude-tag")]
+        exclude_tags: Vec<String>,
+        #[arg(long)]
+        include_skipped: bool,
+        #[arg(long)]
+        pure_only: bool,
+        #[arg(long)]
+        list: bool,
+        #[arg(long, value_enum, default_value = "jit")]
+        backend: Backend,
+        #[arg(long)]
+        gc_stress: bool,
+        #[arg(long)]
+        isolate: bool,
+        #[arg(short = 'j', long)]
+        jobs: Option<usize>,
+        #[arg(long)]
+        fail_fast: bool,
+        #[arg(long, default_value_t = 30000)]
+        timeout: u64,
+        #[arg(long, value_enum, default_value = "pretty")]
+        format: TestFormatArg,
         #[arg(long)]
         opt_stack_promote: bool,
+        #[arg(long)]
+        release: bool,
+        #[arg(short = 'O', value_name = "0|1|2|s")]
+        opt: Option<String>,
     },
 }
 
@@ -1124,11 +1166,57 @@ fn run(
         }
         Action::Test {
             path,
+            filter_pos,
             sync_spec_md,
             doc,
+            suite,
             stage,
+            mut filters,
+            exact,
+            tags,
+            exclude_tags,
+            include_skipped,
+            pure_only,
+            list,
+            backend,
+            gc_stress,
+            isolate,
+            jobs,
+            fail_fast,
+            timeout,
+            format,
             opt_stack_promote,
-        } => return test(path, sync_spec_md, doc, stage, opt_stack_promote),
+            release,
+            opt,
+        } => {
+            if let Some(pos) = filter_pos {
+                filters.push(pos);
+            }
+            return test(TestCliArgs {
+                path,
+                sync_spec_md,
+                doc,
+                suite,
+                stage,
+                filters,
+                exact,
+                tags,
+                exclude_tags,
+                include_skipped,
+                pure_only,
+                list,
+                backend,
+                gc_stress,
+                isolate,
+                jobs,
+                fail_fast,
+                timeout,
+                format,
+                opt_stack_promote,
+                release,
+                opt,
+            });
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -1297,57 +1385,165 @@ fn display(diagnostics: Vec<Diagnostic>) -> String {
         .join("\n")
 }
 
-fn test(
+struct TestCliArgs {
     path: Option<PathBuf>,
     sync_spec_md: bool,
     doc: bool,
+    suite: bool,
     stage: Option<Stage>,
+    filters: Vec<String>,
+    exact: bool,
+    tags: Vec<String>,
+    exclude_tags: Vec<String>,
+    include_skipped: bool,
+    pure_only: bool,
+    list: bool,
+    backend: Backend,
+    gc_stress: bool,
+    isolate: bool,
+    jobs: Option<usize>,
+    fail_fast: bool,
+    timeout: u64,
+    format: TestFormatArg,
     opt_stack_promote: bool,
-) -> Result<ExitCode, String> {
-    if !sync_spec_md && !doc && stage.is_some() {
-        return Err("--stage requires --sync-spec-md or --doc".into());
+    release: bool,
+    opt: Option<String>,
+}
+
+fn path_has_suite_files(path: &Path) -> bool {
+    if path.is_file() {
+        return std::fs::read_to_string(path)
+            .is_ok_and(|text| ril_syntax::directive::is_suite_file(&text));
     }
-    let compiler = Driver.with_options(CompileOptions {
-        opt_stack_promote,
-        ..CompileOptions::default()
-    });
-    let suites = if sync_spec_md {
-        let path = path.unwrap_or_else(|| PathBuf::from("doc/SPEC.md"));
-        let source =
-            std::fs::read_to_string(&path).map_err(|err| format!("{}: {err}", path.display()))?;
-        vec![ril_test::spec_suite(
-            &path,
-            &source,
-            stage.unwrap_or(Stage::Parse),
-        )?]
-    } else if doc {
-        let path = path.unwrap_or_else(|| PathBuf::from("std"));
-        ril_test::discover_doc(&path, stage.unwrap_or(Stage::Access))?
-    } else {
-        ril_test::discover(&path.unwrap_or_else(|| PathBuf::from("tests")))?
-    };
-    let mut failed = 0;
-    let mut passed = 0;
-    for suite in suites {
-        for case in suite.cases {
-            if let Err(error) = ril_test::run_case(&case, &compiler) {
-                eprintln!(
-                    "{}:{} {}::{}\n{error}",
-                    suite.path.display(),
-                    case.line,
-                    suite.name,
-                    case.id
-                );
-                failed += 1;
-            } else {
-                passed += 1;
+    if path.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("ril")
+                && std::fs::read_to_string(&p)
+                    .is_ok_and(|text| ril_syntax::directive::is_suite_file(&text))
+            {
+                return true;
             }
         }
     }
-    println!("{passed} passed, {failed} failed");
-    Ok(if failed == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    false
+}
+
+fn test(args: TestCliArgs) -> Result<ExitCode, String> {
+    if !args.sync_spec_md && !args.doc && args.stage.is_some() {
+        return Err("--stage requires --sync-spec-md or --doc".into());
+    }
+    let (opt_level, opt_enables_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
+    let compiler = Driver.with_options(CompileOptions {
+        opt_stack_promote: args.opt_stack_promote || opt_enables_promote,
+        opt_level,
+    });
+
+    if args.sync_spec_md
+        || args.doc
+        || args.suite
+        || args.path.as_deref().is_some_and(path_has_suite_files)
+    {
+        let suites = if args.sync_spec_md {
+            let path = args.path.unwrap_or_else(|| PathBuf::from("doc/SPEC.md"));
+            let source = std::fs::read_to_string(&path)
+                .map_err(|err| format!("{}: {err}", path.display()))?;
+            vec![ril_test::spec_suite(
+                &path,
+                &source,
+                args.stage.unwrap_or(Stage::Parse),
+            )?]
+        } else if args.doc {
+            let path = args.path.unwrap_or_else(|| PathBuf::from("std"));
+            ril_test::discover_doc(&path, args.stage.unwrap_or(Stage::Run))?
+        } else {
+            ril_test::discover(&args.path.unwrap_or_else(|| PathBuf::from("tests")))?
+        };
+        let mut failed = 0;
+        let mut passed = 0;
+        for suite in suites {
+            for case in suite.cases {
+                if let Err(error) = ril_test::run_case(&case, &compiler) {
+                    eprintln!(
+                        "{}:{} {}::{}\n{error}",
+                        suite.path.display(),
+                        case.line,
+                        suite.name,
+                        case.id
+                    );
+                    failed += 1;
+                } else {
+                    passed += 1;
+                }
+            }
+        }
+        println!("{passed} passed, {failed} failed");
+        return Ok(if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+
+    let target_path = args.path.unwrap_or_else(|| PathBuf::from("."));
+    let targets = ril_driver::discover_test_targets(&target_path)?;
+    if targets.is_empty() {
+        println!("no native Ril tests found under {}", target_path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let run_opts = ril_driver::test_runner::TestRunOptions {
+        filters: args.filters,
+        exact: args.exact,
+        tags: args.tags,
+        exclude_tags: args.exclude_tags,
+        include_skipped: args.include_skipped,
+        pure_only: args.pure_only,
+        list_only: args.list,
+        backend: match args.backend {
+            Backend::Jit => ril_driver::test_runner::TestBackend::Jit,
+            Backend::Aot => ril_driver::test_runner::TestBackend::Aot,
+        },
+        gc_stress: args.gc_stress,
+        isolate: args.isolate,
+        jobs: args.jobs.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+        }),
+        fail_fast: args.fail_fast,
+        timeout_ms: args.timeout,
+        format: match args.format {
+            TestFormatArg::Pretty => ril_driver::test_runner::TestOutputFormat::Pretty,
+            TestFormatArg::Compact => ril_driver::test_runner::TestOutputFormat::Compact,
+            TestFormatArg::Json => ril_driver::test_runner::TestOutputFormat::Json,
+        },
+    };
+
+    let mut stdout = std::io::stdout().lock();
+    match ril_driver::test_runner::run_native_tests(&compiler, &targets, &run_opts, &mut stdout) {
+        Ok(summary) => Ok(if summary.failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }),
+        Err(errors) => {
+            drop(stdout);
+            let use_color = std::io::stderr().is_terminal();
+            let msg_fmt = if matches!(args.format, TestFormatArg::Json) {
+                MessageFormat::Json
+            } else {
+                MessageFormat::Human
+            };
+            for err in errors {
+                eprintln!("test compilation failed for `{}`:", err.target_name);
+                for diag in &err.diagnostics {
+                    render_diagnostic(diag, &err.sources, msg_fmt, use_color)?;
+                }
+            }
+            Ok(ExitCode::from(2))
+        }
+    }
 }

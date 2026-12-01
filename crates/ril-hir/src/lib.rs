@@ -1065,4 +1065,38 @@ impl Program {
             format!("cannot resolve {}", name.value),
         ))
     }
+
+    /// Returns `true` if `file` is the embedded or overlaid `ril/std/testing.ril` module.
+    pub fn is_testing_stdlib_file(&self, file: FileId) -> bool {
+        self.is_stdlib_file(file)
+            && self.file(file).path.file_name().and_then(|n| n.to_str()) == Some("testing.ril")
+    }
+
+    /// Returns `true` if `stmt` carries a `meta(...)` attribute resolving to `Testing::Test`.
+    pub fn stmt_has_test_attr(&self, file: FileId, stmt: &ril_syntax::syntax::Stmt) -> bool {
+        let ast = &self.file(file).ast;
+        stmt.attrs.iter().any(|&attr_id| {
+            let expr = ast.expr(attr_id);
+            let ril_syntax::syntax::Expr::Path(path) = &expr.value else {
+                return false;
+            };
+            let Some(Resolution::Definition(def_id)) = self.resolve(path.span) else {
+                return false;
+            };
+            let def = self.definition(def_id);
+            def.name.value == "Test" && self.is_testing_stdlib_file(def.name.span.file)
+        })
+    }
+}
+
+/// Returns `true` if `path` names a dedicated test module (`*_test.ril` or inside a `tests/` dir).
+pub fn is_test_module_path(path: &std::path::Path) -> bool {
+    let is_suffix_test = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.ends_with("_test"));
+    let in_tests_dir = path
+        .components()
+        .any(|c| matches!(c, std::path::Component::Normal(s) if s == "tests"));
+    is_suffix_test || in_tests_dir
 }

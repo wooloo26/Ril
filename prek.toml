@@ -40,6 +40,7 @@ hooks = [
     { id = "ril-build", name = "Build ril CLI binary", entry = "just build-ril", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^doc/SPEC\.md$|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 30 },
     { id = "ril-fmt", name = "Format staged Ril files", entry = "just fmt-ril", language = "system", files = '^(std|examples|tools)/.*\.ril$', priority = 31 },
     { id = "ril-lint", name = "Lint Ril targets (ril.toml)", entry = "just lint-ril", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    { id = "ril-test", name = "Run native Ril tests (std, examples, tools)", entry = "just test-ril", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
     { id = "ril-verify", name = "Run Ril examples, stdlib doctests, and SPEC sync", entry = "just ril-verify", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^doc/SPEC\.md$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
 
     # Subsystem & pure-Ril repository checks

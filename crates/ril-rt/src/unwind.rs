@@ -43,7 +43,23 @@ const _: () = {
     assert!(std::mem::size_of::<RootFrameHeader>() == 16);
 };
 
+/// Structured outcome of executing a Ril entry or test function.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FinishOutcome {
+    Ok,
+    Err(String),
+    Panic(String),
+    Exit(i32),
+}
+
 impl Runtime {
+    pub fn new_with_stress(gc_stress: bool) -> Self {
+        Self {
+            gc: GcRuntime::new(gc_stress),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn now_ms(&mut self) -> i64 {
         let origin = *self
             .clock_origin
@@ -176,27 +192,40 @@ impl Runtime {
         }
     }
 
-    pub fn finish(&mut self, value: Value) -> i32 {
+    pub fn finish_outcome(&mut self, value: Value) -> FinishOutcome {
         if let Some(message) = self.take_panic() {
-            eprintln!("[RIL_RT_PANIC] {message}");
-            return 1;
+            return FinishOutcome::Panic(message);
         }
         if let UnwindState::Exit(code) = self.take_unwind() {
-            return code;
+            return FinishOutcome::Exit(code);
         }
         match self.gc.object(value) {
             Some(Object::Tag(tag, values)) if tag == "Err" => {
                 let message = values
                     .first()
                     .and_then(|&v| match self.gc.object(v) {
-                        Some(Object::Str(msg)) => Some(msg.as_str()),
+                        Some(Object::Str(msg)) => Some(msg.as_str().to_owned()),
                         _ => None,
                     })
-                    .unwrap_or("invalid error result");
+                    .unwrap_or_else(|| "invalid error result".to_owned());
+                FinishOutcome::Err(message)
+            }
+            _ => FinishOutcome::Ok,
+        }
+    }
+
+    pub fn finish(&mut self, value: Value) -> i32 {
+        match self.finish_outcome(value) {
+            FinishOutcome::Ok => 0,
+            FinishOutcome::Panic(message) => {
+                eprintln!("[RIL_RT_PANIC] {message}");
+                1
+            }
+            FinishOutcome::Exit(code) => code,
+            FinishOutcome::Err(message) => {
                 eprintln!("{message}");
                 1
             }
-            _ => 0,
         }
     }
 

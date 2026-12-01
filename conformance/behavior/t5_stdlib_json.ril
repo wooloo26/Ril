@@ -11,7 +11,7 @@ fn main() @io -> () {
         Ok(v) -> v
         Err(e) -> panic("json parse failed: {e}")
     }
-    Testing::assert_eq(
+    Testing::eq(
         match Json::get(j, "name") {
             Some(v) -> Json::as_str(v)
             None -> None
@@ -23,8 +23,8 @@ fn main() @io -> () {
         Ok(v) -> v
         Err(e) -> panic("json reparse failed: {e}")
     }
-    Testing::assert_eq(reparsed, j)
+    Testing::eq(reparsed, j)
     let pretty = Json::stringify_pretty(j)
-    Testing::assert_contains(pretty, "\n  ")
+    Testing::contains(pretty, "\n  ")
     Io::println("[stdlib-json] ok")
 }

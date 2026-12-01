@@ -350,7 +350,11 @@ fn apply_config(state: &mut LspState, opts: &Value) {
 
 fn publish_diagnostics(state: &mut LspState, uri: &str) -> Value {
     let mut diagnostics = Vec::new();
-    if let Some((ws, partial)) = state.refresh_document(uri) {
+    let is_suite = state
+        .documents
+        .get(uri)
+        .is_some_and(|text| ril_syntax::directive::is_suite_file(text));
+    if !is_suite && let Some((ws, partial)) = state.refresh_document(uri) {
         let entry_file_id = FileId::from_path(&ws.entry_logical);
         for diag in &partial.diagnostics {
             // Only publish diagnostics belonging to the active file (or unspanned entry errors)

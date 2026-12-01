@@ -28,13 +28,16 @@ mod incremental;
 pub mod inspect;
 mod native;
 mod package;
+pub mod test_runner;
 
 pub use incremental::{IncrementalCache, QueryStats};
 pub use native::worker_entry;
 pub use package::{
-    LintOptionsOverlay, PackageManifest, ProjectTargets, collect_ril_files_checked,
-    detect_stdlib_file, discover_targets, find_manifest_for, find_targets_manifest, infer_unit,
-    is_stdlib_dir, load_package, load_package_with_paths, parse_manifest, resolve_lint_config_for,
+    LintOptionsOverlay, LoadedTestTarget, PackageManifest, ProjectTargets, TestManifestConfig,
+    TestTarget, TestTargetKind, collect_ril_files_checked, detect_stdlib_file, discover_targets,
+    discover_test_targets, find_manifest_for, find_targets_manifest, infer_unit, is_stdlib_dir,
+    load_package, load_package_with_paths, load_test_target, parse_manifest,
+    resolve_lint_config_for,
 };
 
 /// Formats a `.ril` source file on disk, returning the formatted text.

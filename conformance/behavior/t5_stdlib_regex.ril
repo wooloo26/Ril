@@ -11,12 +11,12 @@ fn main() @io -> () {
         Ok(r) -> r
         Err(e) -> panic("regex compile failed: {e}")
     }
-    Testing::assert_eq(Regex::is_match(re1, "catdog-42"), true)
-    Testing::assert_eq(Regex::is_match(re1, "bird-42"), false)
+    Testing::eq(Regex::is_match(re1, "catdog-42"), true)
+    Testing::eq(Regex::is_match(re1, "bird-42"), false)
     let re2 = match Regex::compile("hello", ignore_case: true) {
         Ok(r) -> r
         Err(e) -> panic("regex ic compile failed: {e}")
     }
-    Testing::assert_eq(Regex::is_match(re2, "say HELLO world"), true)
+    Testing::eq(Regex::is_match(re2, "say HELLO world"), true)
     Io::println("[stdlib-regex] ok")
 }

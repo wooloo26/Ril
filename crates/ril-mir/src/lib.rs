@@ -5,12 +5,19 @@ mod opt;
 mod promote;
 mod verify;
 
-use ril_sema::{access::Analysis, ty::TypedProgram};
+use ril_sema::{access::Analysis, hir::DefinitionId, ty::TypedProgram};
 use ril_source::diag::Diagnostic;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct LowerOptions {
     pub stack_promote: bool,
+}
+
+/// Lowered multi-test MIR program together with the `FunctionId` of each test in input order.
+#[derive(Debug)]
+pub struct LoweredTestSuite {
+    pub program: Program,
+    pub test_fns: Vec<FunctionId>,
 }
 
 pub fn lower(program: &TypedProgram, analysis: &Analysis) -> Result<Program, Diagnostic> {
@@ -23,18 +30,34 @@ pub fn lower_with_options(
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
     let mut lowered = lower::lower(program, analysis)?;
-    opt::optimize(&mut lowered);
+    optimize_and_verify(&mut lowered, options)?;
+    Ok(lowered)
+}
+
+pub fn lower_tests_with_options(
+    program: &TypedProgram,
+    analysis: &Analysis,
+    tests: &[DefinitionId],
+    options: LowerOptions,
+) -> Result<LoweredTestSuite, Diagnostic> {
+    let mut suite = lower::lower_tests(program, analysis, tests)?;
+    optimize_and_verify(&mut suite.program, options)?;
+    Ok(suite)
+}
+
+fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(), Diagnostic> {
+    opt::optimize(lowered);
     if cfg!(debug_assertions) {
-        verify::verify(&lowered)?;
+        verify::verify(lowered)?;
     }
     if options.stack_promote {
-        promote::promote_program(&mut lowered);
-        opt::optimize(&mut lowered);
+        promote::promote_program(lowered);
+        opt::optimize(lowered);
         if cfg!(debug_assertions) {
-            verify::verify(&lowered)?;
+            verify::verify(lowered)?;
         }
     }
-    Ok(lowered)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]

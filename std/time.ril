@@ -71,3 +71,21 @@ pub fn with_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer
     with Clock::now_ns = \-> now_ns()
     action()
 }
+
+-- Executes `action` with a deterministic monotonic clock advancing by `step_ns` per call (no `@io`).
+pub fn with_fake_clock<
+    T,
+    @E,
+>(
+    start_ns |> Nat,
+    step_ns |> Nat,
+    action: fn() @Clock @E & -> T,
+) @E -> T {
+    var current = start_ns
+    with Clock::now_ns = \-> {
+        let now = current
+        current += step_ns
+        if now >= 0 { now } else { 0 }
+    }
+    action()
+}

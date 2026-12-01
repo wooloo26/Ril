@@ -1,49 +1,190 @@
--- Standard Testing module: pure assertions, diff diagnostics, and panic verification helpers.
+-- Standard Testing module: typed test metadata attributes, assertions with diff output,
+-- fallible unwrappers, pure panic assertions, and soft-check collection.
 
-use ril/core::(Err, Ok, panic)
+use ril/array
+use ril/core
+use ril/core::(Err, Ok, Some, panic)
 use ril/diff
+use ril/math
 use ril/panic
 use ril/string
 
--- Panics with a formatted comparison if `actual != expected`.
-pub fn assert_eq<T>(actual: T, expected: T, label: str = "assert_eq") -> () {
+-- Marks a private zero-argument runtime function as an executable test case (`meta(Testing::Test)`).
+pub type Test
+
+-- Overrides the human-readable display name of a test (`meta(Testing::name("..."))`).
+pub type Name(str)
+
+-- Marks a test as skipped with an optional reason (`meta(Testing::skip("..."))`).
+pub type Skip(str)
+
+-- Expects a test to panic with an optional required substring (`meta(Testing::should_panic("..."))`).
+pub type ShouldPanic(str)
+
+-- Attaches a filterable tag to a test function or enclosing `sub` (`meta(Testing::tag("..."))`).
+pub type Tag(str)
+
+-- Requests `RIL_GC_STRESS=1` for a test (`meta(Testing::GcStress)`).
+pub type GcStress
+
+-- Sets a custom timeout in milliseconds for a test (`meta(Testing::timeout_ms(5000))`).
+pub type TimeoutMs(int)
+
+-- Constructs a `Testing::Name` metadata attribute.
+pub meta fn name(label: str) -> Name {
+    Name::(label)
+}
+
+-- Constructs a `Testing::Skip` metadata attribute.
+pub meta fn skip(reason: str = "") -> Skip {
+    Skip::(reason)
+}
+
+-- Constructs a `Testing::ShouldPanic` metadata attribute.
+pub meta fn should_panic(expected: str = "") -> ShouldPanic {
+    ShouldPanic::(expected)
+}
+
+-- Constructs a `Testing::Tag` metadata attribute.
+pub meta fn tag(label: str) -> Tag {
+    Tag::(label)
+}
+
+-- Constructs a `Testing::TimeoutMs` metadata attribute.
+pub meta fn timeout_ms(ms: int) -> TimeoutMs {
+    TimeoutMs::(ms)
+}
+
+-- Unconditionally fails the current test with `msg`.
+pub fn fail(msg: str) -> never {
+    panic(msg)
+}
+
+-- Fails with a formatted comparison (or unified diff if multiline) when `actual != expected`.
+pub fn eq<T>(via actual: T, via expected: T, msg: str = "") -> () {
     if actual != expected {
         let a = String::repr(actual)
         let e = String::repr(expected)
-        panic("{label} failed:\n  expected: {e}\n    actual: {a}")
+        let header = if msg == "" { "Testing::eq failed" } else { "Testing::eq failed ({msg})" }
+        if String::contains(a, "\n") || String::contains(e, "\n") {
+            let d = Diff::unified(e, a, "expected", "actual")
+            panic("{header}:\n{d}")
+        } else {
+            panic("{header}:\n  expected: {e}\n    actual: {a}")
+        }
     }
 }
 
--- Panics if `actual == unexpected`.
-pub fn assert_ne<T>(actual: T, unexpected: T, label: str = "assert_ne") -> () {
+-- Fails when `actual == unexpected`.
+pub fn ne<T>(via actual: T, via unexpected: T, msg: str = "") -> () {
     if actual == unexpected {
         let a = String::repr(actual)
-        panic("{label} failed: both values equal {a}")
+        let header = if msg == "" { "Testing::ne failed" } else { "Testing::ne failed ({msg})" }
+        panic("{header}: both values equal {a}")
     }
 }
 
--- Panics with a unified line diff if `actual != expected`.
-pub fn assert_str_eq(actual: str, expected: str, label: str = "assert_str_eq") -> () {
+-- Fails with a unified line diff when `actual != expected`.
+pub fn str_eq(actual: str, expected: str, msg: str = "") -> () {
     if actual != expected {
-        let d = Diff::unified(expected, actual)
-        panic("{label} failed:\n{d}")
+        let d = Diff::unified(expected, actual, "expected", "actual")
+        let header = if msg == "" {
+            "Testing::str_eq failed"
+        } else {
+            "Testing::str_eq failed ({msg})"
+        }
+        panic("{header}:\n{d}")
     }
 }
 
--- Panics if `haystack` does not contain `needle`.
-pub fn assert_contains(haystack: str, needle: str, label: str = "assert_contains") -> () {
+-- Fails when `actual` and `expected` differ by more than `eps`, or when either is NaN.
+pub fn approx_eq(actual: f64, expected: f64, eps: f64 = 1.0e-9, msg: str = "") -> () {
+    let raw_diff = actual - expected
+    let diff = if raw_diff < 0.0 { -raw_diff } else { raw_diff }
+    if Math::is_nan(actual) || Math::is_nan(expected) || !(diff <= eps) {
+        let header = if msg == "" {
+            "Testing::approx_eq failed"
+        } else {
+            "Testing::approx_eq failed ({msg})"
+        }
+        panic("{header}: expected {expected} +/- {eps}, got {actual}")
+    }
+}
+
+-- Fails when `haystack` does not contain `needle`.
+pub fn contains(haystack: str, needle: str, msg: str = "") -> () {
     if !String::contains(haystack, needle) {
-        panic("{label} failed: '{needle}' not found in '{haystack}'")
+        let header = if msg == "" {
+            "Testing::contains failed"
+        } else {
+            "Testing::contains failed ({msg})"
+        }
+        panic("{header}: '{needle}' not found in '{haystack}'")
     }
 }
 
--- Verifies that invoking `action` panics with a message containing `expected_substring`.
-pub fn assert_panics<
-    T,
->(
-    action: fn() -> T,
-    expected_substring: str = "",
-) -> () {
+-- Inspects and unwraps `Ok(value)`, failing the test on `Err(err)`.
+pub fn ok<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer T {
+    match res {
+        Ok(v) -> v
+        Err(e) -> {
+            let detail = String::repr(e)
+            let header = if msg == "" {
+                "Testing::ok failed"
+            } else {
+                "Testing::ok failed ({msg})"
+            }
+            panic("{header}: expected Ok, got Err({detail})")
+        }
+    }
+}
+
+-- Inspects and unwraps `Err(err)`, failing the test on `Ok(value)`.
+pub fn err<T, E>(via res: !<T, E>, msg: str = "") &return(res) -> infer E {
+    match res {
+        Ok(v) -> {
+            let detail = String::repr(v)
+            let header = if msg == "" {
+                "Testing::err failed"
+            } else {
+                "Testing::err failed ({msg})"
+            }
+            panic("{header}: expected Err, got Ok({detail})")
+        }
+        Err(e) -> e
+    }
+}
+
+-- Unwraps `Some(value)`, failing the test on `None`.
+pub fn some<T>(via opt: ?T, msg: str = "") &return(opt) -> infer T {
+    opt
+        ?? {
+            let header = if msg == "" {
+                "Testing::some failed"
+            } else {
+                "Testing::some failed ({msg})"
+            }
+            panic("{header}: expected Some, got None")
+        }
+}
+
+-- Fails the test if `opt` is `Some(value)`.
+pub fn none<T>(via opt: ?T, msg: str = "") -> () {
+    if let Some(v) = opt {
+        let detail = String::repr(v)
+        let header = if msg == "" {
+            "Testing::none failed"
+        } else {
+            "Testing::none failed ({msg})"
+        }
+        panic("{header}: expected None, got Some({detail})")
+    }
+}
+
+-- Verifies that invoking pure `action` panics with a message containing `expected_substring`.
+-- Supports capturing deeply immutable `let` bindings (`&capture`). For `@io` panic tests,
+-- attach `meta(Testing::Test, Testing::should_panic("..."))` to the test function.
+pub fn panics(action: fn() &capture -> (), expected_substring: str = "") -> () {
     match Panic::recover(\-> action()) {
         Ok(_) -> panic("expected panic containing '{expected_substring}', but action succeeded")
         Err(Panic::Error::Panicked(report)) -> {
@@ -52,5 +193,39 @@ pub fn assert_panics<
                 panic("panic message '{msg}' did not contain '{expected_substring}'")
             }
         }
+    }
+}
+
+-- Soft-assertion effect for table-driven tests that report all failing rows at once.
+pub eff Check {
+    fn record(passed: bool, msg: str) -> ()
+}
+
+-- Records an equality check under `Testing::Check` without aborting remaining rows.
+pub fn check_eq<T>(via actual: T, via expected: T, label: str = "") @Check -> () {
+    if actual != expected {
+        let a = String::repr(actual)
+        let e = String::repr(expected)
+        let prefix = if label == "" { "check_eq" } else { label }
+        Check::record(false, "{prefix}: expected {e}, got {a}")
+    } else {
+        Check::record(true, "")
+    }
+}
+
+-- Runs `body`, collecting all `Testing::Check` failures and panicking once with a summary.
+pub fn collect_checks<@E>(body: fn() @Check @E & -> ()) @E -> () {
+    let mut failures: []str = []
+    with {
+        Check::record = \passed, msg -> {
+            if !passed {
+                Array::push(mut failures, msg)
+            }
+        }
+        body()
+    }
+    if Core::len(ref failures) > 0 {
+        let joined = String::join(ref failures, "\n  - ")
+        panic("multiple check failures ({Core::len(ref failures)}):\n  - {joined}")
     }
 }

@@ -189,6 +189,19 @@ impl Program {
                     format!("missing module {}", path.display()),
                 )
             })?;
+            let target_path = &self.file(self.scope(namespace).file).path;
+            let caller_path = &self.file(self.scope(scope).file).path;
+            let target_is_test_suffix = target_path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| s.ends_with("_test"));
+            if target_is_test_suffix && !super::is_test_module_path(caller_path) {
+                return Err(Diagnostic::error(
+                    Code::E0208,
+                    filename.span,
+                    "non-test module cannot import a `*_test.ril` test module",
+                ));
+            }
             path_vis = self.scope(namespace).cap;
             if self.scope(namespace).package != self.scope(scope).package
                 && path_vis < Visibility::Public

@@ -1,8 +1,12 @@
 -- Standard Fs module: host filesystem primitives, linear TempDir RAII, and mockable effect facade.
 
 use ril/array
+use ril/core
 use ril/core::(Err, None, Ok, Some)
+use ril/map
 use ril/path
+use ril/set
+use ril/set::Set
 use ril/string
 
 -- Coarse filesystem entry kind returned by `read_dir` and `metadata`.
@@ -232,4 +236,119 @@ pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T
     with Ops::read_dir = read_dir
     with Ops::metadata = metadata
     action()
+}
+
+-- Executes `action` against a deterministic in-memory virtual filesystem without `@io`.
+-- Returns `(result, final_files)` keyed by normalized path.
+pub fn with_memory<
+    T,
+    @E,
+>(
+    initial: [str: bytes],
+    action: fn() @Ops @E & -> T,
+) @E -> new (T, [str: bytes]) {
+    let mut base: [str: bytes] = [:]
+    for initial as (k, v) {
+        Map::insert(mut base, Path::normalize(k), v)
+    }
+    let ^mut store = base
+    let res = with {
+        Ops::read_bytes = \p -> {
+            let norm = Path::normalize(p)
+            match store?[norm] {
+                Some(data) -> Ok(data)
+                None -> Err("not found: {p}")
+            }
+        }
+        Ops::write_bytes = \p, data -> {
+            Map::insert(mut store, Path::normalize(p), data)
+            Ok()
+        }
+        Ops::read_dir = \p -> {
+            let norm = Path::normalize(p)
+            let prefix = if norm == "." || norm == "" {
+                ""
+            } else if norm == "/" {
+                "/"
+            } else {
+                "{norm}/"
+            }
+            let mut seen: Set<str> = Set::empty<str>()
+            let mut entries: []DirEntry = []
+            for ref store as (k, _) {
+                let rel = if prefix == "" {
+                    Some(k)
+                } else {
+                    String::strip_prefix(k, prefix)
+                }
+                if let Some(rest) = rel {
+                    if rest != "" {
+                        match String::split_once(rest, "/") {
+                            Some((dir_name, _)) -> {
+                                if !Set::contains(ref seen, dir_name) {
+                                    Set::insert(mut seen, dir_name)
+                                    Array::push(
+                                        mut entries,
+                                        DirEntry.{ name: dir_name, kind: FileKind::Dir },
+                                    )
+                                }
+                            }
+                            None -> {
+                                if !Set::contains(ref seen, rest) {
+                                    Set::insert(mut seen, rest)
+                                    Array::push(
+                                        mut entries,
+                                        DirEntry.{ name: rest, kind: FileKind::File },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(entries)
+        }
+        Ops::metadata = \p -> {
+            let norm = Path::normalize(p)
+            match store?[norm] {
+                Some(data) ->
+                    Ok(
+                        Metadata.{
+                            kind: FileKind::File,
+                            size: Core::len(data),
+                            readonly: false,
+                            modified_ms: 0,
+                        },
+                    )
+                None -> {
+                    let prefix = if norm == "/" { "/" } else { "{norm}/" }
+                    var has_child = false
+                    for ref store as (k, _) {
+                        if String::starts_with(k, prefix) {
+                            has_child = true
+                            break
+                        }
+                    }
+                    if has_child {
+                        Ok(
+                            Metadata.{
+                                kind: FileKind::Dir,
+                                size: 0,
+                                readonly: false,
+                                modified_ms: 0,
+                            },
+                        )
+                    } else {
+                        Err("not found: {p}")
+                    }
+                }
+            }
+        }
+        action()
+    }
+    let mut final_files: [str: bytes] = [:]
+    for ref store as (k, v) {
+        Map::insert(mut final_files, k, v)
+    }
+    (res, final_files)
 }

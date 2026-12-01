@@ -576,6 +576,13 @@ runtime_functions! {
         let result = rt.gc.draft_abort(draft).map(|()| Value::UNIT);
         rt.checked(result)
     }
+    fn ril_rt_test_index(rt) -> Value {
+        let idx = std::env::var("RIL_TEST_INDEX")
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or(0);
+        rt.gc.int_i64(idx)
+    }
 }
 
 fn file_error(rt: &mut Runtime, error: String) -> Value {

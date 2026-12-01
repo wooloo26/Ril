@@ -1,0 +1,13 @@
+-- Unit tests for `examples/hello` math utilities.
+
+use ril/testing::(Test, eq, none, some)
+
+use pkg/math as HelloMath
+
+meta(Test)
+fn square_and_safe_ratio_cover_normal_and_zero_cases() -> () {
+    eq(HelloMath::square(0), 0)
+    eq(HelloMath::square(-7), 49)
+    eq(some(HelloMath::safe_ratio(10, 2)), 5)
+    none(HelloMath::safe_ratio(10, 0))
+}

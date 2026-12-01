@@ -86,6 +86,167 @@ pub(super) fn lower(typed: &TypedProgram, _analysis: &Analysis) -> Result<Progra
     })
 }
 
+pub(super) fn lower_tests(
+    typed: &TypedProgram,
+    _analysis: &Analysis,
+    tests: &[DefinitionId],
+) -> Result<super::LoweredTestSuite> {
+    let mut lowering = Lowering {
+        typed,
+        queued: Vec::new(),
+        named_index: HashMap::new(),
+        ctor_index: HashMap::new(),
+        prim_index: HashMap::new(),
+        closure_index: HashMap::new(),
+        defer_index: HashMap::new(),
+        stmt_thunk_index: HashMap::new(),
+        adapter_index: HashMap::new(),
+        used_symbols: HashSet::new(),
+        source_locs: Vec::new(),
+        effect_ops: HashMap::new(),
+        top_level_fns: collect_top_level_functions(typed),
+        boxed: captured_slots(typed),
+    };
+    let mut test_fns = Vec::with_capacity(tests.len());
+    for &def_id in tests {
+        let fn_id = lowering.queue(Work::Named(
+            def_id,
+            BTreeMap::new(),
+            Vec::new(),
+            BTreeMap::new(),
+        ));
+        test_fns.push(fn_id);
+    }
+    let mut functions = Vec::new();
+    while let Some(work) = lowering.queued.get(functions.len()).cloned() {
+        functions.push(lowering.function(work)?);
+    }
+    let entry = FunctionId(functions.len());
+    functions.push(build_test_dispatch(&test_fns));
+    Ok(super::LoweredTestSuite {
+        program: Program {
+            entry,
+            functions,
+            source_locs: lowering.source_locs,
+        },
+        test_fns,
+    })
+}
+
+fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
+    let mut reg_types: Vec<MirTy> = Vec::new();
+    let mut next_reg = |ty: MirTy| -> Register {
+        let r = Register(reg_types.len());
+        reg_types.push(ty);
+        r
+    };
+
+    let mut blocks: Vec<Block> = Vec::new();
+    let new_block = |blocks: &mut Vec<Block>, params: Vec<Register>| -> BlockId {
+        let id = BlockId(blocks.len());
+        blocks.push(Block {
+            params,
+            instructions: Vec::new(),
+            terminator: None,
+        });
+        id
+    };
+
+    let entry_block = new_block(&mut blocks, Vec::new());
+    let unwind_block = new_block(&mut blocks, Vec::new());
+    let default_block = new_block(&mut blocks, Vec::new());
+
+    let unwind_unit = next_reg(MirTy::Unit);
+    if let Some(b) = blocks.get_mut(unwind_block.0) {
+        b.instructions.push((unwind_unit, Instruction::Handle(0)));
+        b.terminator = Some(Terminator::Return(unwind_unit));
+    }
+
+    let default_unit = next_reg(MirTy::Unit);
+    if let Some(b) = blocks.get_mut(default_block.0) {
+        b.instructions.push((default_unit, Instruction::Handle(0)));
+        b.terminator = Some(Terminator::Return(default_unit));
+    }
+
+    if test_fns.is_empty() {
+        if let Some(b) = blocks.get_mut(entry_block.0) {
+            b.terminator = Some(Terminator::Jump(default_block, Vec::new()));
+        }
+    } else {
+        let idx_reg = next_reg(MirTy::Int);
+        let first_check = new_block(&mut blocks, vec![idx_reg]);
+        if let Some(b) = blocks.get_mut(entry_block.0) {
+            b.terminator = Some(Terminator::Invoke {
+                target: Target::Runtime("ril_rt_test_index"),
+                arguments: Vec::new(),
+                normal: first_check,
+                unwind: unwind_block,
+                cleanup: false,
+                keep_result: true,
+            });
+        }
+
+        let mut cur_check = first_check;
+        for (i, &fn_id) in test_fns.iter().enumerate() {
+            let call_block = new_block(&mut blocks, Vec::new());
+            let res_reg = next_reg(MirTy::Any);
+            let ret_block = new_block(&mut blocks, vec![res_reg]);
+            let next_check = if i + 1 < test_fns.len() {
+                new_block(&mut blocks, Vec::new())
+            } else {
+                default_block
+            };
+
+            let const_i = next_reg(MirTy::SmallInt);
+            let cmp_i = next_reg(MirTy::Bool);
+            let idx_val = i64::try_from(i).unwrap_or(0);
+            if let Some(b) = blocks.get_mut(cur_check.0) {
+                b.instructions
+                    .push((const_i, Instruction::ConstSmallInt(idx_val)));
+                b.instructions.push((
+                    cmp_i,
+                    Instruction::IntBinOp {
+                        op: IntBinOp::Eq,
+                        left: idx_reg,
+                        right: const_i,
+                    },
+                ));
+                b.terminator = Some(Terminator::Branch {
+                    condition: cmp_i,
+                    yes: call_block,
+                    no: next_check,
+                });
+            }
+
+            if let Some(b) = blocks.get_mut(call_block.0) {
+                b.terminator = Some(Terminator::Invoke {
+                    target: Target::Function(fn_id),
+                    arguments: Vec::new(),
+                    normal: ret_block,
+                    unwind: unwind_block,
+                    cleanup: false,
+                    keep_result: true,
+                });
+            }
+            if let Some(b) = blocks.get_mut(ret_block.0) {
+                b.terminator = Some(Terminator::Return(res_reg));
+            }
+            cur_check = next_check;
+        }
+    }
+
+    Function {
+        name: "__ril_test_dispatch".to_owned(),
+        symbol: "__ril_test_dispatch".to_owned(),
+        source_loc: None,
+        arity: 0,
+        registers: reg_types.len(),
+        reg_types,
+        stack_slots: 0,
+        blocks,
+    }
+}
+
 fn collect_top_level_functions(typed: &TypedProgram) -> HashSet<DefinitionId> {
     fn walk_items(
         typed: &TypedProgram,

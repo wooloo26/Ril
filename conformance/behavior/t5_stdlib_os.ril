@@ -22,7 +22,7 @@ fn main() @io -> () {
         Err(e) -> panic("current_dir failed: {e}")
     }
     assert(len(cwd) > 0)
-    Testing::assert_eq(Env::get_or("__RIL_NONEXISTENT_TEST_VAR__", "fallback"), "fallback")
+    Testing::eq(Env::get_or("__RIL_NONEXISTENT_TEST_VAR__", "fallback"), "fallback")
     let argv = Env::with_host(\-> Env::Ops::args())
     assert(len(argv) >= 0)
 
@@ -43,14 +43,14 @@ fn main() @io -> () {
         Ok(()) -> ()
         Err(e) -> panic("write_text failed: {e}")
     }
-    Testing::assert_eq(Fs::exists(fpath), true)
-    Testing::assert_eq(Fs::is_file(fpath), true)
-    Testing::assert_eq(Fs::is_dir(sub_dir), true)
+    Testing::eq(Fs::exists(fpath), true)
+    Testing::eq(Fs::is_file(fpath), true)
+    Testing::eq(Fs::is_dir(sub_dir), true)
     let read_back = match Fs::with_host(\-> Fs::Ops::read_bytes(fpath)) {
         Ok(b) -> String::decode_utf8(b) ?? ""
         Err(e) -> panic("Fs::Ops::read_bytes failed: {e}")
     }
-    Testing::assert_eq(read_back, "ril-stdlib-ok")
+    Testing::eq(read_back, "ril-stdlib-ok")
 
     let walked = match Fs::walk(root, \_ -> false) {
         Ok(xs) -> xs
@@ -62,8 +62,8 @@ fn main() @io -> () {
         Ok(o) -> o
         Err(e) -> panic("Process::exec failed: {e}")
     }
-    Testing::assert_eq(out.status, 0)
-    Testing::assert_eq(Process::stdout_text(ref out), "ril-proc-ok")
+    Testing::eq(out.status, 0)
+    Testing::eq(Process::stdout_text(ref out), "ril-proc-ok")
 
     let child = match Process::spawn(
         Process::Command::(.{ program: "sh", args: ["-c", "printf spawned-ok"] }),
@@ -75,7 +75,7 @@ fn main() @io -> () {
         Ok(o) -> o
         Err(e) -> panic("Process::wait failed: {e}")
     }
-    Testing::assert_eq(child_out.status, 0)
-    Testing::assert_eq(Process::stdout_text(ref child_out), "spawned-ok")
+    Testing::eq(child_out.status, 0)
+    Testing::eq(Process::stdout_text(ref child_out), "spawned-ok")
     Io::println("[stdlib-os] ok")
 }

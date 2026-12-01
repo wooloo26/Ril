@@ -112,6 +112,14 @@ examples: _ensure-ril
 doc-test: _ensure-ril
     "{{ril}}" test --doc std
 
+# Run native Ril tests for the standard library
+test-std *args: _ensure-ril
+    "{{ril}}" test std "$@"
+
+# Run all native Ril tests discovered from ril.toml (std, examples, tools)
+test-ril *args: _ensure-ril
+    "{{ril}}" test "$@"
+
 # Validate SPEC.md snippets (parse & access stages)
 spec-sync: _ensure-ril
     "{{ril}}" test --sync-spec-md --stage parse
@@ -183,7 +191,7 @@ vscode-typecheck:
 # --- Composite local CI targets ---
 
 # Local equivalent of the GitHub Actions compiler job
-ci-compiler: fmt-rust-check clippy build-ril fmt-ril-check lint-ril test-workspace test-stack-promote ril-verify doc-check spec-audit test-concurrency
+ci-compiler: fmt-rust-check clippy build-ril fmt-ril-check lint-ril test-workspace test-stack-promote test-ril ril-verify doc-check spec-audit test-concurrency
     just conformance --ril-bin "{{ril}}" --only conformance --jobs 4
 
 # Full local CI parity (compiler + runtime Miri/ASan + Lean 4 formal)

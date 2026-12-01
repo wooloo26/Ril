@@ -12,7 +12,8 @@ use crate::{Case, CaseMode, Stage, Suite, Unit, VirtualPackage};
 pub fn doc_suite(path: &Path, source: &str, stage: Stage) -> Result<Option<Suite>, String> {
     #[derive(Clone, Copy)]
     enum FenceKind {
-        Check,
+        Run,
+        NoRun,
         Ignore,
         Other,
     }
@@ -31,12 +32,13 @@ pub fn doc_suite(path: &Path, source: &str, stage: Stage) -> Result<Option<Suite
 
             if let Some((count, start, kind)) = open {
                 if ticks >= count && fence_text.get(ticks..).is_some_and(str::is_empty) {
-                    if matches!(kind, FenceKind::Check) {
-                        cases.push(make_doc_case(stage, start, &snippet));
+                    if matches!(kind, FenceKind::Run | FenceKind::NoRun) {
+                        let no_run = matches!(kind, FenceKind::NoRun);
+                        cases.push(make_doc_case(stage, start, &snippet, no_run));
                     }
                     snippet.clear();
                     open = None;
-                } else if matches!(kind, FenceKind::Check) {
+                } else if matches!(kind, FenceKind::Run | FenceKind::NoRun) {
                     let mut code = content.to_owned();
                     if !code.ends_with('\n') {
                         code.push('\n');
@@ -52,10 +54,11 @@ pub fn doc_suite(path: &Path, source: &str, stage: Stage) -> Result<Option<Suite
                 let kind = match parts.next() {
                     Some("ril") => {
                         let mut ignored = false;
+                        let mut no_run = false;
                         for flag in parts {
                             match flag {
                                 "ignore" => ignored = true,
-                                "no_run" => {}
+                                "no_run" => no_run = true,
                                 other => {
                                     return Err(format!(
                                         "{}:{current}: unknown ril doc-test fence modifier {other:?}",
@@ -66,8 +69,10 @@ pub fn doc_suite(path: &Path, source: &str, stage: Stage) -> Result<Option<Suite
                         }
                         if ignored {
                             FenceKind::Ignore
+                        } else if no_run {
+                            FenceKind::NoRun
                         } else {
-                            FenceKind::Check
+                            FenceKind::Run
                         }
                     }
                     _ => FenceKind::Other,
@@ -146,7 +151,7 @@ fn collect_ril_files_inner(
                 if child
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(ril_source::is_ignored_dir_name)
+                    .is_some_and(|n| ril_source::is_ignored_dir_name(n) || n == "tests")
                 {
                     continue;
                 }
@@ -155,7 +160,7 @@ fn collect_ril_files_inner(
                 && !child
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.ends_with(".d.ril"))
+                    .is_some_and(|n| n.ends_with(".d.ril") || n.ends_with("_test.ril"))
             {
                 out.push(child);
             }
@@ -166,7 +171,109 @@ fn collect_ril_files_inner(
     Ok(())
 }
 
-fn make_doc_case(stage: Stage, line: usize, snippet: &[(usize, String)]) -> Case {
+fn is_top_level_decl_line(trimmed: &str) -> bool {
+    trimmed.starts_with("use ")
+        || trimmed.starts_with("pub ")
+        || trimmed.starts_with("pkg ")
+        || trimmed.starts_with("type ")
+        || trimmed.starts_with("opaque ")
+        || trimmed.starts_with("linear ")
+        || trimmed.starts_with("eff ")
+        || trimmed.starts_with("fn ")
+        || trimmed.starts_with("meta ")
+        || trimmed.starts_with("meta(")
+        || trimmed.starts_with("proof ")
+        || trimmed.starts_with("sub ")
+}
+
+fn make_doc_case(stage: Stage, line: usize, snippet: &[(usize, String)], no_run: bool) -> Case {
+    if stage == Stage::Run && !no_run {
+        let joined: String = snippet.iter().map(|(_, s)| s.as_str()).collect();
+        let has_main = snippet
+            .iter()
+            .any(|(_, s)| s.trim_start().starts_with("fn main("));
+        if has_main {
+            let mut pkg = VirtualPackage::new(Unit::Bin);
+            let file = pkg.files.entry(pkg.entry.clone()).or_default();
+            for (number, source) in snippet {
+                file.push(source, *number);
+            }
+            return Case::spec(
+                format!("line_{line}"),
+                line,
+                CaseMode::RunPass,
+                Stage::Run,
+                pkg,
+            );
+        }
+        // Only wrap snippets that contain executable top-level statements (not declaration-only examples)
+        // and avoid wrapping `@io` snippets unless they declare `fn main`.
+        let uses_io = ["Io::", "Fs::", "File::", "Env::", "Time::", "Process::"]
+            .iter()
+            .any(|tok| joined.contains(tok));
+        let mut decls = Vec::new();
+        let mut body = Vec::new();
+        let mut brace_depth: i32 = 0;
+        let mut in_decl = false;
+        for (number, source) in snippet {
+            let trimmed = source.trim();
+            if brace_depth == 0 {
+                if trimmed.is_empty() || trimmed.starts_with("--") {
+                    if body.is_empty() {
+                        decls.push((*number, source.as_str()));
+                    } else {
+                        body.push((*number, source.as_str()));
+                    }
+                } else if is_top_level_decl_line(trimmed) {
+                    in_decl = true;
+                    decls.push((*number, source.as_str()));
+                } else {
+                    in_decl = false;
+                    body.push((*number, source.as_str()));
+                }
+            } else if in_decl {
+                decls.push((*number, source.as_str()));
+            } else {
+                body.push((*number, source.as_str()));
+            }
+            for ch in source.chars() {
+                match ch {
+                    '{' => brace_depth += 1,
+                    '}' => brace_depth = (brace_depth - 1).max(0),
+                    _ => {}
+                }
+            }
+        }
+        let has_exec_stmt = body.iter().any(|(_, s)| {
+            let t = s.trim();
+            !t.is_empty() && !t.starts_with("--")
+        });
+        if has_exec_stmt && !uses_io {
+            let mut pkg = VirtualPackage::new(Unit::Bin);
+            let file = pkg.files.entry(pkg.entry.clone()).or_default();
+            for (number, source) in decls {
+                file.push(source, number);
+            }
+            file.push("fn main() -> () {\n", line);
+            for (number, source) in body {
+                file.push(source, number);
+            }
+            file.push("}\n", line);
+            return Case::spec(
+                format!("line_{line}"),
+                line,
+                CaseMode::RunPass,
+                Stage::Run,
+                pkg,
+            );
+        }
+    }
+
+    let check_stage = if stage == Stage::Run {
+        Stage::Access
+    } else {
+        stage
+    };
     let mut pkg = VirtualPackage::new(Unit::Snippet);
     let file = pkg.files.entry(pkg.entry.clone()).or_default();
     for (number, source) in snippet {
@@ -176,7 +283,7 @@ fn make_doc_case(stage: Stage, line: usize, snippet: &[(usize, String)]) -> Case
         format!("line_{line}"),
         line,
         CaseMode::CompilePass,
-        stage,
+        check_stage,
         pkg,
     )
 }

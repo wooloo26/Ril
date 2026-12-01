@@ -181,6 +181,51 @@ pub fn jit_with_opt(program: &ril_mir::Program, opt_level: OptLevel) -> Result<i
     Ok(execute())
 }
 
+/// Reusable JIT-compiled test module executing individual 0-arg test functions in fresh
+/// `ril_rt::Runtime` instances with per-test GC stress control and exact panic/error capture.
+#[cfg(feature = "native-runtime")]
+pub struct JitTestSession {
+    module: cranelift_jit::JITModule,
+    functions: Vec<FuncId>,
+}
+
+#[cfg(feature = "native-runtime")]
+impl JitTestSession {
+    pub fn compile(program: &ril_mir::Program, opt_level: OptLevel) -> Result<Self> {
+        use cranelift_jit::{JITBuilder, JITModule};
+
+        let mut builder = JITBuilder::with_isa(target(false, opt_level)?, default_libcall_names());
+        builder.symbols(ril_rt::symbols());
+        let mut module = JITModule::new(builder);
+        let (_, _, functions) = MirToClifTranslator::compile_with_ids(&mut module, program, false)?;
+        module.finalize_definitions().map_err(diagnostic)?;
+        Ok(Self { module, functions })
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "invoke a verified 0-arg MIR test function while JITModule owns the code"
+    )]
+    pub fn run(&self, fn_id: FunctionId, gc_stress: bool) -> Result<ril_rt::FinishOutcome> {
+        let func_id = self
+            .functions
+            .get(fn_id.0)
+            .copied()
+            .ok_or_else(|| diagnostic(format!("test function {:?} out of range", fn_id)))?;
+        let address = self.module.get_finalized_function(func_id);
+        let mut rt = ril_rt::Runtime::new_with_stress(gc_stress);
+        // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
+        // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
+        let execute = unsafe {
+            std::mem::transmute::<*const u8, extern "C" fn(*mut ril_rt::Runtime, i64) -> i64>(
+                address,
+            )
+        };
+        let raw = execute(&raw mut rt, RIL_UNIT);
+        Ok(rt.finish_outcome(ril_rt::Value(u64::from_ne_bytes(raw.to_ne_bytes()))))
+    }
+}
+
 struct MirToClifTranslator<'a, M> {
     module: &'a mut M,
     functions: Vec<FuncId>,
@@ -194,9 +239,18 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         program: &ril_mir::Program,
         emit_text: bool,
     ) -> Result<(FuncId, String)> {
-        let (entry, ir) = Self::compile_unit(module, program, None, emit_text)?;
-        let entry = entry.ok_or_else(|| diagnostic("missing executable entry wrapper"))?;
+        let (entry, ir, _) = Self::compile_with_ids(module, program, emit_text)?;
         Ok((entry, ir))
+    }
+
+    fn compile_with_ids(
+        module: &'a mut M,
+        program: &ril_mir::Program,
+        emit_text: bool,
+    ) -> Result<(FuncId, String, Vec<FuncId>)> {
+        let (entry, ir, functions) = Self::compile_unit(module, program, None, emit_text)?;
+        let entry = entry.ok_or_else(|| diagnostic("missing executable entry wrapper"))?;
+        Ok((entry, ir, functions))
     }
 
     fn compile_cgu(
@@ -214,7 +268,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         program: &ril_mir::Program,
         cgu_partition: Option<(&[usize], usize)>,
         emit_text: bool,
-    ) -> Result<(Option<FuncId>, String)> {
+    ) -> Result<(Option<FuncId>, String, Vec<FuncId>)> {
         let mut compiler = MirToClifTranslator {
             module,
             functions: Vec::new(),
@@ -264,6 +318,6 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         } else {
             None
         };
-        Ok((entry, ir))
+        Ok((entry, ir, compiler.functions))
     }
 }

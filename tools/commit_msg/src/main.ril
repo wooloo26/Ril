@@ -6,62 +6,17 @@ use ril/fs
 use ril/io
 use ril/process
 
-fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
-    let lines = String::lines(raw)
-    var saw_first = false
-    for lines as line {
-        if strip_comments {
-            if String::starts_with(line, "# ------------------------ >8 ------------------------") {
-                break
-            }
-            if String::starts_with(line, "#") {
-                continue
-            }
-        }
-        let cleaned = String::trim_end(line)
-        if !saw_first {
-            if len(cleaned) == 0 {
-                continue
-            }
-            saw_first = true
-            let raw_bytes = String::encode_utf8(cleaned)
-            if len(raw_bytes) == 0 {
-                return Err("Start the commit message with an uppercase ASCII letter.")
-            }
-            let first = raw_bytes[0]
-            if first < 65 || first > 90 {
-                return Err("Start the commit message with an uppercase ASCII letter.")
-            }
-        }
-        if String::contains(cleaned, ":") {
-            return Err("Remove colons (:) from the commit message.")
-        }
-    }
-    if !saw_first {
-        return Err("Start the commit message with an uppercase ASCII letter.")
-    }
-    Ok()
-}
+use pkg/validator
 
 fn main() @io -> () {
-    let args = Env::args()
-    if len(args) < 2 {
-        Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
-        Process::exit(2)
-    }
-    let text = match Fs::read_text(args[1]) {
-        Ok(t) -> t
-        Err(e) -> {
-            Io::eprintln("commit_msg: {e}")
-            Process::exit(2)
+    let code = Io::with_host \-> {
+        Env::with_host \-> {
+            Fs::with_host \-> {
+                Validator::run_cli()
+            }
         }
     }
-    let strip_comments = Env::get("GIT_EDITOR") != Some(":")
-    match validate(text, strip_comments) {
-        Ok() -> ()
-        Err(msg) -> {
-            Io::eprintln(msg)
-            Process::exit(1)
-        }
+    if code != 0 {
+        Process::exit(code)
     }
 }

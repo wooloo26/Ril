@@ -346,8 +346,10 @@ fn walk_stmt(
     match &stmt.kind {
         StmtKind::Function(fun) => {
             let is_main = is_executable && fun.name.value == "main";
+            let is_test = hir.stmt_has_test_attr(file_id, stmt);
             if stmt.visibility == Visibility::Private
                 && !is_main
+                && !is_test
                 && !fun.name.value.starts_with('_')
                 && fun.body.is_some()
                 && ctx.may_fire(&registry::UNUSED_PRIVATE_ITEM)

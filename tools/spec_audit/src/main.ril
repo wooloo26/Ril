@@ -93,6 +93,9 @@ fn run_audit(root: str, json_mode: bool, check_std_docs: bool) @io -> new !<bool
     if check_std_docs {
         let std_files = collect_ext(Path::join(root, "std"), "ril")
         for std_files as sp {
+            if String::contains(sp, "/tests/") || String::ends_with(sp, "_test.ril") {
+                continue
+            }
             std_files_checked += 1
             match Fs::read_text(sp) {
                 Ok(src) -> {

@@ -1,0 +1,95 @@
+-- Native unit tests for `String`, `Bytes`, `Fmt`, `Diff`, `Path`, and `Cli`.
+
+use ril/cli
+use ril/diff
+use ril/fmt
+use ril/path
+use ril/testing::(Test, contains, eq, err, ok, str_eq)
+
+meta(Test)
+fn string_builder_and_utf8_operations() -> () {
+    let mut b = String::builder()
+    String::push_str(mut b, "你好")
+    String::push_str(mut b, "，")
+    String::push_line(mut b, "Ril")
+    let built = String::finish_builder(ref b)
+    str_eq(built, "你好，Ril\n")
+    eq(String::starts_with(built, "你好"), true)
+    eq(String::ends_with(built, "Ril\n"), true)
+    eq(String::strip_prefix("prefix::val", "prefix::"), Some("val"))
+    eq(String::strip_suffix("file_test.ril", "_test.ril"), Some("file"))
+    eq(String::index_of("a/b/c", "/"), Some(1))
+    eq(String::last_index_of("a/b/c", "/"), Some(3))
+    eq(String::split_once("k=v=w", "="), Some(("k", "v=w")))
+    eq(String::rsplit_once("a.b.c", "."), Some(("a.b", "c")))
+    eq(String::split_whitespace("  one\t two\nthree  "), ["one", "two", "three"])
+    eq(String::lines("x\r\ny\nz"), ["x", "y", "z"])
+    eq(String::from_scalar(65), Some("A"))
+    eq(String::is_ascii_digit(53), true)
+    eq(String::is_ascii_hex(102), true)
+}
+
+meta(Test)
+fn bytes_search_and_hex() -> () {
+    let raw = bytes"hello-ril"
+    eq(Bytes::index_of(raw, bytes"ril"), Some(6))
+    eq(Bytes::last_index_of(bytes"ababa", bytes"ba"), Some(3))
+    eq(Bytes::strip_prefix(raw, bytes"hello-"), Some(bytes"ril"))
+    eq(Bytes::strip_suffix(raw, bytes"-ril"), Some(bytes"hello"))
+    let hex = Bytes::to_hex_bytes(bytes"Hi!")
+    eq(hex, bytes"486921")
+    eq(Bytes::from_hex_bytes(hex), Some(bytes"Hi!"))
+    eq(Bytes::from_hex_bytes(bytes"zz"), None)
+}
+
+meta(Test)
+fn path_normalization_and_parts() -> () {
+    eq(Path::join("a/b", "c.ril"), "a/b/c.ril")
+    eq(Path::parent("a/b/c.ril"), Some("a/b"))
+    eq(Path::file_name("a/b/c.ril"), Some("c.ril"))
+    eq(Path::file_stem("a/b/c.ril"), Some("c"))
+    eq(Path::extension("a/b/c.ril"), Some("ril"))
+    eq(Path::normalize("a/./b/../c/d"), "a/c/d")
+    eq(Path::is_absolute("/usr/bin"), true)
+    eq(Path::is_absolute("rel/path"), false)
+    eq(Path::relative_to("/a/b/c.ril", "/a"), Some("b/c.ril"))
+}
+
+meta(Test)
+fn fmt_and_diff_formatting() -> () {
+    eq(Fmt::fixed(3.14159, 2), "3.14")
+    eq(Fmt::fixed(-0.5, 2), "-0.50")
+    eq(Fmt::pad_left("42", 5), "   42")
+    eq(Fmt::pad_right("hi", 5), "hi   ")
+    eq(Fmt::hex(255), "ff")
+    eq(Fmt::bin(10), "1010")
+
+    let patch = Diff::unified("a\nb\nc", "a\nB\nc\nd")
+    contains(patch, "-b")
+    contains(patch, "+B")
+    contains(patch, "+d")
+}
+
+meta(Test)
+fn cli_flag_option_and_error_parsing() -> () {
+    let spec = Cli::Spec::(
+        .{
+            flags: ["verbose", "v"],
+            options: ["out"],
+            multi_options: ["tag"],
+        },
+    )
+    let parsed = ok(
+        Cli::parse(
+            ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
+            spec,
+        ),
+    )
+    eq(Cli::has_flag(ref parsed, "verbose"), true)
+    eq(Cli::get_opt(ref parsed, "out"), Some("a.txt"))
+    eq(Cli::get_multi(ref parsed, "tag"), ["x", "y"])
+    eq(parsed.positionals, ["-pos"])
+
+    let bad = err(Cli::parse(["--unknown-flag"], spec))
+    contains(bad, "unknown")
+}
