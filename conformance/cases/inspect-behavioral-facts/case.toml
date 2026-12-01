@@ -1,0 +1,21 @@
+id = "inspect-behavioral-facts"
+tier = "T4"
+kind = "inspect-check"
+entry = "src/main.ril"
+unit = "lib"
+spec = ["failure-model-and-purity"]
+features = ["inspect"]
+
+[[inspect]]
+symbol = "add_pure"
+pure = true
+total = true
+may_panic = false
+may_abort = false
+may_diverge = false
+
+[[inspect]]
+symbol = "may_fail"
+pure = true
+total = false
+may_panic = true

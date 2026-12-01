@@ -1,0 +1,13 @@
+-- Benchmark: Nested record allocation (100,000 allocations).
+type Pair = .{ a: int, b: int }
+
+fn main() -> () {
+    var i = 0
+    var sum = 0
+    while i < 100000 {
+        let p = Pair.{ a: i, b: i + 1 }
+        sum = sum + p.a
+        i = i + 1
+    }
+    assert(sum == 4999950000)
+}

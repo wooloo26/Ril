@@ -1,0 +1,10 @@
+-- Benchmark: SmallInt tight arithmetic loop (1,000,000 iterations).
+fn main() -> () {
+    var i = 0
+    var acc = 0
+    while i < 1000000 {
+        acc = acc + (i & 7) - (i & 3)
+        i = i + 1
+    }
+    assert(acc > 0)
+}

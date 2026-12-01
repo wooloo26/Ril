@@ -1,0 +1,3 @@
+[package]
+name = "provider"
+entry = "src/lib.ril"

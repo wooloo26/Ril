@@ -1,0 +1,16 @@
+use ril/io
+use metrics_lib/metrics
+
+fn main() @io -> () {
+    let sample = #"-- @case demo run-pass
+-- helper comment
+
+fn add(a: int, b: int) -> int {
+    a + b
+}
+"#
+    let m = Metrics::analyze(sample)
+    Io::println(
+        "lines={m.lines} comments={m.comments} code={m.code} blank={m.blank} directives={m.directives}",
+    )
+}

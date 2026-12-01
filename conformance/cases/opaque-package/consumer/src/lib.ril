@@ -1,0 +1,12 @@
+use provider/token
+use provider/helper
+
+pub fn legal_read() -> int {
+    Helper::read_id(Token::make(7))
+}
+
+-- External package must not unwrap or project opaque(pkg) representation.
+pub fn illegal_unwrap() -> int {
+    let t = Token::make(7)
+    t.id
+}

@@ -1,0 +1,20 @@
+-- Benchmark: One-shot algebraic ctl effect (200 yields).
+eff Yield {
+    ctl emit(value: int) -> ()
+}
+
+fn main() -> () {
+    let mut out: []int = []
+    with {
+        ctl Yield::emit = \v, k -> {
+            Array::push(mut out, v)
+            k()
+        }
+        var i = 0
+        while i < 200 {
+            Yield::emit(i * 2)
+            i += 1
+        }
+    }
+    assert(len(ref out) == 200 && out[199] == 398)
+}

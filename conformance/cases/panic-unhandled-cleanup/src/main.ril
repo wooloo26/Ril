@@ -1,0 +1,7 @@
+use ril/io
+
+fn main() @io -> () {
+    defer Io::println("cleanup-1")
+    defer Io::println("cleanup-2")
+    panic("unhandled-boom")
+}

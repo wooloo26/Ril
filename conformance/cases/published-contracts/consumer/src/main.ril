@@ -1,0 +1,11 @@
+use ril/io
+use provider/lib
+
+fn main() @io -> () {
+    let mut c = Lib::Counter.{ value: 40 }
+    Lib::bump(mut c, 2)
+    let v = Lib::peek(ref c)
+    let p = Lib::make_port(15)
+    let port_num = p::_
+    Io::println("{v}:{port_num}")
+}

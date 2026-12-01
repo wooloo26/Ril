@@ -1,0 +1,97 @@
+-- @tier T4
+-- @spec effect-declarations-and-handlers
+-- @expect-stdout "[ctl-resume-cleanup]"
+-- @expect-stdout "before"
+-- @expect-stdout "handler"
+-- @expect-stdout "after"
+-- @expect-stdout "cleanup"
+-- @expect-stdout "42"
+-- @expect-stdout "[ctl-unwind-cleanup]"
+-- @expect-stdout "enter"
+-- @expect-stdout "inner"
+-- @expect-stdout "outer"
+-- @expect-stdout "aborted"
+-- @expect-stdout "[ctl-wildcard-cleanup]"
+-- @expect-stdout "inner"
+-- @expect-stdout "outer"
+-- @expect-stdout "wildcard"
+
+use ril/io
+
+eff Ask {
+    ctl get() -> int
+}
+
+eff Stop {
+    ctl abort() -> int
+}
+
+eff Bail {
+    ctl stop() -> int
+}
+
+fn ask_work() @Ask @io -> int {
+    defer Io::println("cleanup")
+    Io::println("before")
+    let v = Ask::get()
+    Io::println("after")
+    v
+}
+
+fn stop_work() @Stop @io -> int {
+    defer Io::println("outer")
+    Io::println("enter")
+    {
+        defer Io::println("inner")
+        Stop::abort()
+    }
+}
+
+fn bail_work() @Bail @io -> int {
+    defer Io::println("outer")
+    {
+        defer Io::println("inner")
+        Bail::stop()
+    }
+}
+
+fn test_ctl_resume_cleanup() @io -> () {
+    Io::println("[ctl-resume-cleanup]")
+    let out = with {
+        ctl Ask::get = \k -> {
+            Io::println("handler")
+            k(42)
+        }
+        ask_work()
+    }
+    Io::println("{out}")
+}
+
+fn test_ctl_unwind_cleanup() @io -> () {
+    Io::println("[ctl-unwind-cleanup]")
+    let msg = with {
+        ctl Stop::abort = \k -> {
+            unwind_ctl(k)
+            "aborted"
+        }
+        let _ = stop_work()
+        "normal"
+    }
+    Io::println(msg)
+}
+
+fn test_ctl_wildcard_cleanup() @io -> () {
+    Io::println("[ctl-wildcard-cleanup]")
+    let msg = with {
+        ctl Bail::stop = \_ -> "wildcard"
+        let _ = bail_work()
+        "normal"
+    }
+    Io::println(msg)
+}
+
+fn main() @io -> () {
+    test_ctl_resume_cleanup()
+    test_ctl_unwind_cleanup()
+    test_ctl_wildcard_cleanup()
+}

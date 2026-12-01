@@ -1,0 +1,16 @@
+use ril/proof
+
+pub type Counter = .{ var value: int }
+pub type Port(int) |> Proof::Between<1, 65535>
+
+pub fn bump(mut c: Counter, delta: int |> Proof::Positive) -> () {
+    c.value += delta
+}
+
+pub fn peek(via c: Counter) -> int {
+    c.value
+}
+
+pub fn make_port(n: int |> Proof::Between<1, 65535>) -> Port {
+    Port::(n)
+}

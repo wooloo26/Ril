@@ -1,0 +1,6 @@
+[package]
+name = "metrics_app"
+entry = "src/main.ril"
+
+[dependencies]
+metrics_lib = { path = "../library" }

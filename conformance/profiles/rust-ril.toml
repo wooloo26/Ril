@@ -1,0 +1,15 @@
+name = "rust-ril"
+panic_stderr_regex = "(?:\\[RIL_RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+abort_stderr_regex = "\\[RIL_RT_ABORT:[^\\]]+\\]"
+
+[capabilities]
+stages = true
+backends = ["jit", "aot"]
+interfaces = true
+inspect = true
+fmt = true
+lint = true
+stack_promote = true
+horn_ir = true
+budget = false
+gc_stress = true

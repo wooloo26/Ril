@@ -1,0 +1,15 @@
+name = "bootstrap-minimal"
+panic_stderr_regex = "(?:\\[RIL_RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+abort_stderr_regex = "(?:\\[RIL_RT_ABORT:[^\\]]+\\]|abort)"
+
+[capabilities]
+stages = false
+backends = ["aot"]
+interfaces = false
+inspect = false
+fmt = false
+lint = false
+stack_promote = false
+horn_ir = false
+budget = false
+gc_stress = false

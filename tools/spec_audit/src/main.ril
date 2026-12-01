@@ -1,0 +1,113 @@
+-- Stage0-compiled pure-Ril specification and E0xxx traceability auditor.
+-- Driven by a thin manifest file (`.ril_spec_audit_manifest.txt`) until std gains Env/Fs args.
+
+use ril/file
+use ril/io
+use ril/time
+use pkg/coverage
+use pkg/spec
+use pkg/text
+
+type JobManifest = .{
+    spec_path: str,
+    suite_paths: []str,
+    compile_fail_paths: []str,
+    case_paths: []str,
+}
+
+fn parse_manifest(content: str) -> new JobManifest {
+    let chars = String::scalars(content)
+    let lines = Text::split_lines(chars)
+    let p_spec = String::scalars("SPEC:")
+    let p_suite = String::scalars("SUITE:")
+    let p_cf = String::scalars("COMPILE_FAIL:")
+    let p_case = String::scalars("CASE:")
+
+    var spec_path = "doc/SPEC.md"
+    let mut suite_paths: []str = []
+    let mut compile_fail_paths: []str = []
+    let mut case_paths: []str = []
+
+    var idx = 0
+    let total = len(lines)
+    while idx >= 0 && idx < total {
+        let span = lines[idx]
+        let s = Text::trim_left(chars, span.start, span.end)
+        let e = Text::trim_right(chars, s, span.end)
+        if Text::starts_with_scalars(chars, s, e, p_spec) {
+            spec_path = Text::slice_to_str(chars, s + 5, e)
+        } else if Text::starts_with_scalars(chars, s, e, p_suite) {
+            Array::push(mut suite_paths, Text::slice_to_str(chars, s + 6, e))
+        } else if Text::starts_with_scalars(chars, s, e, p_cf) {
+            Array::push(mut compile_fail_paths, Text::slice_to_str(chars, s + 13, e))
+        } else if Text::starts_with_scalars(chars, s, e, p_case) {
+            Array::push(mut case_paths, Text::slice_to_str(chars, s + 5, e))
+        }
+        idx += 1
+    }
+    JobManifest.{ spec_path, suite_paths, compile_fail_paths, case_paths }
+}
+
+fn run_audit() @io -> new !<(), str> {
+    let manifest_text = match File::read(".ril_spec_audit_manifest.txt") {
+        Ok(text) -> text
+        Err(err) -> return Err("could not read .ril_spec_audit_manifest.txt: {err}")
+    }
+    let job = parse_manifest(manifest_text)
+    let spec_text = match File::read(job.spec_path) {
+        Ok(text) -> text
+        Err(err) -> return Err("could not read {job.spec_path}: {err}")
+    }
+
+    let spec_report = Spec::audit_spec(spec_text)
+    let trace_report = Coverage::analyze_traceability(
+        spec_report.codes,
+        job.suite_paths,
+        job.compile_fail_paths,
+        job.case_paths,
+    )
+
+    Io::println(
+        "spec_audit (Ril): {trace_report.spec_code_count} SPEC codes, {spec_report.ril_fences} ril fences, {spec_report.ebnf_fences} ebnf fences",
+    )
+    Io::println(
+        "traceability: {trace_report.covered_code_count}/{trace_report.spec_code_count} E0xxx codes covered across {trace_report.suite_files} suites, {trace_report.compile_fail_files} compile-fail docs, and {trace_report.case_files} directory cases",
+    )
+    if len(trace_report.uncovered_codes) > 0 {
+        let missing = String::join(trace_report.uncovered_codes, ", ")
+        Io::println("uncovered ({len(trace_report.uncovered_codes)}): {missing}")
+    }
+
+    let mut all_errors: []str = []
+    for spec_report.errors as e {
+        Array::push(mut all_errors, e)
+    }
+    for trace_report.errors as e {
+        Array::push(mut all_errors, e)
+    }
+    for trace_report.unknown_codes as code {
+        Array::push(mut all_errors, "test corpus references unknown SPEC code {code}")
+    }
+
+    if len(ref all_errors) > 0 {
+        let joined = String::join(ref all_errors, "\n")
+        return Err("spec_audit failed:\n{joined}")
+    }
+    Ok()
+}
+
+fn main() @io -> new !<(), str> {
+    let t0 = Time::now_ms()
+    match run_audit() {
+        Ok() -> {
+            let elapsed = Time::elapsed_ms(t0)
+            Io::println("completed in {elapsed} ms")
+            Ok()
+        }
+        Err(msg) -> {
+            let elapsed = Time::elapsed_ms(t0)
+            Io::println("failed in {elapsed} ms")
+            Err(msg)
+        }
+    }
+}

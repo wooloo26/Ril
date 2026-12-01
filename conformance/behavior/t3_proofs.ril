@@ -1,0 +1,145 @@
+-- @tier T3
+-- @spec static-proofs
+-- @expect-stdout "[index-checked] 20:none"
+-- @expect-stdout "[index-guarded] 60"
+-- @expect-stdout "[proof-linear-arithmetic] 80"
+-- @expect-stdout "[proof-preserved-on-swap] 30:10"
+-- @expect-stdout "[proof-restored-after-pop] 99"
+-- @expect-stdout "[proof-restored-after-call] 7"
+-- @expect-stdout "[proof-alias-preserves-unrelated-field] 20:5"
+-- @expect-stdout "[proof-stride-elements-and-f64] 21:0.5"
+
+use ril/io
+use ril/proof
+
+type UnrelatedState = .{ var count: int, mut items: []int }
+
+proof type ImageBuf = \buf: []int, w: int, h: int, stride: int ->
+    0 <= w && w <= stride && 0 <= h && h * stride <= Proof::len(buf)
+
+fn sum_guarded(xs: []int) -> int {
+    var i = 0
+    var acc = 0
+    while i < len(xs) {
+        acc += xs[i]
+        i += 1
+    }
+    acc
+}
+
+fn pair_sum(xs: []int) -> int {
+    var i = 0
+    var total = 0
+    while i + 1 < len(xs) {
+        total += xs[i] + xs[i + 1]
+        i += 1
+    }
+    total
+}
+
+-- ril: allow(proof_placement)
+fn refill(mut xs: []int) -> ()
+where
+    -> Proof::NonEmpty<xs>
+{
+    Array::clear(mut xs)
+    Array::push(mut xs, 7)
+}
+
+-- ril: allow(proof_placement)
+fn sample_image(buf: []int, w: int, h: int, stride: int) -> int
+where
+    ImageBuf<buf, w, h, stride>
+{
+    var acc = 0
+    for 0..h as y {
+        let row = y * stride
+        for 0..w as x {
+            acc += buf[row + x]
+        }
+    }
+    acc
+}
+
+fn lerp(a |> Proof::Finite, b |> Proof::Finite, t |> Proof::UnitInterval) -> f64 {
+    a + (b - a) * t
+}
+
+fn test_index_checked() @io -> () {
+    let xs = [10, 20, 30]
+    let a = match xs?[1] {
+        Some(v) -> "{v}"
+        None -> "none"
+    }
+    let b = match xs?[9] {
+        Some(v) -> "{v}"
+        None -> "none"
+    }
+    Io::println("[index-checked] {a}:{b}")
+}
+
+fn test_index_guarded() @io -> () {
+    let total = sum_guarded([10, 20, 30])
+    Io::println("[index-guarded] {total}")
+}
+
+fn test_linear_arithmetic() @io -> () {
+    let ans = pair_sum([10, 20, 30])
+    Io::println("[proof-linear-arithmetic] {ans}")
+}
+
+fn test_preserved_on_swap() @io -> () {
+    let mut xs = [10, 20, 30]
+    if len(ref xs) >= 3 {
+        Array::swap(mut xs, 0, 2)
+        Io::println("[proof-preserved-on-swap] {xs[0]}:{xs[2]}")
+    }
+}
+
+fn test_restored_after_pop() @io -> () {
+    let mut xs = [10, 20]
+    if len(ref xs) >= 2 {
+        let _ = Array::pop(mut xs)
+        Array::push(mut xs, 99)
+        if len(ref xs) >= 2 {
+            Io::println("[proof-restored-after-pop] {xs[1]}")
+        }
+    }
+}
+
+fn test_restored_after_call() @io -> () {
+    let mut xs = [1, 2]
+    refill(mut xs)
+    Io::println("[proof-restored-after-call] {xs[0]}")
+}
+
+fn test_alias_preserves_unrelated_field() @io -> () {
+    let mut s = UnrelatedState.{ count: 0, items: [10, 20, 30] }
+    if len(ref s.items) >= 2 {
+        s.count += 5
+        Io::println("[proof-alias-preserves-unrelated-field] {s.items[1]}:{s.count}")
+    }
+}
+
+fn test_stride_elements_and_f64() @io -> () {
+    let grid = [1, 2, 3, 4, 5, 6]
+    let w = 3
+    let h = 2
+    let stride = 3
+    if 0 <= w && w <= stride && 0 <= h && h * stride <= len(grid) {
+        let total = sample_image(grid, w, h, stride)
+        let blended = lerp(0.0, 1.0, 0.5)
+        Io::println("[proof-stride-elements-and-f64] {total}:{blended}")
+    }
+}
+
+fn main() @io -> () {
+    test_index_checked()
+    test_index_guarded()
+    test_linear_arithmetic()
+    test_preserved_on_swap()
+    test_restored_after_pop()
+    test_restored_after_call()
+    test_alias_preserves_unrelated_field()
+    test_stride_elements_and_f64()
+}

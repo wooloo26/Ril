@@ -1,0 +1,21 @@
+-- Benchmark: 9-parameter via MDD forwarding compile and run.
+type Box = .{ var v: int }
+
+fn forward9(
+    via a: Box,
+    via b: Box,
+    via c: Box,
+    via d: Box,
+    via e: Box,
+    via f: Box,
+    via g: Box,
+    via h: Box,
+    via i: Box,
+) -> int {
+    a.v + b.v + c.v + d.v + e.v + f.v + g.v + h.v + i.v
+}
+
+fn main() -> () {
+    let x = Box.{ v: 1 }
+    assert(forward9(x, x, x, x, x, x, x, x, x) == 9)
+}

@@ -1,0 +1,36 @@
+-- @tier T4
+-- @gc-stress
+-- @spec effect-declarations-and-handlers, types-and-memory-model
+-- @expect-stdout "[ctl-suspended-keeps-object-live] live:12345"
+
+use ril/io
+
+type Boxed = .{ value: int, label: str }
+
+eff Pause {
+    ctl yield_now() -> int
+}
+
+fn suspended_work() @Pause -> int {
+    let kept = Boxed.{ value: 12300, label: "kept-on-suspended-stack" }
+    let delta = Pause::yield_now()
+    assert(kept.label == "kept-on-suspended-stack")
+    kept.value + delta
+}
+
+fn main() @io -> () {
+    let result = with {
+        ctl Pause::yield_now = \k -> {
+            let mut noise: []Boxed = []
+            var i = 0
+            while i < 200 {
+                Array::push(mut noise, Boxed.{ value: i, label: "gc-pressure-{i}" })
+                i += 1
+            }
+            assert(len(ref noise) == 200)
+            k(45)
+        }
+        suspended_work()
+    }
+    Io::println("[ctl-suspended-keeps-object-live] live:{result}")
+}

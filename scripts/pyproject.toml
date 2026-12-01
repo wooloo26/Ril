@@ -9,6 +9,7 @@ dependencies = [
 ]
 
 [project.scripts]
+conformance_check = "conformance_check.cli:main"
 doc_check = "doc_check.cli:main"
 formal_check = "formal_check.__main__:main"
 quality = "doc_check.quality:main"
@@ -25,7 +26,7 @@ dev = [
 ]
 
 [tool.uv.build-backend]
-module-name = ["doc_check", "formal_check"]
+module-name = ["conformance_check", "doc_check", "formal_check"]
 
 [tool.ruff]
 target-version = "py313"

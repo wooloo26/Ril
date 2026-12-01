@@ -1,0 +1,8 @@
+id = "panic-unhandled-cleanup"
+tier = "T4"
+kind = "run-panic"
+entry = "src/main.ril"
+spec = ["failure-model-and-purity", "effect-declarations-and-handlers"]
+features = ["panic", "defer"]
+expect_panic = "unhandled-boom"
+expect_stdout = "cleanup-2\ncleanup-1\n"
