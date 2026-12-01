@@ -124,7 +124,7 @@ pub fn defer_clears_array() -> int {
 
 ```ril
 -- @case proof-f64-finite-is-not-unit-interval compile-fail E0323 tier=T3 unit=lib
-use ril/proof
+use std/proof
 
 fn need_unit(x: f64 |> Proof::UnitInterval) -> f64 {
     x

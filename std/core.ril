@@ -35,7 +35,7 @@ pub type Orderable = int | f64 | str | bytes
 pub opaque type Derived<T>
 
 -- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
--- Supports `len` and `for` iteration in insertion order; operations live in `ril/set`.
+-- Supports `len` and `for` iteration in insertion order; operations live in `std/set`.
 pub opaque(pkg) type Set<T>([T: ()])
 
 pkg meta fn compile_error_code(code: str, message: str) -> never

@@ -171,7 +171,7 @@ type Backward(.{ first: int = last, last: int = 4 })
 -- ^ E0408
 
 -- @case defaults_are_pure compile-fail E0409
-use ril/io
+use std/io
 fn invalid(x: int = { Io::println("effect"); 1 }) -> int { x }
 -- ^ E0409
 

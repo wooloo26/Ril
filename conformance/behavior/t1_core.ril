@@ -9,7 +9,7 @@
 -- @expect-stdout "[bigint-arithmetic]"
 -- @expect-stdout "bigint-ok"
 
-use ril/io
+use std/io
 
 fn eval_emit(n: int) @io -> int {
     Io::println("{n}")

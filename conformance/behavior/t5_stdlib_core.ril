@@ -2,16 +2,16 @@
 -- @spec standard-library
 -- @expect-stdout "[stdlib-core] ok"
 
-use ril/bytes
-use ril/cli
-use ril/diff
-use ril/fmt
-use ril/io
-use ril/map
-use ril/numeric
-use ril/path
-use ril/string
-use ril/testing
+use std/bytes
+use std/cli
+use std/diff
+use std/fmt
+use std/io
+use std/map
+use std/numeric
+use std/path
+use std/string
+use std/testing
 
 fn main() @io -> () {
     let mut b = String::builder()

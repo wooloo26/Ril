@@ -1,11 +1,11 @@
 -- Conformance profile, case schemas, and discovery parsers for `conformance/`.
 
-use ril/array
-use ril/fs
-use ril/numeric
-use ril/path
-use ril/string
-use ril/toml
+use std/array
+use std/fs
+use std/numeric
+use std/path
+use std/string
+use std/toml
 
 pub type Profile = .{
     name: str,

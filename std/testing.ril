@@ -1,13 +1,13 @@
 -- Standard Testing module: typed test metadata attributes, assertions with diff output,
 -- fallible unwrappers, pure panic assertions, and soft-check collection.
 
-use ril/array
-use ril/core
-use ril/core::(Err, Ok, Some, panic)
-use ril/diff
-use ril/math
-use ril/panic
-use ril/string
+use std/array
+use std/core
+use std/core::(Err, Ok, Some, panic)
+use std/diff
+use std/math
+use std/panic
+use std/string
 
 -- Marks a private zero-argument runtime function as an executable test case (`meta(Testing::Test)`).
 pub type Test

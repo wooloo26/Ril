@@ -46,7 +46,7 @@ fn run_aot(source: &str, expected_stdout: &str) -> Result<(), String> {
 #[test]
 fn self_hosted_stdlib_combinators_execute_under_gc_stress() -> Result<(), String> {
     let source = r#"
-        use ril/io
+        use std/io
         fn main() @io -> () {
             assert(Numeric::abs(-42) == 42)
             assert(Numeric::min(42, 6) == 6)
@@ -119,7 +119,7 @@ fn private_stdlib_intrinsics_are_hidden_and_array_get_is_removed() {
 #[test]
 fn top_level_monomorphization_projects_out_unrelated_caller_type_params() -> Result<(), String> {
     let source = r#"
-        use ril/io
+        use std/io
         fn helper(x: int) -> int { x + 1 }
         fn identity<U>(x: U) -> U { x }
         fn wrap<T>(x: T, n: int) -> int {
@@ -213,11 +213,11 @@ fn access_diagnostics_attach_secondary_labels_and_help() -> Result<(), String> {
 #[test]
 fn prelude_real_sums_platform_math_and_removed_aliases() -> Result<(), String> {
     let source = r#"
-        use ril/io
-        use ril/bytes
-        use ril/math
-        use ril/panic
-        use ril/platform
+        use std/io
+        use std/bytes
+        use std/math
+        use std/panic
+        use std/platform
 
         fn check_set_sig(s: Set<int>) -> int { len(s) }
 
@@ -280,7 +280,7 @@ fn prelude_real_sums_platform_math_and_removed_aliases() -> Result<(), String> {
 #[test]
 fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), String> {
     let source = r#"
-        use ril/io
+        use std/io
         fn sub_named(left: int, right: int) -> int { left - right }
 
         fn main() @io -> () {
@@ -405,7 +405,7 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
 #[test]
 fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<(), String> {
     let source = r#"
-        use ril/io
+        use std/io
         type UserId(int)
         type Config(.{ host: str = "localhost", port: int = 8080 })
         meta let DEFAULT_CFG = Config::(.{ port: 9000 })
@@ -537,7 +537,7 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
 #[test]
 fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
     let source = r#"
-        use ril/io
+        use std/io
         type Box = .{ var v: int }
         eff Tag { fn mark() -> int }
         eff Yield { ctl emit(value: int) -> () }
@@ -599,17 +599,17 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
             Code::E0306,
         ),
         (
-            "use ril/panic\nfn main() -> () { let _ = Panic::recover(42) }\n",
+            "use std/panic\nfn main() -> () { let _ = Panic::recover(42) }\n",
             Stage::Type,
             Code::E0338,
         ),
         (
-            "use ril/panic\nfn main() -> () { let _ = Panic::recover(\\x: int -> x) }\n",
+            "use std/panic\nfn main() -> () { let _ = Panic::recover(\\x: int -> x) }\n",
             Stage::Type,
             Code::E0314,
         ),
         (
-            "use ril/panic\neff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = Panic::recover(\\-> unwind_ctl(k)); () }; Y::step() } }\n",
+            "use std/panic\neff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = Panic::recover(\\-> unwind_ctl(k)); () }; Y::step() } }\n",
             Stage::Access,
             Code::E0608,
         ),
@@ -648,8 +648,8 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
 #[test]
 fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), String> {
     let source = r#"
-        use ril/io
-        use ril/panic
+        use std/io
+        use std/panic
         type Pair(int, str)
         type Config(.{ host: str = "localhost", port: int })
         type Box<T>(.{ item: T })
@@ -885,7 +885,7 @@ fn primitive_manifest_runtime_symbols_exist_in_ril_rt() {
 fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_syntax()
 -> Result<(), String> {
     let source = r#"
-        use ril/io
+        use std/io
         eff Ask { ctl value() -> int }
 
         type UserId(int)
@@ -1123,7 +1123,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             Code::E0301,
         ),
         (
-            "use ril/panic\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
+            "use std/panic\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -1144,7 +1144,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
 
     // Positive self-hosted type-function, ::_, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
     let self_hosted_ok = r#"
-        use ril/io
+        use std/io
 
         type UserId(int)
         type Box<T>(T)

@@ -1,7 +1,7 @@
 -- E0xxx traceability and bidirectional SPEC <-> codes.rs parity analysis.
 
-use ril/array
-use ril/fs
+use std/array
+use std/fs
 use pkg/spec
 
 pub type TraceReport = .{

@@ -6,7 +6,7 @@
 -- @expect-stdout "[map-gc-stress]"
 -- @expect-stdout "map-gc-ok"
 
-use ril/io
+use std/io
 
 type CycleNode(.{ var value: int, var ^mut next: ?CycleNode })
 

@@ -1,13 +1,13 @@
 -- Pure-Ril Lean 4 formal verification and negative-audit runner for `formal/`.
 
-use ril/array
-use ril/cli
-use ril/env
-use ril/fs
-use ril/io
-use ril/path
-use ril/process
-use ril/string
+use std/array
+use std/cli
+use std/env
+use std/fs
+use std/io
+use std/path
+use std/process
+use std/string
 
 fn skip_hidden(name: str) -> bool {
     String::starts_with(name, ".")

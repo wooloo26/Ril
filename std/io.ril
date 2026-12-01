@@ -1,7 +1,7 @@
 -- Standard Io module: synchronous stdout, stderr, and stdin primitives plus mockable effect facade.
 
-use ril/core::(Err, None, Ok, Some)
-use ril/string
+use std/core::(Err, None, Ok, Some)
+use std/string
 
 -- Writes `text` to standard output without a trailing newline (`@io`).
 -- Best-effort output: broken stdout pipes do not panic.

@@ -1,7 +1,7 @@
 -- Standard Process module: subprocess execution, clean exit unwinding, and linear Child handles.
 
-use ril/core::(Err, None, Ok, Some)
-use ril/string
+use std/core::(Err, None, Ok, Some)
+use std/string
 
 -- Structured command configuration passed to `Process::run` and `Process::spawn`.
 pub type Command(.{

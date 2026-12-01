@@ -1,8 +1,8 @@
 -- Standard Diff module: pure-Ril line diffing and unified diff formatting.
 
-use ril/array
-use ril/core::len
-use ril/string
+use std/array
+use std/core::len
+use std/string
 
 -- Single line edit operation produced by `Diff::lines`.
 pub type LineOp {

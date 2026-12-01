@@ -1,9 +1,9 @@
 -- Standard Prelude module: top-level ambient facade for every Ril compilation unit.
 -- Layer 6 of the standard library DAG.
 
-pub use ril/array
-pub use ril/bytes
-pub use ril/core::(
+pub use std/array
+pub use std/bytes
+pub use std/core::(
     Derived,
     LenTarget,
     None,
@@ -19,16 +19,16 @@ pub use ril/core::(
     panic,
     unwind_ctl,
 )
-pub use ril/map
-pub use ril/math
-pub use ril/meta
-pub use ril/numeric
-pub use ril/options
-pub use ril/proof
-pub use ril/results
-pub use ril/set
-pub use ril/set::Set
-pub use ril/string
+pub use std/map
+pub use std/math
+pub use std/meta
+pub use std/numeric
+pub use std/options
+pub use std/proof
+pub use std/results
+pub use std/set
+pub use std/set::Set
+pub use std/string
 
 -- Dual-phase deep copy of a clonable `SharedObject` graph into an isolated `new T`,
 -- preserving internal aliases and cycles. Rejects value roots, callables, and graphs

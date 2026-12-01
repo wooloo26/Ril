@@ -79,7 +79,7 @@ fn check_import_order(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src
             ctx.report(
                 &registry::IMPORT_ORDER,
                 full_span,
-                "top-level `use` imports are not canonically ordered (`ril/` → deps → `pkg/`)",
+                "top-level `use` imports are not canonically ordered (`std/` → deps → `pkg/`)",
             )
             .with_fix(fix);
         }
@@ -116,7 +116,7 @@ fn import_sort_key(imp: &Import) -> (u8, String) {
             path.push_str(&seg.value);
         }
         match file.first().map(|s| s.value.as_str()) {
-            Some("ril") => 0,
+            Some("std") => 0,
             Some("pkg") => 2,
             _ => 1,
         }

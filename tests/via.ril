@@ -1088,7 +1088,7 @@ pub fn change(mut holder: .{ var marker: int, via child: Cell }) -> int {
 
 -- @case a_smaller_published_effect_set_is_compatible compat-pass
 -- @baseline
-use ril/io
+use std/io
 pub fn report() @io -> () { Io::println("message") }
 -- @revision
 pub fn report() -> () { () }
@@ -1097,7 +1097,7 @@ pub fn report() -> () { () }
 -- @baseline
 pub fn report() -> () { () }
 -- @revision
-use ril/io
+use std/io
 pub fn report() @io -> () { Io::println("message") }
 -- ^ E0552
 

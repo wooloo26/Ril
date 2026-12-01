@@ -413,7 +413,7 @@ impl Program {
     }
 
     /// Returns `true` when all embedded standard-library modules were attached
-    /// unmodified (none were shadowed by user-supplied `ril/*` files).
+    /// unmodified (none were shadowed by user-supplied `std/*` files).
     pub fn all_stdlib_embedded(&self) -> bool {
         self.embedded_stdlib_files.len() == builtins::stdlib_modules().len()
     }
@@ -1066,7 +1066,7 @@ impl Program {
         ))
     }
 
-    /// Returns `true` if `file` is the embedded or overlaid `ril/std/testing.ril` module.
+    /// Returns `true` if `file` is the embedded or overlaid `std/testing.ril` module.
     pub fn is_testing_stdlib_file(&self, file: FileId) -> bool {
         self.is_stdlib_file(file)
             && self.file(file).path.file_name().and_then(|n| n.to_str()) == Some("testing.ril")

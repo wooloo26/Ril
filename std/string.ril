@@ -1,8 +1,8 @@
 -- Standard String module: minimal UTF-8/scalar primitives plus O(N) self-hosted Ril helpers.
 
-use ril/array
-use ril/core::(None, Ordering, Some, len)
-use ril/proof::(Between, InBounds, Nat, NonEmpty, SameLen, TrueAtLeastLen, WithinLen)
+use std/array
+use std/core::(None, Ordering, Some, len)
+use std/proof::(Between, InBounds, Nat, NonEmpty, SameLen, TrueAtLeastLen, WithinLen)
 
 -- Dual-phase canonical representation formatter rendering any Ril value (including cycles) as `str`.
 --

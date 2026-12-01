@@ -14,8 +14,8 @@ pub type Error {
 -- state, outer `ctl` handlers, must-consume captures, and unhandled effects.
 --
 -- ```ril
--- use ril/io
--- use ril/panic
+-- use std/io
+-- use std/panic
 -- fn safe_run() @io -> () {
 --     match Panic::recover(\-> panic("boom")) {
 --         Ok(_) -> ()

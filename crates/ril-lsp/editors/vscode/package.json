@@ -161,7 +161,7 @@
         "ril.completion.autoImport": {
           "type": "boolean",
           "default": true,
-          "description": "Include unimported `ril/*` stdlib and `pkg/*` modules in pipeline completions with automatic `use` insertion."
+          "description": "Include unimported `std/*` stdlib and `pkg/*` modules in pipeline completions with automatic `use` insertion."
         },
         "ril.inlayHints.enable": {
           "type": "boolean",

@@ -7,7 +7,7 @@
 -- @expect-stdout a2
 -- @expect-stdout b2
 -- @expect-stdout done
-use ril/io
+use std/io
 eff Sched {
     ctl yield_now() -> ()
     ctl spawn(work: fn() @Sched @io -> ()) -> ()
@@ -80,7 +80,7 @@ fn main() @io -> () {
 -- @case ctl_yield_over_array_map_and_abort_runs_defer run-pass backend=both
 -- @expect-stdout cleanup
 -- @expect-stdout 2:4:6
-use ril/io
+use std/io
 eff Yield<T> {
     ctl emit(value: T) -> ()
 }
@@ -102,7 +102,7 @@ fn main() @io -> () {
 -- @expect-stdout defer-before-arm
 -- @expect-stdout arm-body
 -- @expect-stdout 80
-use ril/io
+use std/io
 eff Fail<E> {
     ctl raise(err: E) -> never
 }
@@ -123,7 +123,7 @@ fn main() @io -> () {
 
 -- @case nested_ctl_prompts_forward_outer_ops_correctly run-pass backend=both
 -- @expect-stdout 10:20:30:done
-use ril/io
+use std/io
 eff Outer {
     ctl emit(v: int) -> ()
 }
@@ -156,7 +156,7 @@ fn main() @io -> () {
 
 -- @case route1_dynamic_dispatch_and_parent_stack_handler_arms run-pass backend=both
 -- @expect-stdout inner:outer
-use ril/io
+use std/io
 eff Tag {
     fn get() -> str
 }
@@ -176,8 +176,8 @@ fn main() @io -> () {
 -- @expect-stdout r2:r1
 -- @expect-stdout p-caught
 -- @expect-stdout a2:a1
-use ril/io
-use ril/panic
+use std/io
+use std/panic
 eff Abort {
     ctl stop() -> never
 }
@@ -231,7 +231,7 @@ fn main() -> () {
 
 -- @case ctl_stack_pool_reuses_stacks_across_many_prompts run-pass backend=both
 -- @expect-stdout 4950
-use ril/io
+use std/io
 eff Tick {
     ctl step(v: int) -> int
 }
@@ -252,7 +252,7 @@ fn main() @io -> () {
 -- @expect-stdout t2:step1
 -- @expect-stdout t1:step2
 -- @expect-stdout t2:defer
-use ril/io
+use std/io
 
 eff Yield {
     ctl pause() -> ()

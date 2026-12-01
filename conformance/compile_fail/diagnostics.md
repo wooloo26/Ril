@@ -88,7 +88,7 @@ pub fn f() -> () {
 
 ```ril
 -- @case e0358-invalid-meta-type-kind compile-fail E0358 tier=T5 unit=lib
-use ril/meta
+use std/meta
 
 pub fn f() -> () {
     let _ = meta Meta::fields(<int>)

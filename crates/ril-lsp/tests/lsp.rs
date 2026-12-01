@@ -297,7 +297,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let root_uri = format!("file://{}", repo_root.display());
     let doc_uri = format!("file://{}/pkg/prelude_jump.ril", repo_root.display());
     let source = concat!(
-        "use ril/panic\n",
+        "use std/panic\n",
         "type Rec(.{ a: int })\n",
         "type S = Meta::SharedObject<Rec>\n",
         "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
@@ -619,7 +619,7 @@ fn demo() -> () {
         file_read
             .and_then(|it| it.pointer("/additionalTextEdits/0/newText"))
             .and_then(Value::as_str)
-            == Some("use ril/file\n"),
+            == Some("use std/file\n"),
         "expected auto-import edit for File::read, got: {file_read:?}"
     );
 
@@ -739,7 +739,7 @@ fn main() -> () {
             "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 12, "character": 0 } }
         }
     })));
-    // id 8: codeAction quickfix for missing `use ril/file`
+    // id 8: codeAction quickfix for missing `use std/file`
     input.extend(frame_lsp(&json!({
         "jsonrpc": "2.0",
         "id": 8,
@@ -841,7 +841,7 @@ fn main() -> () {
         "expected `: int` inlay hint, got: {hints:?}"
     );
 
-    // Code action quickfix imports `ril/file`
+    // Code action quickfix imports `std/file`
     let actions = frames
         .get(8)
         .and_then(|v| v.get("result"))
@@ -851,9 +851,9 @@ fn main() -> () {
         actions.iter().any(|a| {
             a.get("title")
                 .and_then(Value::as_str)
-                .is_some_and(|t| t.contains("ril/file"))
+                .is_some_and(|t| t.contains("std/file"))
         }),
-        "expected Import ril/file code action, got: {actions:?}"
+        "expected Import std/file code action, got: {actions:?}"
     );
     Ok(())
 }
@@ -862,7 +862,7 @@ fn main() -> () {
 fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Result<(), String> {
     let uri = "file:///workspace/provenance.ril";
     let source = concat!(
-        "use ril/io\n",
+        "use std/io\n",
         "fn clamp(x: int, lo: int, hi: int) -> int {\n",
         "    if x < lo { lo } else if x > hi { hi } else { x }\n",
         "}\n",

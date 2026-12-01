@@ -2,9 +2,9 @@
 -- @spec standard-library
 -- @expect-stdout "[stdlib-regex] ok"
 
-use ril/io
-use ril/regex
-use ril/testing
+use std/io
+use std/regex
+use std/testing
 
 fn main() @io -> () {
     let re1 = match Regex::compile("^(cat|dog)+-[0-9]+$") {

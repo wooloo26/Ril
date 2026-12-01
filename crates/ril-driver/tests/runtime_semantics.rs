@@ -41,13 +41,13 @@ fn run_aot(source: &str, expected_stdout: &str) -> Result<(), String> {
 #[test]
 fn b1_defer_unwinds_in_lifo_order_with_sibling_handlers() -> Result<(), String> {
     let source = r#"
-use ril/panic
+use std/panic
 eff Log {
     fn tag() -> str
     fn emit(msg: str) -> ()
 }
 
-use ril/io
+use std/io
 
 opaque type Res(.{ id: int })
 
@@ -90,8 +90,8 @@ fn main() @io -> () {
 #[test]
 fn b2_derive_abort_under_panic_preserves_base_and_recovers() -> Result<(), String> {
     let source = r#"
-use ril/io
-use ril/panic
+use std/io
+use std/panic
 type Box = .{ x: int }
 
 fn main() @io -> () {
@@ -114,7 +114,7 @@ fn main() @io -> () {
 #[test]
 fn b3_closure_captures_record_shorthand_and_transitive_local_up() -> Result<(), String> {
     let source = r#"
-use ril/io
+use std/io
 type Point = .{ x: int, y: int }
 type Counter = .{ var n: int }
 
@@ -144,7 +144,7 @@ fn main() @io -> () {
 #[test]
 fn b4_closure_captures_destructured_var_bindings() -> Result<(), String> {
     let source = r#"
-use ril/io
+use std/io
 fn main() @io -> () {
     let (var a, _) = (1, 2)
     let ^mut inc_a = \-> {
@@ -172,7 +172,7 @@ fn main() @io -> () {
 #[test]
 fn b5_eight_arg_closure_does_not_root_raw_arity_or_code_address() -> Result<(), String> {
     let source = r#"
-use ril/io
+use std/io
 fn main() @io -> () {
     let add8 = \a: int, b: int, c: int, d: int, e: int, f: int, g: int, h: int ->
         a + b + c + d + e + f + g + h
@@ -185,7 +185,7 @@ fn main() @io -> () {
 #[test]
 fn b6_ctl_continuations_abort_cleanly_and_run_lifo_defers() -> Result<(), String> {
     let source = r#"
-use ril/io
+use std/io
 eff Stop {
     ctl halt(v: int) -> never
 }

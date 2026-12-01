@@ -1,8 +1,8 @@
 -- Pure commit-message validation logic and effect-mockable CLI runner.
 
-use ril/env
-use ril/fs
-use ril/io
+use std/env
+use std/fs
+use std/io
 
 -- Validates a Git commit message against repository rules:
 -- uppercase ASCII first non-blank line, and no colons (`:`).

@@ -2,8 +2,8 @@
 -- @spec static-introspection
 -- @expect-stdout "[meta-reflection-core] meta-ok"
 
-use ril/io
-use ril/meta
+use std/io
+use std/meta
 
 type Config(.{ host: str = "localhost", port: int = 8080 })
 type Color {

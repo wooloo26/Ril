@@ -1,9 +1,9 @@
 -- Standard Cli module: pure command-line argument parser (no `@io`).
 
-use ril/array
-use ril/core::(Err, None, Ok, Some, len)
-use ril/set
-use ril/string
+use std/array
+use std/core::(Err, None, Ok, Some, len)
+use std/set
+use std/string
 
 -- Specification of known boolean flags and value-taking options.
 pub type Spec(.{

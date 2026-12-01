@@ -1,10 +1,10 @@
 -- Native unit tests for `String`, `Bytes`, `Fmt`, `Diff`, `Path`, and `Cli`.
 
-use ril/cli
-use ril/diff
-use ril/fmt
-use ril/path
-use ril/testing::(Test, contains, eq, err, ok, str_eq)
+use std/cli
+use std/diff
+use std/fmt
+use std/path
+use std/testing::(Test, contains, eq, err, ok, str_eq)
 
 meta(Test)
 fn string_builder_and_utf8_operations() -> () {

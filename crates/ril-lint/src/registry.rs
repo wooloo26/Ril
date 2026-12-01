@@ -391,7 +391,7 @@ pub const IMPORT_ORDER: LintDescriptor = LintDescriptor {
     category: LintCategory::Style,
     default_level: LintLevel::Warn,
     stage: LintStage::Syntax,
-    summary: "Top-level `use` imports are not canonically grouped (`ril/` → deps → `pkg/`) and sorted",
+    summary: "Top-level `use` imports are not canonically grouped (`std/` → deps → `pkg/`) and sorted",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
 };

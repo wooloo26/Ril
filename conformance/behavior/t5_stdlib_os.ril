@@ -2,14 +2,14 @@
 -- @spec standard-library
 -- @expect-stdout "[stdlib-os] ok"
 
-use ril/env
-use ril/fs
-use ril/io
-use ril/path
-use ril/process
-use ril/string
-use ril/testing
-use ril/time
+use std/env
+use std/fs
+use std/io
+use std/path
+use std/process
+use std/string
+use std/testing
+use std/time
 
 fn main() @io -> () {
     let t0 = Time::now_ns()

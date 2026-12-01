@@ -1,9 +1,9 @@
 -- Standard Path module: pure lexical cross-platform path manipulation.
 
-use ril/array
-use ril/core::(None, Some, len)
-use ril/platform
-use ril/string
+use std/array
+use std/core::(None, Some, len)
+use std/platform
+use std/string
 
 -- Converts Windows backslashes in `path` to POSIX forward slashes.
 pub fn to_posix(path: str) -> str {

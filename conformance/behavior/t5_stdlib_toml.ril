@@ -2,9 +2,9 @@
 -- @spec standard-library
 -- @expect-stdout "[stdlib-toml] ok"
 
-use ril/io
-use ril/testing
-use ril/toml
+use std/io
+use std/testing
+use std/toml
 
 fn main() @io -> () {
     let toml_src = "# comment\nname = \"ril\"\n[tool.doc_check]\nstrict = true\nfiles = [\"a.md\", \"b.md\"]\n[[items]]\nid = 1\n[[items]]\nid = 2\n"

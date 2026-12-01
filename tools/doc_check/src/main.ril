@@ -1,14 +1,14 @@
 -- Pure-Ril Markdown and EBNF documentation validator (IO001, MD001-MD004, EBNF001-EBNF003).
 
-use ril/array
-use ril/cli
-use ril/env
-use ril/fs
-use ril/io
-use ril/path
-use ril/process
-use ril/string
-use ril/toml
+use std/array
+use std/cli
+use std/env
+use std/fs
+use std/io
+use std/path
+use std/process
+use std/string
+use std/toml
 use pkg/ebnf
 use pkg/markdown
 

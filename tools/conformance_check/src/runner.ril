@@ -1,12 +1,12 @@
 -- Black-box conformance execution engine (parallel Child pool + diff + JSON scorecard).
 
-use ril/array
-use ril/fs
-use ril/json
-use ril/path
-use ril/process
-use ril/regex
-use ril/string
+use std/array
+use std/fs
+use std/json
+use std/path
+use std/process
+use std/regex
+use std/string
 use pkg/model
 
 fn has_backend(profile: Model::Profile, name: str) -> bool {

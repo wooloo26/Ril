@@ -9,8 +9,8 @@
 -- @expect-stdout "[proof-alias-preserves-unrelated-field] 20:5"
 -- @expect-stdout "[proof-stride-elements-and-f64] 21:0.5"
 
-use ril/io
-use ril/proof
+use std/io
+use std/proof
 
 type UnrelatedState = .{ var count: int, mut items: []int }
 

@@ -544,26 +544,26 @@ pub(super) struct StdModule {
 const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     (
         "Core",
-        "ril/core",
-        "ril/std/core.ril",
+        "std/core",
+        "std/core.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/core.ril")),
     ),
     (
         "Meta",
-        "ril/meta",
-        "ril/std/meta.ril",
+        "std/meta",
+        "std/meta.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/meta.ril")),
     ),
     (
         "Proof",
-        "ril/proof",
-        "ril/std/proof.ril",
+        "std/proof",
+        "std/proof.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/proof.ril")),
     ),
     (
         "Prelude",
-        "ril/prelude",
-        "ril/std/prelude.ril",
+        "std/prelude",
+        "std/prelude.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/prelude.ril"
@@ -571,8 +571,8 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Numeric",
-        "ril/numeric",
-        "ril/std/numeric.ril",
+        "std/numeric",
+        "std/numeric.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/numeric.ril"
@@ -580,56 +580,56 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Array",
-        "ril/array",
-        "ril/std/array.ril",
+        "std/array",
+        "std/array.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/array.ril")),
     ),
     (
         "Map",
-        "ril/map",
-        "ril/std/map.ril",
+        "std/map",
+        "std/map.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/map.ril")),
     ),
     (
         "Set",
-        "ril/set",
-        "ril/std/set.ril",
+        "std/set",
+        "std/set.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/set.ril")),
     ),
     (
         "String",
-        "ril/string",
-        "ril/std/string.ril",
+        "std/string",
+        "std/string.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/string.ril")),
     ),
     (
         "Bytes",
-        "ril/bytes",
-        "ril/std/bytes.ril",
+        "std/bytes",
+        "std/bytes.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/bytes.ril")),
     ),
     (
         "Io",
-        "ril/io",
-        "ril/std/io.ril",
+        "std/io",
+        "std/io.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/io.ril")),
     ),
     (
         "File",
-        "ril/file",
-        "ril/std/file.ril",
+        "std/file",
+        "std/file.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/file.ril")),
     ),
     (
         "Math",
-        "ril/math",
-        "ril/std/math.ril",
+        "std/math",
+        "std/math.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/math.ril")),
     ),
     (
         "Options",
-        "ril/options",
-        "ril/std/options.ril",
+        "std/options",
+        "std/options.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/options.ril"
@@ -637,8 +637,8 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Results",
-        "ril/results",
-        "ril/std/results.ril",
+        "std/results",
+        "std/results.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/results.ril"
@@ -646,20 +646,20 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Panic",
-        "ril/panic",
-        "ril/std/panic.ril",
+        "std/panic",
+        "std/panic.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/panic.ril")),
     ),
     (
         "Time",
-        "ril/time",
-        "ril/std/time.ril",
+        "std/time",
+        "std/time.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/time.ril")),
     ),
     (
         "Platform",
-        "ril/platform",
-        "ril/std/platform.ril",
+        "std/platform",
+        "std/platform.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/platform.ril"
@@ -667,26 +667,26 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Env",
-        "ril/env",
-        "ril/std/env.ril",
+        "std/env",
+        "std/env.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/env.ril")),
     ),
     (
         "Path",
-        "ril/path",
-        "ril/std/path.ril",
+        "std/path",
+        "std/path.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/path.ril")),
     ),
     (
         "Fs",
-        "ril/fs",
-        "ril/std/fs.ril",
+        "std/fs",
+        "std/fs.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/fs.ril")),
     ),
     (
         "Process",
-        "ril/process",
-        "ril/std/process.ril",
+        "std/process",
+        "std/process.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/process.ril"
@@ -694,44 +694,44 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "Fmt",
-        "ril/fmt",
-        "ril/std/fmt.ril",
+        "std/fmt",
+        "std/fmt.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/fmt.ril")),
     ),
     (
         "Cli",
-        "ril/cli",
-        "ril/std/cli.ril",
+        "std/cli",
+        "std/cli.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/cli.ril")),
     ),
     (
         "Diff",
-        "ril/diff",
-        "ril/std/diff.ril",
+        "std/diff",
+        "std/diff.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/diff.ril")),
     ),
     (
         "Json",
-        "ril/json",
-        "ril/std/json.ril",
+        "std/json",
+        "std/json.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/json.ril")),
     ),
     (
         "Toml",
-        "ril/toml",
-        "ril/std/toml.ril",
+        "std/toml",
+        "std/toml.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/toml.ril")),
     ),
     (
         "Regex",
-        "ril/regex",
-        "ril/std/regex.ril",
+        "std/regex",
+        "std/regex.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/regex.ril")),
     ),
     (
         "Testing",
-        "ril/testing",
-        "ril/std/testing.ril",
+        "std/testing",
+        "std/testing.ril",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../std/testing.ril"
@@ -787,28 +787,25 @@ pub fn stdlib_module_specs() -> impl Iterator<Item = (&'static str, &'static str
     STD_SOURCES
         .iter()
         .filter_map(|&(module_name, import_key, _, _)| {
-            Some((import_key.strip_prefix("ril/")?, module_name))
+            Some((import_key.strip_prefix("std/")?, module_name))
         })
 }
 
 pub(super) fn module(path: &Path) -> Option<&'static str> {
     let raw = path.to_str()?;
-    let stem = raw
-        .strip_prefix("ril/std/")
-        .or_else(|| raw.strip_prefix("ril/"))?
-        .strip_suffix(".ril")?;
+    let stem = raw.strip_prefix("std/")?.strip_suffix(".ril")?;
     STD_SOURCES
         .iter()
-        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("ril/") == Some(stem))
+        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("std/") == Some(stem))
         .map(|&(module_name, _, _, _)| module_name)
 }
 
 pub(super) fn std_import_key(path: &Path) -> Option<&'static str> {
     let raw = path.to_str()?;
-    let stem = raw.strip_prefix("ril/std/")?.strip_suffix(".ril")?;
+    let stem = raw.strip_prefix("std/")?.strip_suffix(".ril")?;
     STD_SOURCES
         .iter()
-        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("ril/") == Some(stem))
+        .find(|&&(_, import_key, _, _)| import_key.strip_prefix("std/") == Some(stem))
         .map(|&(_, import_key, _, _)| import_key)
 }
 
@@ -817,10 +814,6 @@ pub(super) fn std_type_for(module_name: &str, name: &str) -> Option<StdType> {
         .iter()
         .find(|spec| spec.module == module_name && spec.name == name)
         .map(|spec| spec.std_type)
-}
-
-fn is_embedded_std(path: &Path) -> bool {
-    path.to_str().is_some_and(|s| s.starts_with("ril/std/"))
 }
 
 fn registered_module_file(module_name: &str) -> Option<&'static File> {
@@ -862,6 +855,7 @@ fn signature(
 
 pub(super) fn registered_type(
     file: &File,
+    is_embedded: bool,
     declaration: Span,
     actual: &TypeDecl,
 ) -> Option<Result<TypeRegistration, Diagnostic>> {
@@ -874,7 +868,7 @@ pub(super) fn registered_type(
         Some(phase) => TypeRegistration::Primitive(phase),
         None => TypeRegistration::Regular,
     };
-    if is_embedded_std(&file.path) {
+    if is_embedded {
         return Some(Ok(registration));
     }
     let registered = registered_module_file(module_name)?;
@@ -902,6 +896,7 @@ pub(super) fn registered_type(
 
 pub(super) fn bodyless(
     file: &File,
+    is_embedded: bool,
     declaration: Span,
     function: &Function,
 ) -> Result<PrimitivePhase, Diagnostic> {
@@ -912,7 +907,7 @@ pub(super) fn bodyless(
     let Some(spec) = lookup_primitive(module_name, name) else {
         return Err(missing_body(function.name.span));
     };
-    if is_embedded_std(&file.path) {
+    if is_embedded {
         return Ok(spec.phase);
     }
     let Some(registered) = registered_module_file(module_name) else {

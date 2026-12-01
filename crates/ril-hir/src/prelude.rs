@@ -17,7 +17,7 @@ const LANGUAGE_PRIMITIVES: &[(PrimitivePhase, Visibility, &[&str])] = &[(
 impl Program {
     pub(crate) fn init_prelude(&mut self) {
         let file = FileId::BUILTIN;
-        self.prelude = self.new_scope(file, "ril".into(), None, Visibility::Public);
+        self.prelude = self.new_scope(file, "std".into(), None, Visibility::Public);
         self.scope_mut(self.prelude).primitive_module = Some("Prelude");
         for &(phase, visibility, names) in LANGUAGE_PRIMITIVES {
             for &name in names {
@@ -55,7 +55,7 @@ impl Program {
             let file = module.file.clone();
             let id = file.id;
             let items = file.ast.items.clone();
-            let scope = self.new_scope(id, "ril".into(), None, Visibility::Public);
+            let scope = self.new_scope(id, "std".into(), None, Visibility::Public);
             self.scope_mut(scope).primitive_module = Some(module.module_name);
             self.stdlib_files.insert(id);
             self.embedded_stdlib_files.insert(id);

@@ -20,8 +20,8 @@
 -- @expect-stdout "done"
 -- @expect-stdout "10"
 
-use ril/io
-use ril/panic
+use std/io
+use std/panic
 
 fn early_return() @io -> int {
     defer Io::println("outer")

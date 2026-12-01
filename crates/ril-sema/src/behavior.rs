@@ -2018,8 +2018,8 @@ fn display_def_name(hir: &Program, id: DefinitionId) -> String {
     let def = hir.definition(id);
     if hir.is_stdlib_file(def.name.span.file) {
         let export = hir.export_name(id);
-        if let Some(rest) = export.strip_prefix("ril/") {
-            return format!("ril/{rest}");
+        if let Some(rest) = export.strip_prefix("std/") {
+            return format!("std/{rest}");
         }
         export
     } else {

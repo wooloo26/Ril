@@ -403,6 +403,11 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 _ => {}
             },
             "dependencies" | "dev-dependencies" => {
+                if matches!(key, "std" | "pkg") {
+                    return Err(format!(
+                        "ril.toml:{line_no}: dependency name `{key}` is reserved"
+                    ));
+                }
                 let dep_path = if let Some(s) = unquote_toml_string(value) {
                     s
                 } else if let Some(inner) =
@@ -542,6 +547,16 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 }
             },
             _ => {}
+        }
+    }
+    if let Some(pkg_name) = manifest.name.as_deref() {
+        if pkg_name == "pkg" {
+            return Err("ril.toml: package name `pkg` is reserved".to_owned());
+        }
+        if pkg_name == "std" && !manifest.is_stdlib {
+            return Err(
+                "ril.toml: package name `std` is reserved for the standard library".to_owned(),
+            );
         }
     }
     Ok(manifest)
@@ -933,7 +948,7 @@ fn load_stdlib_package(
     let mut package = VirtualPackage::new(Unit::Lib);
     let mut disk_paths = BTreeMap::new();
     if let Some(stem) = single_stem {
-        let logical = PathBuf::from(format!("ril/std/{stem}.ril"));
+        let logical = PathBuf::from(format!("std/{stem}.ril"));
         let disk = std_dir.join(format!("{stem}.ril"));
         let data = fs::read(&disk).map_err(|err| format!("{}: {err}", disk.display()))?;
         package.entry = logical.clone();
@@ -941,11 +956,11 @@ fn load_stdlib_package(
         disk_paths.insert(logical, disk);
         return Ok((package, disk_paths));
     }
-    package.entry = PathBuf::from("ril/std/prelude.ril");
+    package.entry = PathBuf::from("std/prelude.ril");
     for (stem, _) in ril_hir::stdlib_module_specs() {
         let disk = std_dir.join(format!("{stem}.ril"));
         let data = fs::read(&disk).map_err(|err| format!("{}: {err}", disk.display()))?;
-        let logical = PathBuf::from(format!("ril/std/{stem}.ril"));
+        let logical = PathBuf::from(format!("std/{stem}.ril"));
         package.insert(logical.clone(), data);
         disk_paths.insert(logical, disk);
     }
@@ -1116,7 +1131,7 @@ fn queue_stdlib_overlays(std_dir: &Path, pending: &mut Vec<(PathBuf, PathBuf)>) 
     for (stem, _) in ril_hir::stdlib_module_specs() {
         let on_disk = std_dir.join(format!("{stem}.ril"));
         if on_disk.is_file() {
-            let logical = PathBuf::from(format!("ril/std/{stem}.ril"));
+            let logical = PathBuf::from(format!("std/{stem}.ril"));
             pending.push((logical, on_disk));
         }
     }
@@ -1187,7 +1202,7 @@ fn load_pending_files(
                 let Some(anchor) = parts.first() else {
                     continue;
                 };
-                if anchor == "ril" {
+                if anchor == "std" {
                     continue;
                 }
                 let anchor = if anchor == "pkg" {
@@ -1547,9 +1562,9 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .as_ref()
                 .ok_or("stdlib internal target missing manifest_dir")?;
             let internal_dir = dir.join("tests").join("internal");
-            mounts.insert("ril".to_owned(), internal_dir.clone());
+            mounts.insert("std".to_owned(), internal_dir.clone());
             queue_stdlib_overlays(dir, &mut pending);
-            (internal_dir, "ril", PathBuf::from("ril/tests_internal"))
+            (internal_dir, "std", PathBuf::from("std/tests_internal"))
         }
         TestTargetKind::Standalone => {
             let first = target.files.first().ok_or("missing test file")?;
@@ -1663,6 +1678,22 @@ mod tests {
             .expect("valid stdlib manifest");
         assert!(std_m.is_package());
         assert!(std_m.is_stdlib);
+
+        let err_pkg_name = parse_manifest("[package]\nname = \"pkg\"\n")
+            .expect_err("reserved package name `pkg` should fail");
+        assert!(err_pkg_name.contains("reserved"), "got: {err_pkg_name}");
+
+        let err_std_name = parse_manifest("[package]\nname = \"std\"\n")
+            .expect_err("non-stdlib package named `std` should fail");
+        assert!(err_std_name.contains("reserved"), "got: {err_std_name}");
+
+        let err_std_dep = parse_manifest("[dependencies]\nstd = { path = \"../s\" }\n")
+            .expect_err("reserved dependency name `std` should fail");
+        assert!(err_std_dep.contains("reserved"), "got: {err_std_dep}");
+
+        let err_pkg_dep = parse_manifest("[dev-dependencies]\npkg = { path = \"../p\" }\n")
+            .expect_err("reserved dependency name `pkg` should fail");
+        assert!(err_pkg_dep.contains("reserved"), "got: {err_pkg_dep}");
 
         let err_sec = parse_manifest("[lint.target]\npaths = [\"std\"]\n")
             .expect_err("typo section should fail");

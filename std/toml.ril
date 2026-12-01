@@ -1,10 +1,10 @@
 -- Standard Toml module: pure-Ril TOML parser for repository configs, manifests, and profiles.
 
-use ril/array
-use ril/core::(Err, None, Ok, Some, len)
-use ril/map
-use ril/numeric
-use ril/string
+use std/array
+use std/core::(Err, None, Ok, Some, len)
+use std/map
+use std/numeric
+use std/string
 
 -- Dynamically typed TOML value.
 pub type Value {

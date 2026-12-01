@@ -1,6 +1,6 @@
 -- Multi-module Ril example showcasing stdlib combinators, algebraic `ctl` effects, and `defer`.
 
-use ril/io
+use std/io
 use pkg/math as Calc
 
 eff Emit {

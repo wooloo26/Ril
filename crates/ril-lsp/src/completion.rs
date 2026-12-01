@@ -73,7 +73,7 @@ pub(crate) fn complete(state: &mut LspState, params: &Value) -> Value {
         return json!({ "isIncomplete": false, "items": items });
     }
 
-    // 2. Import path completion (`use ril/...`, `use pkg/...`).
+    // 2. Import path completion (`use std/...`, `use pkg/...`).
     if let Some(items) = try_import_path_completion(state, uri, &text, offset) {
         return json!({ "isIncomplete": false, "items": items });
     }
@@ -116,9 +116,9 @@ fn try_import_path_completion(
     }
 
     let mut items = Vec::new();
-    if rest.is_empty() || "ril/".starts_with(rest) {
+    if rest.is_empty() || "std/".starts_with(rest) {
         items.push(json!({
-            "label": "ril/",
+            "label": "std/",
             "kind": 9, // Module
             "detail": "Ril standard library"
         }));
@@ -130,7 +130,7 @@ fn try_import_path_completion(
             "detail": "Current package modules"
         }));
     }
-    if let Some(sub) = rest.strip_prefix("ril/") {
+    if let Some(sub) = rest.strip_prefix("std/") {
         for (stem, pascal) in ril_hir::stdlib_module_specs() {
             if stem == "prelude" {
                 continue;
@@ -139,7 +139,7 @@ fn try_import_path_completion(
                 items.push(json!({
                     "label": stem,
                     "kind": 9,
-                    "detail": format!("ril/{stem} ({pascal})"),
+                    "detail": format!("std/{stem} ({pascal})"),
                     "insertText": stem
                 }));
             }
@@ -312,7 +312,7 @@ fn resolve_namespace_scope(hir: &Program, viewer: ScopeId, qual: &str) -> Option
     // Fallback: match stdlib module alias (e.g. `Array`, `String`, `File`).
     for (stem, pascal) in ril_hir::stdlib_module_specs() {
         if pascal == qual {
-            let key = std::path::PathBuf::from(format!("ril/{stem}"));
+            let key = std::path::PathBuf::from(format!("std/{stem}"));
             if let Some((_, scope)) = hir.module_scopes().find(|(k, _)| *k == &key) {
                 return Some(scope);
             }

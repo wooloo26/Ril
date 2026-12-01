@@ -72,7 +72,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
     for (id, path, kind, items) in units {
         if let Some(std_key) = builtins::std_import_key(&path) {
             program.stdlib_files.insert(id);
-            if std_key == "ril/prelude" {
+            if std_key == "std/prelude" {
                 let root = program.prelude;
                 program.scope_mut(root).file = id;
                 program.roots.insert(id.0, root);
@@ -80,7 +80,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
                 program.collect(root, &items, &mut imports, &mut errors);
                 continue;
             }
-            let root = program.new_scope(id, "ril".into(), None, Visibility::Public);
+            let root = program.new_scope(id, "std".into(), None, Visibility::Public);
             program.scope_mut(root).primitive_module = builtins::module(&path);
             program.roots.insert(id.0, root);
             program.modules.insert(PathBuf::from(std_key), root);
@@ -193,7 +193,12 @@ impl Program {
                     let kind =
                         if function.body.is_none() && self.file(file).kind != FileKind::Interface {
                             let registered = if module_root {
-                                builtins::bodyless(self.file(file), node.span, &function)
+                                builtins::bodyless(
+                                    self.file(file),
+                                    self.is_embedded_stdlib_file(file),
+                                    node.span,
+                                    &function,
+                                )
                             } else {
                                 Err(builtins::missing_body(function.name.span))
                             };
@@ -211,7 +216,12 @@ impl Program {
                 }
                 StmtKind::Type(decl) => {
                     let registration = if module_root {
-                        builtins::registered_type(self.file(file), node.span, &decl)
+                        builtins::registered_type(
+                            self.file(file),
+                            self.is_embedded_stdlib_file(file),
+                            node.span,
+                            &decl,
+                        )
                     } else {
                         None
                     };

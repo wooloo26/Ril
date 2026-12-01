@@ -1,9 +1,9 @@
 -- Verifies that `std/*.ril` imports form a strict acyclic DAG using `std/fs`, `Set`,
 -- static bounds proofs, and algebraic `ctl` effects with `defer` cleanup.
 
-use ril/fs
-use ril/io
-use ril/path
+use std/fs
+use std/io
+use std/path
 
 eff Cycle {
     ctl found(edge: str) -> never
@@ -13,10 +13,10 @@ fn extract_std_imports(text: str) -> new []str {
     let mut deps: []str = []
     for String::lines(text) as raw {
         let line = String::trim(raw)
-        let opt_rest = if let Some(r) = String::strip_prefix(line, "pub use ril/") {
+        let opt_rest = if let Some(r) = String::strip_prefix(line, "pub use std/") {
             Some(r)
         } else {
-            String::strip_prefix(line, "use ril/")
+            String::strip_prefix(line, "use std/")
         }
         if let Some(rest) = opt_rest {
             let by_colon = String::split(rest, "::")

@@ -1,13 +1,13 @@
 -- Standard Fs module: host filesystem primitives, linear TempDir RAII, and mockable effect facade.
 
-use ril/array
-use ril/core
-use ril/core::(Err, None, Ok, Some)
-use ril/map
-use ril/path
-use ril/set
-use ril/set::Set
-use ril/string
+use std/array
+use std/core
+use std/core::(Err, None, Ok, Some)
+use std/map
+use std/path
+use std/set
+use std/set::Set
+use std/string
 
 -- Coarse filesystem entry kind returned by `read_dir` and `metadata`.
 pub type FileKind {

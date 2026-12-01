@@ -104,7 +104,7 @@ fn make_case(stage: Stage, line: usize, text: &[(usize, &str)]) -> Case {
 }
 
 fn virtual_path(filename: &str) -> PathBuf {
-    if filename.starts_with("ril/") || filename.starts_with("pkg/") {
+    if filename.starts_with("std/") || filename.starts_with("pkg/") {
         filename.into()
     } else {
         Path::new("pkg").join(filename)

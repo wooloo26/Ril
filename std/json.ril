@@ -1,10 +1,10 @@
 -- Standard Json module: pure-Ril RFC 8259 JSON parser, serializer, and accessors.
 
-use ril/array
-use ril/core::(Err, None, Ok, Some, len)
-use ril/fmt
-use ril/numeric
-use ril/string
+use std/array
+use std/core::(Err, None, Ok, Some, len)
+use std/fmt
+use std/numeric
+use std/string
 
 -- Dynamic JSON value tree.
 pub type Value {

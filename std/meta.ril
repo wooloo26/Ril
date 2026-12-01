@@ -2,7 +2,7 @@
 -- structural introspection, declaration metadata, and static diagnostics.
 -- Layer 1 of the standard library DAG.
 
-use ril/core::(Derived, Set, compile_error_code)
+use std/core::(Derived, Set, compile_error_code)
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {

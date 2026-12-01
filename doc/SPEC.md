@@ -253,7 +253,7 @@ fn connect_port(raw: str) -> new !<int, str> {
 ```
 
 1. **Fallible results (`!<T, E>` / `Result<T, E>` and `?T` / `Option<T>`)**: Expected domain failures are values. Every `Result` must be inspected, propagated via `?`, or handled via `??` (`E0720`).
-2. **Defects (`panic` / `assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use ril/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
+2. **Defects (`panic` / `assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
 3. **Purity & Implicit Behavioral Analysis**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable return-source clauses (`&return(x)`) add no state effect. `never` denotes computations that never complete normally. Interprocedural static analysis tracks implicit `@panic` (reachable panics), `@abort` (unrecoverable resource/runtime aborts such as unbounded stack recursion, loop allocation, or huge shifts), and `@diverge` (potential non-termination via `while` loops, recursion, or indirect calls); these implicit facts are surfaced in tooling (`ril inspect`, LSP inlay hints and hover) and are not written in source signatures.
 
 ### Runtime Failure Conditions
@@ -408,7 +408,7 @@ type     typeof   use      var      via      where    while    with
 ```
 
 - **Protected Names (`bool`, `int`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
-- **Contextual Identifiers (`opaque`, `linear`, `ril`, `io`, `capture`, `up`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let opaque = true`, `let linear = true`, `let io = 1`, `use ril/io`). Recognized contextually only in `[opaque[(pkg)]] [linear] type`, `use ril/...`, `@io`, `&capture`, and `&up` / `&up(...)`.
+- **Contextual Identifiers (`opaque`, `linear`, `std`, `io`, `capture`, `up`)**: Ordinary `SnakeCase` identifiers in bindings, parameters, paths, and fields (`let opaque = true`, `let linear = true`, `let io = 1`, `use std/io`). Recognized contextually only in `[opaque[(pkg)]] [linear] type`, `use std/...`, `@io`, `&capture`, and `&up` / `&up(...)`.
 
 ```ril
 let opaque = true                      -- OK: contextual outside 'opaque type'
@@ -1401,7 +1401,7 @@ Array::push(mut views, ref fixed_doc)
 `defer ( Block | Expression )` registers a block-scoped cleanup statement evaluated lazily at block exit in strict LIFO order alongside sibling `with` statements:
 
 ```ril
-use ril/io
+use std/io
 
 pub opaque type DbConn(.{ var open: bool, mut log: []str })
 
@@ -2034,7 +2034,7 @@ fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (),
 | Ordinary `fn` | `fn f(...) [@Eff] [&State] -> T { ... }` | Runtime (dual-phase core ops in static eval) | Explicit `@Eff` & minimal `&State` (`E0510`, `E0529`, `E0612`, `E0626`) |
 | Compile-time `meta fn` | `meta fn f(...) -> T { ... }` | Static (`TypeEval`/`MetaValue`; entered from runtime via `meta expr`) | Pure only (`E0813`); type-value/callable/resource-free (`E0812`, `E0816`) |
 | Type function | `type F = \T -> <...>` | Static (`TypeEval`) | Pure only (`E0335`); returns single `Type<U>` value |
-| Built-in bodyless `fn` | Bodyless `fn` in `ril/*` stdlib `.ril` | Per built-in specification | Must match registered primitive identity & signature (`E0902`, `E0909`) |
+| Built-in bodyless `fn` | Bodyless `fn` in `std/*` stdlib `.ril` | Per built-in specification | Must match registered primitive identity & signature (`E0902`, `E0909`) |
 
 #### Dual-Tier Where Invariants
 
@@ -2114,7 +2114,7 @@ test_proofs()
 ```
 
 - **Strict separation of `:` / `->` vs. `|>` (`E0306`, `E0344`, `E0534`)**: `:` and `->` denote ordinary types; placing a `proof type` directly in any type position (`x: Proof::Nat`, `let x: Proof::Nat = 5`, `-> Proof::Nat`, `fn() -> Proof::Nat`) fails `E0306`. Always introduce static proofs with `|>`. Whenever the leading proof uniquely determines a concrete non-domain subject type, the base type may be omitted uniformly across all positions: generic value parameters (`<cap |> Proof::Positive = 64>`), type-function value parameters (`\n |> Proof::Positive -> ...`), function/`eff`/callable/closure parameters (`x |> Proof::Nat`, `k |> Proof::In<m>`, `fn(int, |> Proof::NonZero) -> |> Proof::Nat`), immutable `let` bindings (`let x |> Proof::Nat = 5`), and returns (`-> |> Proof::Nat`, `-> new |> NonEmptySpan`). When the subject parameter is an unconstrained/constrained generic or closed type set (e.g., `Proof::NonEmpty`, `Proof::SameLen`, `T: Orderable`), or a return wraps the subject in `?T`/`!<T, E>`, write the explicit base type (`xs: []int |> Proof::NonEmpty`, `-> new ?int |> Proof::WithinLen<xs>`); omitting an undetermined base type on a signature/generic parameter fails `E0344` (immutable `let xs |> Proof::NonEmpty = [1]` infers its type from the RHS).
-- **`proof` phase (`proof fn`, `proof type`, `proof rank`, `Proof::*`) & pure `<...>` arguments (`E0306`, `E0810`, `E0814`)**: `proof` is a reserved keyword defining the erased verification stage alongside `meta` and runtime `fn`. `proof type` declares `bool`-returning proof predicates (ordinary `type F = \...` produces types), `proof fn` declares pure symbolic proof-stage helpers (with `ril/proof` primitives `Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, and `Proof::all_in_bounds`), and `proof rank <expr>` inside a function or loop `where` clause declares a well-founded termination measure (lexicographic tuple or non-negative integer expression) that strictly decreases on every back-edge / recursive call and clears `@diverge`. Call discipline is strict: `proof` calls only `proof` (`proof fn`, `proof type`, `Proof::*`) and `meta` with compile-time constant arguments (`E0814` on runtime args); calling runtime or dual-phase `fn` (such as `len`, `Map::contains`, `Set::contains`, `Math::is_finite`) inside `proof` fails `E0810`, and runtime `fn` / `meta` cannot call `proof` (`E0810`). Generic and proof `<...>` arguments accept pure expressions (arithmetic, `Proof::len`, `Proof::pre`, `meta fn`, and `proof fn` calls; parenthesize `>`/`>=`/`>>`).
+- **`proof` phase (`proof fn`, `proof type`, `proof rank`, `Proof::*`) & pure `<...>` arguments (`E0306`, `E0810`, `E0814`)**: `proof` is a reserved keyword defining the erased verification stage alongside `meta` and runtime `fn`. `proof type` declares `bool`-returning proof predicates (ordinary `type F = \...` produces types), `proof fn` declares pure symbolic proof-stage helpers (with `std/proof` primitives `Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, and `Proof::all_in_bounds`), and `proof rank <expr>` inside a function or loop `where` clause declares a well-founded termination measure (lexicographic tuple or non-negative integer expression) that strictly decreases on every back-edge / recursive call and clears `@diverge`. Call discipline is strict: `proof` calls only `proof` (`proof fn`, `proof type`, `Proof::*`) and `meta` with compile-time constant arguments (`E0814` on runtime args); calling runtime or dual-phase `fn` (such as `len`, `Map::contains`, `Set::contains`, `Math::is_finite`) inside `proof` fails `E0810`, and runtime `fn` / `meta` cannot call `proof` (`E0810`). Generic and proof `<...>` arguments accept pure expressions (arithmetic, `Proof::len`, `Proof::pre`, `meta fn`, and `proof fn` calls; parenthesize `>`/`>=`/`>>`).
 - **First-class pervasive proofs, loop invariants, & layered solver (`E0323`, `E0362`, `E0534`, `E0910`, `E0552`)**: Leading generic type parameters of a `proof type` are deduced automatically from the subject and arguments (`i |> Proof::InBounds<xs>`, `k |> Proof::In<m>`, `-> new []U |> Proof::SameLen<xs>`). All-constant calls run the static evaluator; symbolic runtime arguments lower to NNF predicates discharged by the layered pure-Rust solver (Layer 0 EUF congruence, Layer 1 sparse potential difference graph, Layer 2 lazy Dual Simplex LIA for `2 * i + 1`, `a + b <= c`, `lo + hi == 2 * mid`, Layer 3 targeted 2D stride bounds `h * stride <= Proof::len(buf)` and isolated IEEE-754 `f64` classification/interval domain `Proof::{NonNaN, Finite, NonZeroF, PositiveF, NonNegF, BetweenF, UnitInterval}`, plus container element proof `Proof::AllInBounds`). `CallableType` values, closures, function tables, and `ctl(...)` continuations carry contravariant preconditions and covariant postconditions matched under positional α-equivalence (`E0534` on incompatibility). `while` and `for` loops admit same-line inline invariants (`for 0..n as i Proof::Len<out, i> { ... }`) or a loop-private braceless `where` clause (`where proof type ...; Inv<...>; proof rank ...`) verified at loop entry and back-edges. Non-opaque (and defining-scope opaque) nominal invariant types support `derive(base, \mut d -> ...)` with an inline closure, re-verifying the invariant at closure exit (`E0323`) while forbidding mid-closure `ref`/`mut` draft coercion (`E0536`). Public signatures cannot leak private `proof type`s (`E0910`), `.rili` interfaces verify contravariant entry / covariant exit proof compatibility and bidirectional public type-invariant compatibility (`E0552`), failed obligations emit minimal zero-seeking counterexamples and context slices, and `ril inspect --include proofs` reports proved operations and terminating loops/functions.
 - **Immutable `let` proofs (`E0120`, `E0323`)**: `let x |> Proof = expr` and `let x: T |> Proof = expr` verify `Proof` on `expr` and seed the proved facts into the block's DBM environment. Static proofs on `var`, `let mut`, `let ^mut`, `let ref`, `let via`, and `let ... else` bindings are prohibited (`E0120`).
 - **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam`, `MetaParam`, `CallableType` parameter, `StaticValueParamDecl`, `TypeFnParam`, or `ReturnSpec` with a leading `StaticProof` / `PipelineConstraint` may omit its explicit type (`E0544` if neither type nor proof is written; `E0344` if the leading proof does not uniquely determine a concrete type). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
@@ -2860,10 +2860,10 @@ The prelude predeclares `@io` as the sole lowercase built-in system effect label
 
 ### Panic Recovery with `Panic::recover`
 
-`Panic::recover` (from `use ril/panic`) isolates synchronous panics behind a panic boundary, unwinding active `defer` statements inside `action` before returning `Err(Panic::Error::Panicked(info))`:
+`Panic::recover` (from `use std/panic`) isolates synchronous panics behind a panic boundary, unwinding active `defer` statements inside `action` before returning `Err(Panic::Error::Panicked(info))`:
 
 ```ril
--- File: ril/panic.ril
+-- File: std/panic.ril
 pub opaque type Report(str)
 pub type Error { Panicked(Report) }
 
@@ -2872,7 +2872,7 @@ pub fn message(report: Report) -> str { report::_ }
 ```
 
 ```ril
-use ril/panic
+use std/panic
 
 fn parse_header(parts: []str) -> str {
     parts?[1] ?? panic("missing header value")
@@ -2967,7 +2967,7 @@ MetaFnDecl  ::= { MetaAttr } [ Visibility ] "meta" "fn" ValueName [ GenericParam
 ### Disjoint Call Families and Branch Pruning
 
 ```ril
-use ril/platform
+use std/platform
 
 fn line_ending() -> str {
     meta if Platform::OS == "windows" { "\r\n" } else { "\n" } -- Compile-time branch; untaken branch skipped
@@ -3205,7 +3205,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 -- use pkg/net/a_b                     -- Error [E0102]: derived 'AB' violates PascalCase acronym rule
 ```
 
-- **Package Roots & Dependency Acyclicity (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `ril/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies (mount names `pkg` and `ril` are prohibited; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`). Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0208` / `E0204`). Both cross-package dependency cycles and intra-package module (file) dependency cycles are prohibited (`E0208`), while mutually recursive declarations within the same module file remain allowed. Standard-library modules form a strict acyclic DAG (`ril/core` -> `ril/meta` -> `ril/proof` -> remaining `ril/*` -> `ril/prelude`) with no implicit Prelude injection.
+- **Package Roots & Dependency Acyclicity (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies (mount names `pkg` and `std` are prohibited; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`). Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0208` / `E0204`). Both cross-package dependency cycles and intra-package module (file) dependency cycles are prohibited (`E0208`), while mutually recursive declarations within the same module file remain allowed. Standard-library modules form a strict acyclic DAG (`std/core` -> `std/meta` -> `std/proof` -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
 - **Default Module Binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case("http_server")`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
 - **Visibility Hierarchy & Local Imports (`E0201`)**: `private(scope) < pkg < pub`. Reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant`, `E0201`). Private `use` declarations may also appear inside function/expression blocks to import sum variants or items into the local block scope (e.g., `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface Consistency (`E0910`)**: Every type, non-opaque field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`pub opaque` internal representations remain private; `pub opaque(pkg)` internal representations must be at least `pkg`-accessible).
@@ -3225,7 +3225,7 @@ ImportItem  ::= Identifier [ "as" Identifier ]
 ### Program Entry Point
 
 ```ril
-use ril/file
+use std/file
 
 fn main() @io -> new !<(), str> {
     let raw = File::read("config.json")?
@@ -3246,7 +3246,7 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 - **Types & effects**: Primitive types, the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
 - **Static checks, proofs & type helpers**: `LenTarget` (ambient in Prelude), `Meta::SharedObject`, `Meta::InTarget`, `Meta::InKey`, `Meta::KeyOf`, and `Proof::*` (`Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, `Proof::all_in_bounds`, and standard `proof type` predicates).
 - **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, `Proof`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `InKey`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
-- **Explicit standard imports**: `use ril/panic`, `use ril/io`, `use ril/file`, `use ril/time`, and `use ril/platform`.
+- **Explicit standard imports**: `use std/panic`, `use std/io`, `use std/file`, `use std/time`, and `use std/platform`.
 
 #### Built-in Foundational Operations
 
@@ -3255,10 +3255,10 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`; proof-stage equivalent is `Proof::len`) |
 | `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
 | `derive` | `pub fn derive<T \|> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0607`, `E0616`) |
-| `Proof::*` (`ril/proof`) | `Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, `Proof::all_in_bounds` | Proof phase only (`E0810` in runtime/meta): erased symbolic primitives for length, call-entry state, map/set membership, IEEE-754 classification, and container index bounds |
+| `Proof::*` (`std/proof`) | `Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, `Proof::all_in_bounds` | Proof phase only (`E0810` in runtime/meta): erased symbolic primitives for length, call-entry state, map/set membership, IEEE-754 classification, and container index bounds |
 | `unwind_ctl` | `pub fn unwind_ctl<T>(k: T) -> ()` | Runtime: synchronously unwinds `ctl(...)` continuation `k`'s armed `defer` stack frames LIFO and returns `()` (`E0810` in static eval; `E0301` on non-`ctl(...)`; `no_ctl`, legal inside `defer`; charges residual `&S`, `@io`, and `fn`-op `@Eff` labels) |
-| `Panic::recover` (`ril/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
-| `Panic::message` (`ril/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
+| `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
+| `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
 | `Meta::type_name` | `pub meta fn type_name<T>(target: Type<T>) -> str` | Static only: diagnostic display string of `T` |
 | `Meta::type_kind` | `pub meta fn type_kind<T>(target: Type<T>) -> Meta::TypeKind` | Static only (self-hosted): coarse 14-variant `Meta::TypeKind` classification of `T` |
 | `Meta::is_opaque` / `is_opaque_shared_object` / `is_linear` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: 3 irreducible scope-invariant `bool` predicates (`is_opaque_shared_object` constrained by `Meta::OpaqueTarget`); `is_hidden` and `is_shared_object` are pure-Ril self-hosted |
@@ -3269,14 +3269,14 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | `compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |
 | `assert` | `pub fn assert(condition: bool, message: str = "assertion failed") -> ()` | Dual-phase: panics with `message` when `false` at runtime; `E0830` when `false` in static eval |
-| `Io::print` / `Io::println` (`ril/io`) | `pub fn print(text: str) @io -> ()`<br>`pub fn println(text: str) @io -> ()` | Runtime (`@io`): best-effort non-panicking UTF-8 writes to stdout (safe inside `defer`); requires explicit `use ril/io` (not exported by prelude) |
+| `Io::print` / `Io::println` (`std/io`) | `pub fn print(text: str) @io -> ()`<br>`pub fn println(text: str) @io -> ()` | Runtime (`@io`): best-effort non-panicking UTF-8 writes to stdout (safe inside `defer`); requires explicit `use std/io` (not exported by prelude) |
 
 ### Mandatory Inspection of Fallible Results
 
 Every `!<T, E>` (`Result<T, E>`)—including `!<T, E>` parameters—must be inspected before normal scope exit (`E0720`):
 
 ```ril
-use ril/io
+use std/io
 
 fn write_entry(line: str) @io -> new !<(), str> {
     Io::println(line)

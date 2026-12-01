@@ -1,9 +1,9 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
-use ril/core::(None, len)
-pub use ril/core::Set
-use ril/map
-use ril/proof::(Len, SameLen)
+use std/core::(None, len)
+pub use std/core::Set
+use std/map
+use std/proof::(Len, SameLen)
 
 -- Creates a new empty `Set<T>`.
 pub fn empty<T>() -> new Set<T> |> Len<0> {

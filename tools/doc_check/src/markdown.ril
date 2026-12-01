@@ -1,10 +1,10 @@
 -- Pure-Ril Markdown structural checker (MD001-MD004) and local link/anchor resolver.
 
-use ril/array
-use ril/fs
-use ril/numeric
-use ril/path
-use ril/string
+use std/array
+use std/fs
+use std/numeric
+use std/path
+use std/string
 use pkg/ebnf
 
 pub type Link = .{

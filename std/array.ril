@@ -1,8 +1,8 @@
 -- Standard Array module: compiler primitives plus self-hosted Ril combinators.
 
-use ril/core
-use ril/core::(Err, None, Ok, Orderable, Ordering, Some)
-use ril/proof::(AtMost, InBounds, Len, Nat, SameLen, WithinLen)
+use std/core
+use std/core::(Err, None, Ok, Orderable, Ordering, Some)
+use std/proof::(AtMost, InBounds, Len, Nat, SameLen, WithinLen)
 
 fn min_int(a: int, b: int) -> |> AtMost<a> |> AtMost<b> {
     if a <= b { a } else { b }

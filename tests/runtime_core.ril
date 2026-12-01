@@ -772,7 +772,7 @@ fn main() -> () {
 -- @case text_helpers_keep_written_evaluation_order_and_literal_escapes run-pass backend=both
 -- @expect-stdout separator
 -- @expect-stdout parts
-use ril/io
+use std/io
 fn main() @io -> () {
     let joined = String::join(
         separator: { Io::println("separator"); "/" },
@@ -786,7 +786,7 @@ fn main() @io -> () {
 -- @case bigints_and_float run-pass backend=both
 -- @expect-stdout 1267650600228229401496703205376
 -- @expect-stdout -2:-1
-use ril/io
+use std/io
 fn main() @io -> () {
     let big = 1 << 100
     Io::println("{big}")
@@ -828,7 +828,7 @@ fn main() -> new !<(), str> { Err("message on stderr") }
 
 -- @case unicode_and_index run-pass backend=both
 -- @expect-stdout 2:β
-use ril/io
+use std/io
 fn main() @io -> () {
     let text = "αβ"
     assert(bytes"\xFF\0"[0] == 255 && bytes"\xFF\0"?[5] == None)
@@ -838,7 +838,7 @@ fn main() @io -> () {
 
 -- @case managed_graph_and_clone run-pass backend=both
 -- @expect-stdout 11:1
-use ril/io
+use std/io
 type Cell = .{ var count: int }
 fn main() @io -> () {
     let snap = Cell.{ count: 1 }
@@ -849,7 +849,7 @@ fn main() @io -> () {
 
 -- @case ssa_branches_and_loops run-pass backend=both
 -- @expect-stdout 15
-use ril/io
+use std/io
 fn sum(limit: int) -> int {
     var total = 0
     var i = 1
@@ -867,7 +867,7 @@ fn main() @io -> () {
 
 -- @case static_snapshot run-pass backend=both
 -- @expect-stdout 6
-use ril/io
+use std/io
 meta fn values(scale: int) -> []int { [scale, scale * 2, scale * 3] }
 fn main() @io -> () {
     let vector = meta values(2)
@@ -893,7 +893,7 @@ fn main() -> () {
 -- @case generic_type_match_specializes_before_codegen run-pass backend=both
 -- @expect-stdout int:7
 -- @expect-stdout true
-use ril/io
+use std/io
 fn describe<T>(item: T) -> str {
     meta match <T> {
         <int> -> "int:{item}"
@@ -939,7 +939,7 @@ fn main() -> () {
 
 -- @case narrowing_and_generalized_callable run-pass backend=both
 -- @expect-stdout 5:true
-use ril/io
+use std/io
 fn unwrap(value: ??int) -> int {
     if value == None { return 0 }
     if value == None { return 1 }
@@ -954,7 +954,7 @@ fn main() @io -> () {
 
 -- @case record_defaults_are_evaluated_in_order run-pass backend=both
 -- @expect-stdout 22
-use ril/io
+use std/io
 type Settings(.{ start: int, finish: int = start + 10 })
 fn main() @io -> () {
     let settings = Settings::(.{ start: 12 })
@@ -963,7 +963,7 @@ fn main() @io -> () {
 
 -- @case let_and_signature_static_proofs_run run-pass backend=both
 -- @expect-stdout 5
-use ril/io
+use std/io
 type Span = .{ low: int, high: int }
 proof type NonEmptySpan = \s: Span -> s.low < s.high
 proof type Below = \x: int, hi: int -> x < hi
@@ -981,7 +981,7 @@ fn main() @io -> () {
 
 -- @case text_and_array_slices run-pass backend=both
 -- @expect-stdout βγ
-use ril/io
+use std/io
 fn main() @io -> () {
     assert([0, 1, 2, 3][1..=2] == [1, 2])
     assert([0, 1]?[4..] == None)
@@ -990,7 +990,7 @@ fn main() @io -> () {
 
 -- @case navigation_flattens_optional_members_and_keeps_postfix_chain run-pass backend=both
 -- @expect-stdout localhost:db:5432
-use ril/io
+use std/io
 type Config = .{ host: ?str }
 type Route = .{ pair: (str, int) }
 fn host(config: ?Config) -> str { config?.host ?? "localhost" }
@@ -1148,7 +1148,7 @@ pub fn token(value: int) -> Token { value }
 pub fn packet() -> new Packet { Packet::Hidden(72) }
 pub fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
-use ril/io
+use std/io
 use pkg/secret
 fn describe<T>(value: T) -> str { String::repr(value) }
 fn describe_items<T>(items: []?T) -> str { describe(items) }
@@ -1523,7 +1523,7 @@ fn main() -> () {
 }
 
 -- @case time_primitives_and_helpers run-pass backend=both
-use ril/time
+use std/time
 
 fn main() @io -> () {
     let t0 = Time::now_ms()
@@ -1539,7 +1539,7 @@ fn main() @io -> () {
 }
 
 -- @case time_requires_io compile-fail E0612
-use ril/time
+use std/time
 
 fn main() -> () {
 -- ^ E0612
@@ -1622,7 +1622,7 @@ fn main() -> () {
 
 -- @case prelude_math_and_numeric_dual_phase run-pass backend=both
 fn main() -> () {
-    -- Math in prelude without `use ril/math`
+    -- Math in prelude without `use std/math`
     assert(Math::floor(2.9) == 2.0 && Math::floor(-2.1) == -3.0)
     assert(Math::ceil(2.1) == 3.0 && Math::trunc(-2.9) == -2.0)
     assert(Math::round(2.5) == 3.0 && Math::round(-2.5) == -3.0)

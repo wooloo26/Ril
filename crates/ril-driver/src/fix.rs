@@ -565,8 +565,8 @@ fn render_lint_string(diag: &ril_lint::LintDiagnostic, sources: &SourceMap) -> S
 }
 
 fn is_editable_vpath(pkg: &VirtualPackage, vpath: &Path) -> bool {
-    let owned = if pkg.entry.starts_with("ril/std") {
-        vpath.starts_with("ril/std")
+    let owned = if pkg.entry.starts_with("std/") {
+        vpath.starts_with("std/")
     } else {
         vpath.starts_with("pkg")
     };
@@ -816,7 +816,7 @@ fn apply_with_guardrails(
     (accepted, dropped)
 }
 
-/// Phase A: collects compiler diagnostic fixes (`E0405`, `E0406`, `E0338`, `E0810`, missing stdlib `use ril/...`).
+/// Phase A: collects compiler diagnostic fixes (`E0405`, `E0406`, `E0338`, `E0810`, missing stdlib `use std/...`).
 fn collect_compiler_fixes(partial: &PartialAnalysis, out: &mut Vec<CandidateFix>) {
     let mut added_imports: BTreeSet<(FileId, String)> = BTreeSet::new();
     for diag in &partial.diagnostics {
@@ -828,7 +828,7 @@ fn collect_compiler_fixes(partial: &PartialAnalysis, out: &mut Vec<CandidateFix>
                 fix: fix.clone(),
             });
         }
-        // Synthesize missing stdlib `use ril/...` import on E0204 for well-known stdlib modules.
+        // Synthesize missing stdlib `use std/...` import on E0204 for well-known stdlib modules.
         if diag.code == Some(Code::E0204)
             && let Some(primary) = diag.primary
             && let Some(sf) = partial.sources.get(primary.file)
@@ -863,7 +863,7 @@ fn collect_compiler_fixes(partial: &PartialAnalysis, out: &mut Vec<CandidateFix>
 fn stdlib_module_for_symbol(ident: &str) -> Option<String> {
     ril_hir::stdlib_module_specs()
         .find(|&(stem, module_name)| stem != "prelude" && module_name == ident)
-        .map(|(stem, _)| format!("ril/{stem}"))
+        .map(|(stem, _)| format!("std/{stem}"))
 }
 
 fn file_has_import(partial: &PartialAnalysis, file_id: FileId, module: &str) -> bool {
@@ -1505,7 +1505,7 @@ fn format_effect_for_scope(
 fn module_import_path(path: &Path) -> Option<String> {
     let norm = path.to_string_lossy().replace('\\', "/");
     let stripped = norm.strip_suffix(".ril")?;
-    if stripped.starts_with("pkg/") || stripped.starts_with("ril/") {
+    if stripped.starts_with("pkg/") || stripped.starts_with("std/") {
         Some(stripped.to_owned())
     } else {
         None

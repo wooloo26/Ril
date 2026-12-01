@@ -1,11 +1,11 @@
 -- Standard Fmt module: pure-Ril padding, radix formatting, and fixed-decimal float formatting.
 
-use ril/array
-use ril/core::len
-use ril/math
-use ril/numeric
-use ril/proof::(Between, Finite, Nat)
-use ril/string
+use std/array
+use std/core::len
+use std/math
+use std/numeric
+use std/proof::(Between, Finite, Nat)
+use std/string
 
 -- Left-pads `text` with `pad` (single scalar or string) until `len(text) >= width`.
 pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {

@@ -1,6 +1,6 @@
 -- Unit tests for `examples/hello` math utilities.
 
-use ril/testing::(Test, eq, none, some)
+use std/testing::(Test, eq, none, some)
 
 use pkg/math as HelloMath
 

@@ -1,4 +1,4 @@
-use ril/io
+use std/io
 use metrics_lib/metrics
 
 fn main() @io -> () {

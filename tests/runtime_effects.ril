@@ -45,7 +45,7 @@ fn main() -> () {
 -- @case cleanup_runs_in_reverse_order run-pass backend=both
 -- @expect-stdout second
 -- @expect-stdout first
-use ril/io
+use std/io
 opaque type Resource(.{ message: str })
 fn acquire(message: str) -> new Resource { Resource::(.{ message }) }
 fn close(resource: Resource) @io -> () { Io::println(resource.message) }
@@ -58,7 +58,7 @@ fn main() @io -> () {
 
 -- @case panic_runs_cleanup run-panic "failure" backend=both
 -- @expect-stdout cleanup
-use ril/io
+use std/io
 opaque type Resource(.{ id: int })
 fn close(_resource: Resource) @io -> () { Io::println("cleanup") }
 fn main() @io -> () {
@@ -70,7 +70,7 @@ fn main() @io -> () {
 -- @case panic_runs_both_cleanups_through_their_installed_handler run-panic "failure" backend=both
 -- @expect-stdout second
 -- @expect-stdout first
-use ril/io
+use std/io
 eff Finalize { fn report(message: str) -> () }
 opaque type Resource(.{ message: str })
 fn close(resource: Resource) @Finalize -> () { Finalize::report(resource.message) }
@@ -84,7 +84,7 @@ fn main() @io -> () {
 }
 
 -- @case double_panic_statically_prevented compile-fail E0627
-use ril/panic
+use std/panic
 fn main() -> () {
     let outcome = Panic::recover \-> {
         defer panic("second")
@@ -96,7 +96,7 @@ fn main() -> () {
 
 -- @case lexical_user_effect run-pass backend=both
 -- @expect-stdout 42
-use ril/io
+use std/io
 eff Clock { fn now() -> int }
 fn main() @io -> () {
     with Clock::now = \-> 42
@@ -105,8 +105,8 @@ fn main() @io -> () {
 
 -- @case panic_recovery run-pass backend=both
 -- @expect-stdout survived
-use ril/io
-use ril/panic
+use std/io
+use std/panic
 fn main() @io -> () {
     let outcome = Panic::recover \-> { panic("caught") }
     match outcome { Ok(_) -> (); Err(_) -> Io::println("survived") }
@@ -114,7 +114,7 @@ fn main() @io -> () {
 
 -- @case evidence_passes_through_call run-pass backend=both
 -- @expect-stdout 41
-use ril/io
+use std/io
 eff Clock { fn now() -> int }
 fn time() @Clock -> int { Clock::now() }
 fn main() @io -> () {
@@ -124,7 +124,7 @@ fn main() @io -> () {
 
 -- @case escaping_closure_uses_dynamic_call_stack_handler run-pass backend=both
 -- @expect-stdout 9
-use ril/io
+use std/io
 eff Clock { fn now() -> int }
 fn factory() -> fn() @Clock -> int {
     with Clock::now = \-> 3
@@ -138,7 +138,7 @@ fn main() @io -> () {
 
 -- @case first_class_immutable_capture run-pass backend=both
 -- @expect-stdout 16
-use ril/io
+use std/io
 fn make(x: int) &capture -> fn(int) -> int { \y: int -> x + y }
 fn main() @io -> () {
     let f = make(10)
@@ -171,7 +171,7 @@ fn now() @Clock -> int { Clock::now() }
 
 -- @case captured_variable_uses_shared_slot run-pass backend=both
 -- @expect-stdout 2:3:3
-use ril/io
+use std/io
 fn main() @io -> () {
     var count = 1
     let ^mut next = \-> { count += 1; count }
@@ -182,7 +182,7 @@ fn main() @io -> () {
 
 -- @case local_named_fn_uses_captured_slots run-pass backend=both
 -- @expect-stdout 6
-use ril/io
+use std/io
 fn total(n: int) -> int {
     var sum = 1
     add(n)
@@ -194,7 +194,7 @@ fn main() @io -> () { Io::println("{total(5)}") }
 
 -- @case draft_changes_only_the_copy run-pass backend=both
 -- @expect-stdout 3:5:2
-use ril/io
+use std/io
 type Profile = .{ count: int, values: []int }
 fn main() @io -> () {
     let base = Profile.{ count: 3, values: [1] }
@@ -237,7 +237,7 @@ fn main() -> () {
 
 -- @case local_effect_dispatches_through_its_handler run-pass backend=both
 -- @expect-stdout 42
-use ril/io
+use std/io
 fn main() @io -> () {
     with Shift::apply = \left, right -> left - right
     Io::println("{Shift::apply(right: 1, left: 43)}")
@@ -247,7 +247,7 @@ where
 
 -- @case effects_with_same_operation_names_keep_distinct_evidence run-pass backend=both
 -- @expect-stdout 12:34
-use ril/io
+use std/io
 eff First { fn read() -> int }
 eff Second { fn read() -> int }
 fn main() @io -> () {
@@ -258,7 +258,7 @@ fn main() @io -> () {
 
 -- @case inferred_propagation_returns_widened_error run-pass backend=both
 -- @expect-stdout first
-use ril/io
+use std/io
 type Basic { First }
 type Extended { ..Basic; Second }
 fn first() -> new !<int, Basic> { Err(Basic::First) }
@@ -287,8 +287,8 @@ fn main() -> () {
 
 -- @case panic_boundary_accepts_first_class_action_and_opaque_info run-pass backend=both
 -- @expect-stdout expected failure
-use ril/io
-use ril/panic
+use std/io
+use std/panic
 fn fail() -> int { panic("expected failure") }
 fn main() @io -> () {
     let action = fail
@@ -372,7 +372,7 @@ fn main() -> () {
 }
 
 -- @case isolated_closure_in_new_return_handles_its_own_panic run-pass backend=both
-use ril/panic
+use std/panic
 fn protected(values: []int) -> new !<int, Panic::Error> {
     Panic::recover \-> {
         match values?[1] {
@@ -388,7 +388,7 @@ fn main() -> () {
 
 -- @case draft_updates_only_the_selected_occurrence run-pass backend=both
 -- @expect-stdout 1:1:3:1:8:7:7
-use ril/io
+use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
     let first = Cell.{ count: 1 }
@@ -408,7 +408,7 @@ fn main() @io -> () {
 
 -- @case draft_inserts_map_entry_without_changing_base run-pass backend=both
 -- @expect-stdout 1:2:10:20
-use ril/io
+use std/io
 fn main() @io -> () {
     let base = [1: 10]
     let updated = derive(base) \mut draft -> { draft[2] = 20 }
@@ -421,7 +421,7 @@ fn main() @io -> () {
 
 -- @case draft_can_replace_a_fixed_tuple_member_with_a_shorter_array run-pass backend=both
 -- @expect-stdout 2:1:2:7
-use ril/io
+use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
     let row = [Cell.{ count: 1 }, Cell.{ count: 7 }]
@@ -433,7 +433,7 @@ fn main() @io -> () {
 
 -- @case draft_writes_to_the_current_path_after_reordering run-pass backend=both
 -- @expect-stdout 1:7:7:2:1:7
-use ril/io
+use std/io
 type Cell = .{ count: int }
 fn main() @io -> () {
     let row = [Cell.{ count: 1 }, Cell.{ count: 7 }]
@@ -448,8 +448,8 @@ fn main() @io -> () {
 
 -- @case aborted_derive_preserves_the_base_and_inserted_source run-pass backend=both
 -- @expect-stdout 2:1:7:7
-use ril/io
-use ril/panic
+use std/io
+use std/panic
 type Cell = .{ count: int }
 fn main() @io -> () {
     let outside = Cell.{ count: 7 }
@@ -482,7 +482,7 @@ fn main() -> () {
 
 -- @case aborted_draft_dispatches_body_and_cleanup_effects run-panic "aborted draft" backend=both
 -- @expect-stdout 5:8
-use ril/io
+use std/io
 eff Report { fn emit(value: int) -> () }
 opaque type Event(.{ value: int })
 fn record(event: Event) @Report -> () { Report::emit(event.value) }

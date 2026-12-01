@@ -1,13 +1,13 @@
 -- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`),
 -- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration.
 
-use ril/env
-use ril/fs
-use ril/io
-use ril/path
-use ril/process
-use ril/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
-use ril/time
+use std/env
+use std/fs
+use std/io
+use std/path
+use std/process
+use std/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
+use std/time
 
 -- Pure helper using mockable stdlib effects (ZERO `@io`).
 fn render_banner() @Io::Ops @Env::Ops @Time::Clock -> str {

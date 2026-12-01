@@ -1,6 +1,6 @@
 -- Native unit tests for `Array`, `Map`, `Set`, `Numeric`, `Math`, `Options`, and `Results`.
 
-use ril/testing::(GcStress, Test, approx_eq, check_eq, collect_checks, eq, err, ne, none, ok, some)
+use std/testing::(GcStress, Test, approx_eq, check_eq, collect_checks, eq, err, ne, none, ok, some)
 
 meta(Test)
 fn array_combinators_and_mutations() -> () {

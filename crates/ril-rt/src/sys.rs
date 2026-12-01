@@ -1,4 +1,4 @@
-//! Minimal host OS primitives for `ril/io`, `ril/env`, `ril/fs`, `ril/time`, and `ril/process`.
+//! Minimal host OS primitives for `std/io`, `std/env`, `std/fs`, `std/time`, and `std/process`.
 
 use std::{
     collections::BTreeMap,

@@ -1,8 +1,8 @@
 -- Standard Map module: minimal map primitives plus self-hosted Ril operations.
 
-use ril/array
-use ril/core::Some
-use ril/proof::SameLen
+use std/array
+use std/core::Some
+use std/proof::SameLen
 
 -- Inserts or overwrites the entry for `key` with `value` in `map`.
 pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) -> () {

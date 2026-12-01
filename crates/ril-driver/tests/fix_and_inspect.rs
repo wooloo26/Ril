@@ -64,7 +64,7 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
     assert!(banner.contains("+@io"), "banner missing +@io:\n{banner}");
 
     assert!(
-        updated.contains("use ril/io\n"),
+        updated.contains("use std/io\n"),
         "missing import:\n{updated}"
     );
     assert!(
@@ -90,7 +90,7 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
 #[test]
 fn fix_repairs_callsite_mode_pipeline_and_mut_signature_multipass() -> Result<(), String> {
     let src = concat!(
-        "use ril/array\n\n",
+        "use std/array\n\n",
         "fn make_items() -> []int {\n",
         "    [1, 2]\n",
         "}\n\n",
@@ -141,7 +141,7 @@ fn fix_repairs_callsite_mode_pipeline_and_mut_signature_multipass() -> Result<()
 #[test]
 fn fix_stops_at_pub_api_boundary_unless_allow_api_change() -> Result<(), String> {
     let src = concat!(
-        "use ril/io\n\n",
+        "use std/io\n\n",
         "fn inner() -> () {\n",
         "    Io::println(\"hi\")\n",
         "}\n\n",
@@ -251,7 +251,7 @@ fn fix_refuses_syntax_errors_and_user_effects_on_main() -> Result<(), String> {
 #[test]
 fn fix_dry_run_does_not_mutate_package_and_inspect_fix_hints_works() -> Result<(), String> {
     let src = concat!(
-        "use ril/io\n\n",
+        "use std/io\n\n",
         "fn say() -> () {\n",
         "    Io::println(\"hello\")\n",
         "}\n\n",

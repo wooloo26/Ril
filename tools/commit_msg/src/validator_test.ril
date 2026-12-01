@@ -1,9 +1,9 @@
 -- White-box unit and pure effect-mocked CLI tests for `commit_msg`.
 
-use ril/env
-use ril/fs
-use ril/io
-use ril/testing::(Test, contains, eq, err, ok)
+use std/env
+use std/fs
+use std/io
+use std/testing::(Test, contains, eq, err, ok)
 
 use pkg/validator
 

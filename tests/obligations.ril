@@ -2,7 +2,7 @@
 -- @default_stage access
 
 -- @case exact_io_asserted compile-pass
-use ril/io
+use std/io
 fn emit() @io -> () { Io::println("message") }
 
 -- @case prelude_does_not_export_println compile-fail E0204 stage=hir
@@ -14,12 +14,12 @@ fn silent() @io -> () { () }
 -- ^ E0626
 
 -- @case missing_io compile-fail E0612
-use ril/io
+use std/io
 fn emit() -> () { Io::println("message") }
 -- ^ E0612
 
 -- @case top_level_effect compile-fail E0202 unit=lib
-use ril/io
+use std/io
 let boot = Io::println("message")
 -- ^ E0202
 
@@ -31,7 +31,7 @@ fn read() -> int {
 }
 
 -- @case handler_installation_charges_outward_effects compile-pass
-use ril/io
+use std/io
 eff Notify { fn log() -> () }
 fn install() @io -> () {
     with Notify::log = \-> Io::println("registered")
@@ -79,7 +79,7 @@ fn use_number() -> () { use number = 0 }
 -- ^ E0208
 
 -- @case synchronous_cleanup compile-pass
-use ril/io
+use std/io
 opaque type Handle(.{ id: int })
 fn close(ref _resource: Handle) @io -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
@@ -788,7 +788,7 @@ fn bad(mut xs: []int, idx: int) -> () {
 }
 
 -- @case defer_allows_io_println_and_safe_ops compile-pass
-use ril/io
+use std/io
 fn ok(mut xs: []int, i: int) @io -> () {
     defer {
         if i >= 0 && i < len(ref xs) {

@@ -1,8 +1,8 @@
 -- Standard Proof module: erased proof-stage symbolic primitives and standard proof predicates.
 -- Layer 2 of the standard library DAG.
 
-use ril/core::LenTarget
-use ril/meta::InKey
+use std/core::LenTarget
+use std/meta::InKey
 
 -- Proof-stage symbolic length of a string, bytes, array, map, `Set<T>`, or `Derived<T>`.
 pub proof fn len<T |> LenTarget>(item: T) -> int

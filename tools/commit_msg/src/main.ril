@@ -1,10 +1,10 @@
 -- Pure-Ril Git commit-msg hook validator.
 -- Enforces an uppercase ASCII first character and forbids colons (`:`) in commit messages.
 
-use ril/env
-use ril/fs
-use ril/io
-use ril/process
+use std/env
+use std/fs
+use std/io
+use std/process
 
 use pkg/validator
 

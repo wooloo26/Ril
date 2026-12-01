@@ -44,10 +44,10 @@ pub(crate) fn build_package_with_override(
     if let Some(fs_path) = uri_to_fs_path(uri)
         && fs_path.is_file()
     {
-        // Live stdlib source editing: mount as `ril/std/<stem>.ril` so bodyless primitives
+        // Live stdlib source editing: mount as `std/<stem>.ril` so bodyless primitives
         // and compiler-known opaque types validate cleanly without false E0902 errors.
         if let Some((std_dir, stem)) = detect_stdlib_file(&fs_path) {
-            let entry_logical = PathBuf::from(format!("ril/std/{stem}.ril"));
+            let entry_logical = PathBuf::from(format!("std/{stem}.ril"));
             let mut pkg = VirtualPackage::new(Unit::Lib);
             pkg.entry = entry_logical.clone();
             pkg.insert(entry_logical.clone(), text.as_bytes().to_vec());
@@ -56,7 +56,7 @@ pub(crate) fn build_package_with_override(
             logical_to_uri.insert(entry_logical.clone(), uri.to_owned());
 
             for (other_stem, _) in ril_hir::stdlib_module_specs() {
-                let logical = PathBuf::from(format!("ril/std/{other_stem}.ril"));
+                let logical = PathBuf::from(format!("std/{other_stem}.ril"));
                 if logical == entry_logical {
                     continue;
                 }
@@ -180,7 +180,7 @@ pub(crate) fn logical_path_to_uri(
     if let Some(mapped) = ws.logical_to_uri.get(logical) {
         return mapped.clone();
     }
-    if let Ok(std_rel) = logical.strip_prefix("ril/std") {
+    if let Ok(std_rel) = logical.strip_prefix("std") {
         return resolve_std_uri(workspace_root, std_rel, active_uri)
             .unwrap_or_else(|| format!("file:///{}", logical.display()));
     }

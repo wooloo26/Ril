@@ -3,7 +3,7 @@
 -- @spec effect-declarations-and-handlers, types-and-memory-model
 -- @expect-stdout "[ctl-suspended-keeps-object-live] live:12345"
 
-use ril/io
+use std/io
 
 type Boxed = .{ value: int, label: str }
 

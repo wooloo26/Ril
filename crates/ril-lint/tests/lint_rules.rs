@@ -280,8 +280,8 @@ fn generic_orderable_self_equality_is_exempt_while_ordering_flags() -> Result<()
 #[test]
 fn duplicate_import_module_distinguishes_module_and_member_imports() -> Result<(), String> {
     let ok_src = concat!(
-        "pub use ril/set\n",
-        "pub use ril/set::Set\n",
+        "pub use std/set\n",
+        "pub use std/set::Set\n",
         "pub fn empty() -> new Set<int> { Set::new() }\n",
     );
     let ok_report = run(ok_src, &LintConfig::default())?;
@@ -296,8 +296,8 @@ fn duplicate_import_module_distinguishes_module_and_member_imports() -> Result<(
     );
 
     let dup_items_src = concat!(
-        "use ril/math::sin\n",
-        "use ril/math::cos\n",
+        "use std/math::sin\n",
+        "use std/math::cos\n",
         "pub fn f(x: f64) -> f64 { sin(x) + cos(x) }\n",
     );
     let dup_items_report = run(dup_items_src, &LintConfig::default())?;
@@ -421,7 +421,7 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
     for (stem, _) in ril_hir::stdlib_module_specs() {
         let disk = std_dir.join(format!("{stem}.ril"));
         let bytes = std::fs::read(&disk).map_err(|e| format!("{}: {e}", disk.display()))?;
-        let logical = PathBuf::from(format!("ril/std/{stem}.ril"));
+        let logical = PathBuf::from(format!("std/{stem}.ril"));
         let id = FileId::from_path(&logical);
         if stem == "prelude" {
             entry = Some(id);

@@ -394,7 +394,7 @@ struct PipeCandidate {
     call_path: String,
     /// Short name for filtering (e.g. `"map"`).
     short_name: String,
-    /// Optional module import path to add if not yet imported (e.g. `"ril/file"`).
+    /// Optional module import path to add if not yet imported (e.g. `"std/file"`).
     auto_import: Option<String>,
     /// Match tier score (higher is better).
     score: u32,
@@ -537,7 +537,7 @@ fn collect_pipe_candidates(
         }
     }
 
-    // 4. Unimported `ril/*` stdlib and `pkg/*` modules (auto-import tier, lower rank).
+    // 4. Unimported `std/*` stdlib and `pkg/*` modules (auto-import tier, lower rank).
     if allow_auto_import && qualifier_filter.is_none() {
         for (mod_key, mod_scope) in hir.module_scopes() {
             if mod_scope == viewer_scope
@@ -547,7 +547,7 @@ fn collect_pipe_candidates(
                 continue;
             }
             let import_path = mod_key.to_string_lossy().replace('\\', "/");
-            if import_path == "ril/prelude" {
+            if import_path == "std/prelude" {
                 continue;
             }
             let Some(mod_alias) = derive_module_alias(&import_path) else {

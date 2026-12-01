@@ -49,7 +49,7 @@ pub fn token_value(t: Token) -> int {
         &root.join("src/main.ril"),
         r#"
 use pkg/lib
-use ril/io
+use std/io
 
 fn main() @io -> () {
     let t = Lib::make_token(21)
@@ -62,7 +62,7 @@ fn main() @io -> () {
         &root.join("src/lib_test.ril"),
         r#"
 use pkg/lib
-use ril/testing::(GcStress, Test, eq, fail, should_panic, skip, tag)
+use std/testing::(GcStress, Test, eq, fail, should_panic, skip, tag)
 
 meta(Test, tag("fast"))
 fn whitebox_accesses_pkg_and_opaque_pkg() -> () {
@@ -87,7 +87,7 @@ fn skipped_case() -> () {
         &root.join("tests/api_test.ril"),
         r#"
 use demo/lib
-use ril/testing::(Test, eq, tag)
+use std/testing::(Test, eq, tag)
 
 meta(Test, tag("integration"))
 fn public_api_roundtrip() -> () {
@@ -216,7 +216,7 @@ pub fn make() -> Secret { Secret::(99) }
         &root.join("tests/seal_test.ril"),
         r#"
 use seal/lib
-use ril/testing::(Test, eq)
+use std/testing::(Test, eq)
 
 meta(Test)
 fn tries_to_break_seal() -> () {
@@ -283,7 +283,7 @@ fn invalid_test_visibility_and_signature_emit_diagnostics() {
     write_file(
         &root.join("src/bad_test.ril"),
         r#"
-use ril/testing::(Test)
+use std/testing::(Test)
 
 meta(Test)
 pub fn must_be_private() -> () {
@@ -321,7 +321,7 @@ fn err_return_and_unexpected_panic_report_failures_with_exit_code_1() {
     write_file(
         &root.join("src/fail_test.ril"),
         r#"
-use ril/testing::(Test, eq)
+use std/testing::(Test, eq)
 
 meta(Test)
 fn returns_err() -> new !<(), str> {

@@ -208,13 +208,13 @@ pub(crate) fn builtin_doc(name: &str) -> Option<BuiltinDoc> {
             signature: "primitive type str",
             detail: "built-in value type",
             kind: 7,
-            doc: "Copy-by-value immutable UTF-8 string. `len(s)` counts Unicode scalar values; helpers live in `ril/string`.",
+            doc: "Copy-by-value immutable UTF-8 string. `len(s)` counts Unicode scalar values; helpers live in `std/string`.",
         },
         "bytes" => BuiltinDoc {
             signature: "primitive type bytes",
             detail: "built-in value type",
             kind: 7,
-            doc: "Copy-by-value immutable byte sequence (`bytes\"...\"`). `len(b)` counts bytes; helpers live in `ril/bytes`.",
+            doc: "Copy-by-value immutable byte sequence (`bytes\"...\"`). `len(b)` counts bytes; helpers live in `std/bytes`.",
         },
         "never" => BuiltinDoc {
             signature: "primitive type never",

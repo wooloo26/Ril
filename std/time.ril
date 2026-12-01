@@ -1,6 +1,6 @@
 -- Standard Time module: monotonic clock and thread sleep primitives plus helpers.
 
-use ril/proof::Nat
+use std/proof::Nat
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
 pub fn now_ms() @io -> |> Nat
@@ -42,7 +42,7 @@ pub fn elapsed_ns(since_ns |> Nat) @io -> |> Nat {
 -- Executes `action` and returns `(result, elapsed_ms)` (`@io`).
 --
 -- ```ril
--- use ril/time
+-- use std/time
 -- fn bench() @io -> () {
 --     let (value, dt) = Time::measure_ms(\-> 20 + 22)
 --     assert(value == 42 && dt >= 0)

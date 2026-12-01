@@ -1,7 +1,7 @@
 -- Pure-Ril EBNF parser and cross-reference validator (EBNF001-EBNF003).
 
-use ril/array
-use ril/string
+use std/array
+use std/string
 
 pub type CodeBlock = .{
     path: str,

@@ -3,7 +3,7 @@
 -- Reads the entire UTF-8 contents of the file at `path` (`@io`), returning `Err(reason)` on failure.
 --
 -- ```ril,no_run
--- use ril/file
+-- use std/file
 -- fn load() @io -> new !<str, str> {
 --     let content = File::read("config.toml")?
 --     Ok(content)
@@ -15,7 +15,7 @@ pub fn read(path: str) @io -> new !<str, str>
 -- returning `Err(reason)` on failure.
 --
 -- ```ril,no_run
--- use ril/file
+-- use std/file
 -- fn save() @io -> new !<(), str> {
 --     File::write("out.txt", "hello")?
 --     Ok()

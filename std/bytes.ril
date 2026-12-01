@@ -1,8 +1,8 @@
 -- Standard Bytes module: minimal byte primitives plus self-hosted Ril helpers.
 
-use ril/array
-use ril/core::(None, Ordering, Some, len)
-use ril/proof::(SameLen, TrueAtLeastLen, WithinLen)
+use std/array
+use std/core::(None, Ordering, Some, len)
+use std/proof::(SameLen, TrueAtLeastLen, WithinLen)
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
 pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values>

@@ -1,7 +1,7 @@
 -- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
 
-use ril/array
-use ril/string
+use std/array
+use std/string
 
 pub type SpecReport = .{
     codes: []str,

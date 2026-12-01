@@ -158,10 +158,10 @@ pub(crate) fn code_actions(state: &LspState, params: &Value) -> Value {
                     ril_hir::stdlib_module_specs().find(|&(_, p)| p == sym)
                     && stem != "prelude"
                 {
-                    let import_stmt = format!("use ril/{stem}\n");
-                    if !text.contains(&format!("use ril/{stem}")) {
+                    let import_stmt = format!("use std/{stem}\n");
+                    if !text.contains(&format!("use std/{stem}")) {
                         actions.push(json!({
-                            "title": format!("Import `ril/{stem}` ({pascal})"),
+                            "title": format!("Import `std/{stem}` ({pascal})"),
                             "kind": "quickfix",
                             "isPreferred": true,
                             "diagnostics": [diag],

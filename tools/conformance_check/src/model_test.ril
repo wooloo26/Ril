@@ -1,6 +1,6 @@
 -- White-box unit tests for `conformance_check` model helpers.
 
-use ril/testing::(Test, eq)
+use std/testing::(Test, eq)
 
 use pkg/model
 

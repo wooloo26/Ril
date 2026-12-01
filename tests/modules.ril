@@ -144,8 +144,8 @@ fn bodyless() -> ()
 
 -- @case bodyless_array_contract_validates_exact_signature compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use ril/array
--- @file ril/array.ril
+use std/array
+-- @file std/array.ril
 pub fn pop<T>(xs: []T) -> ?T
 -- ^ E0909
 
@@ -158,21 +158,21 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 
 -- @case registered_core_unwind_ctl_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use ril/core
--- @file ril/core.ril
+use std/core
+-- @file std/core.ril
 pub fn unwind_ctl(x: int) -> ()
 -- ^ E0909
 
 -- @case registered_io_primitive_can_be_bodyless compile-pass unit=lib
 -- @file pkg/main.ril
-use ril/io
--- @file ril/io.ril
+use std/io
+-- @file std/io.ril
 pub fn print(text: str) @io -> ()
 
 -- @case registered_core_primitive_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril
-use ril/core
--- @file ril/core.ril
+use std/core
+-- @file std/core.ril
 pub fn panic(message: int) -> never
 -- ^ E0909
 
@@ -237,8 +237,8 @@ pub fn value() -> int { 42 }
 
 -- @case stdlib_module_cannot_self_reference_via_prelude compile-fail E0204 unit=lib
 -- @file pkg/main.ril
-use ril/array
--- @file ril/array.ril
+use std/array
+-- @file std/array.ril
 pub fn push<T>(mut xs: [via]T, via item: T) -> ()
 pub fn bad() -> new []int {
     let mut out: []int = []

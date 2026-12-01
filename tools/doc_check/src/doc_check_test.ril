@@ -1,6 +1,6 @@
 -- White-box unit tests for `doc_check` Markdown and EBNF validation.
 
-use ril/testing::(Test, eq)
+use std/testing::(Test, eq)
 
 use pkg/ebnf
 use pkg/markdown

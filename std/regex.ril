@@ -1,8 +1,8 @@
 -- Standard Regex module: pure-Ril linear-time Thompson NFA regular expression engine.
 
-use ril/array
-use ril/core::(Err, Ok, Some, len)
-use ril/string
+use std/array
+use std/core::(Err, Ok, Some, len)
+use std/string
 
 type CharRange = .{ lo: int, hi: int }
 

@@ -1,9 +1,9 @@
 -- Native unit tests for `Json`, `Toml`, and `Regex` parsers.
 
-use ril/json
-use ril/regex
-use ril/testing::(Test, contains, eq, err, some, tag)
-use ril/toml
+use std/json
+use std/regex
+use std/testing::(Test, contains, eq, err, some, tag)
+use std/toml
 
 -- Compile-time reflection check verifying all 7 `Json::Value` variants remain covered.
 meta(Test, tag("json"))

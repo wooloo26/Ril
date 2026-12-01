@@ -1,7 +1,7 @@
 -- Showcases compile-time `Meta::*` reflection, `std/json` round-tripping, and `derive` snapshot updates.
 
-use ril/io
-use ril/json
+use std/io
+use std/json
 
 type Schema(str)
 

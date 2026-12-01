@@ -16,7 +16,7 @@
 -- @expect-stdout "outer"
 -- @expect-stdout "wildcard"
 
-use ril/io
+use std/io
 
 eff Ask {
     ctl get() -> int

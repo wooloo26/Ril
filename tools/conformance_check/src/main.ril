@@ -1,14 +1,14 @@
 -- Pure-Ril compiler-independent black-box conformance runner for Ril.
 
-use ril/array
-use ril/cli
-use ril/env
-use ril/fs
-use ril/io
-use ril/path
-use ril/process
-use ril/string
-use ril/time
+use std/array
+use std/cli
+use std/env
+use std/fs
+use std/io
+use std/path
+use std/process
+use std/string
+use std/time
 use pkg/model
 use pkg/runner
 

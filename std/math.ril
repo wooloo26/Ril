@@ -1,6 +1,6 @@
 -- Standard Math module: pure dual-phase `f64` constants, IEEE-754 primitives, and helpers.
 
-use ril/core::Ordering
+use std/core::Ordering
 
 -- Ratio of a circle's circumference to its diameter (π).
 pub meta let PI: f64 = 3.141592653589793

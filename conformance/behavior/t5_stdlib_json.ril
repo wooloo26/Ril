@@ -2,9 +2,9 @@
 -- @spec standard-library
 -- @expect-stdout "[stdlib-json] ok"
 
-use ril/io
-use ril/json
-use ril/testing
+use std/io
+use std/json
+use std/testing
 
 fn main() @io -> () {
     let j = match Json::parse("{{\"name\":\"ril\",\"ok\":true,\"nums\":[1,2,3],\"nil\":null}}") {
