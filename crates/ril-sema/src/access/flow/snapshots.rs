@@ -118,8 +118,38 @@ impl Datum {
         plain
     }
 
-    pub(super) fn size(&self) -> usize {
+    pub(in crate::access) fn size(&self) -> usize {
         1 + self.roots.len() + self.members.values().map(Self::size).sum::<usize>()
+    }
+
+    pub(in crate::access) fn is_pure_fresh_return(&self) -> bool {
+        self.requires_new
+            && !self.creates_environment()
+            && !self.has_array_layout()
+            && self.all_linear().is_empty()
+            && self.latent_effects.is_empty()
+            && self.latent_operations.is_empty()
+            && self.latent_effect_vars.is_empty()
+            && !self.latent_open_effect
+            && !self.latent_direct_open_effect
+            && !self.live_callable_state
+            && !self.uses_ctl_handler
+            && self.publications.is_empty()
+            && self.invocations.is_empty()
+            && self.capture_paths.is_empty()
+            && self.origins().all(|origin| {
+                origin.region.instance != RegionInstance::Source
+                    && origin.callback_result.is_none()
+                    && origin.snapshot_provider.is_none()
+                    && origin.storage_read.is_none()
+                    && origin.confined.is_none()
+                    && origin.entry_graph.is_none()
+                    && origin.capture.is_none()
+                    && !origin.call_scoped_access
+                    && !origin.inherits_mode
+                    && origin.reception.is_empty()
+                    && (origin.new || origin.mode == Access::Immutable)
+            })
     }
 
     pub(super) fn fold_old_allocations(&mut self, members: &mut BTreeMap<Region, Self>) {

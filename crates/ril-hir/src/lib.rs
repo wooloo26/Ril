@@ -65,8 +65,30 @@ pub enum Intrinsic {
     AllInBounds,
     Panic,
     Print,
+    Eprint,
+    ReadStdinBytes,
     FileRead,
     FileWrite,
+    EnvArgs,
+    EnvVar,
+    EnvVars,
+    EnvCurrentDir,
+    FsReadBytes,
+    FsWriteBytes,
+    FsReadDir,
+    FsMetadata,
+    FsCanonicalize,
+    FsCreateDirAll,
+    FsRemoveFile,
+    FsRemoveDirAll,
+    FsRename,
+    FsMakeTempDir,
+    ProcRun,
+    ProcExit,
+    ProcSpawn,
+    ProcWait,
+    ProcTryWait,
+    ProcKill,
     NumericToF64,
     NumericTrunc,
     NumericParseF64,
@@ -112,6 +134,7 @@ pub enum Intrinsic {
     PlatformTargetOs,
     PlatformTargetArch,
     TimeNowMs,
+    TimeNowNs,
     TimeSleepMs,
 }
 
@@ -137,8 +160,30 @@ impl Intrinsic {
                 | ReflectTupleLen
                 | StringRepr
                 | Print
+                | Eprint
+                | ReadStdinBytes
                 | FileRead
                 | FileWrite
+                | EnvArgs
+                | EnvVar
+                | EnvVars
+                | EnvCurrentDir
+                | FsReadBytes
+                | FsWriteBytes
+                | FsReadDir
+                | FsMetadata
+                | FsCanonicalize
+                | FsCreateDirAll
+                | FsRemoveFile
+                | FsRemoveDirAll
+                | FsRename
+                | FsMakeTempDir
+                | ProcRun
+                | ProcExit
+                | ProcSpawn
+                | ProcWait
+                | ProcTryWait
+                | ProcKill
                 | NumericToF64
                 | NumericTrunc
                 | NumericParseF64
@@ -181,6 +226,7 @@ impl Intrinsic {
                 | PlatformTargetOs
                 | PlatformTargetArch
                 | TimeNowMs
+                | TimeNowNs
                 | TimeSleepMs
         )
     }

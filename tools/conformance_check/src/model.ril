@@ -1,0 +1,383 @@
+-- Conformance profile, case schemas, and discovery parsers for `conformance/`.
+
+use ril/array
+use ril/fs
+use ril/numeric
+use ril/path
+use ril/string
+use ril/toml
+
+pub type Profile = .{
+    name: str,
+    panic_regex: str,
+    abort_regex: str,
+    stages: bool,
+    backends: []str,
+    interfaces: bool,
+    inspect: bool,
+    fmt: bool,
+    stack_promote: bool,
+    gc_stress: bool,
+}
+
+pub type BehaviorCase = .{
+    case_id: str,
+    path: str,
+    tier: str,
+    expect_stdout: str,
+    gc_stress: bool,
+}
+
+pub type CompileFailCase = .{
+    case_id: str,
+    source_path: str,
+    tier: str,
+    expect_code: str,
+    unit: str,
+    stage: str,
+    code: str,
+}
+
+pub type InspectExpect = .{
+    symbol: str,
+    pure: ?bool,
+    total: ?bool,
+    may_panic: ?bool,
+    may_abort: ?bool,
+    may_diverge: ?bool,
+}
+
+pub type StandaloneCase = .{
+    case_id: str,
+    dir: str,
+    tier: str,
+    kind: str,
+    entry: str,
+    unit: str,
+    expect_code: str,
+    expect_stdout: str,
+    expect_exit: int,
+    expect_panic: str,
+    provider_modules: []str,
+    consumer_entry: str,
+    consumer_unit: str,
+    consumer_kind: str,
+    inspect_checks: []InspectExpect,
+}
+
+pub type Outcome = .{
+    case_id: str,
+    tier: str,
+    status: str,
+    reason: str,
+    verified_code: str,
+    stdout_text: str,
+}
+
+pub fn tier_rank(tier: str) -> int {
+    if tier == "T0" {
+        0
+    } else if tier == "T1" {
+        1
+    } else if tier == "T2" {
+        2
+    } else if tier == "T3" {
+        3
+    } else if tier == "T4" {
+        4
+    } else if tier == "T5" {
+        5
+    } else if tier == "T6" {
+        6
+    } else if tier == "T7" {
+        7
+    } else {
+        99
+    }
+}
+
+pub fn tier_allowed(tier: str, max_tier: str) -> bool {
+    if max_tier == "" {
+        return true
+    }
+    tier_rank(tier) <= tier_rank(max_tier)
+}
+
+pub fn load_profile(path: str) @io -> new !<Profile, str> {
+    let text = Fs::read_text(path)?
+    let tbl = Toml::parse(text)?
+    let name = Toml::get_str(tbl, "name") ?? "unknown"
+    let panic_regex = Toml::get_str(tbl, "panic_stderr_regex")
+        ?? "(?:\\[RIL_RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+    let abort_regex = Toml::get_str(tbl, "abort_stderr_regex") ?? "\\[RIL_RT_ABORT:[^\\]]+\\]"
+    let default_backends: []str = ["jit", "aot"]
+    match Toml::get_table(tbl, "capabilities") {
+        Some(caps) -> {
+            let stages = Toml::get_bool(caps, "stages") ?? true
+            let backends = Toml::get_str_array(caps, "backends") ?? default_backends
+            let interfaces = Toml::get_bool(caps, "interfaces") ?? true
+            let inspect = Toml::get_bool(caps, "inspect") ?? true
+            let fmt = Toml::get_bool(caps, "fmt") ?? true
+            let stack_promote = Toml::get_bool(caps, "stack_promote") ?? false
+            let gc_stress = Toml::get_bool(caps, "gc_stress") ?? false
+            let p = Profile.{
+                name,
+                panic_regex,
+                abort_regex,
+                stages,
+                backends,
+                interfaces,
+                inspect,
+                fmt,
+                stack_promote,
+                gc_stress,
+            }
+            Ok(p)
+        }
+        None -> {
+            let p = Profile.{
+                name,
+                panic_regex,
+                abort_regex,
+                stages: true,
+                backends: default_backends,
+                interfaces: true,
+                inspect: true,
+                fmt: true,
+                stack_promote: false,
+                gc_stress: false,
+            }
+            Ok(p)
+        }
+    }
+}
+
+fn unquote_str(raw: str) -> str {
+    let trimmed = String::trim(raw)
+    if String::starts_with(trimmed, "\"") && String::ends_with(trimmed, "\"") && len(trimmed) >= 2 {
+        let a = String::strip_prefix(trimmed, "\"") ?? trimmed
+        let b = String::strip_suffix(a, "\"") ?? a
+        String::replace(String::replace(b, "\\n", "\n"), "\\t", "\t")
+    } else {
+        trimmed
+    }
+}
+
+pub fn discover_behavior(root: str) @io -> new !<[]BehaviorCase, str> {
+    let dir = Path::join(root, "conformance/behavior")
+    if !Fs::is_dir(dir) {
+        let empty: []BehaviorCase = []
+        return Ok(empty)
+    }
+    let entries = Fs::read_dir(dir)?
+    let frozen: []BehaviorCase = {
+        let mut out: []BehaviorCase = []
+        for entries as entry {
+            let full = Path::join(dir, entry.name)
+            if Path::extension(full) != Some("ril") {
+                continue
+            }
+            let text = Fs::read_text(full)?
+            let stem = Path::file_stem(full) ?? entry.name
+            var tier = "T1"
+            var expect_stdout = ""
+            var gc_stress = false
+            let lines = String::lines(text)
+            for lines as raw {
+                let line = String::trim(raw)
+                if !String::starts_with(line, "--") {
+                    break
+                }
+                if let Some(rest) = String::strip_prefix(line, "-- @tier ") {
+                    tier = String::trim(rest)
+                } else if let Some(rest) = String::strip_prefix(line, "-- @expect-stdout ") {
+                    expect_stdout = unquote_str(rest)
+                } else if line == "-- @gc-stress" {
+                    gc_stress = true
+                }
+            }
+            Array::push(
+                mut out,
+                BehaviorCase.{
+                    case_id: "behavior::{stem}",
+                    path: full,
+                    tier,
+                    expect_stdout,
+                    gc_stress,
+                },
+            )
+        }
+        out
+    }
+    Ok(frozen)
+}
+
+pub fn discover_compile_fail(root: str) @io -> new !<[]CompileFailCase, str> {
+    let dir = Path::join(root, "conformance/compile_fail")
+    if !Fs::is_dir(dir) {
+        let empty: []CompileFailCase = []
+        return Ok(empty)
+    }
+    let entries = Fs::read_dir(dir)?
+    let frozen: []CompileFailCase = {
+        let mut out: []CompileFailCase = []
+        for entries as entry {
+            let full = Path::join(dir, entry.name)
+            if Path::extension(full) != Some("md") {
+                continue
+            }
+            let text = Fs::read_text(full)?
+            let lines = String::lines(text)
+            var in_ril = false
+            var mut buf = String::builder()
+            for lines as raw {
+                let trimmed = String::trim_start(raw)
+                if String::starts_with(trimmed, "```") {
+                    if !in_ril {
+                        let info = String::trim(String::strip_prefix(trimmed, "```") ?? "")
+                        if info == "ril" || String::starts_with(info, "ril ") {
+                            in_ril = true
+                            buf = String::builder()
+                        }
+                    } else {
+                        let body = String::finish_builder(mut buf)
+                        in_ril = false
+                        let blines = String::lines(body)
+                        if len(blines) > 0 {
+                            let first = String::trim(blines[0])
+                            if let Some(case_meta) = String::strip_prefix(first, "-- @case ") {
+                                let parts = String::split_whitespace(case_meta)
+                                if len(parts) >= 3 && parts[1] == "compile-fail" {
+                                    let cid = parts[0]
+                                    let code_expect = parts[2]
+                                    var tier = "T1"
+                                    var unit = "lib"
+                                    var stage = ""
+                                    var pi = 3
+                                    while pi >= 3 && pi < len(parts) {
+                                        let tok = parts[pi]
+                                        if let Some(v) = String::strip_prefix(tok, "tier=") {
+                                            tier = v
+                                        } else if let Some(v) = String::strip_prefix(tok, "unit=") {
+                                            unit = v
+                                        } else if let Some(
+                                            v,
+                                        ) = String::strip_prefix(tok, "stage=") {
+                                            stage = v
+                                        }
+                                        pi += 1
+                                    }
+                                    Array::push(
+                                        mut out,
+                                        CompileFailCase.{
+                                            case_id: "compile-fail::{cid}",
+                                            source_path: full,
+                                            tier,
+                                            expect_code: code_expect,
+                                            unit,
+                                            stage,
+                                            code: body,
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    continue
+                }
+                if in_ril {
+                    String::push_str(mut buf, raw)
+                    String::push_str(mut buf, "\n")
+                }
+            }
+        }
+        out
+    }
+    Ok(frozen)
+}
+
+pub fn discover_cases(root: str) @io -> new !<[]StandaloneCase, str> {
+    let dir = Path::join(root, "conformance/cases")
+    if !Fs::is_dir(dir) {
+        let empty: []StandaloneCase = []
+        return Ok(empty)
+    }
+    let entries = Fs::read_dir(dir)?
+    let frozen: []StandaloneCase = {
+        let mut out: []StandaloneCase = []
+        for entries as entry {
+            let cdir = Path::join(dir, entry.name)
+            let manifest = Path::join(cdir, "case.toml")
+            if !Fs::is_file(manifest) {
+                continue
+            }
+            let text = Fs::read_text(manifest)?
+            let tbl = Toml::parse(text)?
+            let cid = Toml::get_str(tbl, "id") ?? entry.name
+            let tier = Toml::get_str(tbl, "tier") ?? "T1"
+            let kind = Toml::get_str(tbl, "kind") ?? "compile-pass"
+            let c_entry = Toml::get_str(tbl, "entry") ?? "src/main.ril"
+            let unit = Toml::get_str(tbl, "unit") ?? ""
+            let expect_code = Toml::get_str(tbl, "expect_code") ?? ""
+            let expect_stdout = Toml::get_str(tbl, "expect_stdout") ?? ""
+            let expect_exit = Toml::get_int(tbl, "expect_exit") ?? 0
+            let expect_panic = Toml::get_str(tbl, "expect_panic") ?? ""
+            let empty_str_arr: []str = []
+            let provider_modules = Toml::get_str_array(tbl, "provider_modules") ?? empty_str_arr
+            let consumer_entry = Toml::get_str(tbl, "consumer_entry") ?? "consumer"
+            let consumer_unit = Toml::get_str(tbl, "consumer_unit") ?? "lib"
+            let consumer_kind = Toml::get_str(tbl, "consumer_kind") ?? "compile-pass"
+            let inspect_checks: []InspectExpect = {
+                let mut checks: []InspectExpect = []
+                if let Some(arr) = Toml::get_table_array(tbl, "inspect") {
+                    for arr as it {
+                        let sym = Toml::get_str(it, "symbol") ?? ""
+                        if sym != "" {
+                            Array::push(
+                                mut checks,
+                                InspectExpect.{
+                                    symbol: sym,
+                                    pure: Toml::get_bool(it, "pure"),
+                                    total: Toml::get_bool(it, "total"),
+                                    may_panic: Toml::get_bool(it, "may_panic"),
+                                    may_abort: Toml::get_bool(it, "may_abort"),
+                                    may_diverge: Toml::get_bool(it, "may_diverge"),
+                                },
+                            )
+                        }
+                    }
+                }
+                checks
+            }
+            Array::push(
+                mut out,
+                StandaloneCase.{
+                    case_id: "conformance::{cid}",
+                    dir: cdir,
+                    tier,
+                    kind,
+                    entry: c_entry,
+                    unit,
+                    expect_code,
+                    expect_stdout,
+                    expect_exit,
+                    expect_panic,
+                    provider_modules,
+                    consumer_entry,
+                    consumer_unit,
+                    consumer_kind,
+                    inspect_checks,
+                },
+            )
+        }
+        out
+    }
+    Ok(frozen)
+}
+
+pub fn parse_positive_int(text: str, fallback: int) -> int {
+    match Numeric::parse_int(text) {
+        Some(n) -> if n > 0 { n } else { fallback }
+        None -> fallback
+    }
+}

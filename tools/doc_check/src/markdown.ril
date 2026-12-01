@@ -1,0 +1,474 @@
+-- Pure-Ril Markdown structural checker (MD001-MD004) and local link/anchor resolver.
+
+use ril/array
+use ril/fs
+use ril/numeric
+use ril/path
+use ril/string
+use pkg/ebnf
+
+pub type Link = .{
+    target: str,
+    line: int,
+}
+
+pub type Document = .{
+    path: str,
+    anchors: Set<str>,
+    links: []Link,
+    blocks: []Ebnf::CodeBlock,
+    diagnostics: []Ebnf::Diag,
+}
+
+fn slice_str(data: bytes, lo: int, hi: int) -> str {
+    match data?[lo..hi] {
+        Some(chunk) -> String::decode_utf8(chunk) ?? ""
+        None -> ""
+    }
+}
+
+-- Strips inline Markdown formatting (`code`, **bold**, *em*, [text](url)) to plain heading text.
+fn strip_heading_inline(text: str) -> str {
+    let data = String::encode_utf8(text)
+    let n = len(data)
+    let mut b = String::builder()
+    var i = 0
+    while i >= 0 && i < n {
+        let c = data[i]
+        if c == 96 || c == 42 {
+            i += 1
+            continue
+        }
+        if c == 91 {
+            -- Keep link label, skip `](url)`
+            var j = i + 1
+            while j >= 0 && j < n && data[j] != 93 {
+                j += 1
+            }
+            if j + 1 < n && data[j] == 93 && data[j + 1] == 40 {
+                var k = j + 2
+                while k >= 0 && k < n && data[k] != 41 {
+                    k += 1
+                }
+                if k < n && data[k] == 41 {
+                    String::push_str(mut b, strip_heading_inline(slice_str(data, i + 1, j)))
+                    i = k + 1
+                    continue
+                }
+            }
+        }
+        String::push_str(mut b, slice_str(data, i, i + 1))
+        i += 1
+    }
+    String::finish_builder(mut b)
+}
+
+-- GitHub-style heading anchor slugifier.
+fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
+    let plain = String::to_ascii_lower(strip_heading_inline(raw_heading))
+    let data = String::encode_utf8(plain)
+    let n = len(data)
+    let mut b = String::builder()
+    var i = 0
+    while i >= 0 && i < n {
+        let c = data[i]
+        if c == 32 {
+            String::push_str(mut b, "-")
+        } else if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 || c >= 128 {
+            String::push_str(mut b, slice_str(data, i, i + 1))
+        }
+        i += 1
+    }
+    let base = String::finish_builder(mut b)
+    var anchor = base
+    var suffix = 0
+    while Set::contains(ref used, anchor) {
+        suffix += 1
+        anchor = "{base}-{suffix}"
+    }
+    Set::insert(mut used, anchor)
+    anchor
+}
+
+-- Extracts HTML `id="..."` and `<a name="...">` anchors from a non-code Markdown line.
+fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
+    let data = String::encode_utf8(line)
+    let n = len(data)
+    var i = 0
+    while i >= 0 && i + 5 < n {
+        if data[i] == 105 && data[i + 1] == 100 && data[i + 2] == 61 && data[i + 3] == 34 {
+            let start = i + 4
+            var end = start
+            while end >= 0 && end < n && data[end] != 34 {
+                end += 1
+            }
+            if end < n {
+                Set::insert(mut anchors, slice_str(data, start, end))
+                i = end + 1
+                continue
+            }
+        }
+        if data[i] == 110 && data[i + 1] == 97 && data[i + 2] == 109 && data[i + 3] == 101 &&
+            data[i + 4] == 61 &&
+            data[i + 5] == 34 {
+            let start = i + 6
+            var end = start
+            while end >= 0 && end < n && data[end] != 34 {
+                end += 1
+            }
+            if end < n {
+                Set::insert(mut anchors, slice_str(data, start, end))
+                i = end + 1
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
+-- Extracts `[text](target)` and `![alt](target)` links from a line outside inline code spans.
+fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
+    let data = String::encode_utf8(line)
+    let n = len(data)
+    var i = 0
+    while i >= 0 && i < n {
+        let c = data[i]
+        -- Skip inline code spans `` `...` ``
+        if c == 96 {
+            var ticks = 0
+            while i >= 0 && i < n && data[i] == 96 {
+                ticks += 1
+                i += 1
+            }
+            while i >= 0 && i < n {
+                if data[i] == 96 {
+                    var close = 0
+                    while i >= 0 && i < n && data[i] == 96 {
+                        close += 1
+                        i += 1
+                    }
+                    if close == ticks {
+                        break
+                    }
+                } else {
+                    i += 1
+                }
+            }
+            continue
+        }
+        if c == 93 && i + 1 < n && data[i + 1] == 40 {
+            var cur = i + 2
+            while cur >= 0 && cur < n && (data[cur] == 32 || data[cur] == 9) {
+                cur += 1
+            }
+            let start = cur
+            var depth = 0
+            var end = cur
+            while end >= 0 && end < n {
+                let ch = data[end]
+                if ch == 40 {
+                    depth += 1
+                } else if ch == 41 {
+                    if depth == 0 {
+                        break
+                    }
+                    depth -= 1
+                } else if (ch == 32 || ch == 9) && depth == 0 {
+                    break
+                }
+                end += 1
+            }
+            if end < n {
+                var target = slice_str(data, start, end)
+                if String::starts_with(target, "<") && String::ends_with(target, ">") {
+                    let t1 = String::strip_prefix(target, "<") ?? target
+                    target = String::strip_suffix(t1, ">") ?? t1
+                }
+                if target != "" {
+                    Array::push(mut links, Link.{ target, line: line_no })
+                }
+            }
+            i = end + 1
+            continue
+        }
+        i += 1
+    }
+}
+
+fn percent_decode(s: str) -> str {
+    let data = String::encode_utf8(s)
+    let n = len(data)
+    let mut b = String::builder()
+    var i = 0
+    while i >= 0 && i < n {
+        if data[i] == 37 && i + 2 < n {
+            let hex = slice_str(data, i + 1, i + 3)
+            if let Some(code) = Numeric::parse_int_radix(hex, 16) {
+                if let Some(ch) = String::from_scalar(code) {
+                    String::push_str(mut b, ch)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        String::push_str(mut b, slice_str(data, i, i + 1))
+        i += 1
+    }
+    String::finish_builder(mut b)
+}
+
+fn has_url_scheme(target: str) -> bool {
+    let data = String::encode_utf8(target)
+    let n = len(data)
+    if n == 0 || !String::is_ascii_alpha(data[0]) {
+        return false
+    }
+    var i = 1
+    while i >= 0 && i < n {
+        let c = data[i]
+        if c == 58 {
+            return true
+        }
+        if !String::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 {
+            return false
+        }
+        i += 1
+    }
+    false
+}
+
+-- Parses a Markdown file once, collecting anchors, links, fenced blocks, and MD001-MD003 diags.
+pub fn parse_document(path: str, text: str) -> new Document {
+    let lines = String::lines(text)
+    let mut anchors: Set<str> = Set::empty<str>()
+    let mut links: []Link = []
+    let mut blocks: []Ebnf::CodeBlock = []
+    let mut diagnostics: []Ebnf::Diag = []
+    let mut sec_levels: []int = []
+    let mut sec_titles: []str = []
+    var prev_level = 0
+    var in_fence = false
+    var fence_char = 0
+    var fence_len = 0
+    var fence_line = 0
+    var fence_lang = ""
+    var mut fence_body = String::builder()
+    var line_no = 0
+
+    for lines as raw {
+        line_no += 1
+        let trimmed = String::trim_start(raw)
+        let tdata = String::encode_utf8(trimmed)
+        let tlen = len(tdata)
+
+        -- Check for backtick or tilde fence opening/closing.
+        var is_fence_line = false
+        var ch = 0
+        var run = 0
+        if tlen >= 3 && (tdata[0] == 96 || tdata[0] == 126) {
+            ch = tdata[0]
+            while run >= 0 && run < tlen && tdata[run] == ch {
+                run += 1
+            }
+            if run >= 3 {
+                is_fence_line = true
+            }
+        }
+
+        if is_fence_line {
+            let info = String::trim(slice_str(tdata, run, tlen))
+            if !in_fence {
+                in_fence = true
+                fence_char = ch
+                fence_len = run
+                fence_line = line_no
+                fence_lang =
+                    match String::split_once(info, " ") {
+                        Some((first, _)) -> first
+                        None -> info
+                    }
+                if fence_lang == "" {
+                    Array::push(
+                        mut diagnostics,
+                        Ebnf::Diag.{
+                            path,
+                            line: line_no,
+                            col: 1,
+                            code: "MD003",
+                            message: "code fence needs a language tag",
+                        },
+                    )
+                }
+                fence_body = String::builder()
+                continue
+            } else if ch == fence_char && run >= fence_len && info == "" {
+                let content = String::finish_builder(mut fence_body)
+                let sections: []str = {
+                    let mut s: []str = []
+                    var si = 0
+                    while si >= 0 && si < len(ref sec_titles) {
+                        Array::push(mut s, sec_titles[si])
+                        si += 1
+                    }
+                    s
+                }
+                Array::push(
+                    mut blocks,
+                    Ebnf::CodeBlock.{
+                        path,
+                        line: fence_line + 1,
+                        language: fence_lang,
+                        content,
+                        sections,
+                    },
+                )
+                in_fence = false
+                fence_char = 0
+                fence_len = 0
+                continue
+            }
+        }
+
+        if in_fence {
+            String::push_str(mut fence_body, raw)
+            String::push_str(mut fence_body, "\n")
+            continue
+        }
+
+        -- ATX headings (`# ...`).
+        if tlen > 0 && tdata[0] == 35 {
+            var level = 0
+            while level >= 0 && level < tlen && level < 7 && tdata[level] == 35 {
+                level += 1
+            }
+            if level >= 1 && level <= 6 &&
+                (level == tlen || (level < tlen && (tdata[level] == 32 || tdata[level] == 9))) {
+                let heading = String::trim(slice_str(tdata, level, tlen))
+                let _ = heading_anchor(heading, mut anchors)
+                if level > prev_level + 1 {
+                    Array::push(
+                        mut diagnostics,
+                        Ebnf::Diag.{
+                            path,
+                            line: line_no,
+                            col: 1,
+                            code: "MD001",
+                            message: "heading skips to level {level}",
+                        },
+                    )
+                }
+                prev_level = level
+                while len(ref sec_levels) > 0 {
+                    let top = sec_levels[len(ref sec_levels) - 1]
+                    if top >= level {
+                        let _ = Array::pop(mut sec_levels)
+                        let _ = Array::pop(mut sec_titles)
+                    } else {
+                        break
+                    }
+                }
+                Array::push(mut sec_levels, level)
+                Array::push(mut sec_titles, heading)
+            }
+        }
+
+        scan_html_anchors(raw, mut anchors)
+        scan_links(raw, line_no, mut links)
+    }
+
+    if in_fence {
+        Array::push(
+            mut diagnostics,
+            Ebnf::Diag.{
+                path,
+                line: fence_line,
+                col: 1,
+                code: "MD002",
+                message: "unclosed code fence",
+            },
+        )
+    }
+
+    Document.{ path, anchors, links, blocks, diagnostics }
+}
+
+-- Resolves all local file and `#anchor` links across parsed documents (MD004).
+pub fn check_links(docs: [str: Document], root: str) @io -> new []Ebnf::Diag {
+    let mut diags: []Ebnf::Diag = []
+    let mut extra_anchors: [str: Set<str>] = [:]
+
+    for docs as (doc_path, doc) {
+        let doc_dir = Path::parent(doc_path) ?? "."
+        for doc.links as link {
+            let target = link.target
+            if has_url_scheme(target) || String::starts_with(target, "//") {
+                continue
+            }
+            let (raw_path_part, fragment) = match String::split_once(target, "#") {
+                Some((p, f)) -> (p, Some(percent_decode(f)))
+                None -> (target, None)
+            }
+            let clean_path_part = match String::split_once(raw_path_part, "?") {
+                Some((p, _)) -> percent_decode(p)
+                None -> percent_decode(raw_path_part)
+            }
+            let resolved_raw = if clean_path_part == "" {
+                doc_path
+            } else if String::starts_with(clean_path_part, "/") {
+                let rel = String::strip_prefix(clean_path_part, "/") ?? clean_path_part
+                Path::join(root, rel)
+            } else {
+                Path::join(doc_dir, clean_path_part)
+            }
+            let resolved = match Fs::canonicalize(resolved_raw) {
+                Ok(c) -> c
+                Err(_) -> Path::normalize(resolved_raw)
+            }
+            if !Fs::exists(resolved) {
+                Array::push(
+                    mut diags,
+                    Ebnf::Diag.{
+                        path: doc_path,
+                        line: link.line,
+                        col: 1,
+                        code: "MD004",
+                        message: "missing local link target: {target}",
+                    },
+                )
+                continue
+            }
+            if let Some(frag) = fragment {
+                if frag != "" && Path::extension(resolved) == Some("md") {
+                    let has_anchor = match docs?[resolved] {
+                        Some(target_doc) -> Set::contains(ref target_doc.anchors, frag)
+                        None -> {
+                            let cached = extra_anchors?[resolved]
+                                ?? {
+                                    let parsed_a = match Fs::read_text(resolved) {
+                                        Ok(t) -> parse_document(resolved, t).anchors
+                                        Err(_) -> Set::empty<str>()
+                                    }
+                                    extra_anchors[resolved] = parsed_a
+                                    parsed_a
+                                }
+                            Set::contains(ref cached, frag)
+                        }
+                    }
+                    if !has_anchor {
+                        Array::push(
+                            mut diags,
+                            Ebnf::Diag.{
+                                path: doc_path,
+                                line: link.line,
+                                col: 1,
+                                code: "MD004",
+                                message: "missing heading or HTML anchor: {target}",
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+    diags
+}

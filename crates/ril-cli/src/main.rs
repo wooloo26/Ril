@@ -194,6 +194,8 @@ enum Action {
         opt: Option<String>,
         #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
         incremental: Option<PathBuf>,
+        #[arg(last = true)]
+        args: Vec<String>,
     },
     EmitIr {
         path: PathBuf,
@@ -1054,16 +1056,29 @@ fn run(
             release,
             opt,
             incremental,
+            args,
         } => {
             if matches!(backend, Backend::Jit) && !link.is_empty() {
                 return Err("select --backend aot to use --link".into());
+            }
+            if matches!(backend, Backend::Jit) && !args.is_empty() {
+                return Err("select --backend aot to forward program arguments".into());
             }
             let (opt_level, default_promote) = parse_opt_level(release, opt.as_deref())?;
             let compiler =
                 compiler_for(opt_stack_promote || default_promote, opt_level, incremental);
             let package = load_package(&path, Unit::Bin)?;
-            let output = match backend {
-                Backend::Jit => compiler.execute_jit(&package).map_err(display)?,
+            match backend {
+                Backend::Jit => {
+                    let output = compiler.execute_jit(&package).map_err(display)?;
+                    std::io::stdout()
+                        .write_all(&output.stdout)
+                        .map_err(|err| err.to_string())?;
+                    std::io::stderr()
+                        .write_all(&output.stderr)
+                        .map_err(|err| err.to_string())?;
+                    return Ok(exit(output.status));
+                }
                 Backend::Aot => {
                     let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
                     let output = dir
@@ -1072,17 +1087,13 @@ fn run(
                     compiler
                         .compile_aot_with_links(&package, &output, &link)
                         .map_err(display)?;
-                    ril_test::run_worker(&mut Command::new(output))
-                        .map_err(|err| err.to_string())?
+                    let status = Command::new(output)
+                        .args(&args)
+                        .status()
+                        .map_err(|err| err.to_string())?;
+                    return Ok(exit(status));
                 }
-            };
-            std::io::stdout()
-                .write_all(&output.stdout)
-                .map_err(|err| err.to_string())?;
-            std::io::stderr()
-                .write_all(&output.stderr)
-                .map_err(|err| err.to_string())?;
-            return Ok(exit(output.status));
+            }
         }
         Action::EmitIr {
             path,

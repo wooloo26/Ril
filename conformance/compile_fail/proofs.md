@@ -63,7 +63,8 @@ pub fn stale_map_key(mut m: [str: int], other: str) -> int {
 ```ril
 -- @case proof-alias-invalidates-bounds compile-fail E0362 tier=T3 unit=lib
 pub fn aliased_pop() -> int {
-    let ^mut shared = [1, 2, 3]
+    let mut base = [1, 2, 3]
+    let ^mut shared = base
     let ^mut alias = ^mut shared
     let _ = Array::pop(mut alias)
     if len(ref shared) >= 2 {
@@ -82,7 +83,8 @@ pub fn aliased_pop() -> int {
 ```ril
 -- @case proof-alias-invalidates-across-loop compile-fail E0362 tier=T3 unit=lib
 pub fn aliased_loop_pop() -> int {
-    let ^mut a = [10, 20, 30]
+    let mut base = [10, 20, 30]
+    let ^mut a = base
     let ^mut b = ^mut a
     var acc = 0
     if len(ref a) >= 2 {

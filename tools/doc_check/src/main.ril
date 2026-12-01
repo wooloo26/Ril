@@ -1,0 +1,256 @@
+-- Pure-Ril Markdown and EBNF documentation validator (IO001, MD001-MD004, EBNF001-EBNF003).
+
+use ril/array
+use ril/cli
+use ril/env
+use ril/fs
+use ril/io
+use ril/path
+use ril/process
+use ril/string
+use ril/toml
+use pkg/ebnf
+use pkg/markdown
+
+fn should_skip_dir(name: str) -> bool {
+    String::starts_with(name, ".") || name == "node_modules" || name == "target" ||
+        name == "dist" ||
+        name == "build" ||
+        name == "__pycache__"
+}
+
+fn find_root(start: str) @io -> str {
+    var cur = match Fs::canonicalize(start) {
+        Ok(c) -> c
+        Err(_) -> start
+    }
+    var depth = 0
+    while depth < 16 {
+        if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
+            return cur
+        }
+        match Path::parent(cur) {
+            Some(p) -> {
+                if p == cur || p == "" {
+                    break
+                }
+                cur = p
+            }
+            None -> break
+        }
+        depth += 1
+    }
+    start
+}
+
+fn load_doc_check_config(root: str) @io -> new (Set<str>, Set<str>) {
+    let mut externals: Set<str> = Set::empty<str>()
+    let mut notation: Set<str> = Set::empty<str>()
+    let cfg_path = Path::join(root, "scripts/pyproject.toml")
+    let text = match Fs::read_text(cfg_path) {
+        Ok(t) -> t
+        Err(_) -> return (externals, notation)
+    }
+    let tbl = match Toml::parse(text) {
+        Ok(v) -> v
+        Err(_) -> return (externals, notation)
+    }
+    if let Some(tool) = Toml::get_table(tbl, "tool") {
+        if let Some(dc) = Toml::get_table(tool, "doc_check") {
+            if let Some(ns) = Toml::get_str_array(dc, "notation-sections") {
+                for ns as s {
+                    Set::insert(mut notation, s)
+                }
+            }
+            if let Some(ext_tbl) = Toml::get_table(dc, "externals") {
+                for ext_tbl as (k, _) {
+                    Set::insert(mut externals, k)
+                }
+            }
+        }
+    }
+    (externals, notation)
+}
+
+fn collect_markdown_files(inputs: []str) @io -> new !<[]str, str> {
+    let mut seen: Set<str> = Set::empty<str>()
+    let frozen: []str = {
+        let mut out: []str = []
+        for inputs as raw {
+            if !Fs::exists(raw) {
+                return Err("input does not exist: {raw}")
+            }
+            if Fs::is_file(raw) {
+                if Path::extension(raw) != Some("md") {
+                    return Err("input must be a Markdown file or directory: {raw}")
+                }
+                let canon = match Fs::canonicalize(raw) {
+                    Ok(c) -> c
+                    Err(_) -> Path::normalize(raw)
+                }
+                if !Set::contains(ref seen, canon) {
+                    Set::insert(mut seen, canon)
+                    Array::push(mut out, canon)
+                }
+            } else {
+                let walked = match Fs::walk(raw, should_skip_dir) {
+                    Ok(xs) -> xs
+                    Err(e) -> return Err("cannot walk {raw}: {e}")
+                }
+                for walked as f {
+                    if Path::extension(f) == Some("md") {
+                        let canon = match Fs::canonicalize(f) {
+                            Ok(c) -> c
+                            Err(_) -> Path::normalize(f)
+                        }
+                        if !Set::contains(ref seen, canon) {
+                            Set::insert(mut seen, canon)
+                            Array::push(mut out, canon)
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+    Ok(frozen)
+}
+
+fn render_diag(d: Ebnf::Diag, root: str) -> str {
+    let display = Path::relative_to(d.path, root) ?? d.path
+    "{display}:{d.line}:{d.col}: {d.code}: {d.message}"
+}
+
+fn main() @io -> () {
+    let raw_args = Env::args()
+    let argv: []str = if len(raw_args) > 1 {
+        let mut rest: []str = []
+        var i = 1
+        while i >= 1 && i < len(raw_args) {
+            Array::push(mut rest, raw_args[i])
+            i += 1
+        }
+        rest
+    } else {
+        []
+    }
+    let spec = Cli::Spec::(
+        .{
+            flags: ["help", "h"],
+            options: ["root"],
+        },
+    )
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("doc_check: {e}")
+            Process::exit(2)
+        }
+    }
+    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+        Io::println("Usage: doc_check [--root DIR] [PATH...]")
+        return ()
+    }
+    let cwd = match Env::current_dir() {
+        Ok(d) -> d
+        Err(_) -> "."
+    }
+    let root = match Cli::get_opt(ref parsed, "root") {
+        Some(r) -> match Fs::canonicalize(r) {
+            Ok(c) -> c
+            Err(_) -> r
+        }
+        None -> find_root(cwd)
+    }
+    let default_inputs: []str = [root]
+    let inputs: []str = if len(parsed.positionals) > 0 {
+        parsed.positionals
+    } else {
+        default_inputs
+    }
+    let selected = match collect_markdown_files(inputs) {
+        Ok(xs) -> xs
+        Err(e) -> {
+            Io::eprintln("doc_check: {e}")
+            Process::exit(2)
+        }
+    }
+    if len(selected) == 0 {
+        Io::eprintln("doc_check: no Markdown files selected")
+        Process::exit(2)
+    }
+
+    let (externals, notation) = load_doc_check_config(root)
+    let mut all_diags: []Ebnf::Diag = []
+    let mut all_blocks: []Ebnf::CodeBlock = []
+    let docs: [str: Markdown::Document] = {
+        let mut dmap: [str: Markdown::Document] = [:]
+        for selected as p {
+            match Fs::read_text(p) {
+                Ok(text) -> {
+                    let doc = Markdown::parse_document(p, text)
+                    for doc.diagnostics as d {
+                        Array::push(mut all_diags, d)
+                    }
+                    for doc.blocks as blk {
+                        Array::push(mut all_blocks, blk)
+                    }
+                    dmap[p] = doc
+                }
+                Err(err) -> {
+                    Array::push(
+                        mut all_diags,
+                        Ebnf::Diag.{
+                            path: p,
+                            line: 1,
+                            col: 1,
+                            code: "IO001",
+                            message: "cannot read UTF-8 document: {err}",
+                        },
+                    )
+                }
+            }
+        }
+        dmap
+    }
+
+    let link_diags = Markdown::check_links(docs, root)
+    for link_diags as d {
+        Array::push(mut all_diags, d)
+    }
+
+    let blocks_snap: []Ebnf::CodeBlock = {
+        let mut bs: []Ebnf::CodeBlock = []
+        var bi = 0
+        while bi >= 0 && bi < len(ref all_blocks) {
+            Array::push(mut bs, all_blocks[bi])
+            bi += 1
+        }
+        bs
+    }
+    let grammar_diags = Ebnf::check_grammar(blocks_snap, externals, notation)
+    for grammar_diags as d {
+        Array::push(mut all_diags, d)
+    }
+
+    var ebnf_count = 0
+    for blocks_snap as blk {
+        if blk.language == "ebnf" {
+            ebnf_count += 1
+        }
+    }
+
+    var di = 0
+    while di >= 0 && di < len(ref all_diags) {
+        Io::println(render_diag(all_diags[di], root))
+        di += 1
+    }
+
+    let err_count = len(ref all_diags)
+    Io::println(
+        "Checked {len(selected)} Markdown files and {ebnf_count} EBNF blocks; {err_count} errors.",
+    )
+    if err_count > 0 {
+        Process::exit(1)
+    }
+}

@@ -1,4 +1,4 @@
--- Standard String module: minimal UTF-8/scalar primitives plus self-hosted Ril helpers.
+-- Standard String module: minimal UTF-8/scalar primitives plus O(N) self-hosted Ril helpers.
 
 use ril/array
 use ril/core::(None, Ordering, Some, len)
@@ -30,7 +30,63 @@ pub fn encode_utf8(text: str) -> bytes
 -- Decodes UTF-8 `data` into `Some(str)`, returning `None` if `data` is not valid UTF-8.
 pub fn decode_utf8(data: bytes) -> new ?str
 
-pkg fn concat_many(via parts: []str) -> str
+-- Concatenates all strings in `parts` in a single allocation.
+pub fn concat_many(via parts: []str) -> str
+
+-- Mutable incremental string builder backed by a chunk list (`opaque(pkg)` so stdlib
+-- formatters and codecs can append efficiently without exposing internals).
+pub opaque(pkg) type Builder(.{ mut chunks: []str })
+
+-- Creates an empty `String::Builder`.
+pub fn builder() -> new Builder {
+    Builder::(.{ chunks: [] })
+}
+
+-- Appends `chunk` to `b`.
+pub fn push_str(mut b: Builder, chunk: str) -> () {
+    Array::push(mut b.chunks, chunk)
+}
+
+-- Appends `line` followed by `\n` to `b`.
+pub fn push_line(mut b: Builder, line: str) -> () {
+    Array::push(mut b.chunks, line)
+    Array::push(mut b.chunks, "\n")
+}
+
+-- Materializes all pushed chunks in `b` into a single `str`.
+pub fn finish_builder(via b: Builder) -> str {
+    concat_many(ref b.chunks)
+}
+
+-- Builds a 1-scalar `str` from a Unicode scalar code point, or `None` if invalid.
+pub fn from_scalar(ch: int) -> new ?str {
+    from_scalars([ch])
+}
+
+-- Reports whether scalar `ch` is an ASCII decimal digit (`0`..=`9`).
+pub fn is_ascii_digit(ch: int) -> bool {
+    ch >= 48 && ch <= 57
+}
+
+-- Reports whether scalar `ch` is an ASCII letter (`A`..=`Z` or `a`..=`z`).
+pub fn is_ascii_alpha(ch: int) -> bool {
+    (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+}
+
+-- Reports whether scalar `ch` is an ASCII letter or decimal digit.
+pub fn is_ascii_alnum(ch: int) -> bool {
+    is_ascii_alpha(ch) || is_ascii_digit(ch)
+}
+
+-- Reports whether scalar `ch` is an ASCII hexadecimal digit.
+pub fn is_ascii_hex(ch: int) -> bool {
+    is_ascii_digit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+}
+
+-- Reports whether scalar `ch` is ASCII whitespace (` `, `\t`, `\n`, `\r`, `\x0c`, `\x0b`).
+pub fn is_ascii_whitespace(ch: int) -> bool {
+    ch == 32 || (ch >= 9 && ch <= 13)
+}
 
 -- Lexicographic ordering on `str`.
 pub fn cmp(a: str, b: str) -> new Ordering {
@@ -57,63 +113,37 @@ pub fn join(via parts: []str, separator: str) -> str {
     concat_many(ref chunks)
 }
 
--- Splits `text` on every non-overlapping occurrence of `separator`.
-pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
-    let mut out: []str = []
-    let n = len(text)
-    let m = len(separator)
-    if m == 0 {
-        Array::push(mut out, "")
-        for 0..n as i {
-            Array::push(mut out, text[i..i + 1])
-        }
-        Array::push(mut out, "")
-        return out
-    }
-    var start = 0
-    var i = 0
-    while i + m <= n {
-        if text[i..i + m] == separator {
-            Array::push(mut out, text[start..i])
-            i += m
-            start = i
-        } else {
-            i += 1
-        }
-    }
-    Array::push(mut out, text[start..n])
-    out
-}
-
--- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> |> TrueAtLeastLen<text, prefix> {
-    let n = len(prefix)
-    if n > len(text) {
-        return false
-    }
-    text[..n] == prefix
-}
-
--- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> |> TrueAtLeastLen<text, suffix> {
-    let n = len(suffix)
-    let m = len(text)
-    if n > m {
-        return false
-    }
-    text[m - n..] == suffix
-}
-
--- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
-    let n = len(text)
+fn bytes_match_at(hay: bytes, pos: int, needle: bytes) -> bool {
     let m = len(needle)
-    if m > n {
+    let n = len(hay)
+    if pos < 0 || pos + m > n {
+        return false
+    }
+    var k = 0
+    while k >= 0 && k < m {
+        if hay[pos + k] != needle[k] {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+fn byte_index_of(hay: bytes, needle: bytes, from: int) -> new ?int {
+    let n = len(hay)
+    let m = len(needle)
+    if m == 0 {
+        if from >= 0 && from <= n {
+            return Some(from)
+        }
         return None
     }
-    var i = 0
-    while i + m <= n {
-        if text[i..i + m] == needle {
+    if m > n || from < 0 {
+        return None
+    }
+    var i = from
+    while i >= 0 && i + m <= n {
+        if bytes_match_at(hay, i, needle) {
             return Some(i)
         }
         i += 1
@@ -121,16 +151,18 @@ pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     None
 }
 
--- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
-    let n = len(text)
+fn byte_last_index_of(hay: bytes, needle: bytes) -> new ?int {
+    let n = len(hay)
     let m = len(needle)
     if m > n {
         return None
     }
+    if m == 0 {
+        return Some(n)
+    }
     var i = n - m
     while i >= 0 && i + m <= n {
-        if text[i..i + m] == needle {
+        if bytes_match_at(hay, i, needle) {
             return Some(i)
         }
         i -= 1
@@ -138,41 +170,200 @@ pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     None
 }
 
--- Reports whether `needle` occurs anywhere inside `text`.
-pub fn contains(text: str, needle: str) -> |> TrueAtLeastLen<text, needle> {
-    let n = len(text)
-    let m = len(needle)
-    if m > n {
+fn scalar_offset_for_byte(data: bytes, byte_pos: int) -> int {
+    let n = len(data)
+    var count = 0
+    var i = 0
+    while i >= 0 && i < byte_pos && i < n {
+        if (data[i] & 0xC0) != 0x80 {
+            count += 1
+        }
+        i += 1
+    }
+    count
+}
+
+fn slice_utf8_bytes(data: bytes, start: int, end: int) -> str {
+    let n = len(data)
+    if start >= 0 && start <= end && end <= n {
+        decode_utf8(data[start..end]) ?? ""
+    } else {
+        ""
+    }
+}
+
+-- Splits `text` on every non-overlapping occurrence of `separator`.
+pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
+    let mut out: []str = []
+    let tb = encode_utf8(text)
+    let sb = encode_utf8(separator)
+    let n = len(tb)
+    let m = len(sb)
+    if m == 0 {
+        Array::push(mut out, "")
+        for scalars(text) as ch {
+            Array::push(mut out, from_scalar(ch) ?? "")
+        }
+        Array::push(mut out, "")
+        return out
+    }
+    var start = 0
+    var i = 0
+    while i >= 0 && i + m <= n {
+        if bytes_match_at(tb, i, sb) {
+            Array::push(mut out, slice_utf8_bytes(tb, start, i))
+            i += m
+            start = i
+        } else {
+            i += 1
+        }
+    }
+    Array::push(mut out, slice_utf8_bytes(tb, start, n))
+    out
+}
+
+-- Splits `text` on the first occurrence of `separator`, returning `(before, after)` or `None`.
+pub fn split_once(text: str, separator: str) -> new ?(str, str) {
+    let tb = encode_utf8(text)
+    let sb = encode_utf8(separator)
+    match byte_index_of(tb, sb, 0) {
+        Some(pos) -> {
+            let left = slice_utf8_bytes(tb, 0, pos)
+            let right = slice_utf8_bytes(tb, pos + len(sb), len(tb))
+            Some((left, right))
+        }
+        None -> None
+    }
+}
+
+-- Splits `text` on the last occurrence of `separator`, returning `(before, after)` or `None`.
+pub fn rsplit_once(text: str, separator: str) -> new ?(str, str) {
+    let tb = encode_utf8(text)
+    let sb = encode_utf8(separator)
+    match byte_last_index_of(tb, sb) {
+        Some(pos) -> {
+            let left = slice_utf8_bytes(tb, 0, pos)
+            let right = slice_utf8_bytes(tb, pos + len(sb), len(tb))
+            Some((left, right))
+        }
+        None -> None
+    }
+}
+
+-- Splits `text` into non-empty runs separated by Unicode `White_Space` scalars.
+pub fn split_whitespace(text: str) -> new []str {
+    let sc = scalars(text)
+    let n = len(sc)
+    let mut out: []str = []
+    var i = 0
+    while i >= 0 && i < n {
+        while i >= 0 && i < n && is_whitespace_scalar(sc[i]) {
+            i += 1
+        }
+        let start = i
+        while i >= 0 && i < n && !is_whitespace_scalar(sc[i]) {
+            i += 1
+        }
+        if i > start {
+            let mut word: []int = []
+            var k = start
+            while k >= 0 && k < i && k < n {
+                Array::push(mut word, sc[k])
+                k += 1
+            }
+            Array::push(mut out, from_scalars(ref word) ?? "")
+        }
+    }
+    out
+}
+
+-- Reports whether `text` begins with `prefix`.
+pub fn starts_with(text: str, prefix: str) -> |> TrueAtLeastLen<text, prefix> {
+    if len(prefix) > len(text) {
         return false
     }
-    index_of(text, needle) != None
+    bytes_match_at(encode_utf8(text), 0, encode_utf8(prefix))
+}
+
+-- Reports whether `text` ends with `suffix`.
+pub fn ends_with(text: str, suffix: str) -> |> TrueAtLeastLen<text, suffix> {
+    if len(suffix) > len(text) {
+        return false
+    }
+    let tb = encode_utf8(text)
+    let sb = encode_utf8(suffix)
+    bytes_match_at(tb, len(tb) - len(sb), sb)
+}
+
+-- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
+pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
+    let n = len(text)
+    if len(needle) > n {
+        return None
+    }
+    let tb = encode_utf8(text)
+    let nb = encode_utf8(needle)
+    match byte_index_of(tb, nb, 0) {
+        Some(bpos) -> {
+            let sidx = scalar_offset_for_byte(tb, bpos)
+            if sidx >= 0 && sidx <= n {
+                Some(sidx)
+            } else {
+                None
+            }
+        }
+        None -> None
+    }
+}
+
+-- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
+pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
+    let n = len(text)
+    if len(needle) > n {
+        return None
+    }
+    let tb = encode_utf8(text)
+    let nb = encode_utf8(needle)
+    match byte_last_index_of(tb, nb) {
+        Some(bpos) -> {
+            let sidx = scalar_offset_for_byte(tb, bpos)
+            if sidx >= 0 && sidx <= n {
+                Some(sidx)
+            } else {
+                None
+            }
+        }
+        None -> None
+    }
+}
+
+-- Reports whether `needle` occurs anywhere inside `text`.
+pub fn contains(text: str, needle: str) -> |> TrueAtLeastLen<text, needle> {
+    if len(needle) > len(text) {
+        return false
+    }
+    byte_index_of(encode_utf8(text), encode_utf8(needle), 0) != None
 }
 
 -- Returns `Some(rest)` if `text` starts with `prefix`, otherwise `None`.
 pub fn strip_prefix(text: str, prefix: str) -> new ?str {
-    let n = len(prefix)
-    if n > len(text) {
+    let tb = encode_utf8(text)
+    let pb = encode_utf8(prefix)
+    if !bytes_match_at(tb, 0, pb) {
         return None
     }
-    if text[..n] == prefix {
-        Some(text[n..])
-    } else {
-        None
-    }
+    Some(slice_utf8_bytes(tb, len(pb), len(tb)))
 }
 
 -- Returns `Some(rest)` if `text` ends with `suffix`, otherwise `None`.
 pub fn strip_suffix(text: str, suffix: str) -> new ?str {
-    let n = len(suffix)
-    let m = len(text)
-    if n > m {
+    let tb = encode_utf8(text)
+    let sb = encode_utf8(suffix)
+    let cut = len(tb) - len(sb)
+    if !bytes_match_at(tb, cut, sb) {
         return None
     }
-    if text[m - n..] == suffix {
-        Some(text[..m - n])
-    } else {
-        None
-    }
+    Some(slice_utf8_bytes(tb, 0, cut))
 }
 
 -- Replaces every non-overlapping occurrence of `from` in `text` with `to`.
@@ -198,63 +389,86 @@ fn is_whitespace_scalar(ch: int) -> bool {
     }
 }
 
+fn slice_scalar_range(sc: []int, start: int, end: int) -> str {
+    let n = len(sc)
+    let mut buf: []int = []
+    var i = start
+    while i >= 0 && i < end && i < n {
+        Array::push(mut buf, sc[i])
+        i += 1
+    }
+    from_scalars(ref buf) ?? ""
+}
+
 -- Removes leading Unicode `White_Space` scalars from `text`.
 pub fn trim_start(text: str) -> str {
-    let n = len(text)
+    let sc = scalars(text)
+    let n = len(sc)
     var start = 0
-    while start < n && is_whitespace_scalar(scalar_at(text, start)) {
+    while start >= 0 && start < n && is_whitespace_scalar(sc[start]) {
         start += 1
     }
-    text[start..]
+    if start == 0 {
+        return text
+    }
+    slice_scalar_range(sc, start, n)
 }
 
 -- Removes trailing Unicode `White_Space` scalars from `text`.
 pub fn trim_end(text: str) -> str {
-    var end = len(text)
-    while end > 0 && is_whitespace_scalar(scalar_at(text, end - 1)) {
+    let sc = scalars(text)
+    let n = len(sc)
+    var end = n
+    while end > 0 && end - 1 < n && is_whitespace_scalar(sc[end - 1]) {
         end -= 1
     }
-    text[..end]
+    if end == n {
+        return text
+    }
+    slice_scalar_range(sc, 0, end)
 }
 
 -- Removes leading and trailing Unicode `White_Space` scalars from `text`.
 pub fn trim(text: str) -> str {
-    let n = len(text)
+    let sc = scalars(text)
+    let n = len(sc)
     var start = 0
-    while start < n && is_whitespace_scalar(scalar_at(text, start)) {
+    while start >= 0 && start < n && is_whitespace_scalar(sc[start]) {
         start += 1
     }
     var end = n
-    while end > start && is_whitespace_scalar(scalar_at(text, end - 1)) {
+    while end > start && end - 1 >= 0 && end - 1 < n && is_whitespace_scalar(sc[end - 1]) {
         end -= 1
     }
-    text[start..end]
+    if start == 0 && end == n {
+        return text
+    }
+    slice_scalar_range(sc, start, end)
 }
 
 -- Splits `text` into lines separated by `\n` or `\r\n`, omitting a single trailing empty line.
 pub fn lines(text: str) -> new []str {
     let mut out: []str = []
-    let n = len(text)
+    let tb = encode_utf8(text)
+    let n = len(tb)
     if n == 0 {
         return out
     }
     var start = 0
     var i = 0
-    while i < n {
-        if scalar_at(text, i) == 10 {
-            if start <= i {
-                if i > start && scalar_at(text, i - 1) == 13 {
-                    Array::push(mut out, text[start..i - 1])
-                } else {
-                    Array::push(mut out, text[start..i])
-                }
+    while i >= 0 && i < n {
+        if tb[i] == 10 {
+            var end = i
+            if end > start && end - 1 >= 0 && end - 1 < n && tb[end - 1] == 13 {
+                end -= 1
             }
+            Array::push(mut out, slice_utf8_bytes(tb, start, end))
             start = i + 1
         }
         i += 1
     }
     if start >= 0 && start < n {
-        Array::push(mut out, text[start..n])
+        Array::push(mut out, slice_utf8_bytes(tb, start, n))
     }
     out
 }

@@ -82,16 +82,22 @@ impl CallStorage {
         }
     }
 
-    fn representable(&self, depth: usize) -> bool {
+    fn total_size(&self) -> usize {
+        self.values().map(Datum::size).sum()
+    }
+
+    fn representable(&self, depth: usize, max_size: usize) -> bool {
         self.updates
             .keys()
             .all(|target| target.selection.len() <= depth)
             && self.values().all(|value| {
                 value_depth(value) <= depth
+                    && value.size() <= max_size
                     && value
                         .origins()
                         .all(|origin| origin.callback_result.is_none())
             })
+            && self.total_size() <= max_size
     }
 }
 
@@ -172,15 +178,22 @@ pub(super) fn solve_recursive_storage<'a>(
             return discovery;
         }
         // Allow compositions of the tracked paths. A recursively growing heap
-        // path or an invocation-local callback ID needs an opaque call model.
+        // path, expanding value graph, or invocation-local callback ID needs
+        // an opaque call model.
         let depth = discovery
             .functions
             .iter()
+            .filter(|function| targets.contains(&function.owner))
             .map(function_depth)
             .max()
             .unwrap_or_default()
-            .saturating_add(targets.len());
+            .saturating_add(targets.len().min(3))
+            .min(8);
+        const MAX_SUMMARY_SIZE: usize = 64;
+        const MAX_PASSES: usize = 8;
+        let mut passes = 0;
         loop {
+            passes += 1;
             let pass = collect(program, reachable_stdlib, summaries.clone(), reads);
             reads = pass.storage_read_sites.clone();
             let old_len = targets.len();
@@ -202,7 +215,13 @@ pub(super) fn solve_recursive_storage<'a>(
                 current.result = function.returns.iter().cloned().reduce(Datum::joined);
                 current.clear_activation_choices();
                 let expanded = previous.clone().join(current);
-                if !expanded.representable(depth) {
+                let prev_size = previous.total_size();
+                let next_size = expanded.total_size();
+                let exploding = passes >= 2 && next_size > prev_size.saturating_mul(2).max(32);
+                if !expanded.representable(depth, MAX_SUMMARY_SIZE)
+                    || exploding
+                    || (passes >= MAX_PASSES && &expanded != previous)
+                {
                     opaque.insert(owner);
                 }
                 next.insert(owner, expanded);

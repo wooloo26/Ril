@@ -1,0 +1,22 @@
+-- @tier T5
+-- @spec standard-library
+-- @expect-stdout "[stdlib-regex] ok"
+
+use ril/io
+use ril/regex
+use ril/testing
+
+fn main() @io -> () {
+    let re1 = match Regex::compile("^(cat|dog)+-[0-9]+$") {
+        Ok(r) -> r
+        Err(e) -> panic("regex compile failed: {e}")
+    }
+    Testing::assert_eq(Regex::is_match(re1, "catdog-42"), true)
+    Testing::assert_eq(Regex::is_match(re1, "bird-42"), false)
+    let re2 = match Regex::compile("hello", ignore_case: true) {
+        Ok(r) -> r
+        Err(e) -> panic("regex ic compile failed: {e}")
+    }
+    Testing::assert_eq(Regex::is_match(re2, "say HELLO world"), true)
+    Io::println("[stdlib-regex] ok")
+}

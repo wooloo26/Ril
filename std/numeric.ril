@@ -28,20 +28,28 @@ pub fn to_int_exact(x: f64) -> new ?int {
     }
 }
 
--- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
---
--- ```ril
--- assert(Numeric::parse_int("-42") == Some(-42))
--- assert(Numeric::parse_int("abc") == None)
--- ```
-pub fn parse_int(text: str) -> new ?int {
-    let n = len(text)
+fn digit_value(b: int) -> int {
+    if b >= 48 && b <= 57 {
+        b - 48
+    } else if b >= 65 && b <= 90 {
+        b - 55
+    } else if b >= 97 && b <= 122 {
+        b - 87
+    } else {
+        -1
+    }
+}
+
+-- Parses a signed arbitrary-precision `int` in base `radix` (`2..=36`) without surrounding whitespace.
+pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
+    let data = String::encode_utf8(text)
+    let n = len(data)
     if n == 0 {
         return None
     }
     var idx = 0
     var neg = false
-    let first = String::scalar_at(text, 0)
+    let first = data[0]
     if first == 45 {
         neg = true
         idx = 1
@@ -53,17 +61,27 @@ pub fn parse_int(text: str) -> new ?int {
     }
     var acc = 0
     for idx..n as i {
-        let ch = String::scalar_at(text, i)
-        if ch < 48 || ch > 57 {
+        let d = digit_value(data[i])
+        if d < 0 || d >= radix {
             return None
         }
-        acc = acc * 10 + (ch - 48)
+        acc = acc * radix + d
     }
     if neg {
         Some(-acc)
     } else {
         Some(acc)
     }
+}
+
+-- Parses a signed base-10 arbitrary-precision `int` without surrounding whitespace.
+--
+-- ```ril
+-- assert(Numeric::parse_int("-42") == Some(-42))
+-- assert(Numeric::parse_int("abc") == None)
+-- ```
+pub fn parse_int(text: str) -> new ?int {
+    parse_int_radix(text, 10)
 }
 
 -- Total ordering on `int`.
@@ -151,7 +169,7 @@ pub fn max(a: int, b: int) -> |> AtLeast<a> |> AtLeast<b> {
     }
 }
 
--- Restricts `x` to the inclusive range `[lo, hi]`.
+-- Clamps `x` into the closed interval `[lo, hi]` (requires `lo <= hi`).
 pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> |> Between<lo, hi> {
     if x < lo {
         lo

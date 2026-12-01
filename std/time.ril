@@ -1,9 +1,12 @@
--- Standard Time module: monotonic clock and thread sleep primitives plus simple helpers.
+-- Standard Time module: monotonic clock and thread sleep primitives plus helpers.
 
 use ril/proof::Nat
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
 pub fn now_ms() @io -> |> Nat
+
+-- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@io`).
+pub fn now_ns() @io -> |> Nat
 
 -- Blocks the current thread for at least `ms` milliseconds (`@io`).
 pub fn sleep_ms(ms |> Nat) @io -> ()
@@ -26,6 +29,16 @@ pub fn elapsed_ms(since_ms |> Nat) @io -> |> Nat {
     }
 }
 
+-- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@io`).
+pub fn elapsed_ns(since_ns |> Nat) @io -> |> Nat {
+    let diff = now_ns() - since_ns
+    if diff < 0 {
+        0
+    } else {
+        diff
+    }
+}
+
 -- Executes `action` and returns `(result, elapsed_ms)` (`@io`).
 --
 -- ```ril
@@ -39,4 +52,22 @@ pub fn measure_ms<T>(via action: fn() @& -> T) @io -> new (T, int) {
     let start = now_ms()
     let out = action()
     (out, elapsed_ms(start))
+}
+
+-- Executes `action` and returns `(result, elapsed_ns)` (`@io`).
+pub fn measure_ns<T>(via action: fn() @& -> T) @io -> new (T, int) {
+    let start = now_ns()
+    let out = action()
+    (out, elapsed_ns(start))
+}
+
+-- Mockable monotonic clock effect for deterministic tests without `@io`.
+pub eff Clock {
+    fn now_ns() -> |> Nat
+}
+
+-- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
+    with Clock::now_ns = \-> now_ns()
+    action()
 }

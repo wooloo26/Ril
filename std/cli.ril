@@ -1,0 +1,154 @@
+-- Standard Cli module: pure command-line argument parser (no `@io`).
+
+use ril/array
+use ril/core::(Err, None, Ok, Some, len)
+use ril/set
+use ril/string
+
+-- Specification of known boolean flags and value-taking options.
+pub type Spec(.{
+    flags: []str = [],
+    options: []str = [],
+    multi_options: []str = [],
+})
+
+-- Parsed command-line arguments returned by `Cli::parse`.
+pub type Parsed = .{
+    flags: Set<str>,
+    options: [str: str],
+    multi: [str: []str],
+    positionals: []str,
+}
+
+-- Reports whether boolean flag `name` (without leading `--`) was present in `p`.
+pub fn has_flag(via p: Parsed, name: str) -> bool {
+    Set::contains(ref p.flags, name)
+}
+
+-- Returns the single value for option `name`, or `None`.
+pub fn get_opt(via p: Parsed, name: str) -> new ?str {
+    match p.options?[name] {
+        Some(v) -> Some(v)
+        None -> None
+    }
+}
+
+-- Returns all values recorded for repeatable option `name`.
+pub fn get_multi(via p: Parsed, name: str) -> new []str {
+    let mut out: []str = []
+    if let Some(xs) = p.multi?[name] {
+        for xs as x {
+            Array::push(mut out, x)
+        }
+    }
+    out
+}
+
+-- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
+pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
+    let flag_set = Set::from_array(spec.flags)
+    let opt_set = Set::from_array(spec.options)
+    let multi_set = Set::from_array(spec.multi_options)
+
+    let parsed: Parsed = {
+        let mut flags: Set<str> = Set::empty<str>()
+        let mut options: [str: str] = [:]
+        let mut multi: [str: []str] = [:]
+        let mut positionals: []str = []
+
+        let n = len(argv)
+        var i = 0
+        var rest_positional = false
+        while i >= 0 && i < n {
+            let tok = argv[i]
+            if rest_positional {
+                Array::push(mut positionals, tok)
+                i += 1
+                continue
+            }
+            if tok == "--" {
+                rest_positional = true
+                i += 1
+                continue
+            }
+            if let Some(long_body) = String::strip_prefix(tok, "--") {
+                let (name, inline_val) = match String::split_once(long_body, "=") {
+                    Some((k, v)) -> (k, Some(v))
+                    None -> (long_body, None)
+                }
+                if Set::contains(ref flag_set, name) {
+                    if inline_val != None {
+                        return Err("flag '--{name}' does not accept a value")
+                    }
+                    Set::insert(mut flags, name)
+                    i += 1
+                    continue
+                }
+                if Set::contains(ref opt_set, name) {
+                    let val = match inline_val {
+                        Some(v) -> v
+                        None -> {
+                            if i + 1 >= n {
+                                return Err("option '--{name}' requires a value")
+                            }
+                            i += 1
+                            argv[i]
+                        }
+                    }
+                    options[name] = val
+                    i += 1
+                    continue
+                }
+                if Set::contains(ref multi_set, name) {
+                    let val = match inline_val {
+                        Some(v) -> v
+                        None -> {
+                            if i + 1 >= n {
+                                return Err("option '--{name}' requires a value")
+                            }
+                            i += 1
+                            argv[i]
+                        }
+                    }
+                    let updated = {
+                        let mut prev: []str = []
+                        if let Some(xs) = multi?[name] {
+                            for xs as item {
+                                Array::push(mut prev, item)
+                            }
+                        }
+                        Array::push(mut prev, val)
+                        prev
+                    }
+                    multi[name] = updated
+                    i += 1
+                    continue
+                }
+                return Err("unknown option '--{name}'")
+            }
+            if String::starts_with(tok, "-") && len(tok) > 1 {
+                let short = String::strip_prefix(tok, "-") ?? ""
+                if Set::contains(ref flag_set, short) {
+                    Set::insert(mut flags, short)
+                    i += 1
+                    continue
+                }
+                if Set::contains(ref opt_set, short) {
+                    if i + 1 >= n {
+                        return Err("option '-{short}' requires a value")
+                    }
+                    i += 1
+                    options[short] = argv[i]
+                    i += 1
+                    continue
+                }
+                return Err("unknown option '-{short}'")
+            }
+            Array::push(mut positionals, tok)
+            i += 1
+        }
+
+        Parsed.{ flags, options, multi, positionals }
+    }
+    Ok(parsed)
+}

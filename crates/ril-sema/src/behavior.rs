@@ -784,7 +784,31 @@ impl<'a> Collector<'a> {
                     Intrinsic::ArrayInsert => {
                         // Call sites check `program.proved_ops`; unproved calls fail E0362.
                     }
-                    Intrinsic::Print | Intrinsic::FileRead | Intrinsic::FileWrite => {
+                    Intrinsic::Print
+                    | Intrinsic::Eprint
+                    | Intrinsic::ReadStdinBytes
+                    | Intrinsic::FileRead
+                    | Intrinsic::FileWrite
+                    | Intrinsic::EnvArgs
+                    | Intrinsic::EnvVar
+                    | Intrinsic::EnvVars
+                    | Intrinsic::EnvCurrentDir
+                    | Intrinsic::FsReadBytes
+                    | Intrinsic::FsWriteBytes
+                    | Intrinsic::FsReadDir
+                    | Intrinsic::FsMetadata
+                    | Intrinsic::FsCanonicalize
+                    | Intrinsic::FsCreateDirAll
+                    | Intrinsic::FsRemoveFile
+                    | Intrinsic::FsRemoveDirAll
+                    | Intrinsic::FsRename
+                    | Intrinsic::FsMakeTempDir
+                    | Intrinsic::ProcRun
+                    | Intrinsic::ProcExit
+                    | Intrinsic::ProcSpawn
+                    | Intrinsic::ProcWait
+                    | Intrinsic::ProcTryWait
+                    | Intrinsic::ProcKill => {
                         self.seed(
                             owner,
                             BKind::Diverge,

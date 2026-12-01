@@ -1,10 +1,12 @@
--- Spec-to-Test E0xxx traceability analyzer.
+-- E0xxx traceability and bidirectional SPEC <-> codes.rs parity analysis.
 
-use ril/file
-use pkg/text
+use ril/array
+use ril/fs
+use pkg/spec
 
-pub type TraceabilityReport = .{
+pub type TraceReport = .{
     spec_code_count: int,
+    rust_code_count: int,
     covered_code_count: int,
     suite_files: int,
     compile_fail_files: int,
@@ -14,226 +16,108 @@ pub type TraceabilityReport = .{
     errors: []str,
 }
 
-fn collect_codes_in_range(
-    chars: []int,
-    start: int,
-    end: int,
-    mut target: [str: bool],
-    mut order: []str,
-) -> () {
-    var i = start
-    let n = len(chars)
-    while i >= 0 && i + 5 <= end && i + 5 <= n {
-        if Text::is_e_code_at(chars, i, end) {
-            let code = Text::slice_to_str(chars, i, i + 5)
-            if !Map::contains(ref target, code) {
-                target[code] = true
-                Array::push(mut order, code)
+fn scan_files(
+    paths: []str,
+    spec_set: Set<str>,
+    mut covered: Set<str>,
+    mut unknown_seen: Set<str>,
+    mut unknown_list: []str,
+    mut errors: []str,
+) @io -> int {
+    var count = 0
+    for paths as path {
+        count += 1
+        match Fs::read_text(path) {
+            Ok(text) -> {
+                let found = Spec::scan_codes(text)
+                for found as code {
+                    if Set::contains(ref spec_set, code) {
+                        Set::insert(mut covered, code)
+                    } else if !Set::contains(ref unknown_seen, code) {
+                        Set::insert(mut unknown_seen, code)
+                        Array::push(mut unknown_list, "{code} (referenced in {path})")
+                    }
+                }
             }
-            i += 5
-        } else {
-            i += 1
+            Err(err) -> Array::push(mut errors, "could not read {path}: {err}")
         }
     }
-}
-
-fn scan_directive_line(
-    chars: []int,
-    start: int,
-    end: int,
-    prefix_case: []int,
-    prefix_marker: []int,
-    prefix_primary: []int,
-    tok_compile_fail: []int,
-    tok_compat_fail: []int,
-    mut covered: [str: bool],
-    mut order: []str,
-) -> () {
-    let s = Text::trim_left(chars, start, end)
-    let e = Text::trim_right(chars, s, end)
-    if Text::starts_with_scalars(chars, start, end, prefix_case) {
-        var p = start + 9
-        while p >= 0 && p + 12 <= e {
-            if Text::starts_with_scalars(chars, p, e, tok_compile_fail) {
-                let cs = Text::trim_left(chars, p + 13, e)
-                collect_codes_in_range(chars, cs, cs + 5, mut covered, mut order)
-                break
-            } else if Text::starts_with_scalars(chars, p, e, tok_compat_fail) {
-                let cs = Text::trim_left(chars, p + 12, e)
-                collect_codes_in_range(chars, cs, cs + 5, mut covered, mut order)
-                break
-            }
-            p += 1
-        }
-    } else if Text::starts_with_scalars(chars, s, e, prefix_marker) {
-        collect_codes_in_range(chars, s + 5, e, mut covered, mut order)
-    } else if Text::starts_with_scalars(chars, start, end, prefix_primary) {
-        collect_codes_in_range(chars, start + 19, e, mut covered, mut order)
-    }
-}
-
-fn scan_suite_codes(source: str, mut covered: [str: bool], mut order: []str) -> () {
-    let chars = String::scalars(source)
-    let lines = Text::split_lines(chars)
-    let prefix_case = String::scalars("-- @case ")
-    let prefix_marker = String::scalars("-- ^ ")
-    let prefix_primary = String::scalars("-- @expect-primary ")
-    let tok_compile_fail = String::scalars("compile-fail ")
-    let tok_compat_fail = String::scalars("compat-fail ")
-
-    var idx = 0
-    let total = len(lines)
-    while idx >= 0 && idx < total {
-        let span = lines[idx]
-        scan_directive_line(
-            chars,
-            span.start,
-            span.end,
-            prefix_case,
-            prefix_marker,
-            prefix_primary,
-            tok_compile_fail,
-            tok_compat_fail,
-            mut covered,
-            mut order,
-        )
-        idx += 1
-    }
-}
-
-fn scan_compile_fail_md_codes(source: str, mut covered: [str: bool], mut order: []str) -> () {
-    let chars = String::scalars(source)
-    let lines = Text::split_lines(chars)
-    let prefix_case = String::scalars("-- @case ")
-    let prefix_marker = String::scalars("-- ^ ")
-    let prefix_primary = String::scalars("-- @expect-primary ")
-    let tok_compile_fail = String::scalars("compile-fail ")
-    let tok_compat_fail = String::scalars("compat-fail ")
-    let lang_ril = String::scalars("ril")
-
-    var in_ril_fence = false
-    var fence_ticks = 0
-    var idx = 0
-    let total = len(lines)
-    while idx >= 0 && idx < total {
-        let span = lines[idx]
-        let s = Text::trim_left(chars, span.start, span.end)
-        let e = Text::trim_right(chars, s, span.end)
-        let ticks = Text::count_leading(chars, s, e, Text::CH_BACKTICK)
-
-        if in_ril_fence {
-            if ticks >= fence_ticks && s + ticks == e {
-                in_ril_fence = false
-                fence_ticks = 0
-            } else {
-                scan_directive_line(
-                    chars,
-                    span.start,
-                    span.end,
-                    prefix_case,
-                    prefix_marker,
-                    prefix_primary,
-                    tok_compile_fail,
-                    tok_compat_fail,
-                    mut covered,
-                    mut order,
-                )
-            }
-        } else if ticks >= 3 {
-            let info_s = Text::trim_left(chars, s + ticks, e)
-            let info_e = Text::trim_right(chars, info_s, e)
-            if info_e - info_s == 3 && Text::starts_with_scalars(chars, info_s, info_e, lang_ril) {
-                in_ril_fence = true
-                fence_ticks = ticks
-            }
-        }
-        idx += 1
-    }
-}
-
-fn scan_case_toml_codes(source: str, mut covered: [str: bool], mut order: []str) -> () {
-    let chars = String::scalars(source)
-    let lines = Text::split_lines(chars)
-    let prefix_expect = String::scalars("expect_code")
-
-    var idx = 0
-    let total = len(lines)
-    while idx >= 0 && idx < total {
-        let span = lines[idx]
-        let s = Text::trim_left(chars, span.start, span.end)
-        let e = Text::trim_right(chars, s, span.end)
-        if Text::starts_with_scalars(chars, s, e, prefix_expect) {
-            collect_codes_in_range(chars, s, e, mut covered, mut order)
-        }
-        idx += 1
-    }
+    count
 }
 
 pub fn analyze_traceability(
     spec_codes: []str,
+    rust_codes: []str,
     suite_paths: []str,
     compile_fail_paths: []str,
     case_paths: []str,
-) @io -> new TraceabilityReport {
-    let mut spec_set: [str: bool] = [:]
-    for spec_codes as code {
-        spec_set[code] = true
-    }
-
-    let mut covered: [str: bool] = [:]
-    let mut covered_order: []str = []
+) @io -> new TraceReport {
+    let spec_set = Set::from_array(spec_codes)
+    let rust_set = Set::from_array(rust_codes)
+    let mut covered: Set<str> = Set::empty<str>()
+    let mut unknown_seen: Set<str> = Set::empty<str>()
+    let mut unknown_codes: []str = []
     let mut errors: []str = []
 
-    for suite_paths as path {
-        match File::read(path) {
-            Ok(content) -> scan_suite_codes(content, mut covered, mut covered_order)
-            Err(err) -> Array::push(mut errors, "failed to read {path}: {err}")
+    -- Bidirectional SPEC.md <-> crates/ril-source/src/codes.rs parity check.
+    for rust_codes as rc {
+        if !Set::contains(ref spec_set, rc) {
+            Array::push(mut errors, "codes.rs defines {rc} which is missing from doc/SPEC.md")
+        }
+    }
+    for spec_codes as sc {
+        if !Set::contains(ref rust_set, sc) {
+            Array::push(
+                mut errors,
+                "doc/SPEC.md documents {sc} which is missing from crates/ril-source/src/codes.rs",
+            )
         }
     }
 
-    for compile_fail_paths as path {
-        match File::read(path) {
-            Ok(content) -> scan_compile_fail_md_codes(content, mut covered, mut covered_order)
-            Err(err) -> Array::push(mut errors, "failed to read {path}: {err}")
-        }
-    }
+    let suite_files = scan_files(
+        suite_paths,
+        spec_set,
+        mut covered,
+        mut unknown_seen,
+        mut unknown_codes,
+        mut errors,
+    )
+    let compile_fail_files = scan_files(
+        compile_fail_paths,
+        spec_set,
+        mut covered,
+        mut unknown_seen,
+        mut unknown_codes,
+        mut errors,
+    )
+    let case_files = scan_files(
+        case_paths,
+        spec_set,
+        mut covered,
+        mut unknown_seen,
+        mut unknown_codes,
+        mut errors,
+    )
 
-    for case_paths as path {
-        match File::read(path) {
-            Ok(content) -> scan_case_toml_codes(content, mut covered, mut covered_order)
-            Err(err) -> Array::push(mut errors, "failed to read {path}: {err}")
-        }
-    }
-
-    let mut uncovered: []str = []
-    var covered_count = 0
+    let mut uncovered_codes: []str = []
+    var covered_code_count = 0
     for spec_codes as code {
-        match covered?[code] {
-            Some(_) -> { covered_count += 1 }
-            None -> Array::push(mut uncovered, code)
+        if Set::contains(ref covered, code) {
+            covered_code_count += 1
+        } else {
+            Array::push(mut uncovered_codes, code)
         }
     }
 
-    let mut unknown: []str = []
-    var ci = 0
-    let cn = len(ref covered_order)
-    while ci >= 0 && ci < cn {
-        let code = covered_order[ci]
-        match spec_set?[code] {
-            Some(_) -> ()
-            None -> Array::push(mut unknown, code)
-        }
-        ci += 1
-    }
-
-    TraceabilityReport.{
+    TraceReport.{
         spec_code_count: len(spec_codes),
-        covered_code_count: covered_count,
-        suite_files: len(suite_paths),
-        compile_fail_files: len(compile_fail_paths),
-        case_files: len(case_paths),
-        uncovered_codes: uncovered,
-        unknown_codes: unknown,
+        rust_code_count: len(rust_codes),
+        covered_code_count,
+        suite_files,
+        compile_fail_files,
+        case_files,
+        uncovered_codes,
+        unknown_codes,
         errors,
     }
 }

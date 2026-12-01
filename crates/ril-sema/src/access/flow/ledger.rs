@@ -38,10 +38,12 @@ impl Ledger {
             .chain(self.holds.iter_mut().map(|(_, value)| value))
         {
             value.remap_results(&carried, age_choices);
+            value.age_linear(age_choices);
         }
         let age_value = |value: &mut Datum| {
             value.compact_snapshot(local_data);
             value.remap_results(&carried, age_choices);
+            value.age_linear(age_choices);
             value.transform(&mut |origin| {
                 origin.region.age_allocation(local(origin.region.source));
                 origin.dependencies = std::mem::take(&mut origin.dependencies)

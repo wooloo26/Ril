@@ -131,7 +131,7 @@ Cases are tagged with tiers `T0` through `T7` to guide bring-up of a new or self
 
 ## Differential Equivalence Gate
 
-Running `conformance_check --diff <REF_BIN> <CUT_BIN>` executes the corpus on both compilers and compares only normative observables:
+Running `conformance_check --diff <REF_BIN>` (either the native Ril runner in `tools/conformance_check` or the Python runner in `scripts/`) executes the corpus on both compilers and compares only normative observables:
 
 1. **Verdict equivalence**: `accept(REF, P) == accept(CUT, P)` with **zero unsound accepts** (`REF` rejects, `CUT` accepts).
 2. **Diagnostic code equivalence**: rejected cases emit the expected `E0xxx` code at the expected line.

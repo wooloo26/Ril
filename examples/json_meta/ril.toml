@@ -1,0 +1,3 @@
+[package]
+name = "json_meta"
+entry = "src/main.ril"

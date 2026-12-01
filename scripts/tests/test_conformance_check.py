@@ -195,7 +195,7 @@ def test_load_standalone_case_schema(tmp_path: Path) -> None:
 def test_discover_repo_behavior_and_compile_fail_buckets() -> None:
     root = Path(__file__).resolve().parents[2]
     behavior = discover_behavior_cases(root / "conformance" / "behavior")
-    assert len(behavior) == 7
+    assert len(behavior) == 12
     assert any(c.case_id == "behavior/t2_memory_gc" and c.gc_stress for c in behavior)
     assert all(c.expect_stdout for c in behavior)
 

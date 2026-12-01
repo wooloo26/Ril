@@ -18,6 +18,26 @@ impl Analyzer<'_> {
         if let Some(statement) = self.program.hir.definition(id).stmt {
             ctx.scope = self.ast(ctx.file).stmt(statement).span;
         }
+        let is_nested = outer.slots.keys().any(|decl| {
+            self.binding_scopes.get(decl).is_some_and(|scope| {
+                scope.file == ctx.scope.file
+                    && scope.start <= ctx.scope.start
+                    && ctx.scope.end <= scope.end
+            })
+        });
+        let filtered_outer;
+        let outer = if is_nested {
+            outer
+        } else {
+            let mut clean = Ledger::default();
+            for (&decl, slot) in &outer.slots {
+                if decl.file == ctx.file && !self.binding_scopes.contains_key(&decl) {
+                    clean.slots.insert(decl, slot.clone());
+                }
+            }
+            filtered_outer = clean;
+            &filtered_outer
+        };
         ctx.in_function = true;
         ctx.set_caller_storage(outer);
         ctx.runtime = !fun.is_meta && !fun.is_proof;
@@ -279,6 +299,27 @@ impl Analyzer<'_> {
             mut updates,
             flow: mut storage_flow,
         } = storage::StorageExit::join(&exits);
+        let returned_new = !ctx.return_values.is_empty()
+            && ctx.return_values.iter().all(|value| value.requires_new);
+        if ctx.expected == Mode::New
+            && returned_new
+            && return_sources.is_empty()
+            && ctx.via.is_empty()
+            && member_axes.is_empty()
+            && captures.is_empty()
+            && updates.is_empty()
+            && storage_flow.is_none()
+            && ctx.return_values.iter().map(Datum::size).sum::<usize>() > 16
+            && ctx.return_values.iter().all(Datum::is_pure_fresh_return)
+        {
+            let root_access = ctx
+                .return_values
+                .iter()
+                .flat_map(|v| v.roots.iter().map(|r| r.mode))
+                .max()
+                .unwrap_or(Access::Immutable);
+            ctx.return_values = vec![Datum::source(ctx.owner, root_access, true)];
+        }
         calls::seal_call_allocations(
             &mut self.callback_results,
             ctx.return_values
@@ -306,8 +347,7 @@ impl Analyzer<'_> {
             via: ctx.via,
             member_axes,
             return_sources: return_sources.into_iter().collect(),
-            returned_new: !ctx.return_values.is_empty()
-                && ctx.return_values.iter().all(|value| value.requires_new),
+            returned_new,
             returns: ctx.return_values,
             updates,
             storage_flow,

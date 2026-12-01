@@ -4,6 +4,7 @@ pub(crate) const UNWIND_NONE: u8 = 0;
 pub(crate) const UNWIND_PANIC: u8 = 1;
 pub(crate) const UNWIND_ABORT: u8 = 2;
 pub(crate) const UNWIND_CTL_ABORT: u8 = 3;
+pub(crate) const UNWIND_EXIT: u8 = 4;
 
 #[derive(Default)]
 pub(crate) enum UnwindState {
@@ -18,6 +19,7 @@ pub(crate) enum UnwindState {
         op: u64,
         args: Value,
     },
+    Exit(i32),
 }
 
 #[derive(Default)]
@@ -29,6 +31,7 @@ pub struct Runtime {
     suspended: Vec<UnwindState>,
     pub(crate) ctl: crate::ctl::State,
     clock_origin: Option<std::time::Instant>,
+    pub(crate) procs: crate::sys::ProcTable,
 }
 
 const _: () = {
@@ -46,6 +49,18 @@ impl Runtime {
             .clock_origin
             .get_or_insert_with(std::time::Instant::now);
         i64::try_from(origin.elapsed().as_millis()).unwrap_or(i64::MAX)
+    }
+
+    pub(crate) fn now_ns(&mut self) -> i64 {
+        let origin = *self
+            .clock_origin
+            .get_or_insert_with(std::time::Instant::now);
+        i64::try_from(origin.elapsed().as_nanos()).unwrap_or(i64::MAX)
+    }
+
+    pub(crate) fn begin_exit(&mut self, code: i32) {
+        self.unwind_state = UnwindState::Exit(code);
+        self.unwinding = UNWIND_EXIT;
     }
 
     pub fn raise(&mut self, message: impl Into<String>) {
@@ -153,6 +168,10 @@ impl Runtime {
                     };
                     self.unwinding = UNWIND_CTL_ABORT;
                 }
+                UnwindState::Exit(code) => {
+                    self.unwind_state = UnwindState::Exit(code);
+                    self.unwinding = UNWIND_EXIT;
+                }
             }
         }
     }
@@ -161,6 +180,9 @@ impl Runtime {
         if let Some(message) = self.take_panic() {
             eprintln!("[RIL_RT_PANIC] {message}");
             return 1;
+        }
+        if let UnwindState::Exit(code) = self.take_unwind() {
+            return code;
         }
         match self.gc.object(value) {
             Some(Object::Tag(tag, values)) if tag == "Err" => {

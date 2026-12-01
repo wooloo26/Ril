@@ -1,0 +1,235 @@
+-- Standard Fs module: host filesystem primitives, linear TempDir RAII, and mockable effect facade.
+
+use ril/array
+use ril/core::(Err, None, Ok, Some)
+use ril/path
+use ril/string
+
+-- Coarse filesystem entry kind returned by `read_dir` and `metadata`.
+pub type FileKind {
+    File
+    Dir
+    Symlink
+    Other
+}
+
+-- Directory entry returned by `Fs::read_dir`.
+pub type DirEntry = .{ name: str, kind: FileKind }
+
+-- File metadata returned by `Fs::metadata`.
+pub type Metadata = .{
+    kind: FileKind,
+    size: int,
+    readonly: bool,
+    modified_ms: int,
+}
+
+-- Reads the entire contents of `path` as raw `bytes` (`@io`).
+pub fn read_bytes(path: str) @io -> new !<bytes, str>
+
+-- Writes raw `data` to `path`, creating or truncating it (`@io`).
+pub fn write_bytes(path: str, data: bytes) @io -> new !<(), str>
+
+fn read_dir_raw(path: str) @io -> new !<[](str, int), str>
+
+fn metadata_raw(path: str) @io -> new !<(int, int, bool, int), str>
+
+-- Resolves all symlinks and returns the canonical absolute path (`@io`).
+pub fn canonicalize(path: str) @io -> new !<str, str>
+
+-- Recursively creates directory `path` and any missing parents (`@io`).
+pub fn create_dir_all(path: str) @io -> new !<(), str>
+
+-- Removes the file at `path` (`@io`).
+pub fn remove_file(path: str) @io -> new !<(), str>
+
+-- Recursively removes directory `path` and all of its contents (`@io`).
+pub fn remove_dir_all(path: str) @io -> new !<(), str>
+
+-- Renames or moves `from` to `to` (`@io`).
+pub fn rename(from: str, to: str) @io -> new !<(), str>
+
+fn make_temp_dir(prefix: str) @io -> new !<str, str>
+
+fn decode_kind(tag: int) -> new FileKind {
+    match tag {
+        0 -> FileKind::File
+        1 -> FileKind::Dir
+        2 -> FileKind::Symlink
+        _ -> FileKind::Other
+    }
+}
+
+-- Reads the entire contents of `path` as UTF-8 text (`@io`).
+pub fn read_text(path: str) @io -> new !<str, str> {
+    let raw = read_bytes(path)?
+    match String::decode_utf8(raw) {
+        Some(text) -> Ok(text)
+        None -> Err("file is not valid UTF-8: {path}")
+    }
+}
+
+-- Writes UTF-8 `text` to `path`, creating or truncating it (`@io`).
+pub fn write_text(path: str, text: str) @io -> new !<(), str> {
+    write_bytes(path, String::encode_utf8(text))
+}
+
+-- Reads sorted entries of directory `path` (`@io`).
+pub fn read_dir(path: str) @io -> new !<[]DirEntry, str> {
+    let raw = read_dir_raw(path)?
+    let mut out: []DirEntry = []
+    for raw as (name, tag) {
+        Array::push(mut out, DirEntry.{ name, kind: decode_kind(tag) })
+    }
+    Ok(out)
+}
+
+-- Queries filesystem metadata for `path` (`@io`).
+pub fn metadata(path: str) @io -> new !<Metadata, str> {
+    let (tag, size, readonly, modified_ms) = metadata_raw(path)?
+    Ok(
+        Metadata.{
+            kind: decode_kind(tag),
+            size,
+            readonly,
+            modified_ms,
+        },
+    )
+}
+
+-- Reports whether `path` exists on disk (`@io`).
+pub fn exists(path: str) @io -> bool {
+    match metadata_raw(path) {
+        Ok(_) -> true
+        Err(_) -> false
+    }
+}
+
+-- Reports whether `path` exists and is a regular file (`@io`).
+pub fn is_file(path: str) @io -> bool {
+    match metadata_raw(path) {
+        Ok((tag, _, _, _)) -> tag == 0
+        Err(_) -> false
+    }
+}
+
+-- Reports whether `path` exists and is a directory (`@io`).
+pub fn is_dir(path: str) @io -> bool {
+    match metadata_raw(path) {
+        Ok((tag, _, _, _)) -> tag == 1
+        Err(_) -> false
+    }
+}
+
+-- Copies file `src` to `dst`, creating parent directories of `dst` if needed (`@io`).
+pub fn copy_file(src: str, dst: str) @io -> new !<(), str> {
+    let data = read_bytes(src)?
+    if let Some(dir) = Path::parent(dst) {
+        create_dir_all(dir)?
+    }
+    write_bytes(dst, data)
+}
+
+-- Recursively copies directory `src` into `dst` (`@io`).
+pub fn copy_dir_all(src: str, dst: str) @io -> new !<(), str> {
+    create_dir_all(dst)?
+    let entries = read_dir(src)?
+    for entries as entry {
+        let from = Path::join(src, entry.name)
+        let to = Path::join(dst, entry.name)
+        match entry.kind {
+            FileKind::Dir -> copy_dir_all(from, to)?
+            FileKind::File -> copy_file(from, to)?
+            _ -> ()
+        }
+    }
+    Ok()
+}
+
+fn walk_into(
+    dir: str,
+    should_skip_dir: fn(str) -> bool,
+    mut out: []str,
+) @io -> new !<(), str> {
+    let entries = read_dir(dir)?
+    for entries as entry {
+        let full = Path::join(dir, entry.name)
+        match entry.kind {
+            FileKind::Dir -> {
+                if !should_skip_dir(entry.name) {
+                    walk_into(full, should_skip_dir, mut out)?
+                }
+            }
+            FileKind::File -> Array::push(mut out, full)
+            _ -> ()
+        }
+    }
+    Ok()
+}
+
+-- Recursively collects all regular file paths under `root`, pruning directories where `should_skip_dir(name)` is true (`@io`).
+pub fn walk(root: str, should_skip_dir: fn(str) -> bool) @io -> new !<[]str, str> {
+    if is_file(root) {
+        let single: []str = [Path::normalize(root)]
+        return Ok(single)
+    }
+    let frozen: []str = {
+        let mut out: []str = []
+        walk_into(root, should_skip_dir, mut out)?
+        out
+    }
+    Ok(frozen)
+}
+
+-- Must-consume linear handle owning a unique temporary directory on disk.
+-- Consume with `Fs::remove_temp_dir`, `Fs::cleanup_temp_dir` (safe in `defer`), or `Fs::keep_temp_dir`.
+pub opaque linear type TempDir(str)
+
+-- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
+pub fn temp_dir(prefix: str = "ril-") @io -> new !<TempDir, str> {
+    let dir = make_temp_dir(prefix)?
+    Ok(TempDir::(dir))
+}
+
+-- Observes the path of a linear `TempDir` without consuming it.
+pub fn temp_path(ref d: TempDir) -> str {
+    d::_
+}
+
+-- Consumes `d` and removes its directory tree, returning any I/O error (`@io`).
+pub fn remove_temp_dir(d: TempDir) @io -> new !<(), str> {
+    let TempDir::(path) = d
+    remove_dir_all(path)
+}
+
+-- Best-effort non-panicking `defer`-safe cleanup that consumes `d` and deletes its directory (`@io`).
+pub fn cleanup_temp_dir(d: TempDir) @io -> () {
+    let TempDir::(path) = d
+    match remove_dir_all(path) {
+        Ok() -> ()
+        Err(_) -> ()
+    }
+}
+
+-- Consumes `d` without deleting the directory and returns its path.
+pub fn keep_temp_dir(d: TempDir) -> str {
+    let TempDir::(path) = d
+    path
+}
+
+-- Mockable filesystem capability for deterministic tests without `@io`.
+pub eff Ops {
+    fn read_bytes(path: str) -> new !<bytes, str>
+    fn write_bytes(path: str, data: bytes) -> new !<(), str>
+    fn read_dir(path: str) -> new !<[]DirEntry, str>
+    fn metadata(path: str) -> new !<Metadata, str>
+}
+
+-- Executes `action` with `Fs::Ops` bridged to the host filesystem (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
+    with Ops::read_bytes = \p -> read_bytes(p)
+    with Ops::write_bytes = \p, d -> write_bytes(p, d)
+    with Ops::read_dir = read_dir
+    with Ops::metadata = metadata
+    action()
+}

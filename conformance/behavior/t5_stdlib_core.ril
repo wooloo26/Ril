@@ -1,0 +1,107 @@
+-- @tier T5
+-- @spec standard-library
+-- @expect-stdout "[stdlib-core] ok"
+
+use ril/bytes
+use ril/cli
+use ril/diff
+use ril/fmt
+use ril/io
+use ril/map
+use ril/numeric
+use ril/path
+use ril/string
+use ril/testing
+
+fn main() @io -> () {
+    let mut b = String::builder()
+    String::push_str(mut b, "你好")
+    String::push_str(mut b, "，")
+    String::push_line(mut b, "Ril")
+    let built = String::finish_builder(mut b)
+    Testing::assert_eq(built, "你好，Ril\n")
+    Testing::assert_eq(String::starts_with(built, "你好"), true)
+    Testing::assert_eq(String::ends_with(built, "Ril\n"), true)
+    Testing::assert_eq(String::index_of("a/b/c", "/"), Some(1))
+    Testing::assert_eq(String::last_index_of("a/b/c", "/"), Some(3))
+    Testing::assert_eq(String::split_once("k=v=w", "="), Some(("k", "v=w")))
+    Testing::assert_eq(String::rsplit_once("a.b.c", "."), Some(("a.b", "c")))
+    Testing::assert_eq(String::split_whitespace("  one\t two\nthree  "), ["one", "two", "three"])
+    Testing::assert_eq(String::lines("x\r\ny\nz"), ["x", "y", "z"])
+    Testing::assert_eq(String::from_scalar(65), Some("A"))
+    Testing::assert_eq(String::is_ascii_digit(53), true)
+    Testing::assert_eq(String::is_ascii_hex(102), true)
+
+    let raw = bytes"hello-ril"
+    Testing::assert_eq(Bytes::index_of(raw, bytes"ril"), Some(6))
+    Testing::assert_eq(Bytes::last_index_of(bytes"ababa", bytes"ba"), Some(3))
+    Testing::assert_eq(Bytes::strip_prefix(raw, bytes"hello-"), Some(bytes"ril"))
+    Testing::assert_eq(Bytes::strip_suffix(raw, bytes"-ril"), Some(bytes"hello"))
+    let hex = Bytes::to_hex_bytes(bytes"Hi")
+    Testing::assert_eq(hex, bytes"4869")
+    Testing::assert_eq(Bytes::from_hex_bytes(hex), Some(bytes"Hi"))
+
+    Testing::assert_eq(Numeric::parse_int("-12345"), Some(-12345))
+    Testing::assert_eq(Numeric::parse_int(String::trim("  -12345  ")), Some(-12345))
+    Testing::assert_eq(Numeric::parse_int_radix("ff", 16), Some(255))
+    Testing::assert_eq(Numeric::parse_int_radix("-1010", 2), Some(-10))
+
+    let mut m: [str: int] = ["a": 1, "b": 2]
+    Testing::assert_eq(Map::get_or(ref m, "a", 99), 1)
+    Testing::assert_eq(Map::get_or(ref m, "z", 99), 99)
+    Map::clear(mut m)
+    Testing::assert_eq(len(ref m), 0)
+
+    Testing::assert_eq(Path::join("a/b", "c.ril"), "a/b/c.ril")
+    Testing::assert_eq(Path::parent("a/b/c.ril"), Some("a/b"))
+    Testing::assert_eq(Path::file_name("a/b/c.ril"), Some("c.ril"))
+    Testing::assert_eq(Path::file_stem("a/b/c.ril"), Some("c"))
+    Testing::assert_eq(Path::extension("a/b/c.ril"), Some("ril"))
+    Testing::assert_eq(Path::normalize("a/./b/../c/d"), "a/c/d")
+    Testing::assert_eq(Path::is_absolute("/usr/bin"), true)
+    Testing::assert_eq(Path::is_absolute("rel/path"), false)
+    Testing::assert_eq(Path::relative_to("/a/b/c.ril", "/a"), Some("b/c.ril"))
+
+    Testing::assert_eq(Fmt::fixed(3.14159, 2), "3.14")
+    Testing::assert_eq(Fmt::fixed(-0.5, 2), "-0.50")
+    Testing::assert_eq(Fmt::pad_left("42", 5), "   42")
+    Testing::assert_eq(Fmt::pad_right("hi", 5), "hi   ")
+    Testing::assert_eq(Fmt::hex(255), "ff")
+    Testing::assert_eq(Fmt::bin(10), "1010")
+
+    let spec = Cli::Spec::(
+        .{
+            flags: ["verbose", "v"],
+            options: ["out"],
+            multi_options: ["tag"],
+        },
+    )
+    let parsed = match Cli::parse(
+        ["--verbose", "--out", "a.txt", "--tag=x", "--tag", "y", "--", "-pos"],
+        spec,
+    ) {
+        Ok(p) -> p
+        Err(e) -> panic("cli parse failed: {e}")
+    }
+    Testing::assert_eq(Cli::has_flag(ref parsed, "verbose"), true)
+    Testing::assert_eq(Cli::get_opt(ref parsed, "out"), Some("a.txt"))
+    Testing::assert_eq(Cli::get_multi(ref parsed, "tag"), ["x", "y"])
+    Testing::assert_eq(parsed.positionals, ["-pos"])
+
+    let diff_out = Diff::unified("a\nb\nc", "a\nB\nc\nd")
+    Testing::assert_contains(diff_out, "-b")
+    Testing::assert_contains(diff_out, "+B")
+    Testing::assert_contains(diff_out, "+d")
+
+    Testing::assert_ne(1, 2)
+    Testing::assert_str_eq("same", "same")
+    Testing::assert_panics<
+        (),
+    >(
+        \-> {
+            panic("expected boom")
+        },
+        "boom",
+    )
+    Io::println("[stdlib-core] ok")
+}

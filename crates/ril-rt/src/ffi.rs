@@ -117,6 +117,7 @@ runtime_functions! {
         let ms = rt.now_ms();
         rt.gc.int_i64(ms)
     }
+    fn ril_rt_time_now_ns(rt) -> Value { crate::sys::time_now_ns(rt) }
     fn ril_rt_time_sleep_ms(rt, ms: Value) -> Value {
         if let Some(millis) = rt.gc.integer(ms).and_then(|n| n.to_u64())
             && millis > 0
@@ -125,6 +126,32 @@ runtime_functions! {
         }
         Value::UNIT
     }
+    fn ril_rt_eprint(rt, value: Value) -> Value { crate::sys::eprint(rt, value) }
+    fn ril_rt_read_stdin_bytes(rt) -> Value { crate::sys::read_stdin_bytes(rt) }
+    fn ril_rt_env_args(rt) -> Value { crate::sys::env_args(rt) }
+    fn ril_rt_env_var(rt, name: Value) -> Value { crate::sys::env_var(rt, name) }
+    fn ril_rt_env_vars(rt) -> Value { crate::sys::env_vars(rt) }
+    fn ril_rt_env_current_dir(rt) -> Value { crate::sys::env_current_dir(rt) }
+    fn ril_rt_fs_read_bytes(rt, path: Value) -> Value { crate::sys::fs_read_bytes(rt, path) }
+    fn ril_rt_fs_write_bytes(rt, path: Value, data: Value) -> Value { crate::sys::fs_write_bytes(rt, path, data) }
+    fn ril_rt_fs_read_dir(rt, path: Value) -> Value { crate::sys::fs_read_dir(rt, path) }
+    fn ril_rt_fs_metadata(rt, path: Value) -> Value { crate::sys::fs_metadata(rt, path) }
+    fn ril_rt_fs_canonicalize(rt, path: Value) -> Value { crate::sys::fs_canonicalize(rt, path) }
+    fn ril_rt_fs_create_dir_all(rt, path: Value) -> Value { crate::sys::fs_create_dir_all(rt, path) }
+    fn ril_rt_fs_remove_file(rt, path: Value) -> Value { crate::sys::fs_remove_file(rt, path) }
+    fn ril_rt_fs_remove_dir_all(rt, path: Value) -> Value { crate::sys::fs_remove_dir_all(rt, path) }
+    fn ril_rt_fs_rename(rt, from: Value, to: Value) -> Value { crate::sys::fs_rename(rt, from, to) }
+    fn ril_rt_fs_make_temp_dir(rt, prefix: Value) -> Value { crate::sys::fs_make_temp_dir(rt, prefix) }
+    fn ril_rt_proc_run(rt, program: Value, args: Value, cwd: Value, env: Value, clear_env: Value, stdin: Value, timeout_ms: Value) -> Value {
+        crate::sys::proc_run(rt, program, args, cwd, env, clear_env, stdin, timeout_ms)
+    }
+    fn ril_rt_proc_exit(rt, code: Value) -> Value { crate::sys::proc_exit(rt, code) }
+    fn ril_rt_proc_spawn(rt, program: Value, args: Value, cwd: Value, env: Value, clear_env: Value, stdin: Value) -> Value {
+        crate::sys::proc_spawn(rt, program, args, cwd, env, clear_env, stdin)
+    }
+    fn ril_rt_proc_wait(rt, handle: Value, timeout_ms: Value) -> Value { crate::sys::proc_wait(rt, handle, timeout_ms) }
+    fn ril_rt_proc_try_wait(rt, handle: Value) -> Value { crate::sys::proc_try_wait(rt, handle) }
+    fn ril_rt_proc_kill(rt, handle: Value) -> Value { crate::sys::proc_kill(rt, handle) }
     fn ril_rt_to_f64(rt, value: Value) -> Value {
         if let Some(number) = rt.gc.integer(value) {
             let f = number.to_f64().unwrap_or_else(|| {

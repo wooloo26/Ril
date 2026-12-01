@@ -1,0 +1,30 @@
+-- @tier T5
+-- @spec standard-library
+-- @expect-stdout "[stdlib-json] ok"
+
+use ril/io
+use ril/json
+use ril/testing
+
+fn main() @io -> () {
+    let j = match Json::parse("{{\"name\":\"ril\",\"ok\":true,\"nums\":[1,2,3],\"nil\":null}}") {
+        Ok(v) -> v
+        Err(e) -> panic("json parse failed: {e}")
+    }
+    Testing::assert_eq(
+        match Json::get(j, "name") {
+            Some(v) -> Json::as_str(v)
+            None -> None
+        },
+        Some("ril"),
+    )
+    let compact = Json::stringify(j)
+    let reparsed = match Json::parse(compact) {
+        Ok(v) -> v
+        Err(e) -> panic("json reparse failed: {e}")
+    }
+    Testing::assert_eq(reparsed, j)
+    let pretty = Json::stringify_pretty(j)
+    Testing::assert_contains(pretty, "\n  ")
+    Io::println("[stdlib-json] ok")
+}

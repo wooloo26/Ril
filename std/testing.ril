@@ -1,0 +1,56 @@
+-- Standard Testing module: pure assertions, diff diagnostics, and panic verification helpers.
+
+use ril/core::(Err, Ok, panic)
+use ril/diff
+use ril/panic
+use ril/string
+
+-- Panics with a formatted comparison if `actual != expected`.
+pub fn assert_eq<T>(actual: T, expected: T, label: str = "assert_eq") -> () {
+    if actual != expected {
+        let a = String::repr(actual)
+        let e = String::repr(expected)
+        panic("{label} failed:\n  expected: {e}\n    actual: {a}")
+    }
+}
+
+-- Panics if `actual == unexpected`.
+pub fn assert_ne<T>(actual: T, unexpected: T, label: str = "assert_ne") -> () {
+    if actual == unexpected {
+        let a = String::repr(actual)
+        panic("{label} failed: both values equal {a}")
+    }
+}
+
+-- Panics with a unified line diff if `actual != expected`.
+pub fn assert_str_eq(actual: str, expected: str, label: str = "assert_str_eq") -> () {
+    if actual != expected {
+        let d = Diff::unified(expected, actual)
+        panic("{label} failed:\n{d}")
+    }
+}
+
+-- Panics if `haystack` does not contain `needle`.
+pub fn assert_contains(haystack: str, needle: str, label: str = "assert_contains") -> () {
+    if !String::contains(haystack, needle) {
+        panic("{label} failed: '{needle}' not found in '{haystack}'")
+    }
+}
+
+-- Verifies that invoking `action` panics with a message containing `expected_substring`.
+pub fn assert_panics<
+    T,
+>(
+    action: fn() -> T,
+    expected_substring: str = "",
+) -> () {
+    match Panic::recover(\-> action()) {
+        Ok(_) -> panic("expected panic containing '{expected_substring}', but action succeeded")
+        Err(Panic::Error::Panicked(report)) -> {
+            let msg = Panic::message(report)
+            if expected_substring != "" && !String::contains(msg, expected_substring) {
+                panic("panic message '{msg}' did not contain '{expected_substring}'")
+            }
+        }
+    }
+}

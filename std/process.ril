@@ -1,0 +1,154 @@
+-- Standard Process module: subprocess execution, clean exit unwinding, and linear Child handles.
+
+use ril/core::(Err, None, Ok, Some)
+use ril/string
+
+-- Structured command configuration passed to `Process::run` and `Process::spawn`.
+pub type Command(.{
+    program: str,
+    args: []str = [],
+    cwd: ?str = None,
+    env: [str: str] = [:],
+    clear_env: bool = false,
+    stdin: bytes = bytes"",
+    timeout_ms: ?int = None,
+})
+
+-- Captured result of a completed subprocess.
+pub type Output = .{
+    status: int,
+    signal: ?int,
+    timed_out: bool,
+    stdout: bytes,
+    stderr: bytes,
+}
+
+fn run_raw(
+    program: str,
+    args: []str,
+    cwd: ?str,
+    env: [str: str],
+    clear_env: bool,
+    stdin: bytes,
+    timeout_ms: ?int,
+) @io -> new !<(int, ?int, bool, bytes, bytes), str>
+
+-- Unwinds active `defer` cleanups LIFO and exits the process with status `code` (`@io`).
+pub fn exit(code: int) @io -> never
+
+fn spawn_raw(
+    program: str,
+    args: []str,
+    cwd: ?str,
+    env: [str: str],
+    clear_env: bool,
+    stdin: bytes,
+) @io -> new !<int, str>
+
+fn wait_raw(handle: int, timeout_ms: ?int) @io -> new !<(int, ?int, bool, bytes, bytes), str>
+
+fn try_wait_raw(handle: int) @io -> new !<?(int, ?int, bool, bytes, bytes), str>
+
+fn kill_raw(handle: int) @io -> new !<(), str>
+
+fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> new Output {
+    let (status, raw_sig, timed_out, stdout, stderr) = raw
+    let signal = match raw_sig {
+        Some(s) -> Some(s)
+        None -> None
+    }
+    Output.{ status, signal, timed_out, stdout, stderr }
+}
+
+-- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@io`).
+pub fn run(cmd: Command) @io -> new !<Output, str> {
+    let raw = run_raw(
+        cmd.program,
+        cmd.args,
+        cmd.cwd,
+        cmd.env,
+        cmd.clear_env,
+        cmd.stdin,
+        cmd.timeout_ms,
+    )?
+    Ok(decode_output(raw))
+}
+
+-- Convenience helper running `program` with `args` and default environment (`@io`).
+pub fn exec(program: str, args: []str) @io -> new !<Output, str> {
+    run(Command::(.{ program, args }))
+}
+
+-- Reports whether `out` completed normally with exit code `0`.
+pub fn ok(via out: Output) -> bool {
+    !out.timed_out && out.signal == None && out.status == 0
+}
+
+-- Decodes `out.stdout` as UTF-8, returning `""` on invalid UTF-8.
+pub fn stdout_text(via out: Output) -> str {
+    String::decode_utf8(out.stdout) ?? ""
+}
+
+-- Decodes `out.stderr` as UTF-8, returning `""` on invalid UTF-8.
+pub fn stderr_text(via out: Output) -> str {
+    String::decode_utf8(out.stderr) ?? ""
+}
+
+-- Must-consume linear handle for a running child subprocess.
+-- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup_child` (safe in `defer`).
+pub opaque linear type Child(int)
+
+-- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
+pub fn spawn(cmd: Command) @io -> new !<Child, str> {
+    let id = spawn_raw(
+        cmd.program,
+        cmd.args,
+        cmd.cwd,
+        cmd.env,
+        cmd.clear_env,
+        cmd.stdin,
+    )?
+    Ok(Child::(id))
+}
+
+-- Consumes `child` and waits for it to finish (with optional `timeout_ms`) (`@io`).
+pub fn wait(child: Child, timeout_ms: ?int = None) @io -> new !<Output, str> {
+    let Child::(id) = child
+    let raw = wait_raw(id, timeout_ms)?
+    Ok(decode_output(raw))
+}
+
+-- Non-blocking poll on `child`: returns `Some(Output)` if exited (consuming the handle),
+-- or `None` if still running (handle stays open and must still be consumed).
+pub fn try_wait(ref child: Child) @io -> new !<?Output, str> {
+    match try_wait_raw(child::_)? {
+        Some(raw) -> Ok(Some(decode_output(raw)))
+        None -> Ok(None)
+    }
+}
+
+-- Consumes `child`, forcibly killing and reaping it if still running (`@io`).
+pub fn kill(child: Child) @io -> new !<(), str> {
+    let Child::(id) = child
+    kill_raw(id)
+}
+
+-- Best-effort `defer`-safe cleanup that consumes `child` and terminates/reaps it (`@io`).
+pub fn cleanup_child(child: Child) @io -> () {
+    let Child::(id) = child
+    match kill_raw(id) {
+        Ok() -> ()
+        Err(_) -> ()
+    }
+}
+
+-- Mockable subprocess execution capability for deterministic tests without `@io`.
+pub eff Ops {
+    fn run(cmd: Command) -> new !<Output, str>
+}
+
+-- Executes `action` with `Process::Ops` bridged to host subprocess execution (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
+    with Ops::run = run
+    action()
+}

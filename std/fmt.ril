@@ -1,0 +1,94 @@
+-- Standard Fmt module: pure-Ril padding, radix formatting, and fixed-decimal float formatting.
+
+use ril/array
+use ril/core::len
+use ril/math
+use ril/numeric
+use ril/proof::(Between, Finite, Nat)
+use ril/string
+
+-- Left-pads `text` with `pad` (single scalar or string) until `len(text) >= width`.
+pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {
+    let n = len(text)
+    if n >= width {
+        return text
+    }
+    let gap = width - n
+    if gap >= 0 {
+        let prefix = String::repeat(pad, gap)
+        "{prefix}{text}"
+    } else {
+        text
+    }
+}
+
+-- Right-pads `text` with `pad` until `len(text) >= width`.
+pub fn pad_right(text: str, width |> Nat, pad: str = " ") -> str {
+    let n = len(text)
+    if n >= width {
+        return text
+    }
+    let gap = width - n
+    if gap >= 0 {
+        let suffix = String::repeat(pad, gap)
+        "{text}{suffix}"
+    } else {
+        text
+    }
+}
+
+-- Formats integer `value` in base `radix` (`2..=36`, lowercase digits).
+pub fn int_radix(value: int, radix |> Between<2, 36>) -> str {
+    if value == 0 {
+        return "0"
+    }
+    let neg = value < 0
+    var n = Numeric::abs(value)
+    let mut digits: []int = []
+    while n > 0 {
+        let rem = n % radix
+        let ch = if rem < 10 { 48 + rem } else { 87 + rem }
+        Array::push(mut digits, ch)
+        n = n / radix
+    }
+    Array::reverse(mut digits)
+    let body = String::from_scalars(ref digits) ?? "0"
+    if neg {
+        "-{body}"
+    } else {
+        body
+    }
+}
+
+-- Formats integer `value` in lowercase hexadecimal (without `0x` prefix).
+pub fn hex(value: int) -> str {
+    int_radix(value, 16)
+}
+
+-- Formats integer `value` in binary (without `0b` prefix).
+pub fn bin(value: int) -> str {
+    int_radix(value, 2)
+}
+
+-- Formats finite `value` with exactly `decimals` (`0..=12`) digits after the decimal point.
+pub fn fixed(value |> Finite, decimals |> Between<0, 12>) -> str {
+    let scale = Numeric::pow(10, decimals)
+    if scale <= 0 {
+        return "0"
+    }
+    let scaled_f = Math::round(value * Numeric::to_f64(scale))
+    let scaled = Numeric::to_int_trunc(scaled_f) ?? 0
+    let neg = scaled < 0
+    let abs_scaled = Numeric::abs(scaled)
+    let whole = abs_scaled / scale
+    if decimals == 0 {
+        return if neg { "-{whole}" } else { "{whole}" }
+    }
+    let frac = abs_scaled % scale
+    let frac_str = pad_left("{frac}", decimals, "0")
+    if neg {
+        "-{whole}.{frac_str}"
+    } else {
+        "{whole}.{frac_str}"
+    }
+}

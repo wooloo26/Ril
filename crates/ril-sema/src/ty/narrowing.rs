@@ -3026,6 +3026,7 @@ impl Checker<'_> {
                     if matches!(intr, Some(Intrinsic::ArrayPush | Intrinsic::ArrayInsert))
                         && let Some(first) = args.first()
                         && let Some(coll) = self.resolve_place(env, first.value)
+                        && !self.shared_live.contains(&coll.root)
                     {
                         let len_atom = Atom::Len(coll);
                         dbm.assign_via_temp(len_atom.clone(), |d, t| {
@@ -3040,6 +3041,7 @@ impl Checker<'_> {
                         || self.is_array_stdlib_callee(id, "pop_front"))
                         && let Some(first) = args.first()
                         && let Some(coll) = self.resolve_place(env, first.value)
+                        && !self.shared_live.contains(&coll.root)
                     {
                         let len_atom = Atom::Len(coll);
                         let ge1 = dbm.lb(&len_atom).is_some_and(|l| l >= 1);
@@ -3057,7 +3059,10 @@ impl Checker<'_> {
                         return false;
                     }
                     // Known pure user/stdlib call: check callable effects/state if already declared.
-                    if let Some(sig) = self.callables.get(&id)
+                    if !args
+                        .iter()
+                        .any(|a| matches!(a.mode, Mode::Mut | Mode::Shared))
+                        && let Some(sig) = self.callables.get(&id)
                         && !sig.open_effects
                         && !sig.direct_open_effects
                         && !sig.has_open_effect_or_state_param()
@@ -3314,6 +3319,9 @@ impl Checker<'_> {
                         if matches!(arg.mode, Mode::Mut | Mode::Shared) {
                             if let Some(id) = self.resolve_local(env, arg.value) {
                                 resized_colls.insert(id);
+                                if self.shared_live.contains(&id) {
+                                    *has_open = true;
+                                }
                             }
                             if arg.mode == Mode::Shared {
                                 *has_open = true;
@@ -3517,6 +3525,7 @@ impl Checker<'_> {
         // Exact monotonic +1 length update: preserves all `< len` / `<= len` bounds and advances `len(xs)` by +1!
         self.writes_place_preserving_len(env, expr, cause_span);
         if let Some(coll) = self.resolve_place(env, expr) {
+            self.invalidate_shared_aliases(env, &coll, false);
             let len_atom = Atom::Len(coll);
             env.refinements
                 .dbm
@@ -3529,6 +3538,7 @@ impl Checker<'_> {
     pub(super) fn note_array_pop(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
         self.writes_place_preserving_len(env, expr, cause_span);
         if let Some(coll) = self.resolve_place(env, expr) {
+            self.invalidate_shared_aliases(env, &coll, false);
             let len_atom = Atom::Len(coll);
             let ge1 = env.refinements.dbm.lb(&len_atom).is_some_and(|l| l >= 1);
             env.refinements
@@ -3547,6 +3557,7 @@ impl Checker<'_> {
     pub(super) fn note_array_clear(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
         self.writes_place(env, expr, cause_span);
         if let Some(coll) = self.resolve_place(env, expr) {
+            self.invalidate_shared_aliases(env, &coll, false);
             env.refinements.dbm.add_eq(Atom::Len(coll), Atom::Zero, 0);
         }
     }
@@ -3592,6 +3603,9 @@ impl Checker<'_> {
             }
             dbm.invalidate_container_insert(&container, key_atom.as_ref(), seed_key);
             env.refinements.dbm = dbm;
+            if let Some(coll) = self.resolve_place(env, coll_expr) {
+                self.invalidate_shared_aliases(env, &coll, false);
+            }
         } else {
             self.writes_place(env, coll_expr, cause_span);
         }
@@ -3638,6 +3652,9 @@ impl Checker<'_> {
             }
             dbm.invalidate_container_remove(&container, key_atom.as_ref(), seed_absent);
             env.refinements.dbm = dbm;
+            if let Some(coll) = self.resolve_place(env, coll_expr) {
+                self.invalidate_shared_aliases(env, &coll, false);
+            }
         } else {
             self.writes_place(env, coll_expr, cause_span);
         }
@@ -3673,6 +3690,9 @@ impl Checker<'_> {
             });
             dbm.invalidate_container_remove(&container, None, false);
             env.refinements.dbm = dbm;
+            if let Some(coll) = self.resolve_place(env, coll_expr) {
+                self.invalidate_shared_aliases(env, &coll, false);
+            }
         } else {
             self.writes_place(env, coll_expr, cause_span);
         }
@@ -3830,6 +3850,7 @@ impl Checker<'_> {
                 Atom::Len(p) => !preserve_len && p.extends(&place),
                 _ => false,
             });
+            self.invalidate_shared_aliases(env, &place, preserve_len);
         } else if is_element_write {
             if let Some(root) = self.indexed_root_place(env, expr) {
                 env.refinements.dbm.forget_matching(|a| match a {
@@ -3844,6 +3865,26 @@ impl Checker<'_> {
         } else {
             self.invalidate_live_proofs(env);
         }
+    }
+
+    fn invalidate_shared_aliases(&self, env: &mut Env, target: &Place, preserve_len: bool) {
+        if !self.shared_live.contains(&target.root) {
+            return;
+        }
+        env.refinements.dbm.forget_matching(|a| match a {
+            Atom::Val(p) => {
+                p.root != target.root
+                    && self.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
+            }
+            Atom::Len(p) => {
+                !preserve_len
+                    && p.root != target.root
+                    && self.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
+            }
+            _ => false,
+        });
     }
 
     pub(super) fn invalidate_live_proofs(&self, env: &mut Env) {

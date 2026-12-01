@@ -1,0 +1,691 @@
+//! Minimal host OS primitives for `ril/io`, `ril/env`, `ril/fs`, `ril/time`, and `ril/process`.
+
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{Read as _, Write as _},
+    path::Path,
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::atomic::{AtomicU64, Ordering},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant, UNIX_EPOCH},
+};
+
+use num_traits::ToPrimitive as _;
+
+use crate::{Object, RilMap, RilStr, Runtime, Value, text};
+
+static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+pub(crate) struct ProcTable {
+    next_id: u64,
+    children: BTreeMap<u64, ManagedChild>,
+}
+
+struct ManagedChild {
+    child: Child,
+    stdout_thread: Option<JoinHandle<Vec<u8>>>,
+    stderr_thread: Option<JoinHandle<Vec<u8>>>,
+}
+
+impl Drop for ManagedChild {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn ok(rt: &mut Runtime, payload: Value) -> Value {
+    rt.gc.pin(payload);
+    let out = rt.gc.alloc(Object::Tag("Ok".into(), vec![payload]));
+    rt.gc.unpin(payload);
+    out
+}
+
+fn err_str(rt: &mut Runtime, message: String) -> Value {
+    let payload = rt.gc.alloc(Object::Str(RilStr::new(message)));
+    rt.gc.pin(payload);
+    let out = rt.gc.alloc(Object::Tag("Err".into(), vec![payload]));
+    rt.gc.unpin(payload);
+    out
+}
+
+fn read_str(rt: &Runtime, value: Value) -> Result<String, &'static str> {
+    match rt.gc.object(value) {
+        Some(Object::Str(s)) => Ok(s.as_str().to_owned()),
+        _ => Err("expected str"),
+    }
+}
+
+fn read_bytes(rt: &Runtime, value: Value) -> Result<Vec<u8>, &'static str> {
+    match rt.gc.object(value) {
+        Some(Object::Bytes(b)) => Ok(b.clone()),
+        _ => Err("expected bytes"),
+    }
+}
+
+fn read_str_array(rt: &Runtime, value: Value) -> Result<Vec<String>, &'static str> {
+    let Some(Object::Array(items)) = rt.gc.object(value) else {
+        return Err("expected []str");
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for &item in items {
+        out.push(read_str(rt, item)?);
+    }
+    Ok(out)
+}
+
+fn read_opt_str(rt: &Runtime, value: Value) -> Result<Option<String>, &'static str> {
+    match rt.gc.object(value) {
+        Some(Object::Tag(tag, vals)) if tag == "None" && vals.is_empty() => Ok(None),
+        Some(Object::Tag(tag, vals)) if tag == "Some" && vals.len() == 1 => {
+            let first = vals.first().copied().ok_or("expected ?str")?;
+            Ok(Some(read_str(rt, first)?))
+        }
+        _ => Err("expected ?str"),
+    }
+}
+
+fn read_opt_u64(rt: &Runtime, value: Value) -> Result<Option<u64>, &'static str> {
+    match rt.gc.object(value) {
+        Some(Object::Tag(tag, vals)) if tag == "None" && vals.is_empty() => Ok(None),
+        Some(Object::Tag(tag, vals)) if tag == "Some" && vals.len() == 1 => {
+            let first = vals.first().copied().ok_or("expected ?int")?;
+            let n = rt
+                .gc
+                .integer(first)
+                .and_then(|v| v.to_u64())
+                .ok_or("expected non-negative int")?;
+            Ok(Some(n))
+        }
+        _ => Err("expected ?int"),
+    }
+}
+
+fn read_str_map(rt: &Runtime, value: Value) -> Result<Vec<(String, String)>, &'static str> {
+    let Some(Object::Map(map)) = rt.gc.object(value) else {
+        return Err("expected [str: str]");
+    };
+    let mut out = Vec::with_capacity(map.len());
+    for &(_, k, v) in map.entries() {
+        out.push((read_str(rt, k)?, read_str(rt, v)?));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Io
+// ---------------------------------------------------------------------------
+
+pub(crate) fn eprint(rt: &mut Runtime, value: Value) -> Value {
+    match read_str(rt, value) {
+        Ok(text) => {
+            let mut stderr = std::io::stderr().lock();
+            let _ = stderr.write_all(text.as_bytes());
+            let _ = stderr.flush();
+            Value::UNIT
+        }
+        Err(msg) => {
+            rt.raise(msg);
+            Value::UNIT
+        }
+    }
+}
+
+pub(crate) fn read_stdin_bytes(rt: &mut Runtime) -> Value {
+    let mut buf = Vec::new();
+    match std::io::stdin().lock().read_to_end(&mut buf) {
+        Ok(_) => {
+            let payload = rt.gc.alloc(Object::Bytes(buf));
+            ok(rt, payload)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Env
+// ---------------------------------------------------------------------------
+
+pub(crate) fn env_args(rt: &mut Runtime) -> Value {
+    let arr = rt.gc.alloc(Object::Array(Vec::new()));
+    rt.gc.pin(arr);
+    for arg in std::env::args() {
+        let s = rt.gc.alloc(Object::Str(RilStr::new(arg)));
+        if let Some(Object::Array(items)) = rt.gc.object_mut(arr) {
+            items.push(s);
+        }
+    }
+    rt.gc.unpin(arr);
+    arr
+}
+
+pub(crate) fn env_var(rt: &mut Runtime, name: Value) -> Value {
+    let Ok(key) = read_str(rt, name) else {
+        return rt.checked(Err("Env::var requires str"));
+    };
+    let found = std::env::var(key)
+        .ok()
+        .map(|v| rt.gc.alloc(Object::Str(RilStr::new(v))));
+    if let Some(v) = found {
+        rt.gc.pin(v);
+    }
+    let out = text::option(&mut rt.gc, found);
+    if let Some(v) = found {
+        rt.gc.unpin(v);
+    }
+    out
+}
+
+pub(crate) fn env_vars(rt: &mut Runtime) -> Value {
+    let map_val = rt.gc.alloc(Object::Map(RilMap::default()));
+    rt.gc.pin(map_val);
+    for (k, v) in std::env::vars() {
+        let kv = rt.gc.alloc(Object::Str(RilStr::new(k)));
+        rt.gc.pin(kv);
+        let vv = rt.gc.alloc(Object::Str(RilStr::new(v)));
+        let hash = rt.gc.bisim_hash(kv);
+        if let Some(Object::Map(map)) = rt.gc.object_mut(map_val) {
+            map.push_new(hash, kv, vv);
+        }
+        rt.gc.unpin(kv);
+    }
+    rt.gc.unpin(map_val);
+    map_val
+}
+
+pub(crate) fn env_current_dir(rt: &mut Runtime) -> Value {
+    match std::env::current_dir() {
+        Ok(path) => {
+            let payload = rt.gc.alloc(Object::Str(RilStr::new(
+                path.to_string_lossy().into_owned(),
+            )));
+            ok(rt, payload)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Time
+// ---------------------------------------------------------------------------
+
+pub(crate) fn time_now_ns(rt: &mut Runtime) -> Value {
+    let ns = rt.now_ns();
+    rt.gc.int_i64(ns)
+}
+
+// ---------------------------------------------------------------------------
+// Fs
+// ---------------------------------------------------------------------------
+
+fn file_kind_tag(ft: &fs::FileType) -> i64 {
+    if ft.is_file() {
+        0
+    } else if ft.is_dir() {
+        1
+    } else if ft.is_symlink() {
+        2
+    } else {
+        3
+    }
+}
+
+pub(crate) fn fs_read_bytes(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path)
+        .map_err(str::to_owned)
+        .and_then(|p| fs::read(p).map_err(|e| e.to_string()));
+    match res {
+        Ok(data) => {
+            let payload = rt.gc.alloc(Object::Bytes(data));
+            ok(rt, payload)
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_write_bytes(rt: &mut Runtime, path: Value, data: Value) -> Value {
+    let res = read_str(rt, path)
+        .and_then(|p| read_bytes(rt, data).map(|b| (p, b)))
+        .map_err(str::to_owned)
+        .and_then(|(p, b)| fs::write(p, b).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_read_dir(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path).map_err(str::to_owned).and_then(|p| {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(p).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let kind = entry.file_type().map(|ft| file_kind_tag(&ft)).unwrap_or(3);
+            entries.push((name, kind));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(entries)
+    });
+    match res {
+        Ok(entries) => {
+            let arr = rt.gc.alloc(Object::Array(Vec::new()));
+            rt.gc.pin(arr);
+            for (name, kind) in entries {
+                let nv = rt.gc.alloc(Object::Str(RilStr::new(name)));
+                rt.gc.pin(nv);
+                let kv = rt.gc.int_i64(kind);
+                rt.gc.pin(kv);
+                let tup = rt.gc.alloc(Object::Tuple(vec![nv, kv]));
+                rt.gc.unpin(kv);
+                rt.gc.unpin(nv);
+                if let Some(Object::Array(items)) = rt.gc.object_mut(arr) {
+                    items.push(tup);
+                }
+            }
+            let out = ok(rt, arr);
+            rt.gc.unpin(arr);
+            out
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_metadata(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path).map_err(str::to_owned).and_then(|p| {
+        let meta = fs::metadata(p).map_err(|e| e.to_string())?;
+        let kind = file_kind_tag(&meta.file_type());
+        let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+        let readonly = meta.permissions().readonly();
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .and_then(|d| i64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        Ok((kind, size, readonly, modified_ms))
+    });
+    match res {
+        Ok((kind, size, readonly, modified_ms)) => {
+            let kv = rt.gc.int_i64(kind);
+            rt.gc.pin(kv);
+            let sv = rt.gc.int_i64(size);
+            rt.gc.pin(sv);
+            let rv = Value::boolean(readonly);
+            let mv = rt.gc.int_i64(modified_ms);
+            rt.gc.pin(mv);
+            let tup = rt.gc.alloc(Object::Tuple(vec![kv, sv, rv, mv]));
+            rt.gc.unpin(mv);
+            rt.gc.unpin(sv);
+            rt.gc.unpin(kv);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_canonicalize(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path)
+        .map_err(str::to_owned)
+        .and_then(|p| fs::canonicalize(p).map_err(|e| e.to_string()));
+    match res {
+        Ok(canon) => {
+            let payload = rt.gc.alloc(Object::Str(RilStr::new(
+                canon.to_string_lossy().into_owned(),
+            )));
+            ok(rt, payload)
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_create_dir_all(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path)
+        .map_err(str::to_owned)
+        .and_then(|p| fs::create_dir_all(p).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_remove_file(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path)
+        .map_err(str::to_owned)
+        .and_then(|p| fs::remove_file(p).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_remove_dir_all(rt: &mut Runtime, path: Value) -> Value {
+    let res = read_str(rt, path)
+        .map_err(str::to_owned)
+        .and_then(|p| fs::remove_dir_all(p).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_rename(rt: &mut Runtime, from: Value, to: Value) -> Value {
+    let res = read_str(rt, from)
+        .and_then(|f| read_str(rt, to).map(|t| (f, t)))
+        .map_err(str::to_owned)
+        .and_then(|(f, t)| fs::rename(f, t).map_err(|e| e.to_string()));
+    match res {
+        Ok(()) => ok(rt, Value::UNIT),
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn fs_make_temp_dir(rt: &mut Runtime, prefix: Value) -> Value {
+    let Ok(prefix) = read_str(rt, prefix) else {
+        return err_str(rt, "expected str prefix".into());
+    };
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..1024 {
+        let seq = TEMP_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = base.join(format!("{prefix}{pid}-{seq}"));
+        match fs::create_dir(&candidate) {
+            Ok(()) => {
+                let payload = rt.gc.alloc(Object::Str(RilStr::new(
+                    candidate.to_string_lossy().into_owned(),
+                )));
+                return ok(rt, payload);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return err_str(rt, e.to_string()),
+        }
+    }
+    err_str(rt, "failed to allocate unique temporary directory".into())
+}
+
+// ---------------------------------------------------------------------------
+// Process
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn status_parts(status: ExitStatus) -> (i64, Option<i64>) {
+    use std::os::unix::process::ExitStatusExt as _;
+    if let Some(code) = status.code() {
+        (i64::from(code), None)
+    } else if let Some(sig) = status.signal() {
+        (-i64::from(sig), Some(i64::from(sig)))
+    } else {
+        (1, None)
+    }
+}
+
+#[cfg(not(unix))]
+fn status_parts(status: ExitStatus) -> (i64, Option<i64>) {
+    (i64::from(status.code().unwrap_or(1)), None)
+}
+
+fn spawn_managed(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &[(String, String)],
+    clear_env: bool,
+    stdin_bytes: &[u8],
+) -> Result<ManagedChild, String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    if let Some(dir) = cwd {
+        cmd.current_dir(Path::new(dir));
+    }
+    if clear_env {
+        cmd.env_clear();
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    if stdin_bytes.is_empty() {
+        cmd.stdin(Stdio::null());
+    } else {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    if !stdin_bytes.is_empty()
+        && let Some(mut stdin) = child.stdin.take()
+    {
+        let owned = stdin_bytes.to_vec();
+        thread::spawn(move || {
+            let _ = stdin.write_all(&owned);
+        });
+    }
+    let stdout_thread = child.stdout.take().map(|mut out| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_thread = child.stderr.take().map(|mut err| {
+        thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = err.read_to_end(&mut buf);
+            buf
+        })
+    });
+    Ok(ManagedChild {
+        child,
+        stdout_thread,
+        stderr_thread,
+    })
+}
+
+fn finish_managed(
+    mut managed: ManagedChild,
+    status: ExitStatus,
+    timed_out: bool,
+) -> (i64, Option<i64>, bool, Vec<u8>, Vec<u8>) {
+    let stdout = managed
+        .stdout_thread
+        .take()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = managed
+        .stderr_thread
+        .take()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let (code, sig) = status_parts(status);
+    (code, sig, timed_out, stdout, stderr)
+}
+
+type ProcOutcome = (i64, Option<i64>, bool, Vec<u8>, Vec<u8>);
+
+fn wait_managed(mut managed: ManagedChild, timeout_ms: Option<u64>) -> Result<ProcOutcome, String> {
+    if let Some(limit_ms) = timeout_ms {
+        let deadline = Instant::now() + Duration::from_millis(limit_ms);
+        loop {
+            match managed.child.try_wait().map_err(|e| e.to_string())? {
+                Some(status) => return Ok(finish_managed(managed, status, false)),
+                None => {
+                    if Instant::now() >= deadline {
+                        let _ = managed.child.kill();
+                        let status = managed.child.wait().map_err(|e| e.to_string())?;
+                        return Ok(finish_managed(managed, status, true));
+                    }
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+        }
+    }
+    let status = managed.child.wait().map_err(|e| e.to_string())?;
+    Ok(finish_managed(managed, status, false))
+}
+
+fn alloc_output_tuple(
+    rt: &mut Runtime,
+    (code, sig, timed_out, stdout, stderr): ProcOutcome,
+) -> Value {
+    let code_v = rt.gc.int_i64(code);
+    rt.gc.pin(code_v);
+    let sig_v = {
+        let inner = sig.map(|s| rt.gc.int_i64(s));
+        if let Some(v) = inner {
+            rt.gc.pin(v);
+        }
+        let opt = text::option(&mut rt.gc, inner);
+        if let Some(v) = inner {
+            rt.gc.unpin(v);
+        }
+        opt
+    };
+    rt.gc.pin(sig_v);
+    let to_v = Value::boolean(timed_out);
+    let out_v = rt.gc.alloc(Object::Bytes(stdout));
+    rt.gc.pin(out_v);
+    let err_v = rt.gc.alloc(Object::Bytes(stderr));
+    rt.gc.pin(err_v);
+    let tup = rt
+        .gc
+        .alloc(Object::Tuple(vec![code_v, sig_v, to_v, out_v, err_v]));
+    rt.gc.unpin(err_v);
+    rt.gc.unpin(out_v);
+    rt.gc.unpin(sig_v);
+    rt.gc.unpin(code_v);
+    tup
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn proc_run(
+    rt: &mut Runtime,
+    program: Value,
+    args: Value,
+    cwd: Value,
+    env: Value,
+    clear_env: Value,
+    stdin: Value,
+    timeout_ms: Value,
+) -> Value {
+    let parsed = (|| -> Result<_, &'static str> {
+        let prog = read_str(rt, program)?;
+        let args = read_str_array(rt, args)?;
+        let cwd = read_opt_str(rt, cwd)?;
+        let env = read_str_map(rt, env)?;
+        let clear_env = clear_env.as_bool().ok_or("expected bool")?;
+        let stdin = read_bytes(rt, stdin)?;
+        let timeout_ms = read_opt_u64(rt, timeout_ms)?;
+        Ok((prog, args, cwd, env, clear_env, stdin, timeout_ms))
+    })();
+    let (prog, args, cwd, env, clear_env, stdin, timeout_ms) = match parsed {
+        Ok(v) => v,
+        Err(msg) => return err_str(rt, msg.into()),
+    };
+    match spawn_managed(&prog, &args, cwd.as_deref(), &env, clear_env, &stdin)
+        .and_then(|managed| wait_managed(managed, timeout_ms))
+    {
+        Ok(result) => {
+            let tup = alloc_output_tuple(rt, result);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn proc_exit(rt: &mut Runtime, code: Value) -> Value {
+    let exit_code = rt.gc.integer(code).and_then(|n| n.to_i32()).unwrap_or(1);
+    rt.begin_exit(exit_code);
+    Value::UNIT
+}
+
+pub(crate) fn proc_spawn(
+    rt: &mut Runtime,
+    program: Value,
+    args: Value,
+    cwd: Value,
+    env: Value,
+    clear_env: Value,
+    stdin: Value,
+) -> Value {
+    let parsed = (|| -> Result<_, &'static str> {
+        let prog = read_str(rt, program)?;
+        let args = read_str_array(rt, args)?;
+        let cwd = read_opt_str(rt, cwd)?;
+        let env = read_str_map(rt, env)?;
+        let clear_env = clear_env.as_bool().ok_or("expected bool")?;
+        let stdin = read_bytes(rt, stdin)?;
+        Ok((prog, args, cwd, env, clear_env, stdin))
+    })();
+    let (prog, args, cwd, env, clear_env, stdin) = match parsed {
+        Ok(v) => v,
+        Err(msg) => return err_str(rt, msg.into()),
+    };
+    match spawn_managed(&prog, &args, cwd.as_deref(), &env, clear_env, &stdin) {
+        Ok(managed) => {
+            rt.procs.next_id += 1;
+            let id = rt.procs.next_id;
+            rt.procs.children.insert(id, managed);
+            let id_v = rt.gc.int_i64(i64::try_from(id).unwrap_or(i64::MAX));
+            ok(rt, id_v)
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn proc_wait(rt: &mut Runtime, handle: Value, timeout_ms: Value) -> Value {
+    let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64()) else {
+        return err_str(rt, "invalid process handle".into());
+    };
+    let timeout_ms = match read_opt_u64(rt, timeout_ms) {
+        Ok(v) => v,
+        Err(msg) => return err_str(rt, msg.into()),
+    };
+    let Some(managed) = rt.procs.children.remove(&id) else {
+        return err_str(rt, "process handle already closed".into());
+    };
+    match wait_managed(managed, timeout_ms) {
+        Ok(result) => {
+            let tup = alloc_output_tuple(rt, result);
+            ok(rt, tup)
+        }
+        Err(e) => err_str(rt, e),
+    }
+}
+
+pub(crate) fn proc_try_wait(rt: &mut Runtime, handle: Value) -> Value {
+    let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64()) else {
+        return err_str(rt, "invalid process handle".into());
+    };
+    let Some(managed) = rt.procs.children.get_mut(&id) else {
+        return err_str(rt, "process handle already closed".into());
+    };
+    match managed.child.try_wait() {
+        Ok(Some(status)) => {
+            let Some(owned) = rt.procs.children.remove(&id) else {
+                return err_str(rt, "process handle already closed".into());
+            };
+            let tup = alloc_output_tuple(rt, finish_managed(owned, status, false));
+            rt.gc.pin(tup);
+            let some = text::option(&mut rt.gc, Some(tup));
+            rt.gc.unpin(tup);
+            ok(rt, some)
+        }
+        Ok(None) => {
+            let none = text::option(&mut rt.gc, None);
+            ok(rt, none)
+        }
+        Err(e) => err_str(rt, e.to_string()),
+    }
+}
+
+pub(crate) fn proc_kill(rt: &mut Runtime, handle: Value) -> Value {
+    let Some(id) = rt.gc.integer(handle).and_then(|n| n.to_u64()) else {
+        return err_str(rt, "invalid process handle".into());
+    };
+    let Some(mut managed) = rt.procs.children.remove(&id) else {
+        return ok(rt, Value::UNIT);
+    };
+    let _ = managed.child.kill();
+    let _ = managed.child.wait();
+    ok(rt, Value::UNIT)
+}

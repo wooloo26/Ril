@@ -1,0 +1,123 @@
+-- Showcases compile-time `Meta::*` reflection, `std/json` round-tripping, and `derive` snapshot updates.
+
+use ril/io
+use ril/json
+
+type Schema(str)
+
+meta(Schema::("service.config.v1"))
+type ServiceConfig(.{
+    name: str,
+    port: int = 8080,
+    tls: bool = true,
+    tags: []str,
+})
+
+meta let TYPE_NAME = Meta::type_name(<ServiceConfig>)
+meta let FIELD_KEYS = Meta::field_keys(<ServiceConfig>)
+meta let HAS_PORT_DEFAULT = Meta::has_default(<ServiceConfig>, "port")
+meta let DEFAULT_PORT = Meta::default_value(<ServiceConfig>, "port")
+meta let SCHEMAS = Meta::type_attrs(<ServiceConfig>, <Schema>)
+
+fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
+    let frozen_tags: []Json::Value = {
+        let mut tag_vals: []Json::Value = []
+        for cfg.tags as t {
+            Array::push(mut tag_vals, Json::Value::Str(t))
+        }
+        tag_vals
+    }
+    let frozen_obj: [str: Json::Value] = {
+        let mut obj: [str: Json::Value] = [:]
+        Map::insert(mut obj, "name", Json::Value::Str(cfg.name))
+        Map::insert(mut obj, "port", Json::Value::Int(cfg.port))
+        Map::insert(mut obj, "tls", Json::Value::Bool(cfg.tls))
+        Map::insert(mut obj, "tags", Json::Value::Array(frozen_tags))
+        obj
+    }
+    Json::Value::Object(frozen_obj)
+}
+
+fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
+    let name = match Json::get(val, "name") {
+        Some(v) -> match Json::as_str(v) {
+            Some(s) -> s
+            None -> return Err("field 'name' must be a string")
+        }
+        None -> return Err("missing required field 'name'")
+    }
+    let port = match Json::get(val, "port") {
+        Some(v) -> match Json::as_int(v) {
+            Some(p) -> p
+            None -> return Err("field 'port' must be an int")
+        }
+        None -> DEFAULT_PORT ?? 8080
+    }
+    let tls = match Json::get(val, "tls") {
+        Some(v) -> match Json::as_bool(v) {
+            Some(b) -> b
+            None -> return Err("field 'tls' must be a bool")
+        }
+        None -> true
+    }
+    let frozen_tags: []str = {
+        let mut tags: []str = []
+        if let Some(v) = Json::get(val, "tags") {
+            match Json::as_array(v) {
+                Some(items) -> {
+                    for items as item {
+                        match Json::as_str(item) {
+                            Some(s) -> Array::push(mut tags, s)
+                            None -> return Err("element of 'tags' must be a string")
+                        }
+                    }
+                }
+                None -> return Err("field 'tags' must be an array")
+            }
+        }
+        tags
+    }
+    Ok(ServiceConfig::(.{ name, port, tls, tags: frozen_tags }))
+}
+
+fn main() @io -> () {
+    assert(String::contains(TYPE_NAME, "ServiceConfig"))
+    assert(len(FIELD_KEYS) == 4)
+    assert(HAS_PORT_DEFAULT)
+    assert(DEFAULT_PORT == Some(8080))
+    assert(SCHEMAS?[0] == Some(Schema::("service.config.v1")))
+
+    let base = ServiceConfig::(
+        .{
+            name: "gateway",
+            tags: ["edge", "ril"],
+        },
+    )
+    assert(base.port == 8080 && base.tls)
+
+    -- Functional snapshot update via `derive` leaves `base` untouched.
+    let canary = derive(
+        base,
+        \mut d -> {
+            d.port = 9090
+            Array::push(mut d.tags, "canary")
+        },
+    )
+    assert(base.port == 8080 && len(base.tags) == 2)
+    assert(canary.port == 9090 && len(canary.tags) == 3)
+
+    let encoded = Json::stringify(config_to_json(canary))
+    let decoded = match Json::parse(encoded) {
+        Ok(v) -> match config_from_json(v) {
+            Ok(c) -> c
+            Err(e) -> panic("decode failed: {e}")
+        }
+        Err(e) -> panic("json parse failed: {e}")
+    }
+    assert(decoded.name == "gateway")
+    assert(decoded.port == 9090)
+    assert(decoded.tls)
+    assert(len(decoded.tags) == 3 && decoded.tags?[2] == Some("canary"))
+
+    Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
+}

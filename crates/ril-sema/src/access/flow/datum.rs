@@ -555,6 +555,19 @@ impl Datum {
         }
     }
 
+    pub(in crate::access) fn age_linear(&mut self, age_choices: impl Fn(&mut Choices) + Copy) {
+        self.linear = std::mem::take(&mut self.linear)
+            .into_iter()
+            .map(|mut occ| {
+                age_choices(&mut occ.created_in);
+                occ
+            })
+            .collect();
+        for member in self.members.values_mut() {
+            member.age_linear(age_choices);
+        }
+    }
+
     pub(in crate::access) fn root_dependencies(&self) -> impl Iterator<Item = Span> + '_ {
         self.roots.iter().flat_map(|origin| {
             origin

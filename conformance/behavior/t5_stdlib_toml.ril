@@ -1,0 +1,27 @@
+-- @tier T5
+-- @spec standard-library
+-- @expect-stdout "[stdlib-toml] ok"
+
+use ril/io
+use ril/testing
+use ril/toml
+
+fn main() @io -> () {
+    let toml_src = "# comment\nname = \"ril\"\n[tool.doc_check]\nstrict = true\nfiles = [\"a.md\", \"b.md\"]\n[[items]]\nid = 1\n[[items]]\nid = 2\n"
+    let t = match Toml::parse(toml_src) {
+        Ok(v) -> v
+        Err(e) -> panic("toml parse failed: {e}")
+    }
+    Testing::assert_eq(Toml::get_str(t, "name"), Some("ril"))
+    let tool = Toml::get_table(t, "tool") ?? panic("missing [tool]")
+    let dc = Toml::get_table(tool, "doc_check") ?? panic("missing [tool.doc_check]")
+    Testing::assert_eq(Toml::get_bool(dc, "strict"), Some(true))
+    Testing::assert_eq(Toml::get_str_array(dc, "files"), Some(["a.md", "b.md"]))
+    let items = Toml::get_table_array(t, "items") ?? panic("missing [[items]]")
+    Testing::assert_eq(len(items), 2)
+    if len(items) == 2 {
+        Testing::assert_eq(Toml::get_int(items[0], "id"), Some(1))
+        Testing::assert_eq(Toml::get_int(items[1], "id"), Some(2))
+    }
+    Io::println("[stdlib-toml] ok")
+}

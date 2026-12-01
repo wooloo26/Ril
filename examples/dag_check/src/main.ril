@@ -1,0 +1,98 @@
+-- Verifies that `std/*.ril` imports form a strict acyclic DAG using `std/fs`, `Set`,
+-- static bounds proofs, and algebraic `ctl` effects with `defer` cleanup.
+
+use ril/fs
+use ril/io
+use ril/path
+
+eff Cycle {
+    ctl found(edge: str) -> never
+}
+
+fn extract_std_imports(text: str) -> new []str {
+    let mut deps: []str = []
+    for String::lines(text) as raw {
+        let line = String::trim(raw)
+        let opt_rest = if let Some(r) = String::strip_prefix(line, "pub use ril/") {
+            Some(r)
+        } else {
+            String::strip_prefix(line, "use ril/")
+        }
+        if let Some(rest) = opt_rest {
+            let by_colon = String::split(rest, "::")
+            let head = by_colon?[0] ?? ""
+            let by_space = String::split(head, " ")
+            let name = String::trim(by_space?[0] ?? "")
+            if name != "" {
+                Array::push(mut deps, name)
+            }
+        }
+    }
+    deps
+}
+
+fn visit(
+    node: str,
+    graph: [str: []str],
+    mut visiting: Set<str>,
+    mut visited: Set<str>,
+) @Cycle -> () {
+    if Set::contains(ref visited, node) {
+        return ()
+    }
+    if Set::contains(ref visiting, node) {
+        Cycle::found(node)
+    }
+    Set::insert(mut visiting, node)
+    defer {
+        let _ = Set::remove(mut visiting, node)
+    }
+    if let Some(deps) = graph?[node] {
+        var i = 0
+        let n = len(deps)
+        while i >= 0 && i < n {
+            let dep = deps[i]
+            visit(dep, graph, mut visiting, mut visited)
+            i += 1
+        }
+    }
+    Set::insert(mut visited, node)
+}
+
+fn main() @io -> () {
+    let entries = match Fs::read_dir("std") {
+        Ok(xs) -> xs
+        Err(e) -> panic("failed to list std/: {e}")
+    }
+    let (graph, names): ([str: []str], []str) = {
+        let mut graph_mut: [str: []str] = [:]
+        let mut names_mut: []str = []
+        for entries as entry {
+            if let Some(mod_name) = String::strip_suffix(entry.name, ".ril") {
+                let content = match Fs::read_text(Path::join("std", entry.name)) {
+                    Ok(s) -> s
+                    Err(e) -> panic("failed to read {entry.name}: {e}")
+                }
+                let deps = extract_std_imports(content)
+                Map::insert(mut graph_mut, mod_name, deps)
+                Array::push(mut names_mut, mod_name)
+            }
+        }
+        (graph_mut, names_mut)
+    }
+    assert(len(names) >= 20)
+
+    let cycle_node: ?str = with {
+        ctl Cycle::found = \edge -> Some(edge)
+        let mut visiting: Set<str> = Set::empty()
+        let mut visited: Set<str> = Set::empty()
+        for names as mod_name {
+            visit(mod_name, graph, mut visiting, mut visited)
+        }
+        None
+    }
+    match cycle_node {
+        Some(node) -> panic("cycle detected in stdlib DAG at module: {node}")
+        None -> Io::println("dag-check-ok ({len(names)} std modules acyclic)")
+    }
+}

@@ -1,0 +1,272 @@
+-- Pure-Ril compiler-independent benchmark runner over `conformance/benches/*.ril`.
+
+use ril/array
+use ril/cli
+use ril/env
+use ril/fmt
+use ril/fs
+use ril/io
+use ril/json
+use ril/math
+use ril/numeric
+use ril/path
+use ril/process
+use ril/string
+use ril/time
+
+type BenchResult = .{
+    name: str,
+    compile_ms: f64,
+    run_ms: f64,
+}
+
+fn ns_to_ms(ns: int) -> f64 {
+    Numeric::to_f64(ns) / 1000000.0
+}
+
+fn load_baseline(path: str) @io -> new [str: (f64, f64)] {
+    let mut out: [str: (f64, f64)] = [:]
+    let text = match Fs::read_text(path) {
+        Ok(t) -> t
+        Err(_) -> return out
+    }
+    let root = match Json::parse(text) {
+        Ok(v) -> v
+        Err(_) -> return out
+    }
+    if let Some(items) = Json::as_array(root) {
+        for items as item {
+            let name = match Json::get(item, "name") {
+                Some(v) -> Json::as_str(v) ?? ""
+                None -> ""
+            }
+            let c_ms = match Json::get(item, "compile_ms") {
+                Some(Json::Value::Float(f)) -> f
+                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+                _ -> 0.0
+            }
+            let r_ms = match Json::get(item, "run_ms") {
+                Some(Json::Value::Float(f)) -> f
+                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+                _ -> 0.0
+            }
+            if name != "" {
+                out[name] = (c_ms, r_ms)
+            }
+        }
+    }
+    out
+}
+
+fn fmt_fixed_safe(v: f64, decimals |> Proof::Between<0, 12>) -> str {
+    if Math::is_finite(v) {
+        Fmt::fixed(v, decimals)
+    } else {
+        "NaN"
+    }
+}
+
+fn format_delta(cur: f64, base: f64) -> str {
+    if base <= 0.0 {
+        return ""
+    }
+    let pct = ((cur - base) / base) * 100.0
+    let sign = if pct >= 0.0 { "+" } else { "" }
+    " ({sign}{fmt_fixed_safe(pct, 1)}%)"
+}
+
+fn run_one(
+    ril_bin: str,
+    build_flags: []str,
+    bench_file: str,
+    tmp_root: str,
+    runs: int,
+) @io -> new !<BenchResult, str> {
+    let name = Path::file_stem(bench_file) ?? bench_file
+    let exe = Path::join(tmp_root, "{name}.bin")
+
+    let mut args: []str = ["build"]
+    for build_flags as flag {
+        if flag != "" {
+            Array::push(mut args, flag)
+        }
+    }
+    Array::push(mut args, bench_file)
+    Array::push(mut args, "-o")
+    Array::push(mut args, exe)
+
+    let frozen_args: []str = {
+        let mut a: []str = []
+        var i = 0
+        while i >= 0 && i < len(ref args) {
+            Array::push(mut a, args[i])
+            i += 1
+        }
+        a
+    }
+
+    let t0 = Time::now_ns()
+    let build_out = Process::exec(ril_bin, frozen_args)?
+    let t1 = Time::now_ns()
+    if !Process::ok(ref build_out) {
+        let err_text = Process::stderr_text(ref build_out)
+        return Err("failed to compile {bench_file}: {err_text}")
+    }
+
+    var total_run_ns = 0
+    var r = 0
+    let iter_count = if runs < 1 { 1 } else { runs }
+    while r < iter_count {
+        let rt0 = Time::now_ns()
+        let run_out = Process::exec(exe, [])?
+        let rt1 = Time::now_ns()
+        if !Process::ok(ref run_out) {
+            let err_text = Process::stderr_text(ref run_out)
+            return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
+        }
+        total_run_ns += rt1 - rt0
+        r += 1
+    }
+
+    let compile_ms = ns_to_ms(t1 - t0)
+    let run_ms = ns_to_ms(total_run_ns) / Numeric::to_f64(iter_count)
+    let res: BenchResult = BenchResult.{ name, compile_ms, run_ms }
+    Ok(res)
+}
+
+fn results_to_json(results: []BenchResult) -> str {
+    let items: []Json::Value = {
+        let mut arr: []Json::Value = []
+        for results as r {
+            let obj: [str: Json::Value] = {
+                let mut m: [str: Json::Value] = [:]
+                m["name"] = Json::Value::Str(r.name)
+                m["compile_ms"] = Json::Value::Float(r.compile_ms)
+                m["run_ms"] = Json::Value::Float(r.run_ms)
+                m
+            }
+            Array::push(mut arr, Json::Value::Object(obj))
+        }
+        arr
+    }
+    Json::stringify_pretty(Json::Value::Array(items))
+}
+
+fn main() @io -> () {
+    let raw_args = Env::args()
+    let argv: []str = if len(raw_args) > 1 {
+        let mut rest: []str = []
+        var i = 1
+        while i >= 1 && i < len(raw_args) {
+            Array::push(mut rest, raw_args[i])
+            i += 1
+        }
+        rest
+    } else {
+        []
+    }
+    let spec = Cli::Spec::(
+        .{
+            flags: ["help", "h"],
+            options: ["ril", "flags", "runs", "json", "compare", "root"],
+        },
+    )
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            Process::exit(2)
+        }
+    }
+    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+        Io::println(
+            "Usage: bench [--ril BIN] [--flags FLAGS] [--runs N] [--json OUT] [--compare BASE.json] [--root DIR]",
+        )
+        return ()
+    }
+
+    let root = Cli::get_opt(ref parsed, "root") ?? "."
+    let ril_bin = Cli::get_opt(ref parsed, "ril")
+        ?? Env::get("RIL_BIN") ?? Path::join(root, "target/release/ril")
+    if !Fs::exists(ril_bin) {
+        Io::eprintln("bench: compiler binary not found: {ril_bin} (pass --ril or set RIL_BIN)")
+        Process::exit(2)
+    }
+
+    let flags_str = Cli::get_opt(ref parsed, "flags")
+        ?? Env::get("RIL_BENCH_BUILD_FLAGS") ?? "--release"
+    let build_flags = String::split_whitespace(flags_str)
+    let runs = match Cli::get_opt(ref parsed, "runs") {
+        Some(s) -> Numeric::parse_int(s) ?? 1
+        None -> 1
+    }
+    let baseline: [str: (f64, f64)] = match Cli::get_opt(ref parsed, "compare") {
+        Some(path) -> load_baseline(path)
+        None -> [:]
+    }
+
+    let bench_dir = Path::join(root, "conformance/benches")
+    let entries = match Fs::read_dir(bench_dir) {
+        Ok(xs) -> xs
+        Err(e) -> {
+            Io::eprintln("bench: cannot read {bench_dir}: {e}")
+            Process::exit(2)
+        }
+    }
+    let bench_files: []str = {
+        let mut xs: []str = []
+        for entries as entry {
+            let full = Path::join(bench_dir, entry.name)
+            if Path::extension(full) == Some("ril") {
+                Array::push(mut xs, full)
+            }
+        }
+        xs
+    }
+
+    let td = match Fs::temp_dir("ril_bench_") {
+        Ok(d) -> d
+        Err(e) -> {
+            Io::eprintln("bench: failed to create temp dir: {e}")
+            Process::exit(2)
+        }
+    }
+    defer Fs::cleanup_temp_dir(td)
+    let tmp_root = Fs::temp_path(ref td)
+
+    Io::println("=== Ril Benchmark Suite ({ril_bin}) ===")
+    let results: []BenchResult = {
+        let mut out: []BenchResult = []
+        for bench_files as bf {
+            match run_one(ril_bin, build_flags, bf, tmp_root, runs) {
+                Ok(res) -> {
+                    let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
+                    let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)
+                    let name_col = Fmt::pad_right(res.name, 28)
+                    let delta = match baseline?[res.name] {
+                        Some((_, base_run)) -> format_delta(res.run_ms, base_run)
+                        None -> ""
+                    }
+                    Io::println("{name_col} compile={c_txt}ms  run={r_txt}ms{delta}")
+                    Array::push(mut out, res)
+                }
+                Err(e) -> {
+                    Io::eprintln("bench: {e}")
+                    Process::exit(1)
+                }
+            }
+        }
+        out
+    }
+
+    if let Some(json_out) = Cli::get_opt(ref parsed, "json") {
+        let payload = results_to_json(results)
+        match Fs::write_text(json_out, "{payload}\n") {
+            Ok() -> Io::println("wrote benchmark JSON to {json_out}")
+            Err(e) -> {
+                Io::eprintln("bench: failed to write {json_out}: {e}")
+                Process::exit(1)
+            }
+        }
+    }
+}

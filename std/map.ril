@@ -1,6 +1,7 @@
 -- Standard Map module: minimal map primitives plus self-hosted Ril operations.
 
 use ril/array
+use ril/core::Some
 use ril/proof::SameLen
 
 -- Inserts or overwrites the entry for `key` with `value` in `map`.
@@ -87,13 +88,12 @@ pub fn merge<K, V>(via base: [K: V], via overrides: [K: V]) &return(base, overri
     out
 }
 
--- Removes every entry from `map` in place.
+-- Removes every entry from `map` in place without allocating an intermediate key array.
 pub fn clear<K, V>(mut map: [K: via V]) -> () {
-    let mut ks: []K = []
-    for map as (k, _) {
-        Array::push(mut ks, k)
-    }
-    for ks as k {
-        let _ = remove(mut map, k)
-    }
+    while let Some(_) = pop_entry(mut map) {}
+}
+
+-- Returns the value stored under `key` in `map`, or `fallback` if absent.
+pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V) &return(map, fallback) -> infer V {
+    map?[key] ?? fallback
 }

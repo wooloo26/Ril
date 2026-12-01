@@ -224,6 +224,9 @@ impl Checker<'_> {
                     && let Some(id) = self.resolve(name.span)
                 {
                     self.live.insert(id);
+                    if p.mode == Mode::Shared {
+                        self.shared_live.insert(id);
+                    }
                 }
             }
             if let Some(default) = p.default {
@@ -661,6 +664,9 @@ impl Checker<'_> {
                             .is_some_and(|t| self.normalize(&t).contains_live_member_schema());
                     if bound_live {
                         self.live.insert(id);
+                        if storage.mode == Mode::Shared {
+                            self.shared_live.insert(id);
+                        }
                         let is_confined = self.hir.definition(id).kind == DefinitionKind::Local
                             && !self.captured_locals.contains(&id)
                             && ((storage.mode == Mode::Mut && !storage.variable)
