@@ -8,34 +8,29 @@ on:
 jobs:
   compiler:
     runs-on: ubuntu-latest
-    env:
-      RIL_GC_STRESS: '1'
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - uses: taiki-e/install-action@nextest
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo build --locked -p ril-cli --bin ril
-      - run: ./target/debug/ril fmt --check
-      - run: ./target/debug/ril lint --deny warnings
-      - run: cargo nextest run --workspace --locked
-      - run: cargo nextest run -p ril-test --test suites --locked
-        env:
-          RIL_OPT_STACK_PROMOTE: '1'
-      - run: ./target/debug/ril run examples/hello
-      - run: ./target/debug/ril test --doc std
-      - run: ./target/debug/ril test --sync-spec-md --stage parse
-      - run: ./target/debug/ril test --sync-spec-md --stage access
-      - run: cargo nextest run -p ril-test --locked --stress-count 10 -E 'test(/^concurrency_deterministic::/)'
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just,nextest
+      - run: just fmt-rust-check
+      - run: just clippy
+      - run: just build-ril
+      - run: just fmt-ril-check
+      - run: just lint-ril
+      - run: just test-workspace
+      - run: just test-stack-promote
+      - run: just ril-verify
+      - run: just doc-check
+      - run: just spec-audit
+      - run: just conformance --ril-bin ./target/debug/ril --only conformance --jobs 4
+      - run: just test-concurrency
 
-  tooling:
+  vscode:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
-      - run: uv run --directory scripts --locked quality
-      - run: uv run --directory scripts --locked doc_check
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -49,29 +44,22 @@ jobs:
 
   runtime:
     runs-on: ubuntu-latest
-    env:
-      RUSTUP_TOOLCHAIN: nightly
-      RIL_GC_STRESS: '1'
     steps:
       - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - run: rustup toolchain install nightly --profile minimal --component miri
-      - run: cargo miri test -p ril-rt --locked
-      - run: cargo test -p ril-rt --target x86_64-unknown-linux-gnu --locked
-        env:
-          RUSTFLAGS: -Zsanitizer=address
-          ASAN_OPTIONS: detect_leaks=1
+      - run: just test-runtime
 
   formal:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - uses: leanprover/lean-action@v1
         with:
           lake-package-directory: formal
-      - run: lake build horn-oracle access-check audit
-        working-directory: formal
-      - run: formal/.lake/build/bin/access-check
-      - run: formal/.lake/build/bin/audit
-      - run: cargo test -p ril-test --test interfaces --locked
-        env:
-          RIL_HORN_ORACLE: ${{ github.workspace }}/formal/.lake/build/bin/horn-oracle
+      - run: just formal-verify

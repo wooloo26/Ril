@@ -43,33 +43,32 @@ fn find_root(start: str) @io -> str {
     start
 }
 
-fn load_doc_check_config(root: str) @io -> new (Set<str>, Set<str>) {
-    let mut externals: Set<str> = Set::empty<str>()
-    let mut notation: Set<str> = Set::empty<str>()
-    let cfg_path = Path::join(root, "scripts/pyproject.toml")
+fn load_doc_check_config(root: str) @io -> new !<(Set<str>, Set<str>), str> {
+    let cfg_path = Path::join(root, "doc/doc_check.toml")
     let text = match Fs::read_text(cfg_path) {
         Ok(t) -> t
-        Err(_) -> return (externals, notation)
+        Err(e) -> return Err("cannot read {cfg_path}: {e}")
     }
     let tbl = match Toml::parse(text) {
         Ok(v) -> v
-        Err(_) -> return (externals, notation)
+        Err(e) -> return Err("invalid TOML in {cfg_path}: {e}")
     }
-    if let Some(tool) = Toml::get_table(tbl, "tool") {
-        if let Some(dc) = Toml::get_table(tool, "doc_check") {
-            if let Some(ns) = Toml::get_str_array(dc, "notation-sections") {
-                for ns as s {
-                    Set::insert(mut notation, s)
-                }
-            }
-            if let Some(ext_tbl) = Toml::get_table(dc, "externals") {
-                for ext_tbl as (k, _) {
-                    Set::insert(mut externals, k)
-                }
+    let (externals, notation): (Set<str>, Set<str>) = {
+        let mut ext: Set<str> = Set::empty<str>()
+        let mut not_sec: Set<str> = Set::empty<str>()
+        if let Some(ns) = Toml::get_str_array(tbl, "notation-sections") {
+            for ns as s {
+                Set::insert(mut not_sec, s)
             }
         }
+        if let Some(ext_tbl) = Toml::get_table(tbl, "externals") {
+            for ext_tbl as (k, _) {
+                Set::insert(mut ext, k)
+            }
+        }
+        (ext, not_sec)
     }
-    (externals, notation)
+    Ok((externals, notation))
 }
 
 fn collect_markdown_files(inputs: []str) @io -> new !<[]str, str> {
@@ -180,7 +179,13 @@ fn main() @io -> () {
         Process::exit(2)
     }
 
-    let (externals, notation) = load_doc_check_config(root)
+    let (externals, notation) = match load_doc_check_config(root) {
+        Ok(pair) -> pair
+        Err(e) -> {
+            Io::eprintln("doc_check: {e}")
+            Process::exit(2)
+        }
+    }
     let mut all_diags: []Ebnf::Diag = []
     let mut all_blocks: []Ebnf::CodeBlock = []
     let docs: [str: Markdown::Document] = {
