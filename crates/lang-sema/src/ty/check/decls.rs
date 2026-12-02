@@ -1,0 +1,1322 @@
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use lang_hir::{DefinitionId, DefinitionKind};
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{self, Function, Mode, StmtId, StmtKind, TypeDefinition};
+
+use super::{Checker, Env, Phase, substitute, transform, unknown_callable};
+use crate::ty::{AdtKind, Callable, GenericValue, Ty, Value};
+
+impl Checker<'_> {
+    pub(in crate::ty) fn declare_function(&mut self, id: DefinitionId) -> Arc<Callable> {
+        if let Some(value) = self.callables.get(&id) {
+            return Arc::clone(value);
+        }
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return Arc::new(unknown_callable());
+        };
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        let StmtKind::Function(function) = &ast.stmt(stmt).value.kind else {
+            return Arc::new(unknown_callable());
+        };
+        if !self.resolving.insert(id) {
+            return Arc::new(unknown_callable());
+        }
+        let mut env = Env::new(file, def.scope);
+        if function.is_meta {
+            env.phase = Phase::MetaValue;
+        } else if function.is_proof {
+            env.phase = Phase::Proof;
+        }
+        if let Some(parameter) = function
+            .generics
+            .iter()
+            .find(|param| param.default.is_some())
+        {
+            self.error(
+                Code::E0317,
+                parameter.name.span,
+                "function generic parameters cannot have defaults",
+            );
+        }
+        self.generic_env(&mut env, &function.generics);
+        let call = Arc::new(self.callable(&mut env, &function.signature, true));
+        if call.open_effects || call.direct_open_effects || call.open_state {
+            self.error(
+                Code::E0547,
+                function.name.span,
+                "named definitions cannot declare bare '@', '@fn', or '&' on their outer arrow; put them on callback parameters or declare an explicit '<@E>' effect row parameter",
+            );
+        }
+        if self.hir.operation_effect(id).is_some() {
+            let mut has_open = false;
+            for param in &call.parameters {
+                transform(&param.ty, &mut |part| {
+                    if let Ty::Callable(c) = part
+                        && (c.open_effects || c.direct_open_effects || c.open_state)
+                    {
+                        has_open = true;
+                    }
+                    None
+                });
+            }
+            transform(&call.result, &mut |part| {
+                if let Ty::Callable(c) = part
+                    && (c.open_effects || c.direct_open_effects || c.open_state)
+                {
+                    has_open = true;
+                }
+                None
+            });
+            if has_open {
+                self.error(
+                    Code::E0547,
+                    function.name.span,
+                    "open '@', '&', and '@&' are prohibited in effect operation declarations",
+                );
+            }
+            if function.signature.is_ctl {
+                for (syntax_param, param) in function.signature.params.iter().zip(&call.parameters)
+                {
+                    if matches!(param.mode, Mode::Ref | Mode::Mut) {
+                        let span = syntax_param
+                            .name
+                            .as_ref()
+                            .map_or(function.name.span, |n| n.span);
+                        self.error(
+                            Code::E0401,
+                            span,
+                            "ctl effect operation forbids call-scoped ref/mut parameters",
+                        );
+                    }
+                }
+                if matches!(function.signature.result_mode, Mode::Ref | Mode::Shared) {
+                    self.error(
+                        Code::E0546,
+                        function.name.span,
+                        "ctl effect operation forbids ref(...)/^mut(...) root returns",
+                    );
+                }
+            }
+        }
+        if self.exposes_type(&Ty::Callable(Arc::clone(&call)), |id| {
+            let def = self.hir.definition(id);
+            def.name.span.file == file
+                && def
+                    .stmt
+                    .is_some_and(|stmt| function.helpers.contains(&stmt))
+        }) {
+            self.error(
+                Code::E0315,
+                function.name.span,
+                "local type escapes in the callable signature",
+            );
+        }
+        self.callables.insert(id, Arc::clone(&call));
+        self.bindings.insert(id, Ty::Callable(Arc::clone(&call)));
+        self.resolving.remove(&id);
+        call
+    }
+
+    pub(in crate::ty) fn function(&mut self, env: &Env, fun: &Function) {
+        let Some(id) = self.resolve(fun.name.span) else {
+            return;
+        };
+        if !self.checked.insert(id) {
+            return;
+        }
+        let mut local = env.clone();
+        local.phase = if fun.is_meta {
+            Phase::MetaValue
+        } else if fun.is_proof {
+            Phase::Proof
+        } else {
+            Phase::Runtime
+        };
+        if !fun.is_meta
+            && !fun.is_proof
+            && (!fun.generics.is_empty() || fun.signature.params.iter().any(|param| param.is_meta))
+        {
+            local.staging_owner = Some(fun.name.span);
+        }
+        self.generic_env(&mut local, &fun.generics);
+        let call = self.declare_function(id);
+        local.mode_scope = Some(call.has_via_inputs() || env.mode_scope == Some(true));
+        let span = fun.name.span;
+        if fun.is_meta {
+            if call.result.contains_type_value() {
+                self.error(Code::E0812, span, "meta fn cannot return a type value");
+            }
+            if !self.meta_exportable(&local, &call.result, &mut HashSet::new()) {
+                self.error(
+                    Code::E0816,
+                    span,
+                    "meta fn cannot export a callable or resource",
+                );
+            }
+            if call.open_effects
+                || call.direct_open_effects
+                || call.open_state
+                || !call.effects.is_empty()
+                || !call.effect_vars.is_empty()
+                || !call.state.is_empty()
+            {
+                self.error(Code::E0813, span, "meta fn must be pure");
+            }
+        } else if fun.is_proof {
+            if call.result.contains_type_value() {
+                self.error(Code::E0812, span, "proof fn cannot return a type value");
+            }
+            if call.open_effects
+                || call.direct_open_effects
+                || call.open_state
+                || !call.effects.is_empty()
+                || !call.effect_vars.is_empty()
+                || !call.state.is_empty()
+            {
+                self.error(Code::E0813, span, "proof fn must be pure");
+            }
+            for (syntax_param, param) in fun.signature.params.iter().zip(&call.parameters) {
+                if param.mode != Mode::Plain {
+                    let pspan = syntax_param.name.as_ref().map_or(span, |n| n.span);
+                    self.error(
+                        Code::E0401,
+                        pspan,
+                        "proof fn forbids non-plain parameter modes",
+                    );
+                }
+            }
+            if fun.signature.result_mode != Mode::Plain {
+                self.error(
+                    Code::E0546,
+                    span,
+                    "proof fn forbids return mode annotations",
+                );
+            }
+        } else if call.result.contains_type_value() {
+            self.error(
+                Code::E0816,
+                span,
+                "runtime callable cannot return type values",
+            );
+        }
+        local.expected_return = Some(call.result.clone());
+        local.inferred_return = None;
+        for (index, (p, ty)) in fun
+            .signature
+            .params
+            .iter()
+            .zip(&call.parameters)
+            .enumerate()
+        {
+            if let Some(name) = &p.name {
+                self.define_name(name, ty.ty.clone());
+                if p.is_meta {
+                    self.declare_meta_key(&mut local, p);
+                }
+                let param_norm = self.normalize(&ty.ty);
+                if (p.mode != Mode::Plain || param_norm.contains_live_member_schema())
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    self.live.insert(id);
+                    if p.mode == Mode::Shared {
+                        self.shared_live.insert(id);
+                    }
+                }
+            }
+            if let Some(default) = p.default {
+                let span = self.ast(local.file).expr(default).span;
+                let referenced: HashSet<_> =
+                    self.hir.references_within(span).map(|(_, id)| id).collect();
+                for (position, formal) in fun.signature.params.iter().enumerate() {
+                    if let Some(formal_id) = formal
+                        .name
+                        .as_ref()
+                        .and_then(|name| self.resolve(name.span))
+                        .filter(|id| referenced.contains(id))
+                    {
+                        if position >= index {
+                            self.error(
+                                Code::E0408,
+                                span,
+                                "default reads its own or a subsequent parameter",
+                            );
+                        } else if matches!(
+                            formal.mode,
+                            Mode::Mut | Mode::Shared | Mode::New | Mode::Via
+                        ) || (formal.mode == Mode::Ref
+                            && !(p.mode == Mode::Ref
+                                && matches!(
+                                    &self.ast(local.file).expr(default).value,
+                                    syntax::Expr::Path(path)
+                                        if self.resolve(path.span) == Some(formal_id)
+                                )))
+                        {
+                            self.error(Code::E0409, span, "default reads live state");
+                        }
+                    }
+                }
+                if p.is_meta {
+                    let mut meta_env = local.clone();
+                    meta_env.phase = Phase::MetaValue;
+                    self.check_pure_default(&meta_env, default, &ty.ty);
+                } else {
+                    self.check_pure_default(&local, default, &ty.ty);
+                }
+            }
+        }
+        for &helper in &fun.helpers {
+            let mut helper_env = env.clone();
+            self.statement(&mut helper_env, helper, false);
+        }
+        for (index, (p, ty)) in fun
+            .signature
+            .params
+            .iter()
+            .zip(&call.parameters)
+            .enumerate()
+        {
+            if !p.is_meta {
+                for guard in &p.guards {
+                    self.check_guard(&mut local, guard, &ty.ty);
+                }
+                if let Some(default) = p.default {
+                    self.check_default_param_proofs(&mut local, fun, index, default);
+                }
+            }
+        }
+        self.seed_fn_param_proofs(&mut local, fun);
+        for (p, ty) in fun.signature.params.iter().zip(&call.parameters) {
+            if !p.is_meta
+                && let Some(name) = &p.name
+                && let Some(param_id) = self.resolve(name.span)
+            {
+                if let Some(ty_id) = p.ty
+                    && let lang_syntax::syntax::Type::Callable(cb_sig) =
+                        &self.ast(local.file).ty(ty_id).value
+                {
+                    local
+                        .callback_param_sigs
+                        .insert(param_id, (local.file, (**cb_sig).clone()));
+                }
+                self.seed_type_invariants(
+                    &mut local,
+                    &crate::ty::dbm::Place::local(param_id),
+                    &ty.ty,
+                );
+            }
+        }
+        let normalized = self.normalize(&call.result);
+        let return_subject = if let Some(inner) = normalized.as_option(self.hir) {
+            inner.clone()
+        } else if let Some((ok, _)) = normalized.as_result(self.hir) {
+            ok.clone()
+        } else {
+            normalized
+        };
+        local.return_proofs.clear();
+        local.exit_where_proofs.clear();
+        for guard in &fun.signature.guards {
+            self.check_guard(&mut local, guard, &return_subject);
+            if self.hir.resolve_static_proof_guard(guard).is_some() {
+                local.return_proofs.push(guard.clone());
+            }
+        }
+        for wp in &fun.signature.where_proofs {
+            self.check_where_proof(&mut local, &wp.path);
+            if wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
+                local.exit_where_proofs.push(wp.path.clone());
+            }
+        }
+        self.collect_export_proofs(local.file, id, fun);
+        if let Some(rank_expr) = fun.rank {
+            let formal_ids: Vec<Option<DefinitionId>> = fun
+                .signature
+                .params
+                .iter()
+                .map(|p| p.name.as_ref().and_then(|n| self.resolve(n.span)))
+                .collect();
+            if self
+                .snapshot_and_verify_rank(&mut local, rank_expr, fun.name.span)
+                .is_some()
+            {
+                local.active_fn_rank = Some((id, local.file, formal_ids, rank_expr));
+            }
+        }
+        if let Some(body) = fun.body {
+            let diags_before_body = self.diagnostics.len();
+            let prev_captured = std::mem::take(&mut self.captured_locals);
+            self.collect_captured_locals(local.file, body);
+            local.return_scope = Some(self.ast(local.file).expr(body).span);
+            local.checking_fn_tail =
+                !local.return_proofs.is_empty() || !local.exit_where_proofs.is_empty();
+            self.expect(&mut local, body, &call.result);
+            local.checking_fn_tail = false;
+            self.captured_locals = prev_captured;
+            if fun.rank.is_some()
+                && local.active_fn_rank.is_some()
+                && self.diagnostics.len() == diags_before_body
+            {
+                self.proved_terminating_fns.insert(id);
+            }
+        }
+    }
+
+    fn collect_captured_locals(&mut self, file: lang_source::span::FileId, expr: syntax::ExprId) {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Closure { body, .. } => {
+                let span = ast.expr(*body).span;
+                for (_, id) in self.hir.references_within(span) {
+                    self.captured_locals.insert(id);
+                }
+            }
+            syntax::Expr::Block {
+                statements,
+                helpers,
+            } => {
+                self.collect_captured_block(file, statements, helpers);
+            }
+            syntax::Expr::If {
+                condition, yes, no, ..
+            } => {
+                let (syntax::Condition::Expr(e) | syntax::Condition::Binding { value: e, .. }) =
+                    condition;
+                self.collect_captured_locals(file, *e);
+                self.collect_captured_locals(file, *yes);
+                if let Some(n) = no {
+                    self.collect_captured_locals(file, *n);
+                }
+            }
+            syntax::Expr::While {
+                condition, body, ..
+            } => {
+                let (syntax::Condition::Expr(e) | syntax::Condition::Binding { value: e, .. }) =
+                    condition;
+                self.collect_captured_locals(file, *e);
+                self.collect_captured_locals(file, *body);
+            }
+            syntax::Expr::For { iterable, body, .. } => {
+                self.collect_captured_locals(file, *iterable);
+                self.collect_captured_locals(file, *body);
+            }
+            syntax::Expr::Match { value, arms, .. } => {
+                self.collect_captured_locals(file, *value);
+                for arm in arms {
+                    if let Some(g) = arm.guard {
+                        self.collect_captured_locals(file, g);
+                    }
+                    self.collect_captured_locals(file, arm.body);
+                }
+            }
+            syntax::Expr::With {
+                handlers,
+                statements,
+                helpers,
+            } => {
+                for h in handlers {
+                    let span = ast.expr(h.value).span;
+                    for (_, id) in self.hir.references_within(span) {
+                        self.captured_locals.insert(id);
+                    }
+                }
+                self.collect_captured_block(file, statements, helpers);
+            }
+            syntax::Expr::Call { callee, args } => {
+                self.collect_captured_locals(file, *callee);
+                for arg in args {
+                    self.collect_captured_locals(file, arg.value);
+                }
+            }
+            syntax::Expr::Pipeline { value, target, .. } => {
+                self.collect_captured_locals(file, *value);
+                self.collect_captured_locals(file, *target);
+            }
+            syntax::Expr::Binary { left, right, .. } => {
+                self.collect_captured_locals(file, *left);
+                self.collect_captured_locals(file, *right);
+            }
+            syntax::Expr::Unary { value, .. } | syntax::Expr::Cast { value, .. } => {
+                self.collect_captured_locals(file, *value);
+            }
+            syntax::Expr::Transfer { value: Some(v), .. } => {
+                self.collect_captured_locals(file, *v);
+            }
+            syntax::Expr::Array(items) | syntax::Expr::Tuple(items) => {
+                for &item in items {
+                    self.collect_captured_locals(file, item);
+                }
+            }
+            syntax::Expr::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(v) = field.value {
+                        self.collect_captured_locals(file, v);
+                    }
+                }
+            }
+            syntax::Expr::Map(entries) => {
+                for (k, v) in entries {
+                    self.collect_captured_locals(file, *k);
+                    self.collect_captured_locals(file, *v);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_captured_block(
+        &mut self,
+        file: lang_source::span::FileId,
+        statements: &[StmtId],
+        helpers: &[StmtId],
+    ) {
+        let ast = self.ast(file);
+        for &stmt_id in statements {
+            let stmt = ast.stmt(stmt_id);
+            match &stmt.value.kind {
+                syntax::StmtKind::Binding {
+                    value, fallback, ..
+                } => {
+                    if let Some(v) = value {
+                        self.collect_captured_locals(file, *v);
+                    }
+                    if let Some(f) = fallback {
+                        self.collect_captured_locals(file, *f);
+                    }
+                }
+                syntax::StmtKind::Expr(e) | syntax::StmtKind::Defer(e) => {
+                    self.collect_captured_locals(file, *e);
+                }
+                syntax::StmtKind::With(h) => {
+                    let span = ast.expr(h.value).span;
+                    for (_, id) in self.hir.references_within(span) {
+                        self.captured_locals.insert(id);
+                    }
+                }
+                syntax::StmtKind::Function(nested) => {
+                    if let Some(b) = nested.body {
+                        let span = ast.expr(b).span;
+                        for (_, id) in self.hir.references_within(span) {
+                            self.captured_locals.insert(id);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for &helper_id in helpers {
+            if let syntax::StmtKind::Function(nested) = &ast.stmt(helper_id).value.kind
+                && let Some(b) = nested.body
+            {
+                let span = ast.expr(b).span;
+                for (_, id) in self.hir.references_within(span) {
+                    self.captured_locals.insert(id);
+                }
+            }
+        }
+    }
+
+    pub(in crate::ty) fn statement(&mut self, env: &mut Env, item: StmtId, tail: bool) -> Ty {
+        let node = self.ast(env.file).stmt(item);
+        for &attribute in &node.value.attrs {
+            self.metadata(env, attribute);
+        }
+        match &node.value.kind {
+            StmtKind::Binding {
+                pattern,
+                ty,
+                guards,
+                value,
+                fallback,
+                is_meta,
+                storage,
+            } => {
+                let mut env_meta;
+                let local = if *is_meta {
+                    env_meta = env.clone();
+                    env_meta.phase = Phase::MetaValue;
+                    if env.phase == Phase::Runtime {
+                        env_meta.static_boundary = Some(node.span);
+                    }
+                    &mut env_meta
+                } else {
+                    env
+                };
+                let expect = if let Some(ty) = ty {
+                    Some(self.type_expr(local, *ty))
+                } else if let Some(first_guard) = guards.first()
+                    && let Some(tf_id) = self.hir.resolve_static_proof_guard(first_guard)
+                {
+                    let angle_args: Vec<syntax::GenericArg> = first_guard
+                        .segments
+                        .last()
+                        .map(|s| s.arguments.clone())
+                        .unwrap_or_default();
+                    self.static_proof_subject_type(local, tf_id, &angle_args, first_guard.span)
+                } else {
+                    None
+                };
+                let inferred = match (value, &expect) {
+                    (Some(expr), Some(ty)) => self.receive(local, *expr, ty),
+                    (Some(expr), None) => self.expr(local, *expr, None),
+                    (None, Some(ty)) => ty.clone(),
+                    (None, None) => Ty::Unknown,
+                };
+                if let Some(fallback) = fallback {
+                    let mut fb_env = local.clone();
+                    if let Some(val_expr) = value {
+                        self.negate_pattern_proofs(&mut fb_env, *pattern, *val_expr);
+                    }
+                    let otherwise = self.expr(&mut fb_env, *fallback, None);
+                    local.merge_effects_from(&fb_env);
+                    if otherwise != Ty::Never && otherwise != Ty::Unknown {
+                        self.error(
+                            Code::E0321,
+                            self.ast(local.file).expr(*fallback).span,
+                            "let else must transfer control",
+                        );
+                    }
+                }
+                let inferred = expect.unwrap_or(inferred);
+                if !guards.is_empty() {
+                    let guards_owned = guards.clone();
+                    for guard in &guards_owned {
+                        self.check_guard(local, guard, &inferred);
+                    }
+                    if let Some(val_expr) = value {
+                        self.verify_binding_proofs(local, &guards_owned, *val_expr);
+                    }
+                }
+                if fallback.is_none()
+                    && !matches!(
+                        self.ast(local.file).pattern(*pattern).value,
+                        syntax::Pattern::Wildcard
+                    )
+                    && !matches!(inferred, Ty::Unknown | Ty::Never)
+                {
+                    let shape = self.pattern_shape(local, *pattern, &inferred);
+                    let dbm_irrefutable = value.is_some_and(|val_expr| {
+                        let mut neg_env = local.clone();
+                        self.negate_pattern_proofs(&mut neg_env, *pattern, val_expr);
+                        neg_env.refinements.dbm.unsat
+                    });
+                    if !dbm_irrefutable
+                        && self.useful(local, &[shape], crate::ty::coverage::Shape::Any, &inferred)
+                    {
+                        self.error(
+                            Code::E0345,
+                            self.ast(local.file).pattern(*pattern).span,
+                            "binding pattern can fail; add let else",
+                        );
+                    } else if self.pattern_names(local, *pattern).is_empty() {
+                        self.error(
+                            Code::E0309,
+                            self.ast(local.file).pattern(*pattern).span,
+                            "binding pattern introduces no names",
+                        );
+                    }
+                }
+                if inferred.contains_type_value() && (*is_meta || local.phase == Phase::Runtime) {
+                    self.error(
+                        Code::E0816,
+                        node.span,
+                        "type values cannot escape into runtime or meta let storage",
+                    );
+                } else if *is_meta && !self.meta_exportable(local, &inferred, &mut HashSet::new()) {
+                    self.error(
+                        Code::E0816,
+                        node.span,
+                        "callable or resource cannot escape a static root",
+                    );
+                } else if *is_meta && let Some(value) = value {
+                    self.eval_root(local, *value, true);
+                }
+                self.pattern(local, *pattern, &inferred);
+                self.seed_binding_proofs(local, *pattern, *value, storage.variable);
+                if !guards.is_empty() {
+                    let guards_owned = guards.clone();
+                    self.seed_binding_guard_proofs(local, *pattern, &guards_owned);
+                }
+                let norm_inferred = self.normalize(&inferred);
+                let force_live = storage.variable
+                    || storage.mode != Mode::Plain
+                    || norm_inferred.contains_live_member_schema();
+                let mut bound_ids = Vec::new();
+                self.collect_pattern_defs(local, *pattern, &mut bound_ids);
+                for id in bound_ids {
+                    if let Some(bound_ty) = self.bindings.get(&id).cloned() {
+                        self.seed_type_invariants(
+                            local,
+                            &crate::ty::dbm::Place::local(id),
+                            &bound_ty,
+                        );
+                    }
+                    let bound_live = force_live
+                        || self
+                            .bindings
+                            .get(&id)
+                            .cloned()
+                            .is_some_and(|t| self.normalize(&t).contains_live_member_schema());
+                    if bound_live {
+                        self.live.insert(id);
+                        if storage.mode == Mode::Shared {
+                            self.shared_live.insert(id);
+                        }
+                        let is_confined = self.hir.definition(id).kind == DefinitionKind::Local
+                            && !self.captured_locals.contains(&id)
+                            && ((storage.mode == Mode::Mut && !storage.variable)
+                                || (storage.variable
+                                    && storage.mode == Mode::Plain
+                                    && self.is_value_ty(local, &norm_inferred)));
+                        if is_confined {
+                            self.confined_locals.insert(id);
+                        }
+                    }
+                }
+                if !storage.variable
+                    && storage.mode == Mode::Plain
+                    && ty.is_none()
+                    && value.is_some_and(|value| {
+                        matches!(
+                            self.ast(local.file).expr(value).value,
+                            syntax::Expr::Closure { .. }
+                        )
+                    })
+                    && let syntax::Pattern::Binding(_, name) =
+                        &self.ast(local.file).pattern(*pattern).value
+                    && let Some(definition) = self.resolve(name.span)
+                    && self.hir.definition(definition).kind == DefinitionKind::Local
+                {
+                    self.schemes.insert(definition);
+                }
+            }
+            StmtKind::Expr(expr) => {
+                let ty = self.expr(env, *expr, None);
+                if !tail && env.shadow && ty.is_result(self.hir) {
+                    self.error(Code::E0720, node.span, "fallible result must be inspected");
+                }
+                return ty;
+            }
+            StmtKind::Function(fun) => self.function(env, fun),
+            StmtKind::Sub { name, items } => {
+                if let Some(id) = self.resolve(name.span)
+                    && let DefinitionKind::Namespace(scope) = self.hir.definition(id).kind
+                {
+                    let mut sub = Env::new(env.file, scope);
+                    for &item in items {
+                        self.statement(&mut sub, item, false);
+                    }
+                }
+            }
+            StmtKind::Type(decl) => {
+                let mut local = env.clone();
+                self.validate_defaults(&local, &decl.generics);
+                self.generic_env(&mut local, &decl.generics);
+                self.nominal_fields(&mut local, decl);
+                match &decl.definition {
+                    TypeDefinition::Data(ty) => {
+                        let prev_domain = local.allow_domain;
+                        if decl.kind == lang_syntax::syntax::TypeKind::Alias {
+                            local.allow_domain = true;
+                        }
+                        let representation = self.type_expr(&mut local, *ty);
+                        local.allow_domain = prev_domain;
+                        if matches!(
+                            decl.kind,
+                            lang_syntax::syntax::TypeKind::Nominal
+                                | lang_syntax::syntax::TypeKind::Opaque
+                        ) && let Some(id) = self.resolve(decl.name.span)
+                        {
+                            let self_args = decl
+                                .generics
+                                .iter()
+                                .filter_map(|p| self.resolve(p.name.span))
+                                .map(|pid| GenericValue::Type(Ty::Param(pid)))
+                                .collect();
+                            if let Ty::Adt(self_adt) = self.adt(id, decl, self_args) {
+                                let mut active = vec![self_adt];
+                                let mut cur = self.normalize(&representation);
+                                while let Ty::Adt(adt) = &cur {
+                                    if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+                                        break;
+                                    }
+                                    if active
+                                        .iter()
+                                        .rev()
+                                        .find(|outer| outer.definition == adt.definition)
+                                        .is_some_and(|outer| {
+                                            !crate::ty::nested_type_argument(outer, adt)
+                                        })
+                                    {
+                                        self.error(
+                                            Code::E0313,
+                                            decl.name.span,
+                                            "cyclic nominal wrapper type",
+                                        );
+                                        break;
+                                    }
+                                    active.push(Arc::clone(adt));
+                                    let Some(next) = self.representation(&local, adt) else {
+                                        break;
+                                    };
+                                    cur = self.normalize(&next);
+                                }
+                            }
+                            if decl.kind == lang_syntax::syntax::TypeKind::Opaque
+                                && !decl.is_linear
+                                && self.is_must_consume_ty(&local, &representation)
+                            {
+                                self.error(
+                                    Code::E0625,
+                                    decl.name.span,
+                                    "opaque type wrapping a must-consume payload must be declared 'opaque linear type'",
+                                );
+                            }
+                            if matches!(representation, Ty::Record(..)) {
+                                self.record_adts.insert(id);
+                            }
+                            self.nominal_layouts.insert(id, representation.clone());
+                            if !decl.guards.is_empty() {
+                                if self.contains_live_member_schema_deep(
+                                    &local,
+                                    &representation,
+                                    &mut HashSet::new(),
+                                ) {
+                                    self.error(
+                                        Code::E0356,
+                                        decl.name.span,
+                                        "type with static invariant cannot contain mutable, var, ref, or live member storage",
+                                    );
+                                }
+                                for guard in &decl.guards {
+                                    if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard)
+                                    {
+                                        self.check_static_proof_guard(
+                                            &mut local,
+                                            guard,
+                                            tf_id,
+                                            &representation,
+                                        );
+                                    } else {
+                                        self.error(
+                                            Code::E0306,
+                                            guard.span,
+                                            "type invariant must be a static proof type function",
+                                        );
+                                    }
+                                }
+                                if decl.kind != lang_syntax::syntax::TypeKind::Opaque {
+                                    self.collect_type_invariant_exports(local.file, id, decl);
+                                }
+                            }
+                        }
+                    }
+                    TypeDefinition::Sum(_) => {
+                        if let Some(id) = self.resolve(decl.name.span) {
+                            let args = decl
+                                .generics
+                                .iter()
+                                .filter_map(|p| self.resolve(p.name.span))
+                                .map(|pid| GenericValue::Type(Ty::Param(pid)))
+                                .collect();
+                            if let Ty::Adt(adt) = self.adt(id, decl, args) {
+                                let variant_payloads: Vec<Ty> =
+                                    self.sum_variants(&adt).into_values().flatten().collect();
+                                self.sum_variant_payloads.insert(id, variant_payloads);
+                                if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
+                                    self.sum_must_consume.insert(id);
+                                    if decl.kind == lang_syntax::syntax::TypeKind::Opaque
+                                        && !decl.is_linear
+                                    {
+                                        self.error(
+                                            Code::E0625,
+                                            decl.name.span,
+                                            "opaque sum containing a must-consume payload must be declared 'opaque linear type'",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    TypeDefinition::Function(params, body) => {
+                        local.phase = if decl.is_proof {
+                            Phase::Proof
+                        } else {
+                            Phase::TypeEval
+                        };
+                        local.checking_type_template = true;
+                        // Style A well-formedness: if a type function starts with a value
+                        // parameter, all value parameters must precede trailing type parameters,
+                        // and value parameters may not carry defaults when trailing type
+                        // parameters are present.
+                        if params
+                            .first()
+                            .is_some_and(crate::ty::forms::is_value_generic_param)
+                        {
+                            let v = params
+                                .iter()
+                                .take_while(|p| crate::ty::forms::is_value_generic_param(p))
+                                .count();
+                            let (value_params, tail_params) = params.split_at(v);
+                            for p in tail_params {
+                                if crate::ty::forms::is_value_generic_param(p) {
+                                    self.error(
+                                        Code::E0120,
+                                        p.name.span,
+                                        "type function value parameters must precede trailing type parameters",
+                                    );
+                                }
+                            }
+                            if !tail_params.is_empty() {
+                                for p in value_params {
+                                    if p.default.is_some() {
+                                        self.error(
+                                            Code::E0316,
+                                            p.name.span,
+                                            "value parameter cannot have a default when trailing type parameters are present",
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        self.validate_defaults(&local, params);
+                        self.generic_env(&mut local, params);
+                        let ty = self.expr(&mut local, *body, None);
+                        let norm = self.normalize(&ty);
+                        if decl.is_proof {
+                            if !matches!(norm, Ty::Bool | Ty::Never | Ty::Unknown | Ty::Infer(_)) {
+                                self.error(
+                                    Code::E0306,
+                                    self.ast(local.file).expr(*body).span,
+                                    "proof type must return `bool`",
+                                );
+                            }
+                        } else if matches!(norm, Ty::Bool) {
+                            self.error(
+                                Code::E0306,
+                                self.ast(local.file).expr(*body).span,
+                                "boolean proof predicates must be declared with `proof type`",
+                            );
+                        } else if !matches!(
+                            norm,
+                            Ty::TypeValue(_) | Ty::Never | Ty::Unknown | Ty::Infer(_)
+                        ) {
+                            self.error(
+                                Code::E0306,
+                                self.ast(local.file).expr(*body).span,
+                                "type function must return a type value `<T>`",
+                            );
+                        }
+                    }
+                    TypeDefinition::Opaque => {
+                        if decl.kind == lang_syntax::syntax::TypeKind::Nominal
+                            && let Some(id) = self.resolve(decl.name.span)
+                        {
+                            self.nominal_layouts.insert(id, Ty::Unit);
+                        }
+                    }
+                }
+            }
+            StmtKind::Effect { operations, .. } => {
+                for &operation in operations {
+                    self.statement(env, operation, false);
+                }
+            }
+            StmtKind::Defer(expr) => {
+                // Deferred cleanup executes at block/unwind exit after subsequent mutations;
+                // wipe all live/var/confined facts before typechecking the defer body.
+                let mut defer_env = env.clone();
+                defer_env
+                    .refinements
+                    .options
+                    .retain(|p, _| !self.live.contains(&p.root));
+                defer_env.refinements.dbm.forget_matching(|a| match a {
+                    crate::ty::dbm::Atom::Val(p) | crate::ty::dbm::Atom::Len(p) => {
+                        self.live.contains(&p.root)
+                    }
+                    _ => false,
+                });
+                defer_env.refinements.call_proofs.clear();
+                self.expect(&mut defer_env, *expr, &Ty::Unit);
+                env.merge_effects_from(&defer_env);
+                env.active_defers.push(*expr);
+            }
+            StmtKind::With(handler) => {
+                let answer = env.expected_return.clone();
+                self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
+            }
+            StmtKind::Import(_) | StmtKind::Error => {}
+        }
+        Ty::Unit
+    }
+
+    pub(in crate::ty) fn check_handler_arm(
+        &mut self,
+        env: &mut Env,
+        handler: &syntax::Handler,
+        answer_ty: Option<&Ty>,
+        residual_effects: &[String],
+        residual_open: (bool, bool),
+    ) -> Option<Ty> {
+        if let Some(operation) = self.resolve(handler.operation.span)
+            && self.hir.operation_effect(operation).is_some()
+        {
+            let op_is_ctl = self.hir.is_ctl_operation(operation);
+            if handler.is_ctl != op_is_ctl {
+                self.error(
+                    Code::E0623,
+                    handler.operation.span,
+                    if op_is_ctl {
+                        "ctl operation handler requires leading 'ctl' keyword"
+                    } else {
+                        "direct fn operation handler cannot use 'ctl' keyword"
+                    },
+                );
+            }
+            if op_is_ctl && env.phase != Phase::Runtime && !env.shadow {
+                self.error(
+                    Code::E0810,
+                    handler.operation.span,
+                    "ctl effect handlers are prohibited in static evaluation",
+                );
+            }
+            let mut expected = (*self.declare_function(operation)).clone();
+            let bindings = self.operation_instance(env, operation, &handler.operation);
+            for parameter in &mut expected.parameters {
+                parameter.label = None;
+                parameter.ty = substitute(&parameter.ty, &bindings);
+            }
+            let op_result = substitute(&expected.result, &bindings);
+            expected.is_ctl = false;
+            expected.open_effects = true;
+            expected.open_state = false;
+            if !expected.state.iter().any(|s| s == "up") {
+                expected.state.push("up".into());
+            }
+            let op_file = self.hir.definition(operation).name.span.file;
+            let is_inline_closure = matches!(
+                self.ast(env.file).expr(handler.value).value,
+                syntax::Expr::Closure { .. }
+            );
+            if !env.shadow && is_inline_closure {
+                env.pending_handler_proofs = Some(super::PendingHandlerProofs {
+                    op_id: operation,
+                    op_file,
+                    is_ctl: op_is_ctl,
+                });
+            }
+            if op_is_ctl {
+                let ans = answer_ty.cloned().unwrap_or_else(|| self.fresh());
+                if !self.hir.is_abort_only_ctl_operation(operation) {
+                    let k_params = if self.normalize(&op_result) == Ty::Unit {
+                        Vec::new()
+                    } else {
+                        vec![crate::ty::Parameter {
+                            label: None,
+                            mode: Mode::Plain,
+                            ty: op_result,
+                            optional: false,
+                            is_meta: false,
+                        }]
+                    };
+                    let norm_ans = self.normalize(&ans);
+                    let k_result_mode = if self.is_value_ty(env, &norm_ans) {
+                        Mode::Plain
+                    } else {
+                        Mode::New
+                    };
+                    // Duality: any unconditional unary return proof on the ctl op becomes
+                    // the parameter precondition of the linear continuation `k: ctl(...)`.
+                    let k_preconditions: Vec<crate::ty::proofs::ExportProof> = expected
+                        .postconditions
+                        .iter()
+                        .filter(|p| {
+                            !p.is_payload
+                                && p.pred.as_ref().is_some_and(|pred| {
+                                    !pred.any_atom(&mut |a| match a {
+                                        crate::ty::dbm::ProofAtom::Val(pp)
+                                        | crate::ty::dbm::ProofAtom::Len(pp) => pp.param_idx != 0,
+                                        crate::ty::dbm::ProofAtom::Const(_) => false,
+                                    })
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    let k_ty = Ty::Callable(Arc::new(Callable {
+                        is_ctl: true,
+                        parameters: k_params,
+                        result: ans.clone(),
+                        result_mode: k_result_mode,
+                        effects: residual_effects.to_vec(),
+                        effect_vars: Vec::new(),
+                        effect_infers: Vec::new(),
+                        open_effects: residual_open.0,
+                        direct_open_effects: residual_open.1,
+                        state: Vec::new(),
+                        open_state: false,
+                        preconditions: k_preconditions,
+                        postconditions: Vec::new(),
+                    }));
+                    expected.postconditions.clear();
+                    expected.parameters.push(crate::ty::Parameter {
+                        label: None,
+                        mode: Mode::Plain,
+                        ty: k_ty,
+                        optional: false,
+                        is_meta: false,
+                    });
+                }
+                expected.result = ans.clone();
+                expected.result_mode = Mode::Infer;
+                let actual = self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
+                env.pending_handler_proofs = None;
+                if !env.shadow && !is_inline_closure {
+                    self.verify_non_closure_handler_proofs(env, operation, handler.value, true);
+                }
+                if let Ty::Callable(c) = self.normalize(&actual) {
+                    return Some(c.result.clone());
+                }
+                Some(ans)
+            } else {
+                expected.result = op_result;
+                if is_inline_closure && expected.result_mode == Mode::New {
+                    expected.result_mode = Mode::Infer;
+                }
+                self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
+                env.pending_handler_proofs = None;
+                if !env.shadow && !is_inline_closure {
+                    self.verify_non_closure_handler_proofs(env, operation, handler.value, false);
+                }
+                None
+            }
+        } else {
+            self.expr(env, handler.value, None);
+            None
+        }
+    }
+
+    pub(in crate::ty) fn metadata(
+        &mut self,
+        env: &Env,
+        expression: syntax::ExprId,
+    ) -> Option<(Ty, Value)> {
+        let span = self.ast(env.file).expr(expression).span;
+        if !self.active_metadata.insert(span) {
+            self.error(Code::E0811, span, "recursive metadata evaluation");
+            return None;
+        }
+        let mut local = env.clone();
+        local.phase = Phase::MetaValue;
+        let ty = self.expr(&mut local, expression, None);
+        let ty = self.normalize(&ty);
+        let mut invalid = false;
+        transform(&ty, &mut |part| {
+            invalid |= matches!(part, Ty::Callable(_) | Ty::Draft(_));
+            None
+        });
+        let result = if ty.contains_type_value() {
+            self.error(Code::E0812, span, "type value in metadata");
+            None
+        } else if invalid {
+            self.error(Code::E0816, span, "invalid static metadata value");
+            None
+        } else {
+            self.eval_root(&local, expression, true)
+                .map(|value| (ty, value))
+        };
+        self.active_metadata.remove(&span);
+        result
+    }
+
+    pub(in crate::ty) fn def_type(
+        &mut self,
+        env: &mut Env,
+        id: DefinitionId,
+        span: Span,
+        callee: bool,
+    ) -> Ty {
+        let def = self.hir.definition(id);
+        match def.kind {
+            DefinitionKind::Function => {
+                let call = self.declare_function(id);
+                if !callee
+                    && (self.is_meta_fn(id)
+                        || self.is_proof_fn(id)
+                        || call.parameters.iter().any(|parameter| parameter.is_meta))
+                {
+                    let msg = if self.is_proof_fn(id) {
+                        "proof fn cannot be used as a first-class runtime callable"
+                    } else {
+                        "meta fn requires direct saturated application"
+                    };
+                    self.error(Code::E0810, span, msg);
+                } else if !callee && call.has_open_effect_param() {
+                    self.error(
+                        Code::E0534,
+                        span,
+                        "function with open-effect callback parameter cannot be used as a first-class callable; call directly, wrap in a closure, or declare an explicit '<@E>' effect row parameter",
+                    );
+                }
+                Ty::Callable(call)
+            }
+            DefinitionKind::Local | DefinitionKind::Generic => {
+                if let Some(GenericValue::Type(ty)) = env.generics.get(&id) {
+                    return ty.clone();
+                }
+                if def.kind == DefinitionKind::Local
+                    && env.phase != Phase::Runtime
+                    && !env.shadow
+                    && let Some(boundary) = env.static_boundary
+                    && !self.meta_parameters.contains(&id)
+                    && !env.generics.contains_key(&id)
+                    && (def.name.span.file != boundary.file
+                        || def.name.span.start < boundary.start
+                        || def.name.span.end > boundary.end)
+                {
+                    self.error(
+                        Code::E0814,
+                        span,
+                        "compile-time expression cannot reference an outer runtime local",
+                    );
+                }
+                let ty = self.bindings.get(&id).cloned().unwrap_or(Ty::Unknown);
+                if self.schemes.contains(&id) {
+                    self.instantiate(&ty)
+                } else {
+                    ty
+                }
+            }
+            DefinitionKind::Constant => {
+                if let Some(ty) = self.bindings.get(&id) {
+                    return ty.clone();
+                }
+                let Some(stmt) = def.stmt else {
+                    return Ty::Unknown;
+                };
+                if !self.constants.insert(id) {
+                    self.error(Code::E0207, span, "recursive initialization");
+                    return Ty::Unknown;
+                }
+                self.statement(&mut Env::new(def.name.span.file, def.scope), stmt, false);
+                self.constants.remove(&id);
+                self.bindings.get(&id).cloned().unwrap_or(Ty::Unknown)
+            }
+            DefinitionKind::Variant(_) => self.variant(env, id, None, span),
+            DefinitionKind::Type | DefinitionKind::Sum(_) if callee => Ty::Unknown,
+            DefinitionKind::Type | DefinitionKind::Sum(_) => {
+                if let Some(stmt) = def.stmt
+                    && let StmtKind::Type(decl) =
+                        &self.ast(def.name.span.file).stmt(stmt).value.kind
+                    && self.hir.unit_constructor(id)
+                {
+                    return self.adt(id, decl, Vec::new());
+                }
+                self.error(
+                    Code::E0319,
+                    span,
+                    "bare type in value expression; use 'Name::(...)' or a closure",
+                );
+                Ty::Unknown
+            }
+            DefinitionKind::Primitive(_) => {
+                if let Some(stmt) = def.stmt
+                    && matches!(
+                        self.ast(def.name.span.file).stmt(stmt).value.kind,
+                        StmtKind::Function(_)
+                    )
+                {
+                    let call = self.declare_function(id);
+                    if !callee && (self.is_meta_fn(id) || self.is_proof_fn(id)) {
+                        let msg = if self.is_proof_fn(id) {
+                            "proof fn cannot be used as a first-class runtime callable"
+                        } else {
+                            "meta fn requires direct saturated application"
+                        };
+                        self.error(Code::E0810, span, msg);
+                    } else if !callee && call.has_open_effect_param() {
+                        self.error(
+                            Code::E0534,
+                            span,
+                            "function with open-effect callback parameter cannot be used as a first-class callable; call directly, wrap in a closure, or declare an explicit '<@E>' effect row parameter",
+                        );
+                    }
+                    return Ty::Callable(call);
+                }
+                self.primitive_type(env, &def.name.value, span, callee)
+            }
+            _ => Ty::Unknown,
+        }
+    }
+
+    pub(in crate::ty) fn collect_pattern_defs(
+        &self,
+        env: &Env,
+        pattern: syntax::PatternId,
+        out: &mut Vec<DefinitionId>,
+    ) {
+        let ast = self.ast(env.file);
+        match &ast.pattern(pattern).value {
+            syntax::Pattern::Binding(_, name) | syntax::Pattern::Rest(Some(name)) => {
+                if let Some(id) = self.resolve(name.span) {
+                    out.push(id);
+                }
+            }
+            syntax::Pattern::Tuple(items)
+            | syntax::Pattern::Or(items)
+            | syntax::Pattern::Slice {
+                elements: items, ..
+            }
+            | syntax::Pattern::Wrap(_, items) => {
+                for &item in items {
+                    self.collect_pattern_defs(env, item, out);
+                }
+            }
+            syntax::Pattern::Constructor(_, Some(items)) => {
+                for &item in items {
+                    self.collect_pattern_defs(env, item, out);
+                }
+            }
+            syntax::Pattern::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(pat) = field.pattern {
+                        self.collect_pattern_defs(env, pat, out);
+                    } else if let Some(id) = self.resolve(field.name.span) {
+                        out.push(id);
+                    }
+                }
+            }
+            syntax::Pattern::Subset { binding, .. } => {
+                self.collect_pattern_defs(env, *binding, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn instantiate(&mut self, ty: &Ty) -> Ty {
+        let mut variables = HashMap::new();
+        let ty = self.normalize(ty);
+        transform(&ty, &mut |value| match value {
+            Ty::Infer(id) => Some(variables.entry(*id).or_insert_with(|| self.fresh()).clone()),
+            _ => None,
+        })
+    }
+
+    pub(in crate::ty) fn is_meta_fn(&self, id: DefinitionId) -> bool {
+        let def = self.hir.definition(id);
+        def.stmt.is_some_and(|stmt| {
+            matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_meta)
+        })
+    }
+
+    pub(in crate::ty) fn is_proof_fn(&self, id: DefinitionId) -> bool {
+        let def = self.hir.definition(id);
+        def.stmt.is_some_and(|stmt| {
+            matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_proof)
+        })
+    }
+}

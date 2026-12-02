@@ -1,0 +1,22 @@
+[package]
+name = "lang-codegen"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+native-runtime = ["dep:lang-rt", "dep:cranelift-jit"]
+
+[dependencies]
+lang-source.workspace = true
+lang-mir.workspace = true
+lang-rt = { workspace = true, optional = true }
+cranelift-codegen.workspace = true
+cranelift-frontend.workspace = true
+cranelift-module.workspace = true
+cranelift-object.workspace = true
+cranelift-jit = { workspace = true, optional = true }
+cranelift-native.workspace = true

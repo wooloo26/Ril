@@ -54,7 +54,7 @@ fn collect_case_files(dir: str) @io -> new []str {
 
 fn run_audit(root: str, json_mode: bool, check_std_docs: bool) @io -> new !<bool, str> {
     let spec_path = Path::join(root, "doc/SPEC.md")
-    let codes_path = Path::join(root, "crates/ril-source/src/codes.rs")
+    let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
     let spec_text = match Fs::read_text(spec_path) {
         Ok(t) -> t
         Err(e) -> return Err("could not read {spec_path}: {e}")
@@ -115,7 +115,7 @@ fn run_audit(root: str, json_mode: bool, check_std_docs: bool) @io -> new !<bool
             m["spec_codes"] = Json::Value::Int(trace.spec_code_count)
             m["rust_codes"] = Json::Value::Int(trace.rust_code_count)
             m["covered_codes"] = Json::Value::Int(trace.covered_code_count)
-            m["ril_fences"] = Json::Value::Int(spec_report.ril_fences)
+            m["code_fences"] = Json::Value::Int(spec_report.code_fences)
             m["ebnf_fences"] = Json::Value::Int(spec_report.ebnf_fences)
             m["std_files_checked"] = Json::Value::Int(std_files_checked)
             m["error_count"] = Json::Value::Int(len(ref all_errors))
@@ -124,7 +124,7 @@ fn run_audit(root: str, json_mode: bool, check_std_docs: bool) @io -> new !<bool
         Io::println(Json::stringify_pretty(Json::Value::Object(obj)))
     } else {
         Io::println(
-            "spec_audit (Ril v3): {trace.spec_code_count} SPEC codes ({trace.rust_code_count} in codes.rs), {spec_report.ril_fences} ril fences, {spec_report.ebnf_fences} ebnf fences",
+            "spec_audit: {trace.spec_code_count} SPEC codes ({trace.rust_code_count} in codes.rs), {spec_report.code_fences} code fences, {spec_report.ebnf_fences} ebnf fences",
         )
         Io::println(
             "traceability: {trace.covered_code_count}/{trace.spec_code_count} E0xxx codes covered across {trace.suite_files} suites, {trace.compile_fail_files} compile-fail docs, and {trace.case_files} case files",

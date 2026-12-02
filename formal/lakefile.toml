@@ -1,9 +1,9 @@
-name = "ril-access"
+name = "access-model"
 version = "0.1.0"
-defaultTargets = ["RilAccess", "access-check", "audit"]
+defaultTargets = ["AccessModel", "access-check", "audit"]
 
 [[lean_lib]]
-name = "RilAccess"
+name = "AccessModel"
 
 [[lean_lib]]
 name = "AuditSupport"

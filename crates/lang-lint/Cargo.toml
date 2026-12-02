@@ -1,0 +1,17 @@
+[package]
+name = "lang-lint"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ariadne.workspace = true
+lang-hir.workspace = true
+lang-sema.workspace = true
+lang-source.workspace = true
+lang-syntax.workspace = true
+serde.workspace = true
+serde_json.workspace = true

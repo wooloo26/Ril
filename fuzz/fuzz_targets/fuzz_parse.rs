@@ -2,13 +2,13 @@
 
 use std::path::PathBuf;
 
-use libfuzzer_sys::fuzz_target;
-use ril_source::span::{FileId, SourceFile};
-use ril_syntax::{
+use lang_source::span::{FileId, SourceFile};
+use lang_syntax::{
     cst::CstFile,
     lexer,
     parser::{self, FileKind},
 };
+use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let path = PathBuf::from("pkg/fuzz.ril");

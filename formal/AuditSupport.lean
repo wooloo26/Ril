@@ -4,7 +4,7 @@ open Lean Elab Command
 
 /-- Declaration ownership, not namespace spelling, determines audit coverage. -/
 private def projectModule (name : Name) : Bool :=
-  (`RilAccess).isPrefixOf name || #[`Main, `Audit, `AuditSupport].contains name
+  (`AccessModel).isPrefixOf name || #[`Main, `Audit, `AuditSupport].contains name
 
 private def projectDeclaration (env : Environment) (name : Name) : Bool :=
   match env.getModuleIdxFor? name with
@@ -12,7 +12,7 @@ private def projectDeclaration (env : Environment) (name : Name) : Bool :=
   | some index => projectModule env.header.moduleNames[index.toNat]!
 
 /-- Include private/generated declarations and the complete current probe module. -/
-elab "audit_ril_access" : command => do
+elab "audit_access" : command => do
   let env ← getEnv
   for name in env.header.moduleNames do
     if projectModule name then logInfo m!"Audit module: {name}"

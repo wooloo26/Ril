@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
+use lang_source::span::{FileId, SourceFile};
+use lang_syntax::{fmt, lexer, parser};
 use libfuzzer_sys::fuzz_target;
-use ril_source::span::{FileId, SourceFile};
-use ril_syntax::{fmt, lexer, parser};
 
 fuzz_target!(|data: &[u8]| {
     let Ok(source) = SourceFile::from_bytes(FileId(1), PathBuf::from("pkg/fuzz.ril"), data) else {

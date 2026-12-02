@@ -1,0 +1,316 @@
+mod abi;
+mod liveness;
+mod translate;
+
+use std::collections::HashMap;
+
+use cranelift_codegen::{
+    ir::types,
+    isa,
+    settings::{self, Configurable as _},
+};
+use cranelift_module::{DataId, FuncId, Linkage, Module, default_libcall_names};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use lang_source::diag::Diagnostic;
+
+use lang_mir::{self, FunctionId};
+
+type Result<T> = std::result::Result<T, Diagnostic>;
+
+const TAG_UNIT: i64 = 0;
+const TAG_FALSE: i64 = 0b010;
+const TAG_TRUE: i64 = 0b110;
+
+/// Cranelift backend optimization level exposed to `ril build` / `ril run`.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum OptLevel {
+    #[default]
+    None,
+    Speed,
+    SpeedAndSize,
+}
+
+impl OptLevel {
+    const fn as_cranelift(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Speed => "speed",
+            Self::SpeedAndSize => "speed_and_size",
+        }
+    }
+}
+
+fn diagnostic(error: impl std::fmt::Display) -> Diagnostic {
+    Diagnostic::unsupported(format!("native code generation: {error}"))
+}
+
+fn target(pic: bool, opt_level: OptLevel) -> Result<isa::OwnedTargetIsa> {
+    let mut flags = settings::builder();
+    flags
+        .set("is_pic", if pic { "true" } else { "false" })
+        .map_err(diagnostic)?;
+    flags
+        .set("opt_level", opt_level.as_cranelift())
+        .map_err(diagnostic)?;
+    flags.set("unwind_info", "true").map_err(diagnostic)?;
+    flags
+        .set(
+            "enable_verifier",
+            if cfg!(debug_assertions) {
+                "true"
+            } else {
+                "false"
+            },
+        )
+        .map_err(diagnostic)?;
+    let isa = cranelift_native::builder()
+        .map_err(diagnostic)?
+        .finish(settings::Flags::new(flags))
+        .map_err(diagnostic)?;
+    if isa.pointer_type() != types::I64 {
+        return Err(diagnostic(
+            "the Ril native ABI requires a 64-bit host target",
+        ));
+    }
+    Ok(isa)
+}
+
+pub fn object(program: &lang_mir::Program) -> Result<Vec<u8>> {
+    object_with_opt(program, OptLevel::None)
+}
+
+pub fn object_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<Vec<u8>> {
+    let mut object =
+        ObjectBuilder::new(target(true, opt_level)?, "program", default_libcall_names())
+            .map_err(diagnostic)?;
+    object.unwind_info(!cfg!(target_os = "macos"));
+    let mut module = ObjectModule::new(object);
+    MirToClifTranslator::compile(&mut module, program, false)?;
+    module.finish().emit().map_err(diagnostic)
+}
+
+/// Compile a MIR program into `cgu_count` single-owner object files using deterministic
+/// canonical symbol partitioning (`Linkage::Export` in the owning CGU, `Linkage::Import`
+/// in all other CGUs). The executable `main` wrapper is emitted in CGU 0.
+pub fn objects_with_opt(
+    program: &lang_mir::Program,
+    cgu_count: usize,
+    opt_level: OptLevel,
+) -> Result<Vec<Vec<u8>>> {
+    let count = cgu_count.max(1).min(program.functions.len().max(1));
+    if count <= 1 {
+        return Ok(vec![object_with_opt(program, opt_level)?]);
+    }
+    let owners: Vec<usize> = program
+        .functions
+        .iter()
+        .enumerate()
+        .map(|(idx, function)| {
+            if FunctionId(idx) == program.entry {
+                0
+            } else {
+                let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                for &b in function.symbol.as_bytes() {
+                    hash ^= u64::from(b);
+                    hash = hash.wrapping_mul(0x0100_0000_01b3);
+                }
+                usize::try_from(hash % (count as u64)).unwrap_or(0)
+            }
+        })
+        .collect();
+    let mut objects = Vec::with_capacity(count);
+    for cgu in 0..count {
+        let name = format!("cgu.{cgu}");
+        let mut object =
+            ObjectBuilder::new(target(true, opt_level)?, name, default_libcall_names())
+                .map_err(diagnostic)?;
+        object.unwind_info(!cfg!(target_os = "macos"));
+        let mut module = ObjectModule::new(object);
+        MirToClifTranslator::compile_cgu(&mut module, program, &owners, cgu)?;
+        objects.push(module.finish().emit().map_err(diagnostic)?);
+    }
+    Ok(objects)
+}
+
+pub fn emit_clif(program: &lang_mir::Program) -> Result<String> {
+    emit_clif_with_opt(program, OptLevel::None)
+}
+
+pub fn emit_clif_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<String> {
+    let object = ObjectBuilder::new(target(true, opt_level)?, "program", default_libcall_names())
+        .map_err(diagnostic)?;
+    let mut module = ObjectModule::new(object);
+    let (_, text) = MirToClifTranslator::compile(&mut module, program, true)?;
+    Ok(text)
+}
+
+#[cfg(feature = "native-runtime")]
+#[allow(
+    unsafe_code,
+    reason = "execute the verified native entry while its JIT module owns the code"
+)]
+pub fn jit(program: &lang_mir::Program) -> Result<i32> {
+    jit_with_opt(program, OptLevel::None)
+}
+
+#[cfg(feature = "native-runtime")]
+#[allow(
+    unsafe_code,
+    reason = "execute the verified native entry while its JIT module owns the code"
+)]
+pub fn jit_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<i32> {
+    use cranelift_jit::{JITBuilder, JITModule};
+
+    let mut builder = JITBuilder::with_isa(target(false, opt_level)?, default_libcall_names());
+    builder.symbols(lang_rt::symbols());
+    let mut module = JITModule::new(builder);
+    let (entry, _) = MirToClifTranslator::compile(&mut module, program, false)?;
+    module.finalize_definitions().map_err(diagnostic)?;
+    let address = module.get_finalized_function(entry);
+    // SAFETY: the translator defines entry with the platform C signature () -> i32.
+    // Runtime imports are bound to the linked Ril ABI and the JIT module stays alive
+    // during execution.
+    let execute = unsafe { std::mem::transmute::<*const u8, extern "C" fn() -> i32>(address) };
+    Ok(execute())
+}
+
+/// Reusable JIT-compiled test module executing individual 0-arg test functions in fresh
+/// `lang_rt::Runtime` instances with per-test GC stress control and exact panic/error capture.
+#[cfg(feature = "native-runtime")]
+pub struct JitTestSession {
+    module: cranelift_jit::JITModule,
+    functions: Vec<FuncId>,
+}
+
+#[cfg(feature = "native-runtime")]
+impl JitTestSession {
+    pub fn compile(program: &lang_mir::Program, opt_level: OptLevel) -> Result<Self> {
+        use cranelift_jit::{JITBuilder, JITModule};
+
+        let mut builder = JITBuilder::with_isa(target(false, opt_level)?, default_libcall_names());
+        builder.symbols(lang_rt::symbols());
+        let mut module = JITModule::new(builder);
+        let (_, _, functions) = MirToClifTranslator::compile_with_ids(&mut module, program, false)?;
+        module.finalize_definitions().map_err(diagnostic)?;
+        Ok(Self { module, functions })
+    }
+
+    #[allow(
+        unsafe_code,
+        reason = "invoke a verified 0-arg MIR test function while JITModule owns the code"
+    )]
+    pub fn run(&self, fn_id: FunctionId, gc_stress: bool) -> Result<lang_rt::FinishOutcome> {
+        let func_id = self
+            .functions
+            .get(fn_id.0)
+            .copied()
+            .ok_or_else(|| diagnostic(format!("test function {:?} out of range", fn_id)))?;
+        let address = self.module.get_finalized_function(func_id);
+        let mut rt = lang_rt::Runtime::new_with_stress(gc_stress);
+        // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
+        // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
+        let execute = unsafe {
+            std::mem::transmute::<*const u8, extern "C" fn(*mut lang_rt::Runtime, i64) -> i64>(
+                address,
+            )
+        };
+        let raw = execute(&raw mut rt, TAG_UNIT);
+        Ok(rt.finish_outcome(lang_rt::Value(u64::from_ne_bytes(raw.to_ne_bytes()))))
+    }
+}
+
+struct MirToClifTranslator<'a, M> {
+    module: &'a mut M,
+    functions: Vec<FuncId>,
+    data_pool: HashMap<Box<[u8]>, DataId>,
+    emit_text: bool,
+}
+
+impl<'a, M: Module> MirToClifTranslator<'a, M> {
+    fn compile(
+        module: &'a mut M,
+        program: &lang_mir::Program,
+        emit_text: bool,
+    ) -> Result<(FuncId, String)> {
+        let (entry, ir, _) = Self::compile_with_ids(module, program, emit_text)?;
+        Ok((entry, ir))
+    }
+
+    fn compile_with_ids(
+        module: &'a mut M,
+        program: &lang_mir::Program,
+        emit_text: bool,
+    ) -> Result<(FuncId, String, Vec<FuncId>)> {
+        let (entry, ir, functions) = Self::compile_unit(module, program, None, emit_text)?;
+        let entry = entry.ok_or_else(|| diagnostic("missing executable entry wrapper"))?;
+        Ok((entry, ir, functions))
+    }
+
+    fn compile_cgu(
+        module: &'a mut M,
+        program: &lang_mir::Program,
+        owners: &[usize],
+        cgu: usize,
+    ) -> Result<()> {
+        let _ = Self::compile_unit(module, program, Some((owners, cgu)), false)?;
+        Ok(())
+    }
+
+    fn compile_unit(
+        module: &'a mut M,
+        program: &lang_mir::Program,
+        cgu_partition: Option<(&[usize], usize)>,
+        emit_text: bool,
+    ) -> Result<(Option<FuncId>, String, Vec<FuncId>)> {
+        let mut compiler = MirToClifTranslator {
+            module,
+            functions: Vec::new(),
+            data_pool: HashMap::new(),
+            emit_text,
+        };
+        let owned = |index: usize| {
+            cgu_partition.is_none_or(|(owners, cgu)| owners.get(index).copied() == Some(cgu))
+        };
+        for (index, function) in program.functions.iter().enumerate() {
+            let signature = compiler.signature(function.arity + 2, Some(types::I64));
+            let linkage = match cgu_partition {
+                None => Linkage::Local,
+                Some(_) if owned(index) => Linkage::Export,
+                Some(_) => Linkage::Import,
+            };
+            let id = compiler
+                .module
+                .declare_function(&function.symbol, linkage, &signature)
+                .map_err(diagnostic)?;
+            compiler.functions.push(id);
+        }
+        let mut ir = String::new();
+        for (index, function) in program.functions.iter().enumerate() {
+            if !owned(index) {
+                continue;
+            }
+            let id = compiler.function_id(FunctionId(index))?;
+            let code = compiler.translate(id, function)?;
+            if emit_text {
+                use std::fmt::Write as _;
+                writeln!(
+                    ir,
+                    "\n; {}\n; symbol: {}\n{code}",
+                    function.name, function.symbol
+                )
+                .map_err(diagnostic)?;
+            }
+        }
+        let entry = if cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
+            let (entry, wrapper) = compiler.wrapper(program.entry)?;
+            if emit_text {
+                use std::fmt::Write as _;
+                writeln!(ir, "\n; executable entry\n{wrapper}").map_err(diagnostic)?;
+            }
+            Some(entry)
+        } else {
+            None
+        };
+        Ok((entry, ir, compiler.functions))
+    }
+}

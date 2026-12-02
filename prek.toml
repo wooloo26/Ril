@@ -18,7 +18,7 @@ hooks = [
     { id = "check-shebang-scripts-are-executable", exclude = '\.rs$' },
     { id = "fix-byte-order-marker" },
     { id = "mixed-line-ending", args = ["--fix=lf"] },
-    { id = "trailing-whitespace", args = ["--markdown-linebreak-ext=md"], exclude = '^(crates/ril-lsp/tests/|tests/)' },
+    { id = "trailing-whitespace", args = ["--markdown-linebreak-ext=md"], exclude = '^(crates/lang-lsp/tests/|tests/)' },
     { id = "end-of-file-fixer" },
     { id = "detect-private-key" },
 ]
@@ -26,7 +26,7 @@ hooks = [
 [[repos]]
 repo = "local"
 hooks = [
-    # Commit message validation (pure Ril in tools/commit_msg)
+    # Commit message validation (tools/commit_msg)
     { id = "commit-msg", name = "Validate commit message format", entry = "just commit-msg", language = "system", stages = ["commit-msg"], always_run = true },
 
     # Shell script syntax check
@@ -34,19 +34,19 @@ hooks = [
 
     # Rust formatting & Clippy
     { id = "rustfmt", name = "Format staged Rust files", entry = "just fmt-rust", language = "system", files = '\.rs$', priority = 20 },
-    { id = "cargo-clippy", name = "Run workspace Clippy (-D warnings)", entry = "just clippy", language = "system", files = '(^crates/|^runtime/|^fuzz/|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 21 },
+    { id = "cargo-clippy", name = "Run workspace Clippy (-D warnings)", entry = "just clippy", language = "system", files = '(^crates/|^runtime/|^fuzz/|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 21 },
 
-    # Ril CLI build, formatting, linting, examples, doctests, and SPEC sync
-    { id = "ril-build", name = "Build ril CLI binary", entry = "just build-ril", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^doc/SPEC\.md$|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 30 },
-    { id = "ril-fmt", name = "Format staged Ril files", entry = "just fmt-ril", language = "system", files = '^(std|examples|tools)/.*\.ril$', priority = 31 },
-    { id = "ril-lint", name = "Lint Ril targets (ril.toml)", entry = "just lint-ril", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
-    { id = "ril-test", name = "Run native Ril tests (std, examples, tools)", entry = "just test-ril", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
-    { id = "ril-verify", name = "Run Ril examples, stdlib doctests, and SPEC sync", entry = "just ril-verify", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^doc/SPEC\.md$|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    # Compiler build, formatting, linting, tests, examples, doctests, and SPEC sync
+    { id = "build-compiler", name = "Build compiler CLI binary", entry = "just build-compiler", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^doc/SPEC\.md$|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 30 },
+    { id = "lang-fmt", name = "Format staged source files", entry = "just fmt-lang", language = "system", files = '^(std|examples|tools)/.*\.ril$', priority = 31 },
+    { id = "lang-lint", name = "Lint language targets", entry = "just lint-lang", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    { id = "lang-test", name = "Run native tests (std, examples, tools)", entry = "just test-lang", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    { id = "lang-verify", name = "Run examples, stdlib doctests, and SPEC sync", entry = "just verify-lang", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^doc/SPEC\.md$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
 
-    # Subsystem & pure-Ril repository checks
-    { id = "ril-suites", name = "Run Ril test suites", entry = "just test-suites", language = "system", files = '(^crates/|^runtime/|^std/|^tests/|^Cargo\.(toml|lock)$)', exclude = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
+    # Subsystem & repository checks
+    { id = "test-suites", name = "Run compiler test suites", entry = "just test-suites", language = "system", files = '(^crates/|^runtime/|^std/|^tests/|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
     { id = "doc-check", name = "Validate Markdown & EBNF (tools/doc_check)", entry = "just doc-check", language = "system", files = '(^doc/|^tools/doc_check/|\.md$)', pass_filenames = false, priority = 40 },
-    { id = "spec-audit", name = "Audit SPEC <-> codes.rs parity (tools/spec_audit)", entry = "just spec-audit", language = "system", files = '(^doc/SPEC\.md$|^crates/ril-source/src/codes\.rs$|^tools/spec_audit/)', pass_filenames = false, priority = 40 },
+    { id = "spec-audit", name = "Audit SPEC <-> codes.rs parity (tools/spec_audit)", entry = "just spec-audit", language = "system", files = '(^doc/SPEC\.md$|^crates/lang-source/src/codes\.rs$|^tools/spec_audit/)', pass_filenames = false, priority = 40 },
     { id = "formal-build", name = "Build Lean 4 formal proofs & audit", entry = "just formal-build", language = "system", files = '^formal/', pass_filenames = false, priority = 40 },
-    { id = "vscode-typecheck", name = "Typecheck VS Code extension", entry = "just vscode-typecheck", language = "system", files = '^crates/ril-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
+    { id = "vscode-typecheck", name = "Typecheck VS Code extension", entry = "just vscode-typecheck", language = "system", files = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
 ]

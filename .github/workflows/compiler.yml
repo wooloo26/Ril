@@ -1,4 +1,4 @@
-name: Ril compiler
+name: Compiler CI
 
 on:
   push:
@@ -16,16 +16,16 @@ jobs:
           tool: just,nextest
       - run: just fmt-rust-check
       - run: just clippy
-      - run: just build-ril
-      - run: just fmt-ril-check
-      - run: just lint-ril
+      - run: just build-compiler
+      - run: just fmt-lang-check
+      - run: just lint-lang
       - run: just test-workspace
       - run: just test-stack-promote
-      - run: just test-ril
-      - run: just ril-verify
+      - run: just test-lang
+      - run: just verify-lang
       - run: just doc-check
       - run: just spec-audit
-      - run: just conformance --ril-bin ./target/debug/ril --only conformance --jobs 4
+      - run: just conformance --compiler ./target/debug/ril --only conformance --jobs 4
       - run: just test-concurrency
 
   vscode:
@@ -39,9 +39,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: crates/ril-lsp/editors/vscode/pnpm-lock.yaml
+          cache-dependency-path: crates/lang-lsp/editors/vscode/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile && pnpm run typecheck
-        working-directory: crates/ril-lsp/editors/vscode
+        working-directory: crates/lang-lsp/editors/vscode
 
   runtime:
     runs-on: ubuntu-latest

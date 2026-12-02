@@ -1,6 +1,6 @@
 name = "bootstrap-minimal"
-panic_stderr_regex = "(?:\\[RIL_RT_PANIC\\]\\s*|panic:\\s*)(.*)"
-abort_stderr_regex = "(?:\\[RIL_RT_ABORT:[^\\]]+\\]|abort)"
+panic_stderr_regex = "(?:\\[RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+abort_stderr_regex = "(?:\\[RT_ABORT:[^\\]]+\\]|abort)"
 
 [capabilities]
 stages = false

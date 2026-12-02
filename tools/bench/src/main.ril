@@ -168,7 +168,7 @@ fn main() @io -> () {
     let spec = Cli::Spec::(
         .{
             flags: ["help", "h"],
-            options: ["ril", "flags", "runs", "json", "compare", "root"],
+            options: ["compiler", "flags", "runs", "json", "compare", "root"],
         },
     )
     let parsed = match Cli::parse(argv, spec) {
@@ -180,21 +180,23 @@ fn main() @io -> () {
     }
     if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
         Io::println(
-            "Usage: bench [--ril BIN] [--flags FLAGS] [--runs N] [--json OUT] [--compare BASE.json] [--root DIR]",
+            "Usage: bench [--compiler BIN] [--flags FLAGS] [--runs N] [--json OUT] [--compare BASE.json] [--root DIR]",
         )
         return ()
     }
 
     let root = Cli::get_opt(ref parsed, "root") ?? "."
-    let ril_bin = Cli::get_opt(ref parsed, "ril")
+    let compiler_bin = Cli::get_opt(ref parsed, "compiler")
         ?? Env::get("RIL_BIN") ?? Path::join(root, "target/release/ril")
-    if !Fs::exists(ril_bin) {
-        Io::eprintln("bench: compiler binary not found: {ril_bin} (pass --ril or set RIL_BIN)")
+    if !Fs::exists(compiler_bin) {
+        Io::eprintln(
+            "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)",
+        )
         Process::exit(2)
     }
 
     let flags_str = Cli::get_opt(ref parsed, "flags")
-        ?? Env::get("RIL_BENCH_BUILD_FLAGS") ?? "--release"
+        ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
     let runs = match Cli::get_opt(ref parsed, "runs") {
         Some(s) -> Numeric::parse_int(s) ?? 1
@@ -224,7 +226,7 @@ fn main() @io -> () {
         xs
     }
 
-    let td = match Fs::temp_dir("ril_bench_") {
+    let td = match Fs::temp_dir("bench_") {
         Ok(d) -> d
         Err(e) -> {
             Io::eprintln("bench: failed to create temp dir: {e}")
@@ -234,11 +236,11 @@ fn main() @io -> () {
     defer Fs::cleanup_temp_dir(td)
     let tmp_root = Fs::temp_path(ref td)
 
-    Io::println("=== Ril Benchmark Suite ({ril_bin}) ===")
+    Io::println("=== Benchmark Suite ({compiler_bin}) ===")
     let results: []BenchResult = {
         let mut out: []BenchResult = []
         for bench_files as bf {
-            match run_one(ril_bin, build_flags, bf, tmp_root, runs) {
+            match run_one(compiler_bin, build_flags, bf, tmp_root, runs) {
                 Ok(res) -> {
                     let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
                     let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)

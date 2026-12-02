@@ -54,8 +54,8 @@ Compiler capabilities are declared in a TOML profile under `conformance/profiles
 
 ```toml
 name = "rust-ril"
-panic_stderr_regex = "(?:\\[RIL_RT_PANIC\\]\\s*|panic:\\s*)(.*)"
-abort_stderr_regex = "\\[RIL_RT_ABORT:[^\\]]+\\]"
+panic_stderr_regex = "(?:\\[RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+abort_stderr_regex = "\\[RT_ABORT:[^\\]]+\\]"
 
 [capabilities]
 stages = true
@@ -131,7 +131,7 @@ Cases are tagged with tiers `T0` through `T7` to guide bring-up of a new or self
 
 ## Differential Equivalence Gate
 
-Running `just conformance --ril-bin <CUT_BIN> --diff <REF_BIN>` (powered by `tools/conformance_check`) executes the corpus on both compilers and compares only normative observables:
+Running `just conformance --compiler <CUT_BIN> --diff <REF_BIN>` (powered by `tools/conformance_check`) executes the corpus on both compilers and compares only normative observables:
 
 1. **Verdict equivalence**: `accept(REF, P) == accept(CUT, P)` with **zero unsound accepts** (`REF` rejects, `CUT` accepts).
 2. **Diagnostic code equivalence**: rejected cases emit the expected `E0xxx` code at the expected line.

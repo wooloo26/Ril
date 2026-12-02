@@ -3213,7 +3213,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 ```ebnf
 UseDecl     ::= [ Visibility ] "use" FilePath [ "as" PascalCase ]
               | [ Visibility ] "use" ModulePath "::" ( "(" ImportList ")" | "*" | ImportItem )
-PackageRoot ::= "pkg" | "ril" | SnakeCase
+PackageRoot ::= "pkg" | "std" | SnakeCase
 FilePath    ::= PackageRoot "/" SnakeCase { "/" SnakeCase }
 ModulePath  ::= FilePath { "::" PascalCase }
               | "Super" { "::" "Super" } { "::" PascalCase }

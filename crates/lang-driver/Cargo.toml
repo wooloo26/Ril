@@ -1,0 +1,22 @@
+[package]
+name = "lang-driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lang-source.workspace = true
+lang-syntax.workspace = true
+lang-hir.workspace = true
+lang-sema.workspace = true
+lang-lint.workspace = true
+lang-mir.workspace = true
+lang-codegen = { workspace = true, features = ["native-runtime"] }
+lang-test.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile.workspace = true

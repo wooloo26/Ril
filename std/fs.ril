@@ -190,7 +190,7 @@ pub fn walk(root: str, should_skip_dir: fn(str) -> bool) @io -> new !<[]str, str
 pub opaque linear type TempDir(str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
-pub fn temp_dir(prefix: str = "ril-") @io -> new !<TempDir, str> {
+pub fn temp_dir(prefix: str = "tmp-") @io -> new !<TempDir, str> {
     let dir = make_temp_dir(prefix)?
     Ok(TempDir::(dir))
 }

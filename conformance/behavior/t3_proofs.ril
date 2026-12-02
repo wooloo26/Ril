@@ -37,7 +37,7 @@ fn pair_sum(xs: []int) -> int {
     total
 }
 
--- ril: allow(proof_placement)
+-- lint: allow(proof_placement)
 fn refill(mut xs: []int) -> ()
 where
     -> Proof::NonEmpty<xs>
@@ -46,7 +46,7 @@ where
     Array::push(mut xs, 7)
 }
 
--- ril: allow(proof_placement)
+-- lint: allow(proof_placement)
 fn sample_image(buf: []int, w: int, h: int, stride: int) -> int
 where
     ImageBuf<buf, w, h, stride>

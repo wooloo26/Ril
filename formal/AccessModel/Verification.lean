@@ -1,0 +1,398 @@
+import AccessModel.Call.Proofs
+import AccessModel.Call.Summary
+import AccessModel.Reference.Provenance.Identity
+import AccessModel.Effects.Boundary
+import AccessModel.Effects.Ctl
+import AccessModel.Access.Handoff
+import AccessModel.Access.Scoped
+import AccessModel.Visibility
+import AccessModel.Draft.Lowering
+import AccessModel.Reference.Provenance.Limits
+import AccessModel.Provenance.MachineProofs
+import AccessModel.Provenance.Module
+import AccessModel.Provenance.Cleanup
+
+/-! Principal interface results, grouped by semantics. This bundle is not a
+refinement theorem for an unrestricted language combining every model. All
+boundary authenticity/completeness premises remain explicit in their interfaces. -/
+namespace AccessModel.CoreVerification
+
+structure SolverGuarantees : Prop where
+  leastGrounded : ∀ (Fact : Type) [DecidableEq Fact] (rules : List (Rule Fact)), Closed rules (solve rules) ∧
+    Grounded rules (solve rules) ∧ (solve rules).Nodup ∧
+    ∀ facts, Closed rules facts → ∀ fact ∈ solve rules, fact ∈ facts
+
+structure ProvenanceGuarantees : Prop where
+  resolved : ∀ (program : Provenance.Program) budget certificate,
+    Provenance.check program budget = .ok certificate →
+    Provenance.Checked program certificate.facts ∧
+    ∀ result, Provenance.Executes program.erase 0 {} result →
+      Provenance.Covered program certificate.facts Provenance.startEntry result ∧
+      Provenance.RuntimeGuarantee program certificate.facts Provenance.startEntry {} result
+  erasedMachine : ∀ (program : Provenance.Program) budget certificate machine,
+    Provenance.check program budget = .ok certificate → Provenance.MachineTrace program.erase machine →
+    Provenance.MachineGuarantee program certificate.facts machine
+  erasedProgress : ∀ (program : Provenance.Program) budget certificate fn pc frame stack,
+    Provenance.check program budget = .ok certificate →
+    Provenance.MachineTrace program.erase (.running fn pc frame stack) →
+    ∃ next, Provenance.MachineStep program.erase (.running fn pc frame stack) next
+
+structure ReferenceProvenanceGuarantees : Prop where
+  coverage : ∀ (program : ResolvedProgram) analysis state event,
+    analyze program = .ok analysis → Trace program (initial program.entry) state → event ∈ state.events →
+      Fact.event event.kind event.srcInst.source ∈ analysis.facts
+  identity : ∀ (program : ResolvedProgram) state,
+    Trace program (initial program.entry) state → ProvenanceIdentity.WorldInvariant state
+  entry : ∀ (program : ResolvedProgram) state arguments,
+    Trace program (initial program.entry) state →
+    (∀ srcInst ∈ arguments.flatMap Prod.snd, ProvenanceIdentity.Known state srcInst) →
+    ∃ frozen, CoreEntry.capturePrepared state.heap arguments = .ok frozen
+
+structure CompositionGuarantees : Prop where
+  entryFootprint : ∀ signature before arguments prepared,
+    Provenance.prepare signature before arguments = .ok prepared →
+    Includes (prepared.caller.outsideVisible ++ prepared.caller.liveObjects) prepared.entered.outside
+  summary : ∀ (program : Provenance.Program) (entry : Provenance.Entry) budget summary frozen result,
+    Provenance.summarize program entry budget = .ok summary →
+    entry.world.raw = Provenance.RawFrame.abstract frozen →
+    Provenance.Executes program.erase entry.function frozen result →
+    Provenance.SummaryCovers program summary frozen result
+  cleanupOrder : ∀ first resources,
+    Provenance.cleanupInvocations (Provenance.cleanupRoute first resources) =
+      resources.reverse.map Provenance.CleanupSlot.closer
+  cleanupContinuation : ∀ first resources target args destination next onAbort,
+    Provenance.Instruction.invoke target args destination next onAbort ∈ Provenance.cleanupRoute first resources →
+    onAbort = none ∧ ∃ register,
+      Provenance.Instruction.step [.expire register] (next + 1) ∈ Provenance.cleanupRoute first resources
+  cleanupHandler : ∀ slot effect above below,
+    Provenance.resolveCleanups [] [.handler effect above, .resource slot (some effect), .handler effect below] =
+      [{ slot with closer := above }]
+  draftHeap : ∀ (input : Draft.Input) (cell : Draft.Cell) child index member,
+    cell ∈ input.pool → (Draft.Value.reference child, index) ∈ cell.contents.zipIdx →
+    cell.storage.member index = some member →
+    (⟨cell.srcInst.object, index, child⟩ : HeapLink Nat) ∈ input.physicalHeap
+  transfer : ∀ (world : Provenance.World) register object handed ended frame outside,
+    Provenance.takeHandoff world register = .ok (object, handed, ended) →
+    world.raw = Provenance.RawFrame.abstract frame →
+    Includes (outside.map Provenance.Object.abstract) (ended.liveObjects ++ ended.outsideVisible) →
+    ∃ root, frame.get register = some root ∧
+      ∀ target, Heap.Reaches (Provenance.newLinks world.newSlots frame.memory.heap) [root] target →
+        Heap.Reaches frame.memory.heap outside target → False
+
+structure AccessGuarantees : Prop where
+  calls : ∀ (program : Calls.Syntax) analysis middle event,
+    Calls.check program = .ok analysis →
+    Integrated.Prefix (Integrated.erase (Calls.lower program)) Integrated.initialWorld.raw middle →
+    event ∈ middle.observations → event.pointer.source ∈ analysis.srcInsts ∧
+      ∃ accessCheck, accessCheck.observation = event ∧ Integrated.authorized accessCheck = true
+  progress : ∀ (program : Calls.Syntax) analysis,
+    Calls.check program = .ok analysis → ∃ result, result ∈ Calls.execute program Integrated.initialWorld.raw
+  handoff : ∀ (world next : Integrated.World) source destination,
+    Integrated.checkAtom (.handoff source destination) world = .ok next →
+    ∃ resolved, Integrated.resolve world ⟨source, []⟩ = some resolved ∧
+      Integrated.rawLookup next.raw destination = some resolved.pointer
+  derivedExpiry : ∀ (world next : Integrated.World) source destination resolved path derived id,
+    Integrated.checkAtom (.handoff source destination) world = .ok next →
+    Integrated.resolve world ⟨source, []⟩ = some resolved →
+    Integrated.resolve next path = some derived →
+    id ∈ derived.binding.dependencies → id ∈ resolved.binding.dependencies →
+    Integrated.live derived = false
+  reachableUses : ∀ (program : Calls.Syntax) analysis requirement,
+    Calls.check program = .ok analysis →
+    requirement ∈ analysis.worlds.flatMap Integrated.World.requirements →
+      Integrated.satisfiesUse (Integrated.allUses analysis.worlds) requirement = true
+  retainedSurvival : ∀ entry frontier (argument : Calls.Argument),
+    Calls.requiredUse entry frontier argument = true →
+    argument.mode = .retained →
+      ∃ token, Calls.parameterToken entry argument.formal = some token ∧
+        ∃ world ∈ frontier, Calls.retainedBeyond token world = true
+
+structure EntryGuarantees : Prop where
+  physical : ∀ (frozen : CoreEntry.Frozen) entry object,
+    entry ∈ frozen.snapshots →
+    (object ∈ entry.objects ↔ ∃ root ∈ entry.roots, Identity.Reach frozen.heap root.object object)
+  parameter : ∀ actual heap arguments summary result formal selection,
+    CoreSummary.checkAtEntry actual heap arguments summary = .ok result →
+    CoreSummary.Reference.parameter formal selection ∈ CoreSummary.references summary →
+    ∃ roots, (formal, roots) ∈ arguments ∧
+      ∃ root ∈ roots, Identity.Reach heap root.object (actual.parameter formal selection).object
+  substitution : ∀ actual frozen summary result,
+    CoreSummary.check actual frozen summary = .ok result →
+      CoreSummary.InputFacts actual frozen summary ∧ result = CoreSummary.instantiate actual summary
+
+structure EffectGuarantees : Prop where
+  residualEffects : ∀ (boundary : CoreBoundary.Boundary) handledEffect effect,
+    effect ∈ (CoreBoundary.handled boundary handledEffect).effects ↔
+      (effect ∈ boundary.body.effects ∧ effect ≠ handledEffect) ∨
+        effect ∈ boundary.handler.effects ∨ effect ∈ boundary.cleanup.effects
+  environments : ∀ (boundary : CoreBoundary.Boundary) activation scope srcInst,
+    srcInst ∈ boundary.handlerEnvironment ++ boundary.cleanupEnvironment →
+    allocatedIn activation scope srcInst = false →
+    CoreBoundary.outward boundary activation scope = CoreBoundary.state boundary
+  fnRevokesScopedWrites : ∀ (authority next : Integrated.World) opScope id path resolved,
+    CoreBoundary.completeFnOp authority opScope = some next →
+    Integrated.resolve next path = some resolved →
+    id ∈ Integrated.scopedWrites authority authority.scope →
+    id ∈ resolved.binding.dependencies →
+      Integrated.live resolved = false
+  fnEndsDependentHolds : ∀ (authority next : Integrated.World) opScope hold,
+    CoreBoundary.completeFnOp authority opScope = some next →
+    hold ∈ next.holds →
+    hold.token ∈ Integrated.scopeClosure authority
+      (Integrated.scopedWrites authority authority.scope) →
+      hold.active = false
+  fnPreservesNonScoped : ∀ (authority next : Integrated.World) opScope id token,
+    CoreBoundary.completeFnOp authority opScope = some next →
+    Integrated.lookupToken authority id = some token →
+    token.scopedHold = false →
+      Integrated.lookupToken next id = some token
+  validHandlerArm : ∀ (opKind : CoreBoundary.OpKind) armHasCtlPrefix,
+    CoreBoundary.validHandlerArm opKind armHasCtlPrefix = true ↔
+      decide (opKind = .algebraicCtl) = armHasCtlPrefix
+  absorbPanicIsolated : ∀ pureSources body outerEnv usesOuterCtlHandler capturesMustConsume,
+    CoreBoundary.absorbPanicAdmissible pureSources body outerEnv usesOuterCtlHandler capturesMustConsume = true →
+      Summary.isPure pureSources body = true ∧
+      (∀ o ∈ outerEnv, isPureInstance pureSources o = true) ∧
+      usesOuterCtlHandler = false ∧
+      capturesMustConsume = false
+  deriveRejectsOuterCtl : ∀ usesOuterCtl hasUnhandledCtl,
+    CoreBoundary.deriveCallbackAdmissible usesOuterCtl hasUnhandledCtl = true ↔
+      usesOuterCtl = false ∧ hasUnhandledCtl = false
+
+structure DraftGuarantees : Prop where
+  preparedRoot : ∀ (shape : Draft.RootShape) value input start,
+    Draft.prepareRoot shape value input = .ok start →
+    ∃ tag root cell, shape.objectTag = some tag ∧ value = .reference root ∧
+      Draft.lookup input.pool root = some cell ∧ cell.storage.tag = tag ∧
+      Draft.prepare { input with root } = some start
+  prefixes : ∀ (input : Draft.Input) recipe analysis,
+    Draft.checkRecipe input recipe = some analysis →
+    ∃ start commands, Draft.prepare input = some start ∧ Draft.lowerRecipe start recipe = some commands ∧
+      ∀ middle, Draft.Prefix commands start middle →
+        Draft.WorldInvariant input middle ∧ Draft.SourcesCovered middle.memory input.sources ∧
+    ∀ event ∈ middle.events, Draft.Fact.event event.kind event.srcInst.source ∈ analysis.facts
+  publication : ∀ (input : Draft.Input) start program finish published,
+    Draft.prepare input = some start → Draft.Trace program start finish → finish.output = some published →
+    published.access = .immutable ∧ finish.active = false ∧
+      (∀ command, Draft.step command finish = none) ∧ ∃ cell, finish.memory published.object = some cell
+  outsideFrame : ∀ (input : Draft.Input) start program finish observation next actualEvents actualEffects footprint srcInst,
+    Draft.prepare input = some start → Draft.Trace program start finish →
+    Draft.step (.outsideOp observation) finish = some next →
+    Draft.OutsideConforms observation actualEvents actualEffects footprint →
+    srcInst ∈ footprint.roots ++ footprint.environments ++ footprint.escaping →
+      srcInst.object ∉ finish.draftObjects
+
+structure ScopedGuarantees : Prop where
+  resourceNoPlainOrSharedCopy : ∀ (world : Integrated.World) resolved mode scope,
+    resolved.grant.resource = true → (mode.access = .immutable ∨ mode.access = .shared) →
+      Integrated.receiving world resolved mode scope = false
+  resourceNoRetain : ∀ (accessCheck : Integrated.AccessCheck),
+    Integrated.authorized accessCheck = true → accessCheck.rule = .retain →
+      accessCheck.resolved.grant.resource = false
+  resourceHandoffExclusive : ∀ (world next : Integrated.World) source destination resolved,
+    Integrated.checkAtom (.handoff source destination) world = .ok next →
+    Integrated.resolve world ⟨source, []⟩ = some resolved →
+      (∀ dep ∈ resolved.binding.dependencies, (Integrated.lookupToken next dep).any Integrated.Token.active = false) ∧
+        ∃ fresh, Integrated.lookupToken next world.nextToken = some fresh ∧
+          fresh.qualified = true ∧ fresh.active = true ∧ fresh.region = resolved.pointer
+  scopedRejectsEscape : ∀ (world : Integrated.World) resolved mode scope,
+    resolved.binding.isScoped = true →
+      Integrated.eligibleHandoff world resolved = false ∧
+        Integrated.receiving world resolved mode scope = false
+  scopedNoRetain : ∀ (accessCheck : Integrated.AccessCheck),
+    Integrated.authorized accessCheck = true → accessCheck.rule = .retain →
+      accessCheck.resolved.binding.isScoped = false
+  scopedRejectsReassignment : ∀ (world : Integrated.World) source destination target,
+    Integrated.lookupBinding world destination = some target →
+    target.isScoped = true →
+      Integrated.transfer world (.assign ⟨source, []⟩ destination) = none
+  scopeExitDeactivatesInner : ∀ (world next : Integrated.World) frame perm,
+    Integrated.checkAtom .leaveScope world = .ok next →
+    world.frames.head? = some frame →
+    perm ∈ next.bindings →
+    frame.parentScope < perm.scope →
+      perm.alive = false
+  deferBody : ∀ (body : Integrated.DeferBodyContract),
+    Integrated.validDeferBody body = true ↔
+      body.returnsUnit = true ∧ body.hasUnhandledCtl = false ∧
+      body.escapesControlFlow = false ∧ body.handlersPrecededDefer = true
+
+structure VisibilityGuarantees : Prop where
+  opaqueScopeBoundary :
+    VisibilityModel.visibleFrom .pubExport .samePkg = true ∧
+    VisibilityModel.visibleFrom .pubExport .externalPkg = true ∧
+    VisibilityModel.representationTransparent .pubExport .opaqueScope .sameScope = true ∧
+    VisibilityModel.representationTransparent .pubExport .opaqueScope .samePkg = false ∧
+    VisibilityModel.representationTransparent .pubExport .opaqueScope .externalPkg = false
+  signatureVisibility : ∀ (decl : VisibilityModel.DeclarationVisibility) refs,
+    VisibilityModel.signatureWellFormed decl refs = true ↔
+      ∀ ref ∈ refs, decl.effective.rank ≤ ref.effective.rank
+  topLevelPurity :
+    VisibilityModel.validTopLevelBinding .pureConst = true ∧
+    VisibilityModel.validTopLevelBinding .metaConst = true ∧
+    VisibilityModel.validTopLevelBinding .mutableOrLiveState = false
+  closedSumExhaustiveness : ∀ (s : VisibilityModel.SumDef) ctx covered,
+    VisibilityModel.canMatchVariants s ctx = true → (∀ v ∈ s.variants, v ∈ covered) →
+      VisibilityModel.exhaustiveMatch s ctx covered false = true ∧
+        VisibilityModel.exhaustiveMatch s ctx covered true = false
+  opaqueScopeSumBlocksOutsideMatch : ∀ (s : VisibilityModel.SumDef) ctx covered hasWildcard,
+    s.op = .opaqueScope → ctx ≠ .sameScope →
+      VisibilityModel.exhaustiveMatch s ctx covered hasWildcard = false
+  pkgAnchorIsolation :
+    VisibilityModel.visibleFrom .pubPkg (VisibilityModel.importContext .pkg) = true ∧
+    VisibilityModel.visibleFrom .pubPkg (VisibilityModel.importContext .std) = false ∧
+    VisibilityModel.visibleFrom .pubPkg (VisibilityModel.importContext .externalDep) = false ∧
+    VisibilityModel.validDependencyMountName "pkg" = false ∧
+    VisibilityModel.validDependencyMountName "std" = false
+  enclosingSubCapsVisibility : ∀ moduleHasPub (enclosingSubs : List VisibilityModel.Visibility) declVis subVis,
+    subVis ∈ enclosingSubs →
+      VisibilityModel.Visibility.le (VisibilityModel.pathVisibility moduleHasPub enclosingSubs declVis) subVis = true
+
+structure CallableMatchGuarantees : Prop where
+  reflexive : ∀ (pureSources : List Source) (s : Summary), s.subsumes pureSources s = true
+  transitive : ∀ (pureSources : List Source) (a b c : Summary),
+    b.subsumes pureSources a = true → c.subsumes pureSources b = true → c.subsumes pureSources a = true
+  pureMatchesReturns : ∀ (pureSources : List Source) (actual expected : Summary),
+    actual.isPure pureSources = true →
+      (expected.subsumes pureSources actual = true ↔
+        (∀ o ∈ actual.rootReturn, o ∈ expected.rootReturn) ∧
+        (∀ o ∈ actual.contained, o ∈ expected.contained))
+  retainedStrict : ∀ (pureSources : List Source) (expected actual : Summary) (o : SourceInstance),
+    o ∈ actual.retained → expected.subsumes pureSources actual = true → o ∈ expected.retained
+  instantiationMonotone : ∀ (pureSources : List Source) (expected actual : CoreSummary.Template) (call : CoreSummary.CallInstance),
+    expected.subsumes pureSources actual = true →
+      (CoreSummary.instantiate call expected).subsumes pureSources (CoreSummary.instantiate call actual) = true
+  exactRejectsExcessWrite : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
+    o ∈ declared.writes → o ∉ actual.writes →
+      Summary.exactSignature pureSources declared actual = false
+  exactRejectsExcessRetained : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
+    o ∈ declared.retained → o ∉ actual.retained →
+      Summary.exactSignature pureSources declared actual = false
+  exactRejectsMissingEnvironment : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
+    o ∈ actual.createdEnvironments → o ∉ declared.createdEnvironments →
+      Summary.exactSignature pureSources declared actual = false
+  exactRejectsMissingLocalRead : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
+    o.source.kind ≠ .module → o ∈ actual.namedReads → o ∉ declared.namedReads →
+      Summary.exactSignature pureSources declared actual = false
+
+structure CtlGuarantees : Prop where
+  projectedCtlRejected : ∀ (st : CoreCtl.LinearState) targetId,
+    CoreCtl.consumeLinear st targetId true = none
+  doubleCtlRejected : ∀ (st next : CoreCtl.LinearState) targetId anyProjected,
+    CoreCtl.consumeLinear st targetId false = some next →
+      CoreCtl.consumeLinear next targetId anyProjected = none
+  unarmedBlocksUnhandledCtl : ∀ (st : CoreCtl.LinearState) entry,
+    entry ∈ st.entries → entry.consumed = false → entry.armedDefer = none →
+      CoreCtl.canCrossUnhandledCtl st = false
+  unconsumedBlocksExit : ∀ (st : CoreCtl.LinearState) entry,
+    entry ∈ st.entries → entry.consumed = false →
+      CoreCtl.canExitLinearScope st = false
+  armedDischargedOnExit : ∀ (st : CoreCtl.LinearState),
+    CoreCtl.canCrossUnhandledCtl st = true →
+      CoreCtl.canExitLinearScope (CoreCtl.runArmedDefers st) = true
+  sharedForbidsDowngradeAcrossEffect : ∀ (paramMode : Integrated.ParameterMode),
+    (paramMode = .mutable ∨ paramMode = .observe) →
+      CoreCtl.canPassSharedAs .shared paramMode true = false
+  noCtlParamRejectsCtl : ∀ noCtlParams argIdx,
+    argIdx ∈ noCtlParams →
+      CoreCtl.checkNoCtlCall noCtlParams argIdx true = false
+  ctlForbidsScopedBorrow : ∀ (mode : Integrated.ParameterMode) (entry : CoreCtl.LinearEntry),
+    CoreCtl.canScopedBorrow .ctlContinuation mode entry = false
+  userLinearForbidsSharedBorrow : ∀ (entry : CoreCtl.LinearEntry),
+    CoreCtl.canScopedBorrow .userLinear .retained entry = false
+  nonConsumingDeferCannotArm : ∀ (st : CoreCtl.LinearState) targetId deferScope,
+    CoreCtl.armDeferIfConsumes st targetId deferScope false = none
+  returnAfterDeferRejected : ∀ (st armed : CoreCtl.LinearState) targetId deferScope,
+    CoreCtl.armDefer st targetId deferScope = some armed →
+      CoreCtl.canReturnAfterDefer armed targetId = false
+
+structure Guarantees : Prop where
+  solver : SolverGuarantees
+  provenance : ProvenanceGuarantees
+  referenceProvenance : ReferenceProvenanceGuarantees
+  composition : CompositionGuarantees
+  access : AccessGuarantees
+  entry : EntryGuarantees
+  callableMatch : CallableMatchGuarantees
+  effects : EffectGuarantees
+  ctl : CtlGuarantees
+  draft : DraftGuarantees
+  scopedClose : ScopedGuarantees
+  visibility : VisibilityGuarantees
+
+theorem verified : Guarantees where
+  solver := by
+    constructor
+    intro α inst rules
+    exact ⟨solve_closed, solve_grounded, solve_nodup, fun _ => solve_least⟩
+  provenance := {
+    resolved := fun _ _ _ => Provenance.verified_program
+    erasedMachine := fun _ _ _ _ => Provenance.verified_machine
+    erasedProgress := fun _ _ _ _ _ _ _ => Provenance.machine_progress
+  }
+  referenceProvenance := ⟨fun _ _ _ _ => provenance_coverage,
+    fun _ _ => ProvenanceIdentity.trace_invariant, fun _ _ _ => ProvenanceIdentity.cfg_entry_can_freeze⟩
+  composition := {
+    entryFootprint := fun _ _ _ _ => Provenance.prepared_outside_roots
+    summary := fun _ _ _ _ _ _ => Provenance.summarize_sound
+    cleanupOrder := Provenance.cleanupRoute_lifo
+    cleanupContinuation := fun _ _ _ _ _ _ _ => Provenance.cleanupRoute_call_continuation
+    cleanupHandler := Provenance.later_handler_does_not_replace_saved_cleanup
+    draftHeap := fun _ _ _ _ _ => Draft.stored_reference_in_physical_heap
+    transfer := fun _ _ _ _ _ _ _ => Provenance.handoff_subgraph_isolated
+  }
+  access := ⟨fun _ _ _ _ => Calls.every_prefix_authorized, fun _ _ => Calls.source_progress,
+    fun _ _ _ _ => Integrated.handoff_preserves_identity,
+    fun _ _ _ _ _ _ _ _ => Integrated.handoff_ends_derived_access,
+    fun _ _ _ h hr => Calls.check_reachable_uses h hr,
+    fun _ _ _ h hm => Calls.retained_mode_needs_survival h hm⟩
+  entry := ⟨fun _ _ _ => CoreEntry.snapshot_objects,
+    fun _ _ _ _ _ _ _ => CoreSummary.checked_at_entry_parameter_is_reachable,
+    fun _ _ _ _ h => ⟨CoreSummary.checked_facts h, (CoreSummary.checked_valid h).2⟩⟩
+  callableMatch := ⟨summary_subsumes_refl, fun _ _ _ _ => summary_subsumes_trans,
+    fun _ _ expected hp => pure_summary_subsumes_iff hp expected,
+    fun _ _ _ _ => retained_not_subsumed_by_write_only,
+    fun _ _ _ call h => CoreSummary.template_subsumes_instantiate h call,
+    fun _ _ _ _ hdecl hnoW => exactSignature_rejects_excess_write hdecl hnoW,
+    fun _ _ _ _ hdecl hnoR => exactSignature_rejects_excess_retained hdecl hnoR,
+    fun _ _ _ _ hactual hmissing => exactSignature_rejects_missing_environment hactual hmissing,
+    fun _ _ _ _ hlocal hactual hmissing => exactSignature_rejects_missing_local_read hlocal hactual hmissing⟩
+  effects := ⟨CoreBoundary.handled_effects_exact,
+    fun _ _ _ _ => CoreBoundary.outer_environment_blocks_containment,
+    fun _ _ _ _ _ _ h hr hi hd => CoreBoundary.complete_fn_op_revokes_call_binding h hr hi hd,
+    fun _ _ _ _ h hl hi => CoreBoundary.complete_fn_op_ends_dependent_hold h hl hi,
+    fun _ _ _ _ _ h hlook hnonTemp => CoreBoundary.complete_fn_op_preserves_non_scoped h hlook hnonTemp,
+    CoreBoundary.valid_handler_arm_iff,
+    fun _ _ _ _ _ h => CoreBoundary.absorb_panic_isolated h,
+    CoreBoundary.derive_rejects_outer_ctl⟩
+  ctl := ⟨fun _ _ => CoreCtl.projected_ctl_invocation_rejected,
+    fun _ _ _ _ h => CoreCtl.double_ctl_consumption_rejected h,
+    fun _ _ hm hunc hunarmed => CoreCtl.unarmed_must_consume_blocks_unhandled_ctl hm hunc hunarmed,
+    fun _ _ hm hunc => CoreCtl.unconsumed_linear_blocks_exit hm hunc,
+    fun _ hcross => CoreCtl.armed_entries_discharged_on_exit hcross,
+    fun _ hmode => CoreCtl.shared_writer_forbids_downgrade_across_unhandled_effect hmode,
+    fun _ _ hmem => CoreCtl.no_ctl_param_rejects_ctl_callback hmem,
+    fun _ _ => CoreCtl.ctl_forbids_scoped_borrow,
+    fun _ => CoreCtl.user_linear_forbids_shared_borrow,
+    fun _ _ _ => CoreCtl.non_consuming_defer_cannot_arm,
+    fun _ _ _ _ h => CoreCtl.return_after_defer_consume_rejected h⟩
+  draft := ⟨fun _ _ _ _ => Draft.prepared_root_sound, fun _ _ _ => Draft.checked_path_recipe_prefixes,
+    fun _ _ _ _ _ => Draft.publication_ends_privilege,
+    fun _ _ _ _ _ _ _ _ _ _ => Draft.conforming_outside_cannot_escape⟩
+  scopedClose := ⟨fun _ _ _ _ hres hmode => Integrated.resource_rejects_plain_and_shared_receiving hres hmode,
+    fun _ h hr => Integrated.resource_cannot_retain h hr,
+    fun _ _ _ _ _ h hr => Integrated.resource_handoff_transfers_exclusively h hr,
+    fun _ _ _ _ hsc => Integrated.scoped_rejects_escape hsc,
+    fun _ h hr => Integrated.scoped_cannot_retain h hr,
+    fun _ _ _ _ hlook hsc => Integrated.scoped_rejects_reassignment hlook hsc,
+    fun _ _ _ _ h hf hp hinner => Integrated.leaveScope_deactivates_inner_binding h hf hp hinner,
+    Integrated.defer_body_contract_iff⟩
+  visibility := ⟨VisibilityModel.opaqueScope_boundary,
+    VisibilityModel.signature_visibility_iff,
+    VisibilityModel.topLevel_rejects_mutable_and_live_state,
+    fun _ _ _ => VisibilityModel.closed_sum_exhaustiveness,
+    fun _ _ _ _ hop hout => VisibilityModel.opaqueScope_sum_blocks_outside_scope_match hop hout,
+    VisibilityModel.pkg_anchor_isolates_package_visibility,
+    fun _ _ _ _ hmem => VisibilityModel.enclosing_sub_caps_pathVisibility hmem⟩
+
+end AccessModel.CoreVerification

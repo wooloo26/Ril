@@ -5,7 +5,7 @@ use std/string
 
 pub type SpecReport = .{
     codes: []str,
-    ril_fences: int,
+    code_fences: int,
     ebnf_fences: int,
     errors: []str,
 }
@@ -67,7 +67,7 @@ pub fn scan_codes(text: str) -> new []str {
     out
 }
 
--- Extracts all `(E0xxx, ...)` diagnostic codes defined in `crates/ril-source/src/codes.rs`.
+-- Extracts all `(E0xxx, ...)` diagnostic codes defined in `crates/lang-source/src/codes.rs`.
 pub fn extract_rust_codes(src: str) -> new []str {
     let lines = String::lines(src)
     let mut seen: Set<str> = Set::empty<str>()
@@ -96,7 +96,7 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
     var in_fence = false
     var fence_ticks = 0
     var fence_open_line = 0
-    var ril_fences = 0
+    var code_fences = 0
     var ebnf_fences = 0
     var line_no = 0
 
@@ -128,7 +128,7 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
                         None -> info
                     }
                     if lang == "ril" {
-                        ril_fences += 1
+                        code_fences += 1
                     } else if lang == "ebnf" {
                         ebnf_fences += 1
                     }
@@ -161,7 +161,7 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
         Array::push(mut errors, "doc/SPEC.md:{fence_open_line}: unclosed code fence")
     }
 
-    SpecReport.{ codes, ril_fences, ebnf_fences, errors }
+    SpecReport.{ codes, code_fences, ebnf_fences, errors }
 }
 
 -- Audits a `std/*.ril` file, ensuring every public top-level declaration has a `--` doc comment.

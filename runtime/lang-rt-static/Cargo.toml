@@ -1,0 +1,21 @@
+[package]
+name = "lang-rt-static"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+
+[lib]
+name = "lrt"
+crate-type = ["staticlib"]
+
+[dependencies]
+lang_rt_impl = { package = "lang-rt", path = "../../crates/lang-rt" }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = "thin"
+codegen-units = 1

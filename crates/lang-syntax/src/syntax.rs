@@ -1,0 +1,685 @@
+use std::collections::HashSet;
+
+use lang_source::{span::Span, symbol::Symbol};
+
+#[derive(Clone, Debug)]
+pub struct Spanned<T> {
+    pub value: T,
+    pub span: Span,
+}
+
+impl<T> Spanned<T> {
+    pub const fn new(value: T, span: Span) -> Self {
+        Self { value, span }
+    }
+}
+
+pub type Name = Spanned<String>;
+
+impl Name {
+    /// Intern this identifier into the global 4-byte `Symbol` table.
+    pub fn symbol(&self) -> Symbol {
+        lang_source::symbol::intern(&self.value)
+    }
+}
+
+macro_rules! arenas {
+    ($(($id:ident, $node:ty, $field:ident, $push:ident, $get:ident)),* $(,)?) => {
+        $(
+            #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+            pub struct $id(usize);
+        )*
+        #[derive(Clone, Debug, Default)]
+        pub struct Ast {
+            $( $field: Vec<Spanned<$node>>, )*
+            grouped: HashSet<ExprId>,
+            pub items: Vec<StmtId>,
+        }
+
+        impl Ast {
+            $(
+                pub(crate) fn $push(&mut self, span: Span, value: $node) -> $id {
+                    let id = $id(self.$field.len());
+                    self.$field.push(Spanned::new(value, span));
+                    id
+                }
+
+                pub fn $get(&self, id: $id) -> &Spanned<$node> {
+                    self.$field.get(id.0).unwrap_or_else(|| lang_source::ice!("invalid syntax node {:?}", id))
+                }
+            )*
+        }
+    };
+}
+
+arenas! {
+    (ExprId, Expr, exprs, add_expr, expr),
+    (TypeId, Type, types, add_ty, ty),
+    (PatternId, Pattern, patterns, add_pattern, pattern),
+    (StmtId, Stmt, statements, add_stmt, stmt),
+}
+
+impl Ast {
+    pub(crate) fn add_group(&mut self, span: Span, inner: ExprId) -> ExprId {
+        let id = self.add_expr(span, self.expr(inner).value.clone());
+        self.grouped.insert(id);
+        id
+    }
+
+    pub fn is_grouped(&self, id: ExprId) -> bool {
+        self.grouped.contains(&id)
+    }
+
+    pub fn navigation_chain(&self, root: ExprId) -> Option<(ExprId, Vec<ExprId>)> {
+        let mut steps = Vec::new();
+        let mut current = root;
+        let mut safe = false;
+        loop {
+            if current != root && self.grouped.contains(&current) {
+                break;
+            }
+            match self.expr(current).value {
+                Expr::Member {
+                    base, safe: step, ..
+                }
+                | Expr::Index {
+                    base, safe: step, ..
+                } => {
+                    safe |= step;
+                    steps.push(current);
+                    current = base;
+                }
+                _ => break,
+            }
+        }
+        steps.reverse();
+        safe.then_some((current, steps))
+    }
+
+    pub fn statements(&self) -> impl Iterator<Item = &Spanned<Stmt>> {
+        self.statements.iter()
+    }
+
+    pub fn expressions(&self) -> impl Iterator<Item = &Spanned<Expr>> {
+        self.exprs.iter()
+    }
+
+    pub fn patterns(&self) -> impl Iterator<Item = &Spanned<Pattern>> {
+        self.patterns.iter()
+    }
+
+    pub fn types_iter(&self) -> impl Iterator<Item = &Spanned<Type>> {
+        self.types.iter()
+    }
+
+    pub fn slice_parts<'a>(
+        &self,
+        items: &'a [PatternId],
+    ) -> (&'a [PatternId], Option<PatternId>, &'a [PatternId]) {
+        let Some(index) = items
+            .iter()
+            .position(|&id| matches!(self.pattern(id).value, Pattern::Rest(_)))
+        else {
+            return (items, None, &[]);
+        };
+        let (before, remainder) = items.split_at(index);
+        let Some((&rest, after)) = remainder.split_first() else {
+            lang_source::ice!("missing slice rest pattern");
+        };
+        (before, Some(rest), after)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Path {
+    pub segments: Vec<Segment>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Segment {
+    pub name: Name,
+    pub arguments: Vec<GenericArg>,
+}
+
+#[derive(Clone, Debug)]
+pub enum GenericArg {
+    Type(TypeId),
+    Value(ExprId),
+    Mode(Storage),
+    Effect(Vec<Path>, Span),
+}
+
+#[derive(Clone, Debug)]
+pub struct GenericParam {
+    pub name: Name,
+    pub is_effect: bool,
+    pub direct_only: bool,
+    pub bound: Vec<TypeId>,
+    pub guards: Vec<Path>,
+    pub default: Option<GenericArg>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Visibility {
+    #[default]
+    Private,
+    Package,
+    Public,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum Mode {
+    #[default]
+    Plain,
+    Ref,
+    Mut,
+    Shared,
+    New,
+    Via,
+    Infer,
+}
+
+impl Mode {
+    pub const fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::Ref => Some("ref"),
+            Self::Mut => Some("mut"),
+            Self::Shared => Some("^mut"),
+            Self::New => Some("new"),
+            Self::Via => Some("via"),
+            Self::Infer => Some("infer"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Storage {
+    pub variable: bool,
+    pub mode: Mode,
+    pub slot_path: Option<Path>,
+    pub mode_path: Option<Path>,
+    pub slot_expr: Option<ExprId>,
+    pub access_expr: Option<ExprId>,
+    pub bind_slot: bool,
+    pub bind_mode: bool,
+    pub keyword_span: Option<Span>,
+    pub mode_span: Option<Span>,
+}
+
+impl Storage {
+    pub fn is_plain(&self) -> bool {
+        !self.variable
+            && self.mode == Mode::Plain
+            && self.slot_path.is_none()
+            && self.mode_path.is_none()
+            && self.slot_expr.is_none()
+            && self.access_expr.is_none()
+            && !self.bind_slot
+            && !self.bind_mode
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Argument {
+    pub name: Option<Name>,
+    pub mode: Mode,
+    pub mode_span: Option<Span>,
+    pub pipe_span: Option<Span>,
+    pub value: ExprId,
+}
+
+#[derive(Clone, Debug)]
+pub struct Parameter {
+    pub name: Option<Name>,
+    pub pattern: Option<PatternId>,
+    pub is_meta: bool,
+    pub mode: Mode,
+    pub mode_span: Option<Span>,
+    pub ty: Option<TypeId>,
+    pub guards: Vec<Path>,
+    pub default: Option<ExprId>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Obligations {
+    pub effects: Vec<Path>,
+    pub effect_spans: Vec<Span>,
+    pub open_effects: bool,
+    pub direct_open_effects: bool,
+    pub state: Vec<StateClause>,
+    pub open_state: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StateKind {
+    Share,
+    Capture,
+    Environment,
+    Return,
+}
+
+#[derive(Clone, Debug)]
+pub struct StateClause {
+    pub kind: StateKind,
+    pub bindings: Vec<(Storage, Path)>,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct WhereProof {
+    pub is_exit: bool,
+    pub inline: bool,
+    pub path: Path,
+    pub span: Span,
+}
+
+#[derive(Clone, Debug)]
+pub struct Signature {
+    pub is_ctl: bool,
+    pub params: Vec<Parameter>,
+    pub params_close_span: Span,
+    pub obligations: Obligations,
+    pub arrow_span: Span,
+    pub result_mode: Mode,
+    pub result_mode_span: Option<Span>,
+    pub result_sources: Vec<Name>,
+    pub result: Option<TypeId>,
+    pub guards: Vec<Path>,
+    pub where_proofs: Vec<WhereProof>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LoopSpec {
+    pub invariants: Vec<WhereProof>,
+    pub helpers: Vec<StmtId>,
+    pub rank: Option<ExprId>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Function {
+    pub name: Name,
+    pub is_meta: bool,
+    pub is_proof: bool,
+    pub generics: Vec<GenericParam>,
+    pub signature: Signature,
+    pub helpers: Vec<StmtId>,
+    pub rank: Option<ExprId>,
+    pub body: Option<ExprId>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TypeKind {
+    Alias,
+    Nominal,
+    Opaque,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeDecl {
+    pub name: Name,
+    pub kind: TypeKind,
+    pub pkg_opaque: bool,
+    pub is_linear: bool,
+    pub is_proof: bool,
+    pub generics: Vec<GenericParam>,
+    pub definition: TypeDefinition,
+    pub guards: Vec<Path>,
+}
+
+#[derive(Clone, Debug)]
+pub enum TypeDefinition {
+    Data(TypeId),
+    Function(Vec<GenericParam>, ExprId),
+    Sum(Vec<Variant>),
+    Opaque,
+}
+
+#[derive(Clone, Debug)]
+pub enum Variant {
+    Constructor {
+        name: Name,
+        payload: Option<Vec<TypeId>>,
+        attrs: Vec<ExprId>,
+    },
+    Spread(TypeId),
+}
+
+#[derive(Clone, Debug)]
+pub struct Import {
+    pub file: Option<Vec<Name>>,
+    pub modules: Vec<Name>,
+    pub target: ImportTarget,
+}
+
+#[derive(Clone, Debug)]
+pub enum ImportTarget {
+    Module(Option<Name>),
+    Items(Vec<(Name, Option<Name>)>),
+    Glob,
+}
+
+#[derive(Clone, Debug)]
+pub struct Handler {
+    pub is_ctl: bool,
+    pub operation: Path,
+    pub mode: Mode,
+    pub mode_span: Option<Span>,
+    pub value: ExprId,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stmt {
+    pub visibility: Visibility,
+    pub attrs: Vec<ExprId>,
+    pub kind: StmtKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum StmtKind {
+    Function(Box<Function>),
+    Type(Box<TypeDecl>),
+    Effect {
+        name: Name,
+        generics: Vec<GenericParam>,
+        operations: Vec<StmtId>,
+        spreads: Vec<TypeId>,
+    },
+    Sub {
+        name: Name,
+        items: Vec<StmtId>,
+    },
+    Import(Import),
+    Binding {
+        storage: Storage,
+        pattern: PatternId,
+        ty: Option<TypeId>,
+        guards: Vec<Path>,
+        value: Option<ExprId>,
+        fallback: Option<ExprId>,
+        is_meta: bool,
+    },
+    Defer(ExprId),
+    With(Box<Handler>),
+    Expr(ExprId),
+    Error,
+}
+
+#[derive(Clone, Debug)]
+pub struct TypeField {
+    pub name: Name,
+    pub storage: Storage,
+    pub ty: TypeId,
+    pub default: Option<ExprId>,
+    pub attrs: Vec<ExprId>,
+}
+
+#[derive(Clone, Debug)]
+pub enum FieldTail {
+    Open,
+    Named(Name),
+}
+
+#[derive(Clone, Debug)]
+pub enum Type {
+    PatternBinding(Name),
+    PatternWildcard,
+    PatternLiteral(Literal),
+    Named(Path),
+    Unit,
+    Tuple(Vec<(Storage, TypeId)>),
+    TupleAny,
+    Array(Storage, TypeId),
+    Map(TypeId, Storage, TypeId),
+    Result(TypeId, TypeId),
+    Option(TypeId),
+    Record {
+        fields: Vec<TypeField>,
+        tail: Option<FieldTail>,
+    },
+    Mapped {
+        storage: Storage,
+        pattern: PatternId,
+        iterable: ExprId,
+        field: TypeId,
+    },
+    Callable(Box<Signature>),
+    CallablePattern {
+        is_ctl: bool,
+        any_params: bool,
+        params: Vec<(Mode, TypeId)>,
+        obligations: Obligations,
+        result_mode: Option<Mode>,
+        result: TypeId,
+    },
+    Unquote(ExprId),
+    TypeOf(ExprId),
+    Project {
+        base: TypeId,
+        field: Member,
+    },
+    Raw(TypeId),
+    NominalPattern {
+        outer: Option<Name>,
+        payload: TypeId,
+    },
+    SumPattern {
+        outer: Option<Name>,
+        variants: Vec<SumVariantPattern>,
+        rest: bool,
+    },
+    TypeSet(Vec<TypeId>),
+}
+
+#[derive(Clone, Debug)]
+pub struct SumVariantPattern {
+    pub name: Name,
+    pub payload: Option<Vec<TypeId>>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LiteralKind {
+    Bool,
+    Int,
+    F64,
+    String,
+    RawString,
+    Bytes,
+    RawBytes,
+}
+
+#[derive(Clone, Debug)]
+pub struct Literal {
+    pub kind: LiteralKind,
+    pub text: String,
+}
+
+#[derive(Clone, Debug)]
+pub enum Member {
+    Name(Name),
+    Index(Name),
+    Computed(ExprId),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Transfer {
+    Return,
+    Break,
+    Continue,
+}
+
+#[derive(Clone, Debug)]
+pub enum StringPart {
+    Text(String),
+    Interpolation(ExprId),
+}
+
+#[derive(Clone, Debug)]
+pub struct MatchArm {
+    pub pattern: PatternId,
+    pub guard: Option<ExprId>,
+    pub body: ExprId,
+}
+
+#[derive(Clone, Debug)]
+pub enum Condition {
+    Expr(ExprId),
+    Binding {
+        mode: Mode,
+        pattern: PatternId,
+        value: ExprId,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct ValueField {
+    pub name: Name,
+    pub storage: Storage,
+    pub value: Option<ExprId>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Expr {
+    Path(Path),
+    Unit,
+    Literal(Literal),
+    Interpolated(Vec<StringPart>),
+    Block {
+        statements: Vec<StmtId>,
+        helpers: Vec<StmtId>,
+    },
+    With {
+        handlers: Vec<Handler>,
+        statements: Vec<StmtId>,
+        helpers: Vec<StmtId>,
+    },
+    Unary {
+        op: Name,
+        value: ExprId,
+    },
+    Binary {
+        op: Name,
+        left: ExprId,
+        right: ExprId,
+    },
+    Cast {
+        value: ExprId,
+        target: TypeId,
+    },
+    Pipeline {
+        value: ExprId,
+        pipe_span: Span,
+        mode: Mode,
+        mode_span: Option<Span>,
+        target: ExprId,
+        propagate: bool,
+    },
+    Member {
+        base: ExprId,
+        member: Member,
+        safe: bool,
+    },
+    Raw(ExprId),
+    Index {
+        base: ExprId,
+        index: ExprId,
+        safe: bool,
+    },
+    Range {
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+    },
+    Call {
+        callee: ExprId,
+        args: Vec<Argument>,
+    },
+    Wrap {
+        path: Path,
+        args: Vec<Argument>,
+    },
+    Record {
+        name: Option<Path>,
+        fields: Vec<ValueField>,
+    },
+    Array(Vec<ExprId>),
+    Tuple(Vec<ExprId>),
+    Map(Vec<(ExprId, ExprId)>),
+    Quote(TypeId),
+    Meta(ExprId),
+    If {
+        is_meta: bool,
+        condition: Condition,
+        yes: ExprId,
+        no: Option<ExprId>,
+    },
+    While {
+        condition: Condition,
+        spec: LoopSpec,
+        body: ExprId,
+    },
+    For {
+        mode: Mode,
+        iterable: ExprId,
+        pattern: PatternId,
+        spec: LoopSpec,
+        body: ExprId,
+    },
+    Match {
+        is_meta: bool,
+        mode: Mode,
+        value: ExprId,
+        arms: Vec<MatchArm>,
+    },
+    Closure {
+        params: Vec<Parameter>,
+        obligations: Obligations,
+        body: ExprId,
+    },
+    Accessor(Vec<(bool, Member)>),
+    Transfer {
+        kind: Transfer,
+        value: Option<ExprId>,
+    },
+    Hole,
+}
+
+#[derive(Clone, Debug)]
+pub struct PatternField {
+    pub name: Name,
+    pub storage: Storage,
+    pub pattern: Option<PatternId>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Pattern {
+    Wildcard,
+    Unit,
+    Binding(Storage, Name),
+    Literal(Literal),
+    Or(Vec<PatternId>),
+    Tuple(Vec<PatternId>),
+    Slice {
+        text: bool,
+        elements: Vec<PatternId>,
+    },
+    Rest(Option<Name>),
+    Constructor(Path, Option<Vec<PatternId>>),
+    Wrap(Path, Vec<PatternId>),
+    Record {
+        fields: Vec<PatternField>,
+        rest: bool,
+    },
+    Range {
+        low: Literal,
+        high: Literal,
+        inclusive: bool,
+    },
+    Subset {
+        ty: TypeId,
+        binding: PatternId,
+    },
+    Type(TypeId),
+    TypeBinding(Name),
+}

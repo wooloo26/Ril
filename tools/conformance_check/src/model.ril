@@ -108,8 +108,8 @@ pub fn load_profile(path: str) @io -> new !<Profile, str> {
     let tbl = Toml::parse(text)?
     let name = Toml::get_str(tbl, "name") ?? "unknown"
     let panic_regex = Toml::get_str(tbl, "panic_stderr_regex")
-        ?? "(?:\\[RIL_RT_PANIC\\]\\s*|panic:\\s*)(.*)"
-    let abort_regex = Toml::get_str(tbl, "abort_stderr_regex") ?? "\\[RIL_RT_ABORT:[^\\]]+\\]"
+        ?? "(?:\\[RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+    let abort_regex = Toml::get_str(tbl, "abort_stderr_regex") ?? "\\[RT_ABORT:[^\\]]+\\]"
     let default_backends: []str = ["jit", "aot"]
     match Toml::get_table(tbl, "capabilities") {
         Some(caps) -> {

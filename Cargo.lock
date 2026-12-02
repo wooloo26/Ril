@@ -522,6 +522,150 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "lang-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "lang-driver",
+ "lang-lint",
+ "lang-lsp",
+ "lang-source",
+ "lang-syntax",
+ "lang-test",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "lang-codegen"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "cranelift-object",
+ "lang-mir",
+ "lang-rt",
+ "lang-source",
+]
+
+[[package]]
+name = "lang-driver"
+version = "0.1.0"
+dependencies = [
+ "lang-codegen",
+ "lang-hir",
+ "lang-lint",
+ "lang-mir",
+ "lang-sema",
+ "lang-source",
+ "lang-syntax",
+ "lang-test",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
+name = "lang-hir"
+version = "0.1.0"
+dependencies = [
+ "lang-source",
+ "lang-syntax",
+]
+
+[[package]]
+name = "lang-lint"
+version = "0.1.0"
+dependencies = [
+ "ariadne",
+ "lang-hir",
+ "lang-sema",
+ "lang-source",
+ "lang-syntax",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lang-lsp"
+version = "0.1.0"
+dependencies = [
+ "lang-driver",
+ "lang-hir",
+ "lang-lint",
+ "lang-sema",
+ "lang-source",
+ "lang-syntax",
+ "lang-test",
+ "serde_json",
+]
+
+[[package]]
+name = "lang-mir"
+version = "0.1.0"
+dependencies = [
+ "lang-hir",
+ "lang-sema",
+ "lang-source",
+ "lang-syntax",
+]
+
+[[package]]
+name = "lang-rt"
+version = "0.1.0"
+dependencies = [
+ "corosensei",
+ "num-bigint",
+ "num-traits",
+]
+
+[[package]]
+name = "lang-sema"
+version = "0.1.0"
+dependencies = [
+ "lang-hir",
+ "lang-source",
+ "lang-syntax",
+ "num-bigint",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "lang-source"
+version = "0.1.0"
+dependencies = [
+ "ariadne",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "lang-syntax"
+version = "0.1.0"
+dependencies = [
+ "lang-source",
+]
+
+[[package]]
+name = "lang-test"
+version = "0.1.0"
+dependencies = [
+ "lang-driver",
+ "lang-sema",
+ "lang-source",
+ "libtest-mimic",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -681,150 +825,6 @@ dependencies = [
  "libc",
  "mach2",
  "windows-sys 0.52.0",
-]
-
-[[package]]
-name = "ril-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "ril-driver",
- "ril-lint",
- "ril-lsp",
- "ril-source",
- "ril-syntax",
- "ril-test",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "ril-codegen"
-version = "0.1.0"
-dependencies = [
- "cranelift-codegen",
- "cranelift-frontend",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native",
- "cranelift-object",
- "ril-mir",
- "ril-rt",
- "ril-source",
-]
-
-[[package]]
-name = "ril-driver"
-version = "0.1.0"
-dependencies = [
- "ril-codegen",
- "ril-hir",
- "ril-lint",
- "ril-mir",
- "ril-sema",
- "ril-source",
- "ril-syntax",
- "ril-test",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
-]
-
-[[package]]
-name = "ril-hir"
-version = "0.1.0"
-dependencies = [
- "ril-source",
- "ril-syntax",
-]
-
-[[package]]
-name = "ril-lint"
-version = "0.1.0"
-dependencies = [
- "ariadne",
- "ril-hir",
- "ril-sema",
- "ril-source",
- "ril-syntax",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ril-lsp"
-version = "0.1.0"
-dependencies = [
- "ril-driver",
- "ril-hir",
- "ril-lint",
- "ril-sema",
- "ril-source",
- "ril-syntax",
- "ril-test",
- "serde_json",
-]
-
-[[package]]
-name = "ril-mir"
-version = "0.1.0"
-dependencies = [
- "ril-hir",
- "ril-sema",
- "ril-source",
- "ril-syntax",
-]
-
-[[package]]
-name = "ril-rt"
-version = "0.1.0"
-dependencies = [
- "corosensei",
- "num-bigint",
- "num-traits",
-]
-
-[[package]]
-name = "ril-sema"
-version = "0.1.0"
-dependencies = [
- "num-bigint",
- "num-traits",
- "ril-hir",
- "ril-source",
- "ril-syntax",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
-name = "ril-source"
-version = "0.1.0"
-dependencies = [
- "ariadne",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ril-syntax"
-version = "0.1.0"
-dependencies = [
- "ril-source",
-]
-
-[[package]]
-name = "ril-test"
-version = "0.1.0"
-dependencies = [
- "libtest-mimic",
- "ril-driver",
- "ril-sema",
- "ril-source",
- "serde_json",
- "tempfile",
 ]
 
 [[package]]

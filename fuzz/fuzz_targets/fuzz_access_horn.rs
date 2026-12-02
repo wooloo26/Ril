@@ -1,8 +1,8 @@
 #![no_main]
 
+use lang_driver::Driver;
+use lang_test::{Stage, Unit, VirtualPackage};
 use libfuzzer_sys::fuzz_target;
-use ril_driver::Driver;
-use ril_test::{Stage, Unit, VirtualPackage};
 
 fuzz_target!(|data: &[u8]| {
     let mut pkg = VirtualPackage::new(Unit::Lib);

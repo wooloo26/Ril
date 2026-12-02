@@ -1,0 +1,14 @@
+[package]
+name = "lang-mir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lang-source.workspace = true
+lang-syntax.workspace = true
+lang-hir.workspace = true
+lang-sema.workspace = true

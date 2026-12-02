@@ -231,7 +231,7 @@ fn main() @io -> () {
             flags: ["help", "h", "opt-stack-promote"],
             options: [
                 "root",
-                "ril-bin",
+                "compiler",
                 "profile",
                 "only",
                 "max-tier",
@@ -251,7 +251,7 @@ fn main() @io -> () {
     }
     if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
         Io::println(
-            "Usage: conformance_check [--root DIR] [--ril-bin BIN] [--profile TOML] [--only SUBSETS] [--max-tier T0..T7] [--filter SUB] [--jobs N] [--opt-stack-promote] [--diff REF_BIN] [--scorecard JSON]",
+            "Usage: conformance_check [--root DIR] [--compiler BIN] [--profile TOML] [--only SUBSETS] [--max-tier T0..T7] [--filter SUB] [--jobs N] [--opt-stack-promote] [--diff REF_BIN] [--scorecard JSON]",
         )
         return ()
     }
@@ -261,13 +261,13 @@ fn main() @io -> () {
         Err(_) -> "."
     }
     let root = Cli::get_opt(ref parsed, "root") ?? find_root(cwd)
-    let ril_bin = Cli::get_opt(ref parsed, "ril-bin") ?? default_ril_bin(root)
+    let ril_bin = Cli::get_opt(ref parsed, "compiler") ?? default_ril_bin(root)
     if !Fs::is_file(ril_bin) {
         Io::eprintln("conformance_check: compiler binary not found: {ril_bin}")
         Process::exit(2)
     }
     let profile_path = Cli::get_opt(ref parsed, "profile")
-        ?? Path::join(root, "conformance/profiles/rust-ril.toml")
+        ?? Path::join(root, "conformance/profiles/reference.toml")
     let profile = match Model::load_profile(profile_path) {
         Ok(p) -> p
         Err(e) -> {

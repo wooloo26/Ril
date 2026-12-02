@@ -184,7 +184,7 @@ pub fn run_compile_fail_batch(
     jobs: int,
     opt_stack_promote: bool,
 ) @io -> new []Model::Outcome {
-    let td = match Fs::temp_dir("ril_conf_cf_") {
+    let td = match Fs::temp_dir("conf_cf_") {
         Ok(d) -> d
         Err(e) -> return [make_outcome("compile-fail", "T0", "fail", "temp_dir failed: {e}")]
     }
@@ -413,7 +413,7 @@ fn run_interface_equiv_case(
     if !profile.interfaces {
         return make_outcome(c.case_id, c.tier, "skip", "CUT profile disables interfaces")
     }
-    let td = match Fs::temp_dir("ril_conf_iface_") {
+    let td = match Fs::temp_dir("conf_iface_") {
         Ok(d) -> d
         Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "temp_dir failed: {e}")
     }

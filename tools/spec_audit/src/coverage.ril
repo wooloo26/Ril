@@ -59,7 +59,7 @@ pub fn analyze_traceability(
     let mut unknown_codes: []str = []
     let mut errors: []str = []
 
-    -- Bidirectional SPEC.md <-> crates/ril-source/src/codes.rs parity check.
+    -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.
     for rust_codes as rc {
         if !Set::contains(ref spec_set, rc) {
             Array::push(mut errors, "codes.rs defines {rc} which is missing from doc/SPEC.md")
@@ -69,7 +69,7 @@ pub fn analyze_traceability(
         if !Set::contains(ref rust_set, sc) {
             Array::push(
                 mut errors,
-                "doc/SPEC.md documents {sc} which is missing from crates/ril-source/src/codes.rs",
+                "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
             )
         }
     }

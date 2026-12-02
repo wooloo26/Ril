@@ -1,0 +1,23 @@
+[package]
+name = "lang-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lang-source.workspace = true
+lang-syntax.workspace = true
+lang-lint.workspace = true
+lang-driver.workspace = true
+lang-lsp.workspace = true
+lang-test.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[bin]]
+name = "ril"
+path = "src/main.rs"

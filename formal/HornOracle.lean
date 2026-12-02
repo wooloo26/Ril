@@ -1,19 +1,19 @@
 import Lean
-import RilAccess.Examples.Access
-import RilAccess.Examples.Boundary
-import RilAccess.Examples.Call
-import RilAccess.Examples.Composition
-import RilAccess.Examples.Draft
-import RilAccess.Examples.Graph
-import RilAccess.Examples.RecursiveStorage
-import RilAccess.Examples.ResolvedProvenance
-import RilAccess.Examples.Results
-import RilAccess.Examples.Scoped
-import RilAccess.Examples.Ctl
-import RilAccess.Examples.Summary
-import RilAccess.Examples.Visibility
-import RilAccess.Signatures
-import RilAccess.Solver
+import AccessModel.Examples.Access
+import AccessModel.Examples.Boundary
+import AccessModel.Examples.Call
+import AccessModel.Examples.Composition
+import AccessModel.Examples.Draft
+import AccessModel.Examples.Graph
+import AccessModel.Examples.RecursiveStorage
+import AccessModel.Examples.ResolvedProvenance
+import AccessModel.Examples.Results
+import AccessModel.Examples.Scoped
+import AccessModel.Examples.Ctl
+import AccessModel.Examples.Summary
+import AccessModel.Examples.Visibility
+import AccessModel.Signatures
+import AccessModel.Solver
 
 open Lean
 
@@ -44,7 +44,7 @@ structure JsonInvocation where
   preserves_input : Bool
   deriving FromJson
 
-def JsonInvocation.contract (call : JsonInvocation) : RilAccess.CallbackInvocation :=
+def JsonInvocation.contract (call : JsonInvocation) : AccessModel.CallbackInvocation :=
   ⟨call.receiver, call.parameter,
     call.formal.elim (.input (call.input.getD "")) .formal, call.preserves_input⟩
 
@@ -60,7 +60,7 @@ structure JsonModeCall where
   deriving FromJson
 
 def JsonModeCall.contract (call : JsonModeCall) :
-    RilAccess.CallbackModeCall (Nat × List String) String :=
+    AccessModel.CallbackModeCall (Nat × List String) String :=
   ⟨(call.receiver.parameter, call.receiver.path.map Json.compress),
    (call.arguments.map fun (axis, mode) =>
     ((axis.parameter, axis.path.map Json.compress),
@@ -112,7 +112,7 @@ structure JsonStorageUpdate where
   deriving FromJson
 
 def JsonStorageUpdate.contract (update : JsonStorageUpdate) :
-    RilAccess.StorageUpdate (Nat × List JsonCoordinate) JsonSource :=
+    AccessModel.StorageUpdate (Nat × List JsonCoordinate) JsonSource :=
   ⟨(update.formal, update.path), update.sources, update.callback_returns.map (·.shape.compress),
     update.allocations.map Json.compress, update.definite, update.constructs⟩
 
@@ -169,7 +169,7 @@ structure JsonSnapshotInput where
   deriving FromJson
 
 def JsonSnapshotInput.contract (input : JsonSnapshotInput) :
-    RilAccess.SnapshotInput JsonCoordinate :=
+    AccessModel.SnapshotInput JsonCoordinate :=
   ⟨input.formal, input.path, input.replaced⟩
 
 structure JsonSnapshotNode where
@@ -228,7 +228,7 @@ def snapshotCallbackReturnsSubsumed (pairs : ProviderPairs) (old new : List Json
       snapshotProjectionsSubsumed pairs left right
 
 def snapshotStorageUpdatesSubsumed (pairs : ProviderPairs) (old new : List JsonStorageUpdate) : Bool :=
-  RilAccess.storageUpdatesSubsumed (old.map JsonStorageUpdate.contract)
+  AccessModel.storageUpdatesSubsumed (old.map JsonStorageUpdate.contract)
     (new.map JsonStorageUpdate.contract) &&
   new.all fun update => old.any fun allowed =>
     allowed.contract.permits update.contract &&
@@ -306,7 +306,7 @@ def pruneSnapshotProviders (old new : Array JsonSnapshotProvider) : Nat → Prov
 def compareSnapshotProviders (old new : List JsonSnapshotProvider) : ProviderPairs :=
   let seed := old.zipIdx.flatMap fun (left, i) => new.zipIdx.filterMap fun (right, j) =>
     if left.via_parameters == right.via_parameters &&
-       RilAccess.snapshotInputsSubsumed (left.inputs.map JsonSnapshotInput.contract)
+       AccessModel.snapshotInputsSubsumed (left.inputs.map JsonSnapshotInput.contract)
          (right.inputs.map JsonSnapshotInput.contract)
     then some (i, j) else none
   pruneSnapshotProviders old.toArray new.toArray seed.length seed
@@ -338,7 +338,7 @@ structure JsonSummary where
   forbids_linear_suspend : Option (List Nat)
   deriving FromJson
 
-def JsonSummary.formal (summary : JsonSummary) : RilAccess.SummaryOf JsonSource :=
+def JsonSummary.formal (summary : JsonSummary) : AccessModel.SummaryOf JsonSource :=
   { rootReturn := summary.return_sources.filter (·.result_path.isEmpty)
     contained := summary.return_sources.filter (!·.result_path.isEmpty)
     writes := summary.writes.map JsonSource.parameter
@@ -353,18 +353,18 @@ structure JsonComparison where
 
 def compareSummaries (baseline revision : JsonSummary) : Bool :=
   let providers := compareSnapshotProviders baseline.snapshot_providers revision.snapshot_providers
-  RilAccess.SummaryOf.subsumesBy (fun _ => false) baseline.formal revision.formal &&
+  AccessModel.SummaryOf.subsumesBy (fun _ => false) baseline.formal revision.formal &&
     decide (baseline.return_allocations.map Json.compress = revision.return_allocations.map Json.compress) &&
     revision.independent_retention.all baseline.independent_retention.contains &&
-    RilAccess.snapshotInputsSubsumed (baseline.snapshot_inputs.map JsonSnapshotInput.contract)
+    AccessModel.snapshotInputsSubsumed (baseline.snapshot_inputs.map JsonSnapshotInput.contract)
       (revision.snapshot_inputs.map JsonSnapshotInput.contract) &&
     snapshotCallsSubsumed providers baseline.snapshot_calls revision.snapshot_calls &&
     snapshotProjectionsSubsumed providers baseline.snapshot_returns revision.snapshot_returns &&
     revision.effect_uses.all (fun effect => baseline.effect_uses.any fun old =>
       old.effect == effect.effect && (old.operation.isNone || old.operation == effect.operation)) &&
-    RilAccess.callbackInvocationsSubsumed (baseline.invocations.map JsonInvocation.contract)
+    AccessModel.callbackInvocationsSubsumed (baseline.invocations.map JsonInvocation.contract)
       (revision.invocations.map JsonInvocation.contract) &&
-    RilAccess.callbackModeCallsSubsumed
+    AccessModel.callbackModeCallsSubsumed
       ((baseline.mode_calls.getD (legacyModeCalls baseline.invocations)).map JsonModeCall.contract)
       ((revision.mode_calls.getD (legacyModeCalls revision.invocations)).map JsonModeCall.contract) &&
     revision.invoked.all baseline.invoked.contains &&
@@ -390,21 +390,21 @@ structure JsonDomainComparison where
 
 def compareDomains (case : JsonDomainComparison) : Bool :=
   let domain := fun (rows : List JsonInstance) => rows.map fun row => (row.modes, row.summary)
-  RilAccess.viaDomainSubsumes compareSummaries (domain case.baseline) (domain case.revision)
+  AccessModel.viaDomainSubsumes compareSummaries (domain case.baseline) (domain case.revision)
 
 def solve (entries : List JsonRule) : List Nat :=
-  let rules : List (RilAccess.Rule Nat) :=
+  let rules : List (AccessModel.Rule Nat) :=
     entries.map fun rule => ⟨rule.premises, rule.conclusion⟩
-  (RilAccess.solve rules).mergeSort
+  (AccessModel.solve rules).mergeSort
 
-def decodeAccess : Nat → Option RilAccess.Access
+def decodeAccess : Nat → Option AccessModel.Access
   | 0 => some .immutable
   | 1 => some .ref
   | 2 => some .mut
   | 3 => some .shared
   | _ => none
 
-def encodeAccess : RilAccess.Access → Nat
+def encodeAccess : AccessModel.Access → Nat
   | .immutable => 0
   | .ref => 1
   | .mut => 2
@@ -412,18 +412,18 @@ def encodeAccess : RilAccess.Access → Nat
 
 def checkPath (path : List Nat) : Option Nat := do
   let root :: members ← path.mapM decodeAccess | none
-  return encodeAccess (RilAccess.pathAccess root members)
+  return encodeAccess (AccessModel.pathAccess root members)
 
-open RilAccess.CoreSummary RilAccess.CoreSummary.Examples in
+open AccessModel.CoreSummary AccessModel.CoreSummary.Examples in
 def callEntryCases : List (String × Bool) :=
   [("replaced_member_is_not_from_old_formal_entry", (check actual entries forged).isOk),
    ("replaced_member_is_in_new_call_entry", (checkAtEntry actual laterHeap arguments forged).isOk),
    ("replaced_member_participates_in_call_overlap",
-     RilAccess.CoreEntry.separated laterHeap [saved] [inserted]),
+     AccessModel.CoreEntry.separated laterHeap [saved] [inserted]),
    ("call_entry_graph_includes_later_argument_preparation",
      decide (inserted ∈ capturedInstances laterHeap [saved]))]
 
-open RilAccess.GraphAuthority RilAccess.GraphAuthority.Examples in
+open AccessModel.GraphAuthority AccessModel.GraphAuthority.Examples in
 def graphCases : List (String × Bool) :=
   [("a_cyclic_graph_can_be_cloned_compared_and_inspected",
      decide (Fact.mk 0 1 .mut ∈ analyze cycle) &&
@@ -464,13 +464,13 @@ def graphCases : List (String × Bool) :=
    ("replaced_member_is_in_new_call_entry", (checkedShared.map fun graph =>
       decide (2 ∈ entryObjects graph 0)).getD false)]
 
-open RilAccess.Provenance RilAccess.Provenance.Examples in
+open AccessModel.Provenance AccessModel.Provenance.Examples in
 def cleanupCompositionCases : List (String × Bool) :=
   [("panic_runs_both_cleanups_through_their_installed_handler", (check (cleanupProgram true)).isOk),
    ("synchronous_cleanup_may_diverge", (check divergingCleanupProgram).isOk),
    ("a_cleanup_handler_write_exercises_mut_parameter", (check (cleanupProgram true)).isOk)]
 
-open RilAccess.CoreCtl RilAccess.CoreCtl.Examples RilAccess.CoreBoundary in
+open AccessModel.CoreCtl AccessModel.CoreCtl.Examples AccessModel.CoreBoundary in
 def ctlLinearityCases : List (String × Bool) :=
   [("ctl_op_requires_ctl_arm_prefix", validHandlerArm .algebraicCtl false),
    ("fn_op_forbids_ctl_arm_prefix", validHandlerArm .directFn true),
@@ -485,7 +485,7 @@ def ctlLinearityCases : List (String × Bool) :=
       canCrossUnhandledCtl armedCont && canExitLinearScope (runArmedDefers armedCont) &&
       (consumeLinear singleCont 1 false).isSome)]
 
-open RilAccess.CoreBoundary RilAccess.CoreBoundary.Examples in
+open AccessModel.CoreBoundary AccessModel.CoreBoundary.Examples in
 def boundaryCases : List (String × Bool) :=
   [("confined_new_container_writes_discharge", (outward privateBoundary 7 9).isEmpty),
    ("handler_contains_effect", (handled privateBoundary 3).effects.isEmpty),
@@ -496,7 +496,7 @@ def boundaryCases : List (String × Bool) :=
       absorbPanicAdmissible pureSources pureBody [] true false),
    ("derive_forbids_outer_ctl", deriveCallbackAdmissible true false)]
 
-open RilAccess.Provenance RilAccess.Provenance.Examples in
+open AccessModel.Provenance AccessModel.Provenance.Examples in
 def provenanceCases : List (String × Bool) :=
   [("replacing_a_reference_slot_removes_its_old_origin",
     decide (beforeWrites overwrite 2 0 = [⟨20, none⟩])),
@@ -531,7 +531,7 @@ def provenanceCases : List (String × Bool) :=
    ("factory_writes_to_a_later_instance_are_local", accepts (localFactoryWrite false)),
    ("factory_writes_to_a_later_instance_compiles", accepts (localFactoryWrite false))]
 
-open RilAccess.Integrated RilAccess.Examples.ScopedExamples in
+open AccessModel.Integrated AccessModel.Examples.ScopedExamples in
 def scopedCases : List (String × Bool) :=
   [("defer_resource_can_be_observed_and_mutated_by_helpers", accepted scopedCallRefAndMutAccess),
    ("defer_read_only_binding_cannot_write", accepted scopedReadOnlyRejectsWrite),
@@ -540,7 +540,7 @@ def scopedCases : List (String × Bool) :=
    ("defer_body_must_be_unit", validDeferBody { returnsUnit := false })] ++
   refScopeCases.map fun (name, anchors, slot, _) => (name, refSourcesEnclose anchors slot)
 
-open RilAccess.VisibilityModel RilAccess.Examples.VisibilityExamples in
+open AccessModel.VisibilityModel AccessModel.Examples.VisibilityExamples in
 def visibilityCases : List (String × Bool) :=
   [("package_private", visibleFrom .pubPkg .externalPkg),
    ("package_item_visible_to_other_module_in_package", visibleFrom .pubPkg .samePkg),
@@ -576,7 +576,7 @@ def main (args : List String) : IO Unit := do
       | throw (IO.userError "access paths require a root and mode numbers 0 to 3")
     stdout.putStrLn (toJson answers).compress
   else if args == ["access-ledger"] then
-    stdout.putStrLn (toJson RilAccess.Integrated.Examples.sourceChecks).compress
+    stdout.putStrLn (toJson AccessModel.Integrated.Examples.sourceChecks).compress
   else if args == ["call-entry"] then
     stdout.putStrLn (toJson callEntryCases).compress
   else if args == ["graph"] then
@@ -584,36 +584,36 @@ def main (args : List String) : IO Unit := do
   else if args == ["cleanup-composition"] then
     stdout.putStrLn (toJson cleanupCompositionCases).compress
   else if args == ["summary-reuse"] then
-    stdout.putStrLn (toJson (RilAccess.Provenance.Examples.summaryReuse false)).compress
+    stdout.putStrLn (toJson (AccessModel.Provenance.Examples.summaryReuse false)).compress
   else if args == ["recursive-storage"] then
-    stdout.putStrLn (toJson RilAccess.RecursiveStorage.Examples.contracts).compress
+    stdout.putStrLn (toJson AccessModel.RecursiveStorage.Examples.contracts).compress
   else if args == ["call-authority"] then
-    stdout.putStrLn (toJson RilAccess.Calls.Examples.sourceChecks).compress
+    stdout.putStrLn (toJson AccessModel.Calls.Examples.sourceChecks).compress
   else if args == ["call-obligations"] then
-    stdout.putStrLn (toJson RilAccess.Calls.Examples.publishedObligations).compress
+    stdout.putStrLn (toJson AccessModel.Calls.Examples.publishedObligations).compress
   else if args == ["summary-signatures"] then
-    stdout.putStrLn (toJson (RilAccess.CoreSummary.Examples.signatureCases.map
+    stdout.putStrLn (toJson (AccessModel.CoreSummary.Examples.signatureCases.map
       fun (name, verdict, _) => (name, verdict))).compress
   else if args == ["ctl-linearity"] then
     stdout.putStrLn (toJson ctlLinearityCases).compress
   else if args == ["result-patterns"] then
-    stdout.putStrLn (toJson (RilAccess.ResultInspection.Examples.cases.map
+    stdout.putStrLn (toJson (AccessModel.ResultInspection.Examples.cases.map
       fun (name, accepted, _) => (name, accepted))).compress
   else if args == ["boundary"] then
     stdout.putStrLn (toJson boundaryCases).compress
   else if args == ["draft"] then
-    stdout.putStrLn (toJson RilAccess.Draft.Examples.runtimeObservations).compress
+    stdout.putStrLn (toJson AccessModel.Draft.Examples.runtimeObservations).compress
   else if args == ["draft-roots"] then
-    stdout.putStrLn (toJson RilAccess.Draft.Examples.sourceChecks).compress
+    stdout.putStrLn (toJson AccessModel.Draft.Examples.sourceChecks).compress
   else if args == ["draft-via-domains"] then
-    stdout.putStrLn (toJson RilAccess.Draft.Examples.viaSnapshotDomains).compress
+    stdout.putStrLn (toJson AccessModel.Draft.Examples.viaSnapshotDomains).compress
   else if args == ["provenance"] then
     stdout.putStrLn (toJson provenanceCases).compress
   else if args == ["callback-graph"] then
     let .ok cases := fromJson? (α := List (Nat × Nat)) json
       | throw (IO.userError "expected a JSON array of projection depths and outside objects")
     stdout.putStrLn (toJson (cases.map fun (depth, outside) =>
-      RilAccess.Provenance.Examples.callbackProjectionSeparated depth outside)).compress
+      AccessModel.Provenance.Examples.callbackProjectionSeparated depth outside)).compress
   else if args == ["scoped"] then
     stdout.putStrLn (toJson scopedCases).compress
   else if args == ["visibility"] then

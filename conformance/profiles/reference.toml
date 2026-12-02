@@ -1,0 +1,15 @@
+name = "reference"
+panic_stderr_regex = "(?:\\[RT_PANIC\\]\\s*|panic:\\s*)(.*)"
+abort_stderr_regex = "\\[RT_ABORT:[^\\]]+\\]"
+
+[capabilities]
+stages = true
+backends = ["jit", "aot"]
+interfaces = true
+inspect = true
+fmt = true
+lint = true
+stack_promote = true
+horn_ir = true
+budget = false
+gc_stress = true

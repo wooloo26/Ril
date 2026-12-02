@@ -87,9 +87,9 @@ fn extract_audited_modules(output: str) -> new Set<str> {
 fn verify_imports(output: str, root: str) @io -> new !<(), str> {
     let actual = extract_audited_modules(output)
     let mut expected: Set<str> = Set::empty<str>()
-    Set::insert(mut expected, "RilAccess")
+    Set::insert(mut expected, "AccessModel")
 
-    let pkg_dir = Path::join(root, "RilAccess")
+    let pkg_dir = Path::join(root, "AccessModel")
     if Fs::is_dir(pkg_dir) {
         let files = Fs::walk(pkg_dir, skip_hidden)?
         for files as f {
@@ -117,10 +117,10 @@ fn verify_imports(output: str, root: str) @io -> new !<(), str> {
 }
 
 fn audit_entrypoint(formal_dir: str, module_name: str) @io -> new !<str, str> {
-    let td = Fs::temp_dir("ril_formal_entry_")?
+    let td = Fs::temp_dir("formal_entry_")?
     defer Fs::cleanup_temp_dir(td)
     let probe = Path::join(Fs::temp_path(ref td), "Entry.lean")
-    Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_ril_access\n")?
+    Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n")?
     let output = run_lake(formal_dir, ["env", "lean", probe])?
     Io::print(output)
     verify_imports(output, formal_dir)?
@@ -135,12 +135,12 @@ fn audit_rejection(
     formal_dir: str,
     body: str,
     expected: str,
-    namespace: str = "RilAccess",
+    namespace: str = "AccessModel",
 ) @io -> new !<(), str> {
-    let td = Fs::temp_dir("ril_formal_probe_")?
+    let td = Fs::temp_dir("formal_probe_")?
     defer Fs::cleanup_temp_dir(td)
     let probe = Path::join(Fs::temp_path(ref td), "Probe.lean")
-    let src = "import RilAccess\nimport AuditSupport\nnamespace {namespace}\n{body}\nend {namespace}\naudit_ril_access\n"
+    let src = "import AccessModel\nimport AuditSupport\nnamespace {namespace}\n{body}\nend {namespace}\naudit_access\n"
     Fs::write_text(probe, src)?
     let (status, output) = run_lake_unchecked(formal_dir, ["env", "lean", probe])?
     if status == 0 || !String::contains(output, expected) {
@@ -152,7 +152,7 @@ fn audit_rejection(
 
 fn trailing_declaration_rejection(formal_dir: str) @io -> new !<(), str> {
     let library = Path::join(formal_dir, ".lake/build/lib/lean")
-    let probe_dir = Path::join(library, "RilAccess/AuditTailProbeRil")
+    let probe_dir = Path::join(library, "AccessModel/AuditTailProbe")
     Fs::create_dir_all(probe_dir)?
     defer {
         match Fs::remove_dir_all(probe_dir) {
@@ -164,7 +164,7 @@ fn trailing_declaration_rejection(formal_dir: str) @io -> new !<(), str> {
     let olean = Path::join(probe_dir, "Probe.olean")
     Fs::write_text(
         source,
-        "import Audit\naudit_ril_access\nnamespace OutsideModel\naxiom afterAudit : False\nend OutsideModel\n",
+        "import Audit\naudit_access\nnamespace OutsideModel\naxiom afterAudit : False\nend OutsideModel\n",
     )?
     let compiled = run_lake(
         formal_dir,
@@ -173,7 +173,7 @@ fn trailing_declaration_rejection(formal_dir: str) @io -> new !<(), str> {
     if !String::contains(compiled, "Audit passed:") {
         return Err("Trailing-declaration probe did not reach its source-local audit")
     }
-    match audit_entrypoint(formal_dir, "RilAccess.AuditTailProbeRil.Probe") {
+    match audit_entrypoint(formal_dir, "AccessModel.AuditTailProbe.Probe") {
         Ok(_) -> return Err("Completed-module audit missed a trailing declaration")
         Err(err_out) -> {
             if !String::contains(err_out, "Unproved project axiom: OutsideModel.afterAudit") {
@@ -186,16 +186,16 @@ fn trailing_declaration_rejection(formal_dir: str) @io -> new !<(), str> {
 }
 
 fn orphan_rejection(output: str) @io -> new !<(), str> {
-    let td = Fs::temp_dir("ril_formal_orphan_")?
+    let td = Fs::temp_dir("formal_orphan_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_path(ref td)
-    let pkg_dir = Path::join(root, "RilAccess")
+    let pkg_dir = Path::join(root, "AccessModel")
     Fs::create_dir_all(pkg_dir)?
     Fs::write_text(Path::join(pkg_dir, "OrphanProbe.lean"), "def orphan : Nat := 0\n")?
     match verify_imports(output, root) {
         Ok() -> return Err("Import audit failed to reject an orphan source module")
         Err(msg) -> {
-            if !String::contains(msg, "RilAccess.OrphanProbe") {
+            if !String::contains(msg, "AccessModel.OrphanProbe") {
                 return Err("Unexpected orphan audit error: {msg}")
             }
         }
