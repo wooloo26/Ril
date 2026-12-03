@@ -14,29 +14,24 @@ fn skip_hidden(name: str) -> bool {
 }
 
 fn find_formal_dir(start: str) @io -> str {
-    let initial = match Fs::canonicalize(start) {
-        Ok(c) -> c
-        Err(_) -> start
-    }
-    recur 0..16 as depth..limit, initial as cur {
-        if depth < limit {
-            if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
-                Path::join(cur, "formal")
-            } else {
-                match Path::parent(cur) {
-                    Some(p) -> {
-                        if p == cur || p == "" {
-                            Path::join(start, "formal")
-                        } else {
-                            recur((depth + 1)..limit, p)
-                        }
-                    }
-                    None -> Path::join(start, "formal")
-                }
-            }
+    let initial = Results::ok(Fs::canonicalize(start)) ?? start
+    recur 0..16 as depth, initial as cur {
+        if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
+            Path::join(cur, "formal")
         } else {
-            Path::join(start, "formal")
+            match Path::parent(cur) {
+                Some(p) -> {
+                    if p == cur || p == "" {
+                        Path::join(start, "formal")
+                    } else {
+                        recur(depth + 1, p)
+                    }
+                }
+                None -> Path::join(start, "formal")
+            }
         }
+    } else {
+        Path::join(start, "formal")
     }
 }
 
@@ -72,21 +67,19 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @io -> new !<(int, str), str
 fn extract_audited_modules(output: str) -> new Set<str> {
     let mut mods: Set<str> = Set::empty<str>()
     let lines = String::lines(output)
-    recur 0..len(lines) as i..n {
-        if i < n {
-            let line = lines[i]
-            let trimmed = String::trim(line)
-            if let Some(rest) = String::strip_prefix(trimmed, "Audit module: ") {
-                let name = match String::split_once(rest, " ") {
-                    Some((first, _)) -> first
-                    None -> rest
-                }
-                if name != "" {
-                    Set::insert(mut mods, name)
-                }
+    recur 0..len(lines) as i {
+        let line = lines[i]
+        let trimmed = String::trim(line)
+        if let Some(rest) = String::strip_prefix(trimmed, "Audit module: ") {
+            let name = match String::split_once(rest, " ") {
+                Some((first, _)) -> first
+                None -> rest
             }
-            recur((i + 1)..n)
+            if name != "" {
+                Set::insert(mut mods, name)
+            }
         }
+        recur(i + 1)
     }
     mods
 }
@@ -99,30 +92,26 @@ fn verify_imports(output: str, root: str) @io -> new !<(), str> {
     let pkg_dir = Path::join(root, "AccessModel")
     if Fs::is_dir(pkg_dir) {
         let files = Fs::walk(pkg_dir, skip_hidden)?
-        recur 0..len(files) as i..n {
-            if i < n {
-                let f = files[i]
-                if Path::extension(f) == Some("lean") {
-                    let rel = Path::relative_to(f, root) ?? f
-                    let no_ext = String::strip_suffix(rel, ".lean") ?? rel
-                    let mod_name = String::replace(Path::to_posix(no_ext), "/", ".")
-                    Set::insert(mut expected, mod_name)
-                }
-                recur((i + 1)..n)
+        recur 0..len(files) as i {
+            let f = files[i]
+            if Path::extension(f) == Some("lean") {
+                let rel = Path::relative_to(f, root) ?? f
+                let no_ext = String::strip_suffix(rel, ".lean") ?? rel
+                let mod_name = String::replace(Path::to_posix(no_ext), "/", ".")
+                Set::insert(mut expected, mod_name)
             }
+            recur(i + 1)
         }
     }
 
     let mut missing: []str = []
     let exp_list = Set::to_array(ref expected)
-    recur 0..len(exp_list) as i..n {
-        if i < n {
-            let m = exp_list[i]
-            if !Set::contains(ref actual, m) {
-                Array::push(mut missing, m)
-            }
-            recur((i + 1)..n)
+    recur 0..len(exp_list) as i {
+        let m = exp_list[i]
+        if !Set::contains(ref actual, m) {
+            Array::push(mut missing, m)
         }
+        recur(i + 1)
     }
     if len(ref missing) > 0 {
         let joined = String::join(ref missing, ", ")
@@ -278,14 +267,7 @@ fn run_all(formal_dir: str) @io -> new !<(), str> {
 fn main() @io -> () {
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
-        let mut rest: []str = []
-        recur 1..len(raw_args) as i..n {
-            if i < n {
-                Array::push(mut rest, raw_args[i])
-                recur((i + 1)..n)
-            }
-        }
-        rest
+        raw_args[1..len(raw_args)]
     } else {
         []
     }
@@ -306,10 +288,7 @@ fn main() @io -> () {
         Io::println("Usage: formal_check [--formal-dir DIR]")
         return ()
     }
-    let cwd = match Env::current_dir() {
-        Ok(d) -> d
-        Err(_) -> "."
-    }
+    let cwd = Results::ok(Env::current_dir()) ?? "."
     let formal_dir = Cli::get_opt(ref parsed, "formal-dir") ?? find_formal_dir(cwd)
     match run_all(formal_dir) {
         Ok() -> ()

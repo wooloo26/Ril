@@ -100,28 +100,26 @@ pub fn reverse<T>(mut xs: [via]T) -> () {
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     let n = Core::len(ref xs)
     let mut done: []bool = repeat(false, n)
-    recur 0..n as start..end, -1 as cur {
-        if start < end {
-            match {
-                cur < 0 -> {
-                    if start < Core::len(ref done) && !done[start] {
-                        recur(start..end, start)
-                    } else {
-                        recur((start + 1)..end, cur)
-                    }
+    recur 0..n as start, -1 as cur {
+        match {
+            cur < 0 -> {
+                if start < Core::len(ref done) && !done[start] {
+                    recur(cur: start)
+                } else {
+                    recur(start: start + 1)
                 }
-                cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) && !done[cur] -> {
-                    done[cur] = true
-                    let next = perm[cur]
-                    if next >= 0 && next < n && next < Core::len(ref done) && !done[next] {
-                        swap(mut xs, cur, next)
-                        recur(start..end, next)
-                    } else {
-                        recur((start + 1)..end, -1)
-                    }
-                }
-                else -> recur((start + 1)..end, -1)
             }
+            cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) && !done[cur] -> {
+                done[cur] = true
+                let next = perm[cur]
+                if next >= 0 && next < n && next < Core::len(ref done) && !done[next] {
+                    swap(mut xs, cur, next)
+                    recur(cur: next)
+                } else {
+                    recur(start + 1, -1)
+                }
+            }
+            else -> recur(start + 1, -1)
         }
     }
 }
@@ -139,49 +137,45 @@ fn merge_order_run<
         return ()
     }
     let mut merged: []int = []
-    recur 0..(right - left) as step..total, left as i, mid as j
+    recur 0..(right - left) as step, left as i, mid as j
     where
         (i >= left)
         (j >= mid)
     {
-        if step < total {
-            let take_right = if i < mid && j < right {
-                let ia = order[i]
-                let ib = order[j]
-                if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
-                    let a = xs[ia]
-                    let b = xs[ib]
-                    meta if <T> == <f64> {
-                        a > b || (b == b && !(a == a))
-                    } else {
-                        a > b
-                    }
+        let take_right = if i < mid && j < right {
+            let ia = order[i]
+            let ib = order[j]
+            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
+                let a = xs[ia]
+                let b = xs[ib]
+                meta if <T> == <f64> {
+                    a > b || (b == b && !(a == a))
                 } else {
-                    false
+                    a > b
                 }
             } else {
-                i >= mid
+                false
             }
-            match {
-                take_right && j < right -> {
-                    push(mut merged, order[j])
-                    recur((step + 1)..total, i, j + 1)
-                }
-                i < mid -> {
-                    push(mut merged, order[i])
-                    recur((step + 1)..total, i + 1, j)
-                }
-                else -> recur((step + 1)..total, i, j)
+        } else {
+            i >= mid
+        }
+        match {
+            take_right && j < right -> {
+                push(mut merged, order[j])
+                recur(step: step + 1, j: j + 1)
             }
+            i < mid -> {
+                push(mut merged, order[i])
+                recur(step: step + 1, i: i + 1)
+            }
+            else -> recur(step: step + 1)
         }
     }
-    recur 0..Core::len(ref merged) as k..m {
-        if k < m {
-            if left + k < Core::len(ref order) {
-                order[left + k] = merged[k]
-            }
-            recur((k + 1)..m)
+    recur 0..Core::len(ref merged) as k {
+        if left + k < Core::len(ref order) {
+            order[left + k] = merged[k]
         }
+        recur(k + 1)
     }
 }
 
@@ -199,44 +193,40 @@ fn merge_order_run_by<
         return ()
     }
     let mut merged: []int = []
-    recur 0..(right - left) as step..total, left as i, mid as j
+    recur 0..(right - left) as step, left as i, mid as j
     where
         (i >= left)
         (j >= mid)
     {
-        if step < total {
-            let take_right = if i < mid && i < Core::len(ref order) && j < right &&
-                j < Core::len(ref order) {
-                let ia = order[i]
-                let ib = order[j]
-                if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
-                    cmp(xs[ia], xs[ib]) == Ordering::Greater
-                } else {
-                    false
-                }
+        let take_right = if i < mid && i < Core::len(ref order) && j < right &&
+            j < Core::len(ref order) {
+            let ia = order[i]
+            let ib = order[j]
+            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
+                cmp(xs[ia], xs[ib]) == Ordering::Greater
             } else {
-                i >= mid
+                false
             }
-            match {
-                take_right && j < right && j < Core::len(ref order) -> {
-                    push(mut merged, order[j])
-                    recur((step + 1)..total, i, j + 1)
-                }
-                i < mid && i < Core::len(ref order) -> {
-                    push(mut merged, order[i])
-                    recur((step + 1)..total, i + 1, j)
-                }
-                else -> recur((step + 1)..total, i, j)
+        } else {
+            i >= mid
+        }
+        match {
+            take_right && j < right && j < Core::len(ref order) -> {
+                push(mut merged, order[j])
+                recur(step: step + 1, j: j + 1)
             }
+            i < mid && i < Core::len(ref order) -> {
+                push(mut merged, order[i])
+                recur(step: step + 1, i: i + 1)
+            }
+            else -> recur(step: step + 1)
         }
     }
-    recur 0..Core::len(ref merged) as k..m {
-        if k < m {
-            if left + k < Core::len(ref order) {
-                order[left + k] = merged[k]
-            }
-            recur((k + 1)..m)
+    recur 0..Core::len(ref merged) as k {
+        if left + k < Core::len(ref order) {
+            order[left + k] = merged[k]
         }
+        recur(k + 1)
     }
 }
 
@@ -247,11 +237,9 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
         return ()
     }
     let mut order: []int = []
-    recur 0..n as i..end {
-        if i < end {
-            push(mut order, i)
-            recur((i + 1)..end)
-        }
+    recur 0..n as i {
+        push(mut order, i)
+        recur(i + 1)
     }
     recur 1 as width, 0 as left {
         if width < n {
@@ -277,11 +265,9 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
         return ()
     }
     let mut order: []int = []
-    recur 0..n as i..end {
-        if i < end {
-            push(mut order, i)
-            recur((i + 1)..end)
-        }
+    recur 0..n as i {
+        push(mut order, i)
+        recur(i + 1)
     }
     recur 1 as width, 0 as left {
         if width < n {

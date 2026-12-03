@@ -92,15 +92,13 @@ pub fn unified(
     let mut b = String::builder()
     String::push_line(mut b, "--- {label_a}")
     String::push_line(mut b, "+++ {label_b}")
-    recur 0..len(ops) as i..n {
-        if i < n {
-            match ops[i] {
-                LineOp::Equal(line) -> String::push_line(mut b, " {line}")
-                LineOp::Delete(line) -> String::push_line(mut b, "-{line}")
-                LineOp::Insert(line) -> String::push_line(mut b, "+{line}")
-            }
-            recur((i + 1)..n)
+    recur 0..len(ops) as i {
+        match ops[i] {
+            LineOp::Equal(line) -> String::push_line(mut b, " {line}")
+            LineOp::Delete(line) -> String::push_line(mut b, "-{line}")
+            LineOp::Insert(line) -> String::push_line(mut b, "+{line}")
         }
+        recur(i + 1)
     }
     String::finish_builder(ref b)
 }

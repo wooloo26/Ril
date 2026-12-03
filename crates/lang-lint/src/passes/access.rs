@@ -107,7 +107,9 @@ pub fn run(ctx: &mut LintContext<'_>) {
         let ast = file.ast.clone();
         let src = ctx.source_text(file_id).to_owned();
         for &stmt_id in &ast.items {
-            walk_stmt(ctx, typed, analysis, file_id, &ast, &src, stmt_id, false);
+            walk_stmt(
+                ctx, typed, analysis, file_id, &ast, &src, stmt_id, false, false,
+            );
         }
     }
 }
@@ -122,6 +124,7 @@ fn walk_stmt(
     src: &str,
     stmt_id: StmtId,
     in_loop: bool,
+    in_new_fn: bool,
 ) {
     let spanned = ast.stmt(stmt_id);
     if ctx.is_in_pruned_meta_branch(spanned.span) {
@@ -129,16 +132,17 @@ fn walk_stmt(
     }
     match &spanned.value.kind {
         StmtKind::Function(fun) => {
+            let fn_new = matches!(fun.signature.result_mode, Mode::New | Mode::Infer);
             for &h in &fun.helpers {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false);
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false, false);
             }
             if let Some(body) = fun.body {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, body, false);
+                walk_expr(ctx, typed, analysis, file_id, ast, src, body, false, fn_new);
             }
         }
         StmtKind::Sub { items, .. } => {
             for &item in items {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, item, false);
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, item, false, false);
             }
         }
         StmtKind::Binding {
@@ -153,19 +157,37 @@ fn walk_stmt(
             if !needs_new && ctx.may_fire(&registry::REDUNDANT_CLONE) {
                 check_redundant_clone(ctx, typed, analysis, file_id, ast, src, *val_id);
             }
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *val_id, in_loop);
+            walk_expr(
+                ctx,
+                typed,
+                analysis,
+                file_id,
+                ast,
+                src,
+                *val_id,
+                in_loop,
+                in_new_fn || needs_new,
+            );
             if let Some(fb) = fallback {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, *fb, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, *fb, in_loop, in_new_fn,
+                );
             }
         }
         StmtKind::Defer(e) => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *e, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *e, in_loop, in_new_fn,
+            );
         }
         StmtKind::With(h) => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, h.value, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, h.value, in_loop, in_new_fn,
+            );
         }
         StmtKind::Expr(e) => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *e, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *e, in_loop, in_new_fn,
+            );
         }
         _ => {}
     }
@@ -181,6 +203,7 @@ fn walk_expr(
     src: &str,
     expr_id: ExprId,
     in_loop: bool,
+    in_new_fn: bool,
 ) {
     let spanned = ast.expr(expr_id);
     let span = spanned.span;
@@ -195,10 +218,12 @@ fn walk_expr(
         } => {
             check_unused_pure_stmts(ctx, typed, analysis, ast, statements);
             for &s in statements {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, s, in_loop);
+                walk_stmt(
+                    ctx, typed, analysis, file_id, ast, src, s, in_loop, in_new_fn,
+                );
             }
             for &h in helpers {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false);
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false, false);
             }
         }
         Expr::With {
@@ -207,14 +232,18 @@ fn walk_expr(
             helpers,
         } => {
             for h in handlers {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, h.value, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, h.value, in_loop, false,
+                );
             }
             check_unused_pure_stmts(ctx, typed, analysis, ast, statements);
             for &s in statements {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, s, in_loop);
+                walk_stmt(
+                    ctx, typed, analysis, file_id, ast, src, s, in_loop, in_new_fn,
+                );
             }
             for &h in helpers {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false);
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false, false);
             }
         }
         Expr::RecurLoop {
@@ -224,19 +253,27 @@ fn walk_expr(
             exit,
         } => {
             for init in inits {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, init.value, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, init.value, in_loop, false,
+                );
             }
             for &h in &spec.helpers {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, true);
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, true, false);
             }
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *body, true);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *body, true, in_new_fn,
+            );
             if let Some(exit) = exit {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, *exit, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, *exit, in_loop, in_new_fn,
+                );
             }
         }
         Expr::RecurJump { args } => {
             for arg in args {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, arg.value, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, arg.value, in_loop, false,
+                );
             }
         }
         Expr::Call { callee, args } => {
@@ -282,9 +319,13 @@ fn walk_expr(
                 let _ = builder;
             }
 
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *callee, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *callee, in_loop, false,
+            );
             for a in args {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, a.value, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, a.value, in_loop, false,
+                );
             }
         }
         Expr::Pipeline { value, target, .. } => {
@@ -317,8 +358,12 @@ fn walk_expr(
                 }
                 let _ = builder;
             }
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *value, in_loop);
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *target, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
+            );
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *target, in_loop, false,
+            );
         }
         Expr::If {
             condition, yes, no, ..
@@ -326,49 +371,94 @@ fn walk_expr(
             match condition {
                 lang_syntax::syntax::Condition::Expr(c)
                 | lang_syntax::syntax::Condition::Binding { value: c, .. } => {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, *c, in_loop);
+                    walk_expr(ctx, typed, analysis, file_id, ast, src, *c, in_loop, false);
                 }
             }
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *yes, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *yes, in_loop, in_new_fn,
+            );
             if let Some(n) = no {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, *n, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, *n, in_loop, in_new_fn,
+                );
+            }
+        }
+        Expr::Match {
+            is_meta: false,
+            mode: Mode::Plain,
+            value,
+            arms,
+        } => {
+            if !in_new_fn && ctx.may_fire(&registry::IDENTITY_MATCH) {
+                check_identity_match(ctx, typed, ast, span, *value, arms);
+            }
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
+            );
+            for arm in arms {
+                if let Some(g) = arm.guard {
+                    walk_expr(ctx, typed, analysis, file_id, ast, src, g, in_loop, false);
+                }
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, arm.body, in_loop, in_new_fn,
+                );
             }
         }
         Expr::Match { value, arms, .. } => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *value, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
+            );
             for arm in arms {
                 if let Some(g) = arm.guard {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, g, in_loop);
+                    walk_expr(ctx, typed, analysis, file_id, ast, src, g, in_loop, false);
                 }
-                walk_expr(ctx, typed, analysis, file_id, ast, src, arm.body, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, arm.body, in_loop, in_new_fn,
+                );
             }
         }
         Expr::GuardMatch { arms, helpers, .. } => {
             for &h in helpers {
-                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, in_loop);
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, in_loop, false);
             }
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        walk_expr(ctx, typed, analysis, file_id, ast, src, *condition, in_loop);
-                        walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+                        walk_expr(
+                            ctx, typed, analysis, file_id, ast, src, *condition, in_loop, false,
+                        );
+                        walk_expr(
+                            ctx, typed, analysis, file_id, ast, src, *body, in_loop, in_new_fn,
+                        );
                     }
                     lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                        walk_expr(ctx, typed, analysis, file_id, ast, src, *value, in_loop);
-                        walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+                        walk_expr(
+                            ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
+                        );
+                        walk_expr(
+                            ctx, typed, analysis, file_id, ast, src, *body, in_loop, in_new_fn,
+                        );
                     }
                     lang_syntax::syntax::GuardArm::Else(body) => {
-                        walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+                        walk_expr(
+                            ctx, typed, analysis, file_id, ast, src, *body, in_loop, in_new_fn,
+                        );
                     }
                 }
             }
         }
         Expr::Closure { body, .. } => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *body, in_loop, false,
+            );
         }
         Expr::Binary { left, right, .. } => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *left, in_loop);
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *right, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *left, in_loop, false,
+            );
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *right, in_loop, false,
+            );
         }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
@@ -377,36 +467,120 @@ fn walk_expr(
         | Expr::Transfer {
             value: Some(value), ..
         } => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *value, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *value, in_loop, in_new_fn,
+            );
         }
         Expr::Index { base, index, .. } => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *base, in_loop);
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *index, in_loop);
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *base, in_loop, false,
+            );
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *index, in_loop, false,
+            );
         }
         Expr::Array(items) | Expr::Tuple(items) => {
             for &e in items {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, e, in_loop);
+                walk_expr(ctx, typed, analysis, file_id, ast, src, e, in_loop, false);
             }
         }
         Expr::Map(entries) => {
             for &(k, v) in entries {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, k, in_loop);
-                walk_expr(ctx, typed, analysis, file_id, ast, src, v, in_loop);
+                walk_expr(ctx, typed, analysis, file_id, ast, src, k, in_loop, false);
+                walk_expr(ctx, typed, analysis, file_id, ast, src, v, in_loop, false);
             }
         }
         Expr::Record { fields, .. } => {
             for f in fields {
                 if let Some(v) = f.value {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, v, in_loop);
+                    walk_expr(ctx, typed, analysis, file_id, ast, src, v, in_loop, false);
                 }
             }
         }
         Expr::Wrap { args, .. } => {
             for a in args {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, a.value, in_loop);
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, a.value, in_loop, false,
+                );
             }
         }
         _ => {}
+    }
+}
+
+fn check_identity_match(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    ast: &Ast,
+    match_span: Span,
+    scrutinee: ExprId,
+    arms: &[lang_syntax::syntax::MatchArm],
+) {
+    use lang_syntax::syntax::Pattern;
+    if arms.len() != 2 || arms.iter().any(|a| a.guard.is_some()) {
+        return;
+    }
+    let scr_ty = typed.types.get(&ast.expr(scrutinee).span);
+    let Some((a0, a1)) = (arms.first(), arms.get(1)).into() else {
+        return;
+    };
+    let (Some(a0), Some(a1)) = (a0, a1) else {
+        return;
+    };
+    let is_ctor_unit = |pat_id: lang_syntax::syntax::PatternId, ctor: &str| {
+        matches!(
+            &ast.pattern(pat_id).value,
+            Pattern::Constructor(p, None)
+                if p.segments.last().is_some_and(|s| s.name.value == ctor)
+        )
+    };
+    let is_path = |eid: ExprId, name: &str| {
+        matches!(
+            &ast.expr(eid).value,
+            Expr::Path(p) if p.segments.len() == 1 && p.segments.first().is_some_and(|s| s.name.value == name)
+        )
+    };
+    let is_ctor_rebind = |pat_id: lang_syntax::syntax::PatternId, body_id: ExprId, ctor: &str| {
+        let Pattern::Constructor(p, Some(items)) = &ast.pattern(pat_id).value else {
+            return false;
+        };
+        if !p.segments.last().is_some_and(|s| s.name.value == ctor) || items.len() != 1 {
+            return false;
+        }
+        let Some(&p0) = items.first() else {
+            return false;
+        };
+        let Pattern::Binding(_, bname) = &ast.pattern(p0).value else {
+            return false;
+        };
+        let Expr::Call { callee, args } = &ast.expr(body_id).value else {
+            return false;
+        };
+        is_path(*callee, ctor)
+            && args.len() == 1
+            && args.first().is_some_and(|a| {
+                a.name.is_none() && a.mode == Mode::Plain && is_path(a.value, &bname.value)
+            })
+    };
+    let is_opt_id = scr_ty.is_some_and(|t| t.is_option(&typed.hir))
+        && ((is_ctor_rebind(a0.pattern, a0.body, "Some")
+            && is_ctor_unit(a1.pattern, "None")
+            && is_path(a1.body, "None"))
+            || (is_ctor_unit(a0.pattern, "None")
+                && is_path(a0.body, "None")
+                && is_ctor_rebind(a1.pattern, a1.body, "Some")));
+    let is_res_id = scr_ty.is_some_and(|t| t.is_result(&typed.hir))
+        && ((is_ctor_rebind(a0.pattern, a0.body, "Ok")
+            && is_ctor_rebind(a1.pattern, a1.body, "Err"))
+            || (is_ctor_rebind(a0.pattern, a0.body, "Err")
+                && is_ctor_rebind(a1.pattern, a1.body, "Ok")));
+    if is_opt_id || is_res_id {
+        ctx.report(
+            &registry::IDENTITY_MATCH,
+            match_span,
+            "identity `match` simply reconstructs its input unchanged",
+        )
+        .with_help("replace the `match` with the scrutinee expression directly");
     }
 }
 

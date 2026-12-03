@@ -12,6 +12,7 @@ impl Checker<'_> {
     pub(super) fn navigation(&mut self, env: &mut Env, base: ExprId, steps: &[ExprId]) -> Ty {
         let mut ty = self.expr(env, base, None);
         let mut last_was_safe_index_on_non_option = false;
+        let mut had_option_unwrap = false;
         for &step in steps {
             let node = self.ast(env.file).expr(step);
             ty = self.normalize(&ty);
@@ -19,6 +20,7 @@ impl Checker<'_> {
             ty = match &node.value {
                 Expr::Member { member, safe, .. } => {
                     if *safe {
+                        had_option_unwrap = true;
                         ty = if let Some(inner) = ty.as_option(self.hir) {
                             inner.clone()
                         } else if matches!(ty, Ty::Unknown | Ty::Never) {
@@ -34,15 +36,25 @@ impl Checker<'_> {
                     }
                     self.project(env, member, &ty, node.span, false)
                 }
-                Expr::Index { index, safe, .. } => {
+                Expr::Index {
+                    base: step_base,
+                    index,
+                    safe,
+                } => {
                     if *safe {
                         if let Some(inner) = ty.as_option(self.hir) {
                             ty = inner.clone();
+                            had_option_unwrap = true;
                         } else {
                             last_was_safe_index_on_non_option = true;
                         }
                     }
-                    self.index(env, None, ty, *index, *safe, node.span)
+                    let base_arg = (!had_option_unwrap).then_some(*step_base);
+                    let res = self.index(env, base_arg, ty, *index, *safe, node.span);
+                    if *safe {
+                        had_option_unwrap = true;
+                    }
+                    res
                 }
                 _ => lang_source::ice!("unexpected navigation step"),
             };
@@ -114,15 +126,19 @@ impl Checker<'_> {
                 self.expect(env, value, &Ty::Int);
             }
             if matches!(base, Ty::Array(_) | Ty::Str | Ty::Bytes) {
-                if !safe && !env.shadow {
-                    if self.is_proved_slice(env, base_expr, index) {
-                        self.proved_ops.insert(span);
-                    } else {
-                        self.error(
-                            Code::E0362,
-                            span,
-                            "slice bounds are not statically proved in range; use '?[lo..hi]' or guard bounds before slicing",
-                        );
+                if !env.shadow {
+                    if !safe {
+                        if self.is_proved_slice(env, base_expr, index) {
+                            self.proved_ops.insert(span);
+                        } else {
+                            self.error(
+                                Code::E0362,
+                                span,
+                                "slice bounds are not statically proved in range; use '?[lo..hi]' or guard bounds before slicing",
+                            );
+                        }
+                    } else if self.is_proved_slice(env, base_expr, index) {
+                        self.proved_checked_ops.insert(span);
                     }
                 }
                 return base;
@@ -144,30 +160,37 @@ impl Checker<'_> {
             Ty::Unknown
         } else {
             self.require(env, self.ast(env.file).expr(index).span, &index_ty, &key);
-            if !safe && !env.shadow && env.map_store != Some(span) && matches!(base, Ty::Map(..)) {
-                if self.is_proved_map_index(env, base_expr, index) {
-                    self.proved_ops.insert(span);
-                } else {
-                    self.error(
-                        Code::E0362,
-                        span,
-                        "map key is not statically proved present; use '?[k]', 'if Map::contains(m, k)', 'if m?[k] != None', or require '|> In<m>'",
-                    );
+            if !env.shadow && env.map_store != Some(span) && matches!(base, Ty::Map(..)) {
+                if !safe {
+                    if self.is_proved_map_index(env, base_expr, index) {
+                        self.proved_ops.insert(span);
+                    } else {
+                        self.error(
+                            Code::E0362,
+                            span,
+                            "map key is not statically proved present; use '?[k]', 'if Map::contains(m, k)', 'if m?[k] != None', or require '|> In<m>'",
+                        );
+                    }
+                } else if self.is_proved_map_index(env, base_expr, index) {
+                    self.proved_checked_ops.insert(span);
                 }
             }
-            if !safe
-                && !env.shadow
+            if !env.shadow
                 && matches!(base, Ty::Array(_) | Ty::Bytes)
                 && index_ty.erased_base() == Ty::Int
             {
-                if self.is_proved_index(env, base_expr, index) {
-                    self.proved_ops.insert(span);
-                } else {
-                    self.error(
-                        Code::E0362,
-                        span,
-                        "index is not statically proved in bounds; use '?[i]', '|> InBounds<xs>', or guard '0 <= i && i < len(xs)'",
-                    );
+                if !safe {
+                    if self.is_proved_index(env, base_expr, index) {
+                        self.proved_ops.insert(span);
+                    } else {
+                        self.error(
+                            Code::E0362,
+                            span,
+                            "index is not statically proved in bounds; use '?[i]', '|> InBounds<xs>', or guard '0 <= i && i < len(xs)'",
+                        );
+                    }
+                } else if self.is_proved_index(env, base_expr, index) {
+                    self.proved_checked_ops.insert(span);
                 }
             }
             value

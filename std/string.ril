@@ -111,14 +111,12 @@ pub fn cmp(a: str, b: str) -> new Ordering {
 -- Concatenates `parts` into a single `str` separated by `separator`.
 pub fn join(via parts: []str, separator: str) -> str {
     let mut chunks: []str = []
-    recur 0..len(parts) as i..n {
-        if i < n {
-            if i > 0 {
-                Array::push(mut chunks, separator)
-            }
-            Array::push(mut chunks, parts[i])
-            recur((i + 1)..n)
+    recur 0..len(parts) as i {
+        if i > 0 {
+            Array::push(mut chunks, separator)
         }
+        Array::push(mut chunks, parts[i])
+        recur(i + 1)
     }
     concat_many(ref chunks)
 }
@@ -129,16 +127,14 @@ fn bytes_match_at(hay: bytes, pos: int, needle: bytes) -> bool {
     if pos < 0 || pos + m > n {
         return false
     }
-    recur 0..m as k..end {
-        if k < end {
-            if hay[pos + k] != needle[k] {
-                false
-            } else {
-                recur((k + 1)..end)
-            }
+    recur 0..m as k {
+        if hay[pos + k] != needle[k] {
+            false
         } else {
-            true
+            recur(k + 1)
         }
+    } else {
+        true
     }
 }
 
@@ -220,11 +216,9 @@ pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
     if m == 0 {
         Array::push(mut out, "")
         let sc = scalars(text)
-        recur 0..len(sc) as i..sn {
-            if i < sn {
-                Array::push(mut out, from_scalar(sc[i]) ?? "")
-                recur((i + 1)..sn)
-            }
+        recur 0..len(sc) as i {
+            Array::push(mut out, from_scalar(sc[i]) ?? "")
+            recur(i + 1)
         }
         Array::push(mut out, "")
         return out
@@ -493,22 +487,20 @@ pub fn lines(text: str) -> new []str {
     if n == 0 {
         return out
     }
-    let final_start = recur 0..n as i..end_n, 0 as start {
-        if i < end_n {
-            if tb[i] == 10 {
-                let line_end = if i > start && i - 1 >= 0 && i - 1 < n && tb[i - 1] == 13 {
-                    i - 1
-                } else {
-                    i
-                }
-                Array::push(mut out, slice_utf8_bytes(tb, start, line_end))
-                recur((i + 1)..end_n, i + 1)
+    let final_start = recur 0..n as i, 0 as start {
+        if tb[i] == 10 {
+            let line_end = if i > start && i - 1 >= 0 && i - 1 < n && tb[i - 1] == 13 {
+                i - 1
             } else {
-                recur((i + 1)..end_n, start)
+                i
             }
+            Array::push(mut out, slice_utf8_bytes(tb, start, line_end))
+            recur(i + 1, i + 1)
         } else {
-            start
+            recur(i: i + 1)
         }
+    } else {
+        start
     }
     if final_start >= 0 && final_start < n {
         Array::push(mut out, slice_utf8_bytes(tb, final_start, n))
@@ -525,16 +517,14 @@ pub fn repeat(text: str, count |> Nat) -> str {
 pub fn to_ascii_lower(text: str) -> str {
     let mut out: []int = []
     let sc = scalars(text)
-    recur 0..len(sc) as i..n {
-        if i < n {
-            let ch = sc[i]
-            if ch >= 65 && ch <= 90 {
-                Array::push(mut out, ch + 32)
-            } else {
-                Array::push(mut out, ch)
-            }
-            recur((i + 1)..n)
+    recur 0..len(sc) as i {
+        let ch = sc[i]
+        if ch >= 65 && ch <= 90 {
+            Array::push(mut out, ch + 32)
+        } else {
+            Array::push(mut out, ch)
         }
+        recur(i + 1)
     }
     from_scalars(ref out) ?? text
 }
@@ -543,16 +533,14 @@ pub fn to_ascii_lower(text: str) -> str {
 pub fn to_ascii_upper(text: str) -> str {
     let mut out: []int = []
     let sc = scalars(text)
-    recur 0..len(sc) as i..n {
-        if i < n {
-            let ch = sc[i]
-            if ch >= 97 && ch <= 122 {
-                Array::push(mut out, ch - 32)
-            } else {
-                Array::push(mut out, ch)
-            }
-            recur((i + 1)..n)
+    recur 0..len(sc) as i {
+        let ch = sc[i]
+        if ch >= 97 && ch <= 122 {
+            Array::push(mut out, ch - 32)
+        } else {
+            Array::push(mut out, ch)
         }
+        recur(i + 1)
     }
     from_scalars(ref out) ?? text
 }

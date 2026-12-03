@@ -74,21 +74,19 @@ fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     let data = String::encode_utf8(plain)
     let n = len(data)
     let mut b = String::builder()
-    recur 0..n as i..end_n {
-        if i < end_n {
-            let c = data[i]
-            match {
-                c == 32 -> String::push_str(mut b, "-")
-                (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 ||
-                    c >=
-                        128 -> String::push_str(
-                    mut b,
-                    slice_str(data, i, i + 1),
-                )
-                else -> ()
-            }
-            recur((i + 1)..end_n)
+    recur 0..n as i {
+        let c = data[i]
+        match {
+            c == 32 -> String::push_str(mut b, "-")
+            (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 ||
+                c >=
+                    128 -> String::push_str(
+                mut b,
+                slice_str(data, i, i + 1),
+            )
+            else -> ()
         }
+        recur(i + 1)
     }
     let base = String::finish_builder(mut b)
     let anchor = recur base as anchor, 0 as suffix {
@@ -261,17 +259,15 @@ fn has_url_scheme(target: str) -> bool {
     if n == 0 || !String::is_ascii_alpha(data[0]) {
         return false
     }
-    recur 1..n as i..end_n {
-        if i < end_n {
-            let c = data[i]
-            match {
-                c == 58 -> true
-                !String::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 -> false
-                else -> recur((i + 1)..end_n)
-            }
-        } else {
-            false
+    recur 1..n as i {
+        let c = data[i]
+        match {
+            c == 58 -> true
+            !String::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 -> false
+            else -> recur(i + 1)
         }
+    } else {
+        false
     }
 }
 
@@ -291,154 +287,131 @@ pub fn parse_document(path: str, text: str) -> new Document {
         final_fence_line,
     ) = recur 0..len(
         lines,
-    ) as li..ln, 0 as prev_level, false as in_fence, 0 as fence_char, 0 as fence_len, 0 as fence_line, "" as fence_lang {
-        if li < ln {
-            let raw = lines[li]
-            let line_no = li + 1
-            let trimmed = String::trim_start(raw)
-            let tdata = String::encode_utf8(trimmed)
-            let tlen = len(tdata)
+    ) as li, 0 as prev_level, false as in_fence, 0 as fence_char, 0 as fence_len, 0 as fence_line, "" as fence_lang {
+        let raw = lines[li]
+        let line_no = li + 1
+        let trimmed = String::trim_start(raw)
+        let tdata = String::encode_utf8(trimmed)
+        let tlen = len(tdata)
 
-            -- Check for backtick or tilde fence opening/closing.
-            let (is_fence_line, ch, run) = if tlen >= 3 && (tdata[0] == 96 || tdata[0] == 126) {
-                let c0 = tdata[0]
-                let r = recur 0..tlen as ri..rn {
-                    if ri < rn && tdata[ri] == c0 {
-                        recur((ri + 1)..rn)
-                    } else {
-                        ri
-                    }
-                }
-                (r >= 3, c0, r)
-            } else {
-                (false, 0, 0)
-            }
-
-            if is_fence_line {
-                let info = String::trim(slice_str(tdata, run, tlen))
-                match {
-                    !in_fence -> {
-                        let next_lang = match String::split_once(info, " ") {
-                            Some((first, _)) -> first
-                            None -> info
-                        }
-                        if next_lang == "" {
-                            Array::push(
-                                mut diagnostics,
-                                Ebnf::Diag.{
-                                    path,
-                                    line: line_no,
-                                    col: 1,
-                                    code: "MD003",
-                                    message: "code fence needs a language tag",
-                                },
-                            )
-                        }
-                        fence_body = String::builder()
-                        recur((li + 1)..ln, prev_level, true, ch, run, line_no, next_lang)
-                    }
-                    ch == fence_char && run >= fence_len && info == "" -> {
-                        let content = String::finish_builder(mut fence_body)
-                        let sections: []str = {
-                            let mut s: []str = []
-                            recur 0..len(ref sec_titles) as si..sn {
-                                if si < sn {
-                                    Array::push(mut s, sec_titles[si])
-                                    recur((si + 1)..sn)
-                                }
-                            }
-                            s
-                        }
-                        Array::push(
-                            mut blocks,
-                            Ebnf::CodeBlock.{
-                                path,
-                                line: fence_line + 1,
-                                language: fence_lang,
-                                content,
-                                sections,
-                            },
-                        )
-                        recur((li + 1)..ln, prev_level, false, 0, 0, fence_line, fence_lang)
-                    }
-                    else -> ()
+        -- Check for backtick or tilde fence opening/closing.
+        let (is_fence_line, ch, run) = if tlen >= 3 && (tdata[0] == 96 || tdata[0] == 126) {
+            let c0 = tdata[0]
+            let r = recur 0..tlen as ri..rn {
+                if ri < rn && tdata[ri] == c0 {
+                    recur((ri + 1)..rn)
+                } else {
+                    ri
                 }
             }
+            (r >= 3, c0, r)
+        } else {
+            (false, 0, 0)
+        }
 
-            if in_fence {
-                String::push_str(mut fence_body, raw)
-                String::push_str(mut fence_body, "\n")
-                recur(
-                    (li + 1)..ln,
-                    prev_level,
-                    in_fence,
-                    fence_char,
-                    fence_len,
-                    fence_line,
-                    fence_lang,
-                )
-            }
-
-            -- ATX headings (`# ...`).
-            let next_prev_level = if tlen > 0 && tdata[0] == 35 {
-                let level = recur 0..tlen as lv..tn {
-                    if lv < tn && lv < 7 && tdata[lv] == 35 {
-                        recur((lv + 1)..tn)
-                    } else {
-                        lv
+        if is_fence_line {
+            let info = String::trim(slice_str(tdata, run, tlen))
+            match {
+                !in_fence -> {
+                    let next_lang = match String::split_once(info, " ") {
+                        Some((first, _)) -> first
+                        None -> info
                     }
-                }
-                if level >= 1 && level <= 6 &&
-                    (level == tlen || (level < tlen && (tdata[level] == 32 || tdata[level] == 9))) {
-                    let heading = String::trim(slice_str(tdata, level, tlen))
-                    let _ = heading_anchor(heading, mut anchors)
-                    if level > prev_level + 1 {
+                    if next_lang == "" {
                         Array::push(
                             mut diagnostics,
                             Ebnf::Diag.{
                                 path,
                                 line: line_no,
                                 col: 1,
-                                code: "MD001",
-                                message: "heading skips to level {level}",
+                                code: "MD003",
+                                message: "code fence needs a language tag",
                             },
                         )
                     }
-                    recur {
-                        let slen = len(ref sec_levels)
-                        if slen > 0 {
-                            let top = sec_levels[slen - 1]
-                            if top >= level {
-                                let _ = Array::pop(mut sec_levels)
-                                let _ = Array::pop(mut sec_titles)
-                                recur()
-                            }
+                    fence_body = String::builder()
+                    recur(li + 1, prev_level, true, ch, run, line_no, next_lang)
+                }
+                ch == fence_char && run >= fence_len && info == "" -> {
+                    let content = String::finish_builder(mut fence_body)
+                    let sections: []str = {
+                        let mut s: []str = []
+                        Array::extend(mut s, ref sec_titles)
+                        s
+                    }
+                    Array::push(
+                        mut blocks,
+                        Ebnf::CodeBlock.{
+                            path,
+                            line: fence_line + 1,
+                            language: fence_lang,
+                            content,
+                            sections,
+                        },
+                    )
+                    recur(li: li + 1, in_fence: false, fence_char: 0, fence_len: 0)
+                }
+                else -> ()
+            }
+        }
+
+        if in_fence {
+            String::push_str(mut fence_body, raw)
+            String::push_str(mut fence_body, "\n")
+            recur(li: li + 1)
+        }
+
+        -- ATX headings (`# ...`).
+        let next_prev_level = if tlen > 0 && tdata[0] == 35 {
+            let level = recur 0..tlen as lv..tn {
+                if lv < tn && lv < 7 && tdata[lv] == 35 {
+                    recur((lv + 1)..tn)
+                } else {
+                    lv
+                }
+            }
+            if level >= 1 && level <= 6 &&
+                (level == tlen || (level < tlen && (tdata[level] == 32 || tdata[level] == 9))) {
+                let heading = String::trim(slice_str(tdata, level, tlen))
+                let _ = heading_anchor(heading, mut anchors)
+                if level > prev_level + 1 {
+                    Array::push(
+                        mut diagnostics,
+                        Ebnf::Diag.{
+                            path,
+                            line: line_no,
+                            col: 1,
+                            code: "MD001",
+                            message: "heading skips to level {level}",
+                        },
+                    )
+                }
+                recur {
+                    let slen = len(ref sec_levels)
+                    if slen > 0 {
+                        let top = sec_levels[slen - 1]
+                        if top >= level {
+                            let _ = Array::pop(mut sec_levels)
+                            let _ = Array::pop(mut sec_titles)
+                            recur()
                         }
                     }
-                    Array::push(mut sec_levels, level)
-                    Array::push(mut sec_titles, heading)
-                    level
-                } else {
-                    prev_level
                 }
+                Array::push(mut sec_levels, level)
+                Array::push(mut sec_titles, heading)
+                level
             } else {
                 prev_level
             }
-
-            scan_html_anchors(raw, mut anchors)
-            scan_links(raw, line_no, mut links)
-            recur(
-                (li + 1)..ln,
-                next_prev_level,
-                in_fence,
-                fence_char,
-                fence_len,
-                fence_line,
-                fence_lang,
-            )
         } else {
-            (in_fence, fence_line)
+            prev_level
         }
+
+        scan_html_anchors(raw, mut anchors)
+        scan_links(raw, line_no, mut links)
+        recur(li: li + 1, prev_level: next_prev_level)
+    } else {
+        (in_fence, fence_line)
     }
 
     if final_in_fence {
@@ -463,39 +436,65 @@ pub fn check_links(docs: [str: Document], root: str) @io -> new []Ebnf::Diag {
     let mut extra_anchors: [str: Set<str>] = [:]
 
     let doc_entries = Map::entries(docs)
-    recur 0..len(doc_entries) as di..dn {
-        if di < dn {
-            let (doc_path, doc) = doc_entries[di]
-            let doc_dir = Path::parent(doc_path) ?? "."
-            let doc_links = doc.links
-            recur 0..len(doc_links) as li..ln {
-                if li < ln {
-                    let link = doc_links[li]
-                    let target = link.target
-                    if has_url_scheme(target) || String::starts_with(target, "//") {
-                        recur((li + 1)..ln)
-                    }
-                    let (raw_path_part, fragment) = match String::split_once(target, "#") {
-                        Some((p, f)) -> (p, Some(percent_decode(f)))
-                        None -> (target, None)
-                    }
-                    let clean_path_part = match String::split_once(raw_path_part, "?") {
-                        Some((p, _)) -> percent_decode(p)
-                        None -> percent_decode(raw_path_part)
-                    }
-                    let resolved_raw = match {
-                        clean_path_part == "" -> doc_path
-                        String::starts_with(clean_path_part, "/") -> {
-                            let rel = String::strip_prefix(clean_path_part, "/") ?? clean_path_part
-                            Path::join(root, rel)
+    recur 0..len(doc_entries) as di {
+        let (doc_path, doc) = doc_entries[di]
+        let doc_dir = Path::parent(doc_path) ?? "."
+        let doc_links = doc.links
+        recur 0..len(doc_links) as li {
+            let link = doc_links[li]
+            let target = link.target
+            if has_url_scheme(target) || String::starts_with(target, "//") {
+                recur(li + 1)
+            }
+            let (raw_path_part, fragment) = match String::split_once(target, "#") {
+                Some((p, f)) -> (p, Some(percent_decode(f)))
+                None -> (target, None)
+            }
+            let clean_path_part = match String::split_once(raw_path_part, "?") {
+                Some((p, _)) -> percent_decode(p)
+                None -> percent_decode(raw_path_part)
+            }
+            let resolved_raw = match {
+                clean_path_part == "" -> doc_path
+                String::starts_with(clean_path_part, "/") -> {
+                    let rel = String::strip_prefix(clean_path_part, "/") ?? clean_path_part
+                    Path::join(root, rel)
+                }
+                else -> Path::join(doc_dir, clean_path_part)
+            }
+            let resolved = Results::ok(Fs::canonicalize(resolved_raw))
+                ?? Path::normalize(resolved_raw)
+            if !Fs::exists(resolved) {
+                Array::push(
+                    mut diags,
+                    Ebnf::Diag.{
+                        path: doc_path,
+                        line: link.line,
+                        col: 1,
+                        code: "MD004",
+                        message: "missing local link target: {target}",
+                    },
+                )
+                recur(li + 1)
+            }
+            if let Some(frag) = fragment {
+                if frag != "" && Path::extension(resolved) == Some("md") {
+                    let has_anchor = match docs?[resolved] {
+                        Some(target_doc) -> Set::contains(ref target_doc.anchors, frag)
+                        None -> {
+                            let cached = extra_anchors?[resolved]
+                                ?? {
+                                    let parsed_a = match Fs::read_text(resolved) {
+                                        Ok(t) -> parse_document(resolved, t).anchors
+                                        Err(_) -> Set::empty<str>()
+                                    }
+                                    extra_anchors[resolved] = parsed_a
+                                    parsed_a
+                                }
+                            Set::contains(ref cached, frag)
                         }
-                        else -> Path::join(doc_dir, clean_path_part)
                     }
-                    let resolved = match Fs::canonicalize(resolved_raw) {
-                        Ok(c) -> c
-                        Err(_) -> Path::normalize(resolved_raw)
-                    }
-                    if !Fs::exists(resolved) {
+                    if !has_anchor {
                         Array::push(
                             mut diags,
                             Ebnf::Diag.{
@@ -503,47 +502,15 @@ pub fn check_links(docs: [str: Document], root: str) @io -> new []Ebnf::Diag {
                                 line: link.line,
                                 col: 1,
                                 code: "MD004",
-                                message: "missing local link target: {target}",
+                                message: "missing heading or HTML anchor: {target}",
                             },
                         )
-                        recur((li + 1)..ln)
                     }
-                    if let Some(frag) = fragment {
-                        if frag != "" && Path::extension(resolved) == Some("md") {
-                            let has_anchor = match docs?[resolved] {
-                                Some(target_doc) -> Set::contains(ref target_doc.anchors, frag)
-                                None -> {
-                                    let cached = extra_anchors?[resolved]
-                                        ?? {
-                                            let parsed_a = match Fs::read_text(resolved) {
-                                                Ok(t) -> parse_document(resolved, t).anchors
-                                                Err(_) -> Set::empty<str>()
-                                            }
-                                            extra_anchors[resolved] = parsed_a
-                                            parsed_a
-                                        }
-                                    Set::contains(ref cached, frag)
-                                }
-                            }
-                            if !has_anchor {
-                                Array::push(
-                                    mut diags,
-                                    Ebnf::Diag.{
-                                        path: doc_path,
-                                        line: link.line,
-                                        col: 1,
-                                        code: "MD004",
-                                        message: "missing heading or HTML anchor: {target}",
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    recur((li + 1)..ln)
                 }
             }
-            recur((di + 1)..dn)
+            recur(li + 1)
         }
+        recur(di + 1)
     }
     diags
 }

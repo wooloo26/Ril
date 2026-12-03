@@ -65,17 +65,15 @@ fn parse_hex4(data: bytes, pos: int) -> new !<(int, int), str> {
     if pos < 0 || pos + 4 > n {
         return Err("unterminated \\u escape in JSON string")
     }
-    recur 0..4 as k..end, 0 as acc {
-        if k < end {
-            let d = hex_val(data[pos + k])
-            if d < 0 {
-                Err("invalid hex digit in \\u escape")
-            } else {
-                recur((k + 1)..end, acc * 16 + d)
-            }
+    recur 0..4 as k, 0 as acc {
+        let d = hex_val(data[pos + k])
+        if d < 0 {
+            Err("invalid hex digit in \\u escape")
         } else {
-            Ok((acc, pos + 4))
+            recur(k + 1, acc * 16 + d)
         }
+    } else {
+        Ok((acc, pos + 4))
     }
 }
 
@@ -202,16 +200,14 @@ fn matches_lit(data: bytes, pos: int, lit: bytes) -> bool {
     if pos < 0 || pos + m > n {
         return false
     }
-    recur 0..m as k..end {
-        if k < end {
-            if data[pos + k] != lit[k] {
-                false
-            } else {
-                recur((k + 1)..end)
-            }
+    recur 0..m as k {
+        if data[pos + k] != lit[k] {
+            false
         } else {
-            true
+            recur(k + 1)
         }
+    } else {
+        true
     }
 }
 
@@ -304,23 +300,21 @@ pub fn escape_string(text: str) -> str {
     let mut b = String::builder()
     String::push_str(mut b, "\"")
     let sc = String::scalars(text)
-    recur 0..len(sc) as i..n {
-        if i < n {
-            let ch = sc[i]
-            match {
-                ch == 34 -> String::push_str(mut b, "\\\"")
-                ch == 92 -> String::push_str(mut b, "\\\\")
-                ch == 10 -> String::push_str(mut b, "\\n")
-                ch == 13 -> String::push_str(mut b, "\\r")
-                ch == 9 -> String::push_str(mut b, "\\t")
-                ch < 32 -> {
-                    let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
-                    String::push_str(mut b, "\\u{h}")
-                }
-                else -> String::push_str(mut b, String::from_scalar(ch) ?? "")
+    recur 0..len(sc) as i {
+        let ch = sc[i]
+        match {
+            ch == 34 -> String::push_str(mut b, "\\\"")
+            ch == 92 -> String::push_str(mut b, "\\\\")
+            ch == 10 -> String::push_str(mut b, "\\n")
+            ch == 13 -> String::push_str(mut b, "\\r")
+            ch == 9 -> String::push_str(mut b, "\\t")
+            ch < 32 -> {
+                let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
+                String::push_str(mut b, "\\u{h}")
             }
-            recur((i + 1)..n)
+            else -> String::push_str(mut b, String::from_scalar(ch) ?? "")
         }
+        recur(i + 1)
     }
     String::push_str(mut b, "\"")
     String::finish_builder(ref b)
@@ -348,18 +342,16 @@ fn write_value(mut b: String::Builder, val: Value, pretty: bool, depth: int) -> 
                 return ()
             }
             String::push_str(mut b, "[")
-            recur 0..len(items) as i..n {
-                if i < n {
-                    if i > 0 {
-                        String::push_str(mut b, ",")
-                    }
-                    if pretty {
-                        String::push_str(mut b, "\n")
-                        write_indent(mut b, depth + 1)
-                    }
-                    write_value(mut b, items[i], pretty, depth + 1)
-                    recur((i + 1)..n)
+            recur 0..len(items) as i {
+                if i > 0 {
+                    String::push_str(mut b, ",")
                 }
+                if pretty {
+                    String::push_str(mut b, "\n")
+                    write_indent(mut b, depth + 1)
+                }
+                write_value(mut b, items[i], pretty, depth + 1)
+                recur(i + 1)
             }
             if pretty {
                 String::push_str(mut b, "\n")
@@ -374,21 +366,19 @@ fn write_value(mut b: String::Builder, val: Value, pretty: bool, depth: int) -> 
             }
             String::push_str(mut b, "{{")
             let es = Map::entries(obj)
-            recur 0..len(es) as i..n {
-                if i < n {
-                    if i > 0 {
-                        String::push_str(mut b, ",")
-                    }
-                    if pretty {
-                        String::push_str(mut b, "\n")
-                        write_indent(mut b, depth + 1)
-                    }
-                    let (k, v) = es[i]
-                    String::push_str(mut b, escape_string(k))
-                    String::push_str(mut b, if pretty { ": " } else { ":" })
-                    write_value(mut b, v, pretty, depth + 1)
-                    recur((i + 1)..n)
+            recur 0..len(es) as i {
+                if i > 0 {
+                    String::push_str(mut b, ",")
                 }
+                if pretty {
+                    String::push_str(mut b, "\n")
+                    write_indent(mut b, depth + 1)
+                }
+                let (k, v) = es[i]
+                String::push_str(mut b, escape_string(k))
+                String::push_str(mut b, if pretty { ": " } else { ":" })
+                write_value(mut b, v, pretty, depth + 1)
+                recur(i + 1)
             }
             if pretty {
                 String::push_str(mut b, "\n")

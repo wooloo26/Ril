@@ -263,7 +263,7 @@ pub const MANUAL_FALLBACK: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Trivial `match` providing fallback for `None`/`Err` can use `??`",
+    summary: "Trivial `match` providing fallback for `None` can use `??` (or `Results::ok(r) ?? fb` for `Result`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
 };
@@ -605,6 +605,87 @@ pub const ZERO_BINDING_LET: LintDescriptor = LintDescriptor {
     fix_safety: None,
     tags: UNNECESSARY,
 };
+pub const IDENTITY_MATCH: LintDescriptor = LintDescriptor {
+    id: "identity_match",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Access,
+    summary: "Identity `match` re-wrapping `Some`/`None` or `Ok`/`Err` without provenance detachment",
+    fix_safety: None,
+    tags: UNNECESSARY,
+};
+pub const RECUR_SINGLE_CURSOR: LintDescriptor = LintDescriptor {
+    id: "recur_single_cursor",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Two-endpoint `recur lo..hi as i..end` with invariant `end` can use single-cursor `recur lo..hi as i`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const RECUR_NAMED_PARTIAL_UPDATE: LintDescriptor = LintDescriptor {
+    id: "recur_named_partial_update",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Positional `recur(...)` on a multi-slot loop passes multiple slots unchanged; use named `recur(slot: expr)`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const SET_LEN_VIA_TO_ARRAY: LintDescriptor = LintDescriptor {
+    id: "set_len_via_to_array",
+    category: LintCategory::Perf,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`len(Set::to_array(s))` allocates an intermediate array; use `len(s)` directly",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+};
+pub const REDUNDANT_CHECKED_ACCESS_FALLBACK: LintDescriptor = LintDescriptor {
+    id: "redundant_checked_access_fallback",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`xs?[i] ?? fb` or `m?[k] ?? fb` where the access is statically proved in bounds/present",
+    fix_safety: None,
+    tags: UNNECESSARY,
+};
+pub const MANUAL_ARRAY_EXTEND: LintDescriptor = LintDescriptor {
+    id: "manual_array_extend",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`recur` loop pushing every element of `src` into `dst` can use `Array::extend`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const MANUAL_ARRAY_SLICE: LintDescriptor = LintDescriptor {
+    id: "manual_array_slice",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`recur` loop copying a contiguous subrange into a fresh array can use slicing `src[lo..hi]`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const MANUAL_OPTION_COMBINATOR: LintDescriptor = LintDescriptor {
+    id: "manual_option_combinator",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`match opt { Some(v) -> Some(expr); None -> None }` can use `Options::map`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const PREFER_MATCH_OVER_IF_CHAIN: LintDescriptor = LintDescriptor {
+    id: "prefer_match_over_if_chain",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Nested `if ... else { if ... }` chain can be flattened into `match { ... }`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -670,6 +751,15 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &NAMING_CONVENTION,
     &UNREACHABLE_MATCH_ARM,
     &ZERO_BINDING_LET,
+    &IDENTITY_MATCH,
+    &RECUR_SINGLE_CURSOR,
+    &RECUR_NAMED_PARTIAL_UPDATE,
+    &SET_LEN_VIA_TO_ARRAY,
+    &REDUNDANT_CHECKED_ACCESS_FALLBACK,
+    &MANUAL_ARRAY_EXTEND,
+    &MANUAL_ARRAY_SLICE,
+    &MANUAL_OPTION_COMBINATOR,
+    &PREFER_MATCH_OVER_IF_CHAIN,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

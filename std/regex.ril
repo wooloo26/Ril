@@ -222,18 +222,7 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
                         43 -> push_node(mut nodes, Node::Plus(target))
                         _ -> push_node(mut nodes, Node::Quest(target))
                     }
-                    cur_seq =
-                        {
-                            let mut next_seq: []int = []
-                            recur 0..(slen - 1) as k..end_k {
-                                if k < end_k {
-                                    Array::push(mut next_seq, cur_seq[k])
-                                    recur((k + 1)..end_k)
-                                }
-                            }
-                            Array::push(mut next_seq, wrapped)
-                            next_seq
-                        }
+                    cur_seq = Array::concat(cur_seq[0..(slen - 1)], [wrapped])
                     recur(pos + 1)
                 }
                 91 -> {
@@ -454,36 +443,32 @@ fn add_state(
 
 fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> bool {
     let c = if ignore_case { lower_ascii(b) } else { b }
-    let hit = recur 0..len(ranges) as i..n {
-        if i < n {
-            let r = ranges[i]
-            let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
-            let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
-            if c >= lo && c <= hi {
-                true
-            } else {
-                recur((i + 1)..n)
-            }
+    let hit = recur 0..len(ranges) as i {
+        let r = ranges[i]
+        let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
+        let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
+        if c >= lo && c <= hi {
+            true
         } else {
-            false
+            recur(i + 1)
         }
+    } else {
+        false
     }
     if neg { !hit } else { hit }
 }
 
 fn has_match(insts: []Inst, states: []int) -> bool {
-    recur 0..len(states) as i..n {
-        if i < n {
-            let pc = states[i]
-            if pc >= 0 && pc < len(insts) {
-                if let Inst::Match = insts[pc] {
-                    return true
-                }
+    recur 0..len(states) as i {
+        let pc = states[i]
+        if pc >= 0 && pc < len(insts) {
+            if let Inst::Match = insts[pc] {
+                return true
             }
-            recur((i + 1)..n)
-        } else {
-            false
         }
+        recur(i + 1)
+    } else {
+        false
     }
 }
 
@@ -499,36 +484,34 @@ fn step_states(
 ) -> new []int {
     let n_insts = len(insts)
     let mut nxt: []int = []
-    recur 0..len(cur) as ci..cn {
-        if ci < cn {
-            let pc = cur[ci]
-            if pc >= 0 && pc < n_insts {
-                match insts[pc] {
-                    Inst::Byte(expected) -> {
-                        let ok = if ic {
-                            lower_ascii(b) == lower_ascii(expected)
-                        } else {
-                            b == expected
-                        }
-                        if ok {
-                            add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                        }
+    recur 0..len(cur) as ci {
+        let pc = cur[ci]
+        if pc >= 0 && pc < n_insts {
+            match insts[pc] {
+                Inst::Byte(expected) -> {
+                    let ok = if ic {
+                        lower_ascii(b) == lower_ascii(expected)
+                    } else {
+                        b == expected
                     }
-                    Inst::Any -> {
-                        if b != 10 {
-                            add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                        }
+                    if ok {
+                        add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
                     }
-                    Inst::Class(neg, ranges) -> {
-                        if matches_class(b, neg, ranges, ic) {
-                            add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                        }
-                    }
-                    _ -> ()
                 }
+                Inst::Any -> {
+                    if b != 10 {
+                        add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
+                    }
+                }
+                Inst::Class(neg, ranges) -> {
+                    if matches_class(b, neg, ranges, ic) {
+                        add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
+                    }
+                }
+                _ -> ()
             }
-            recur((ci + 1)..cn)
         }
+        recur(ci + 1)
     }
     nxt
 }
@@ -543,36 +526,34 @@ pub fn is_match(re: Regex, text: str) -> bool {
     let n_insts = len(insts)
     let mut visited = Array::repeat(0, n_insts)
     var gen = 1
-    recur 0..=n as start_pos..=end_n {
-        if start_pos <= end_n {
-            let init_cur: []int = {
-                let mut init: []int = []
-                add_state(insts, 0, start_pos, n, mut init, mut visited, gen)
-                init
-            }
-            gen += 1
-            if has_match(insts, init_cur) {
-                return true
-            }
-            let matched = recur start_pos as pos, init_cur as cur {
-                if pos >= 0 && pos < n && len(cur) > 0 {
-                    let next = step_states(insts, cur, data[pos], pos, n, ic, mut visited, gen)
-                    gen += 1
-                    if has_match(insts, next) {
-                        true
-                    } else {
-                        recur(pos + 1, next)
-                    }
-                } else {
-                    false
-                }
-            }
-            if matched {
-                return true
-            }
-            recur((start_pos + 1)..=end_n)
-        } else {
-            false
+    recur 0..=n as start_pos {
+        let init_cur: []int = {
+            let mut init: []int = []
+            add_state(insts, 0, start_pos, n, mut init, mut visited, gen)
+            init
         }
+        gen += 1
+        if has_match(insts, init_cur) {
+            return true
+        }
+        let matched = recur start_pos as pos, init_cur as cur {
+            if pos >= 0 && pos < n && len(cur) > 0 {
+                let next = step_states(insts, cur, data[pos], pos, n, ic, mut visited, gen)
+                gen += 1
+                if has_match(insts, next) {
+                    true
+                } else {
+                    recur(pos + 1, next)
+                }
+            } else {
+                false
+            }
+        }
+        if matched {
+            return true
+        }
+        recur(start_pos + 1)
+    } else {
+        false
     }
 }

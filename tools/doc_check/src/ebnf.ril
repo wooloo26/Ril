@@ -546,16 +546,14 @@ fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> 
 }
 
 fn has_notation_section(sections: []str, notation: Set<str>) -> bool {
-    recur 0..len(sections) as i..n {
-        if i < n {
-            if Set::contains(ref notation, sections[i]) {
-                true
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..len(sections) as i {
+        if Set::contains(ref notation, sections[i]) {
+            true
         } else {
-            false
+            recur(i + 1)
         }
+    } else {
+        false
     }
 }
 
@@ -569,65 +567,57 @@ pub fn check_grammar(
     let mut all_prods: []Production = []
     let mut defs: [str: (str, int)] = [:]
 
-    recur 0..len(blocks) as bi..bn {
-        if bi < bn {
-            let block = blocks[bi]
-            if block.language != "ebnf" {
-                recur((bi + 1)..bn)
-            }
-            let mut parsed: []Production = []
-            parse_block(block, mut parsed, mut diags)
-            if has_notation_section(block.sections, notation_sections) {
-                recur((bi + 1)..bn)
-            }
-            recur 0..len(ref parsed) as pi..pn {
-                if pi < pn {
-                    let prod = parsed[pi]
-                    if let Some((prev_path, prev_line)) = defs?[prod.name] {
-                        Array::push(
-                            mut diags,
-                            Diag.{
-                                path: block.path,
-                                line: prod.line,
-                                col: 1,
-                                code: "EBNF002",
-                                message: "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
-                            },
-                        )
-                    }
-                    defs[prod.name] = (block.path, prod.line)
-                    Array::push(mut all_prods, prod)
-                    recur((pi + 1)..pn)
-                }
-            }
-            recur((bi + 1)..bn)
+    recur 0..len(blocks) as bi {
+        let block = blocks[bi]
+        if block.language != "ebnf" {
+            recur(bi + 1)
         }
+        let mut parsed: []Production = []
+        parse_block(block, mut parsed, mut diags)
+        if has_notation_section(block.sections, notation_sections) {
+            recur(bi + 1)
+        }
+        recur 0..len(ref parsed) as pi {
+            let prod = parsed[pi]
+            if let Some((prev_path, prev_line)) = defs?[prod.name] {
+                Array::push(
+                    mut diags,
+                    Diag.{
+                        path: block.path,
+                        line: prod.line,
+                        col: 1,
+                        code: "EBNF002",
+                        message: "duplicate production {prod.name} (first at {prev_path}:{prev_line})",
+                    },
+                )
+            }
+            defs[prod.name] = (block.path, prod.line)
+            Array::push(mut all_prods, prod)
+            recur(pi + 1)
+        }
+        recur(bi + 1)
     }
 
-    recur 0..len(ref all_prods) as pi..pn {
-        if pi < pn {
-            let prod = all_prods[pi]
-            let refs = prod.refs
-            recur 0..len(refs) as ri..rn {
-                if ri < rn {
-                    let r = refs[ri]
-                    if defs?[r.name] == None && !Set::contains(ref externals, r.name) {
-                        Array::push(
-                            mut diags,
-                            Diag.{
-                                path: prod.path,
-                                line: r.line,
-                                col: r.col,
-                                code: "EBNF003",
-                                message: "undefined nonterminal {r.name} in {prod.name}",
-                            },
-                        )
-                    }
-                    recur((ri + 1)..rn)
-                }
+    recur 0..len(ref all_prods) as pi {
+        let prod = all_prods[pi]
+        let refs = prod.refs
+        recur 0..len(refs) as ri {
+            let r = refs[ri]
+            if defs?[r.name] == None && !Set::contains(ref externals, r.name) {
+                Array::push(
+                    mut diags,
+                    Diag.{
+                        path: prod.path,
+                        line: r.line,
+                        col: r.col,
+                        code: "EBNF003",
+                        message: "undefined nonterminal {r.name} in {prod.name}",
+                    },
+                )
             }
-            recur((pi + 1)..pn)
+            recur(ri + 1)
         }
+        recur(pi + 1)
     }
 
     diags

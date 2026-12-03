@@ -35,17 +35,13 @@ pub fn cmp(a: bytes, b: bytes) -> new Ordering {
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
 pub fn concat(via parts: []bytes) -> bytes {
     let mut out: []int = []
-    recur 0..len(parts) as p..pn {
-        if p < pn {
-            let chunk = parts[p]
-            recur 0..len(chunk) as i..n {
-                if i < n {
-                    Array::push(mut out, chunk[i])
-                    recur((i + 1)..n)
-                }
-            }
-            recur((p + 1)..pn)
+    recur 0..len(parts) as p {
+        let chunk = parts[p]
+        recur 0..len(chunk) as i {
+            Array::push(mut out, chunk[i])
+            recur(i + 1)
         }
+        recur(p + 1)
     }
     from_array(ref out) ?? bytes""
 }
@@ -56,16 +52,14 @@ fn match_at(data: bytes, pos: int, needle: bytes) -> bool {
     if pos < 0 || pos + m > n {
         return false
     }
-    recur 0..m as k..end {
-        if k < end {
-            if data[pos + k] != needle[k] {
-                false
-            } else {
-                recur((k + 1)..end)
-            }
+    recur 0..m as k {
+        if data[pos + k] != needle[k] {
+            false
         } else {
-            true
+            recur(k + 1)
         }
+    } else {
+        true
     }
 }
 
@@ -111,16 +105,14 @@ pub fn index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> {
     if m > n {
         return None
     }
-    recur 0..=(n - m) as i..=limit {
-        if i <= limit {
-            if match_at(data, i, needle) {
-                Some(i)
-            } else {
-                recur((i + 1)..=limit)
-            }
+    recur 0..=(n - m) as i {
+        if match_at(data, i, needle) {
+            Some(i)
         } else {
-            None
+            recur(i + 1)
         }
+    } else {
+        None
     }
 }
 
@@ -172,13 +164,11 @@ fn parse_hex_nibble(b: int) -> new ?int {
 -- Encodes `data` into lowercase ASCII hexadecimal bytes (`2 * len(data)` bytes).
 pub fn to_hex_bytes(data: bytes) -> bytes {
     let mut out: []int = []
-    recur 0..len(data) as i..n {
-        if i < n {
-            let b = data[i]
-            Array::push(mut out, hex_nibble((b >> 4) & 0xF))
-            Array::push(mut out, hex_nibble(b & 0xF))
-            recur((i + 1)..n)
-        }
+    recur 0..len(data) as i {
+        let b = data[i]
+        Array::push(mut out, hex_nibble((b >> 4) & 0xF))
+        Array::push(mut out, hex_nibble(b & 0xF))
+        recur(i + 1)
     }
     from_array(ref out) ?? bytes""
 }
@@ -186,19 +176,17 @@ pub fn to_hex_bytes(data: bytes) -> bytes {
 -- Decodes an even-length hexadecimal byte sequence into raw `bytes`, ignoring ASCII whitespace.
 pub fn from_hex_bytes(hex: bytes) -> new ?bytes {
     let mut nibbles: []int = []
-    recur 0..len(hex) as i..end {
-        if i < end {
-            let b = hex[i]
-            if b == 32 || (b >= 9 && b <= 13) {
-                recur((i + 1)..end)
+    recur 0..len(hex) as i {
+        let b = hex[i]
+        if b == 32 || (b >= 9 && b <= 13) {
+            recur(i + 1)
+        }
+        match parse_hex_nibble(b) {
+            Some(v) -> {
+                Array::push(mut nibbles, v)
+                recur(i + 1)
             }
-            match parse_hex_nibble(b) {
-                Some(v) -> {
-                    Array::push(mut nibbles, v)
-                    recur((i + 1)..end)
-                }
-                None -> return None
-            }
+            None -> return None
         }
     }
     let n = len(ref nibbles)

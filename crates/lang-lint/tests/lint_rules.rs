@@ -602,3 +602,536 @@ fn migrated_style_and_dead_code_lints_fire_by_default() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn identity_match_flags_redundant_rewrap_and_exempts_new_return() -> Result<(), String> {
+    let src = concat!(
+        "pub fn bad_opt(x: ?int) -> ?int {\n",
+        "    match x {\n",
+        "        Some(v) -> Some(v)\n",
+        "        None -> None\n",
+        "    }\n",
+        "}\n",
+        "pub fn bad_res(r: !<int, str>) -> !<int, str> {\n",
+        "    match r {\n",
+        "        Err(e) -> Err(e)\n",
+        "        Ok(v) -> Ok(v)\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_detach_opt(x: ?int) -> new ?int {\n",
+        "    match x {\n",
+        "        Some(v) -> Some(v)\n",
+        "        None -> None\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_detach_res(r: !<int, str>) -> new !<int, str> {\n",
+        "    match r {\n",
+        "        Ok(v) -> Ok(v)\n",
+        "        Err(e) -> Err(e)\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "identity_match")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected 2 identity_match hits (and 0 on -> new returns), got: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn prefer_match_over_if_chain_flags_single_nested_if_and_exempts_multi_stmt_else()
+-> Result<(), String> {
+    let src = concat!(
+        "pub fn bad_chain(a: bool, b: bool) -> int {\n",
+        "    if a {\n",
+        "        1\n",
+        "    } else {\n",
+        "        if b {\n",
+        "            2\n",
+        "        } else {\n",
+        "            3\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_multi_stmt_else(a: bool, b: bool) -> int {\n",
+        "    if a {\n",
+        "        1\n",
+        "    } else {\n",
+        "        let k = 2\n",
+        "        if b {\n",
+        "            k\n",
+        "        } else {\n",
+        "            3\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_match_over_if_chain")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "expected 1 prefer_match_over_if_chain hit, got: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_question_mark_and_prefer_let_else_cover_variants_without_duplicates() -> Result<(), String>
+{
+    let src = concat!(
+        "pub fn res_unit_ok(r: !<(), str>) -> !<int, str> {\n",
+        "    match r {\n",
+        "        Ok(()) -> ()\n",
+        "        Err(e) -> return Err(e)\n",
+        "    }\n",
+        "    match r {\n",
+        "        Err(e) -> return Err(e)\n",
+        "        Ok(_) -> ()\n",
+        "    }\n",
+        "    Ok(1)\n",
+        "}\n",
+        "pub fn res_reversed(r: !<int, str>) -> !<int, str> {\n",
+        "    let x = match r {\n",
+        "        Err(e) -> return Err(e)\n",
+        "        Ok(v) -> v\n",
+        "    }\n",
+        "    Ok(x)\n",
+        "}\n",
+        "pub fn opt_in_opt_fn(o: ?int) -> ?int {\n",
+        "    let a = match o {\n",
+        "        Some(v) -> v\n",
+        "        None -> return None\n",
+        "    }\n",
+        "    let b = match o {\n",
+        "        None -> return None\n",
+        "        Some(v) -> v\n",
+        "    }\n",
+        "    Some(a + b)\n",
+        "}\n",
+        "pub fn opt_err_in_res_fn(o: ?int) -> !<int, str> {\n",
+        "    let a = match o {\n",
+        "        Some(v) -> v\n",
+        "        None -> return Err(\"missing\")\n",
+        "    }\n",
+        "    Ok(a)\n",
+        "}\n",
+        "pub fn let_else_variants(o: ?int, r: !<int, str>) -> int {\n",
+        "    let a = match r {\n",
+        "        Ok(v) -> v\n",
+        "        Err(_) -> return 0\n",
+        "    }\n",
+        "    let b = match r {\n",
+        "        Ok(v) -> v\n",
+        "        Err(e) -> return len(e)\n",
+        "    }\n",
+        "    if let Some(c) = o {\n",
+        "        a + b + c\n",
+        "    } else {\n",
+        "        return 0\n",
+        "    }\n",
+        "}\n",
+        "pub fn both_diverge_if_let(o: ?int) -> int {\n",
+        "    if let Some(v) = o {\n",
+        "        return v\n",
+        "    } else {\n",
+        "        return 0\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let mqm: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_question_mark")
+        .collect();
+    assert_eq!(
+        mqm.len(),
+        5,
+        "expected 5 manual_question_mark hits (2 unit-ok, 1 res-reversed, 2 opt-in-opt; none on None->Err), got: {mqm:?}"
+    );
+    let ple: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_let_else")
+        .collect();
+    assert_eq!(
+        ple.len(),
+        3,
+        "expected 3 prefer_let_else hits (opt_err_in_res_fn, Err(_), stmt if-let; none on opt_in_opt_fn, Err(e), or both-diverge), got: {ple:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_fallback_and_option_combinator_cover_option_and_result() -> Result<(), String> {
+    let src = concat!(
+        "pub type Boxed = .{ val: int }\n",
+        "pub fn fallbacks(o: ?int, r: !<int, int>) -> int {\n",
+        "    let a = match o {\n",
+        "        Some(v) -> v\n",
+        "        _ -> 0\n",
+        "    }\n",
+        "    let b = match r {\n",
+        "        Ok(v) -> v\n",
+        "        Err(_) -> 1\n",
+        "    }\n",
+        "    let c = match r {\n",
+        "        Ok(v) -> v\n",
+        "        _ -> 2\n",
+        "    }\n",
+        "    let d = match r {\n",
+        "        Ok(v) -> v\n",
+        "        Err(e) -> e + 1\n",
+        "    }\n",
+        "    a + b + c + d\n",
+        "}\n",
+        "pub fn combinators(o: ?int, b: ?Boxed, r: !<int, str>) -> !<(?int, ?int, ?int, ?int), str> {\n",
+        "    let m1 = match o {\n",
+        "        Some(v) -> Some(v + 1)\n",
+        "        None -> None\n",
+        "    }\n",
+        "    let m2 = match o {\n",
+        "        None -> None\n",
+        "        Some(v) -> Some(v * 2)\n",
+        "    }\n",
+        "    let nav = match b {\n",
+        "        Some(v) -> Some(v.val)\n",
+        "        None -> None\n",
+        "    }\n",
+        "    let with_q = match o {\n",
+        "        Some(v) -> Some(v + r?)\n",
+        "        None -> None\n",
+        "    }\n",
+        "    Ok((m1, m2, nav, with_q))\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let fb: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_fallback")
+        .collect();
+    assert_eq!(
+        fb.len(),
+        3,
+        "expected 3 manual_fallback hits (opt _, res Err(_), res _; none on Err(e)), got: {fb:?}"
+    );
+    let comb: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_option_combinator")
+        .collect();
+    assert_eq!(
+        comb.len(),
+        2,
+        "expected 2 manual_option_combinator hits (m1 and m2; none on nav or with_q), got: {comb:?}"
+    );
+    let nav: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_safe_nav")
+        .collect();
+    assert_eq!(nav.len(), 1, "expected 1 manual_safe_nav hit, got: {nav:?}");
+    Ok(())
+}
+
+#[test]
+fn redundant_closure_generalizes_to_zero_and_multi_arg_and_respects_exclusions()
+-> Result<(), String> {
+    let src = concat!(
+        "fn zero() -> int { 1 }\n",
+        "fn two(a: int, b: int) -> int { a + b }\n",
+        "fn with_proof(x |> Positive) -> int { x }\n",
+        "fn with_default(x: int = 1) -> int { x }\n",
+        "pub fn demo() -> int {\n",
+        "    let f0: fn() -> int = \\-> zero()\n",
+        "    let f2: fn(int, int) -> int = \\a, b -> two(a, b)\n",
+        "    let swapped: fn(int, int) -> int = \\a, b -> two(b, a)\n",
+        "    let ok_proof: fn(int |> Positive) -> int = \\x -> with_proof(x)\n",
+        "    let ok_def: fn(int) -> int = \\x -> with_default(x)\n",
+        "    f0() + f2(1, 2) + swapped(1, 2) + ok_proof(3) + ok_def(4)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_closure")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected 2 redundant_closure hits (f0 and f2; none on swapped/proof/default), got: {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_checked_access_and_fallback_use_proved_checked_ops_without_duplicates()
+-> Result<(), String> {
+    let src = concat!(
+        "pub fn check_ops(\n",
+        "    xs: []int |> NonEmpty,\n",
+        "    m: [str: int],\n",
+        "    k |> In<m>,\n",
+        "    i: int,\n",
+        "    u: str,\n",
+        ") -> (int, int, ?int, int, int) {\n",
+        "    let a = xs?[0] ?? 0\n",
+        "    let b = m?[k] ?? 0\n",
+        "    let c = xs?[0]\n",
+        "    let d = xs?[i] ?? 0\n",
+        "    let e = m?[u] ?? 0\n",
+        "    (a, b, c, d, e)\n",
+        "}\n",
+    );
+    let mut cfg = LintConfig::default();
+    cfg.rules
+        .insert("redundant_checked_access".to_owned(), LintLevel::Warn);
+    let report = run(src, &cfg)?;
+    let fb_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_checked_access_fallback")
+        .collect();
+    assert_eq!(
+        fb_hits.len(),
+        2,
+        "expected 2 redundant_checked_access_fallback hits (a and b; none on unproved d/e), got: {fb_hits:?}"
+    );
+    let bare_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_checked_access")
+        .collect();
+    assert_eq!(
+        bare_hits.len(),
+        1,
+        "expected 1 redundant_checked_access hit (only standalone c, not suppressed a/b), got: {bare_hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn set_len_via_to_array_flags_and_preserves_callee_and_mode() -> Result<(), String> {
+    let src = concat!(
+        "use std/core\n",
+        "use std/set\n",
+        "use std/set::Set\n",
+        "pub fn check(s: Set<int>) -> (int, int, int) {\n",
+        "    let mut ms: Set<int> = Set::empty<int>()\n",
+        "    Set::insert(mut ms, 1)\n",
+        "    let a = len(Set::to_array(s))\n",
+        "    let b = Core::len(Set::to_array(ref ms))\n",
+        "    let c = len(s)\n",
+        "    (a, b, c)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "set_len_via_to_array")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected 2 set_len_via_to_array hits, got: {hits:?}"
+    );
+    let repls: Vec<String> = hits
+        .iter()
+        .filter_map(|d| {
+            d.fixes
+                .first()?
+                .edits
+                .first()
+                .map(|e| e.replacement.clone())
+        })
+        .collect();
+    assert_eq!(repls, vec!["len(s)", "Core::len(ref ms)"]);
+    Ok(())
+}
+
+#[test]
+fn recur_single_cursor_and_named_partial_update_respect_all_exclusions() -> Result<(), String> {
+    let src = concat!(
+        "pub fn bad_single(xs: []int) -> int {\n",
+        "    recur 0..len(xs) as i..n, 0 as sum {\n",
+        "        if i < n {\n",
+        "            recur((i + 1)..n, sum + xs[i])\n",
+        "        } else {\n",
+        "            sum\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_binary_search(xs: []int, target: int) -> ?int {\n",
+        "    recur 0..len(xs) as lo..hi {\n",
+        "        if lo < hi {\n",
+        "            let mid = lo + (hi - lo) / 2\n",
+        "            match {\n",
+        "                xs[mid] == target -> Some(mid)\n",
+        "                xs[mid] < target -> recur((mid + 1)..hi)\n",
+        "                else -> recur(lo..mid)\n",
+        "            }\n",
+        "        } else {\n",
+        "            None\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_compound_guard(xs: []int, limit: int) -> int {\n",
+        "    recur 0..limit as i..n, 0 as acc {\n",
+        "        if i < n && i < len(xs) {\n",
+        "            recur((i + 1)..n, acc + xs[i])\n",
+        "        } else {\n",
+        "            acc\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_end_used_in_body(xs: []int) -> int {\n",
+        "    recur 0..len(xs) as i..n, 0 as acc {\n",
+        "        if i < n {\n",
+        "            let rev = n - 1 - i\n",
+        "            recur((i + 1)..n, acc + xs[rev])\n",
+        "        } else {\n",
+        "            acc\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_end_used_in_invariant(xs: []int) -> int {\n",
+        "    recur 0..len(xs) as i..n, 0 as acc\n",
+        "    where\n",
+        "        (n == Len<xs>)\n",
+        "    {\n",
+        "        if i < n {\n",
+        "            recur((i + 1)..n, acc + xs[i])\n",
+        "        } else {\n",
+        "            acc\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn partial_update_cases(n: int) -> int {\n",
+        "    let bad = recur 0 as a, 0 as b, 0 as c {\n",
+        "        if a < n {\n",
+        "            if a % 2 == 0 {\n",
+        "                recur(a + 1, b, c)\n",
+        "            } else {\n",
+        "                recur(a + 1, b + 1, c + 1)\n",
+        "            }\n",
+        "        } else {\n",
+        "            a + b + c\n",
+        "        }\n",
+        "    }\n",
+        "    let ok_named = recur 0 as a, 0 as b, 0 as c {\n",
+        "        if a < n {\n",
+        "            if a % 2 == 0 {\n",
+        "                recur(a: a + 1)\n",
+        "            } else {\n",
+        "                recur(a: a + 1, b: b + 1, c: c + 1)\n",
+        "            }\n",
+        "        } else {\n",
+        "            a + b + c\n",
+        "        }\n",
+        "    }\n",
+        "    bad + ok_named\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let sc_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "recur_single_cursor")
+        .collect();
+    assert_eq!(
+        sc_hits.len(),
+        1,
+        "expected 1 recur_single_cursor hit (bad_single only), got: {sc_hits:?}"
+    );
+    let np_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "recur_named_partial_update")
+        .collect();
+    assert_eq!(
+        np_hits.len(),
+        1,
+        "expected 1 recur_named_partial_update hit (bad positional jump only), got: {np_hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_array_extend_and_slice_distinguish_full_copy_subrange_and_transform() -> Result<(), String>
+{
+    let src = concat!(
+        "pub fn cases(src: []int, k: int) -> ([]int, []int, []int, []int) {\n",
+        "    let mut a: []int = []\n",
+        "    recur 0..len(src) as i {\n",
+        "        Array::push(mut a, src[i])\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    let mut b: []int = []\n",
+        "    recur 0..len(src) as i..n {\n",
+        "        if i < n {\n",
+        "            Array::push(mut b, src[i])\n",
+        "            recur((i + 1)..n)\n",
+        "        }\n",
+        "    }\n",
+        "    let mut c: []int = []\n",
+        "    if k >= 0 && k <= len(src) {\n",
+        "        recur 0..k as i {\n",
+        "            Array::push(mut c, src[i])\n",
+        "            recur(i + 1)\n",
+        "        }\n",
+        "    }\n",
+        "    let mut d: []int = []\n",
+        "    recur 0..len(src) as i {\n",
+        "        Array::push(mut d, src[i] + 1)\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    (a, b, c, d)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let ext_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_array_extend")
+        .collect();
+    assert_eq!(
+        ext_hits.len(),
+        2,
+        "expected 2 manual_array_extend hits (a and b), got: {ext_hits:?}"
+    );
+    let slice_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "manual_array_slice")
+        .collect();
+    assert_eq!(
+        slice_hits.len(),
+        1,
+        "expected 1 manual_array_slice hit (c only), got: {slice_hits:?}"
+    );
+    let sc_hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "recur_single_cursor")
+        .collect();
+    assert!(
+        sc_hits.is_empty(),
+        "manual_array_extend should not also duplicate recur_single_cursor on b: {sc_hits:?}"
+    );
+    Ok(())
+}

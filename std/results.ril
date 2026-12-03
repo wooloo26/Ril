@@ -59,20 +59,18 @@ pub fn ok<T, E>(via res: !<T, E>) &return(res) -> new ?T {
 pub fn all<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
     let mut out: []T = []
     var first_err: ?E = None
-    recur 0..len(xs) as i..n {
-        if i < n {
-            match xs[i] {
-                Ok(v) ->
-                    if first_err == None {
-                        Array::push(mut out, v)
-                    }
-                Err(e) ->
-                    if first_err == None {
-                        first_err = Some(e)
-                    }
-            }
-            recur((i + 1)..n)
+    recur 0..len(xs) as i {
+        match xs[i] {
+            Ok(v) ->
+                if first_err == None {
+                    Array::push(mut out, v)
+                }
+            Err(e) ->
+                if first_err == None {
+                    first_err = Some(e)
+                }
         }
+        recur(i + 1)
     }
     if let Some(e) = first_err {
         return Err(e)

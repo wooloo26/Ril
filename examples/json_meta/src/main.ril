@@ -23,11 +23,9 @@ fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
     let frozen_tags: []Json::Value = {
         let mut tag_vals: []Json::Value = []
         let tags = cfg.tags
-        recur 0..len(tags) as i..end {
-            if i < end {
-                Array::push(mut tag_vals, Json::Value::Str(tags[i]))
-                recur((i + 1)..end)
-            }
+        recur 0..len(tags) as i {
+            Array::push(mut tag_vals, Json::Value::Str(tags[i]))
+            recur(i + 1)
         }
         tag_vals
     }
@@ -69,14 +67,12 @@ fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
         if let Some(v) = Json::get(val, "tags") {
             match Json::as_array(v) {
                 Some(items) -> {
-                    recur 0..len(items) as i..end {
-                        if i < end {
-                            match Json::as_str(items[i]) {
-                                Some(s) -> Array::push(mut tags, s)
-                                None -> return Err("element of 'tags' must be a string")
-                            }
-                            recur((i + 1)..end)
+                    recur 0..len(items) as i {
+                        match Json::as_str(items[i]) {
+                            Some(s) -> Array::push(mut tags, s)
+                            None -> return Err("element of 'tags' must be a string")
                         }
+                        recur(i + 1)
                     }
                 }
                 None -> return Err("field 'tags' must be an array")

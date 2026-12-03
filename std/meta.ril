@@ -12,16 +12,14 @@ pub meta fn compile_error(message: str) -> never {
 }
 
 meta fn str_contains(xs: []str, target: str) -> bool {
-    recur 0..len(xs) as i..n {
-        if i < n {
-            if xs[i] == target {
-                true
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..len(xs) as i {
+        if xs[i] == target {
+            true
         } else {
-            false
+            recur(i + 1)
         }
+    } else {
+        false
     }
 }
 
@@ -363,17 +361,15 @@ pub meta fn has_default<
     meta key: str |> KeyOf<T>,
 ) -> bool {
     let fs = fields(target)
-    recur 0..len(fs) as i..n {
-        if i < n {
-            let f = fs[i]
-            if f.key == key {
-                f.has_default
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..len(fs) as i {
+        let f = fs[i]
+        if f.key == key {
+            f.has_default
         } else {
-            false
+            recur(i + 1)
         }
+    } else {
+        false
     }
 }
 

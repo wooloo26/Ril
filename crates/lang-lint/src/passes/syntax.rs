@@ -623,7 +623,10 @@ fn walk_expr(
             }
         }
         Expr::If {
-            condition, yes, no, ..
+            is_meta,
+            condition,
+            yes,
+            no,
         } => {
             let next_nesting = nesting + 1;
             if next_nesting > ctx.config.options.max_nesting
@@ -638,6 +641,26 @@ fn walk_expr(
                     ),
                 );
             }
+            if !*is_meta
+                && let Some(no_id) = no
+                && ctx.may_fire(&registry::PREFER_MATCH_OVER_IF_CHAIN)
+                && let Expr::Block {
+                    statements,
+                    helpers,
+                } = &ast.expr(*no_id).value
+                && helpers.is_empty()
+                && statements.len() == 1
+                && let Some(&only) = statements.first()
+                && let StmtKind::Expr(inner) = ast.stmt(only).value.kind
+                && matches!(ast.expr(inner).value, Expr::If { is_meta: false, .. })
+            {
+                ctx.report(
+                    &registry::PREFER_MATCH_OVER_IF_CHAIN,
+                    span,
+                    "nested `if ... else { if ... }` chain can be flattened into `match { ... }`",
+                )
+                .with_help("use `match { cond1 -> ...; cond2 -> ...; else -> ... }`");
+            }
             if let Condition::Expr(c) = condition {
                 check_redundant_parens_on(ctx, file_id, ast, src, *c, "if condition");
                 walk_expr(ctx, file_id, ast, tokens, src, *c, nesting);
@@ -646,12 +669,7 @@ fn walk_expr(
             }
             walk_expr(ctx, file_id, ast, tokens, src, *yes, next_nesting);
             if let Some(n) = no {
-                let n_nest = if matches!(ast.expr(*n).value, Expr::If { .. }) {
-                    nesting
-                } else {
-                    next_nesting
-                };
-                walk_expr(ctx, file_id, ast, tokens, src, *n, n_nest);
+                walk_expr(ctx, file_id, ast, tokens, src, *n, next_nesting);
             }
         }
         Expr::RecurLoop {

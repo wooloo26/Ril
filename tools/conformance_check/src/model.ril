@@ -164,69 +164,60 @@ pub fn discover_behavior(root: str) @io -> new !<[]BehaviorCase, str> {
     let entries = Fs::read_dir(dir)?
     let frozen: []BehaviorCase = {
         let mut out: []BehaviorCase = []
-        recur 0..len(entries) as ei..en {
-            if ei < en {
-                let entry = entries[ei]
-                let full = Path::join(dir, entry.name)
-                if Path::extension(full) != Some("ril") {
-                    recur((ei + 1)..en)
+        recur 0..len(entries) as ei {
+            let entry = entries[ei]
+            let full = Path::join(dir, entry.name)
+            if Path::extension(full) != Some("ril") {
+                recur(ei + 1)
+            }
+            let text = Fs::read_text(full)?
+            let stem = Path::file_stem(full) ?? entry.name
+            let lines = String::lines(text)
+            let (
+                tier,
+                expect_stdout,
+                gc_stress,
+            ) = recur 0..len(
+                lines,
+            ) as li, "T1" as tier, "" as expect_stdout, false as gc_stress {
+                let line = String::trim(lines[li])
+                match {
+                    !String::starts_with(line, "--") -> (tier, expect_stdout, gc_stress)
+                    let Some(
+                        rest,
+                    ) = String::strip_prefix(
+                        line,
+                        "-- @tier ",
+                    ) -> recur(
+                        li: li + 1,
+                        tier: String::trim(rest),
+                    )
+                    let Some(
+                        rest,
+                    ) = String::strip_prefix(
+                        line,
+                        "-- @expect-stdout ",
+                    ) -> recur(
+                        li: li + 1,
+                        expect_stdout: unquote_str(rest),
+                    )
+                    line == "-- @gc-stress" -> recur(li: li + 1, gc_stress: true)
+                    else -> recur(li: li + 1)
                 }
-                let text = Fs::read_text(full)?
-                let stem = Path::file_stem(full) ?? entry.name
-                let lines = String::lines(text)
-                let (
+            } else {
+                (tier, expect_stdout, gc_stress)
+            }
+            Array::push(
+                mut out,
+                BehaviorCase.{
+                    case_id: "behavior::{stem}",
+                    path: full,
                     tier,
                     expect_stdout,
                     gc_stress,
-                ) = recur 0..len(
-                    lines,
-                ) as li..ln, "T1" as tier, "" as expect_stdout, false as gc_stress {
-                    if li < ln {
-                        let line = String::trim(lines[li])
-                        match {
-                            !String::starts_with(line, "--") -> (tier, expect_stdout, gc_stress)
-                            let Some(
-                                rest,
-                            ) = String::strip_prefix(
-                                line,
-                                "-- @tier ",
-                            ) -> recur(
-                                (li + 1)..ln,
-                                String::trim(rest),
-                                expect_stdout,
-                                gc_stress,
-                            )
-                            let Some(
-                                rest,
-                            ) = String::strip_prefix(
-                                line,
-                                "-- @expect-stdout ",
-                            ) -> recur(
-                                (li + 1)..ln,
-                                tier,
-                                unquote_str(rest),
-                                gc_stress,
-                            )
-                            line ==
-                                "-- @gc-stress" -> recur((li + 1)..ln, tier, expect_stdout, true)
-                            else -> recur((li + 1)..ln, tier, expect_stdout, gc_stress)
-                        }
-                    } else {
-                        (tier, expect_stdout, gc_stress)
-                    }
-                }
-                Array::push(
-                    mut out,
-                    BehaviorCase.{
-                        case_id: "behavior::{stem}",
-                        path: full,
-                        tier,
-                        expect_stdout,
-                        gc_stress,
-                    },
-                )
-                recur((ei + 1)..en)
-            }
+                },
+            )
+            recur(ei + 1)
         }
         out
     }
@@ -242,108 +233,106 @@ pub fn discover_compile_fail(root: str) @io -> new !<[]CompileFailCase, str> {
     let entries = Fs::read_dir(dir)?
     let frozen: []CompileFailCase = {
         let mut out: []CompileFailCase = []
-        recur 0..len(entries) as ei..en {
-            if ei < en {
-                let entry = entries[ei]
-                let full = Path::join(dir, entry.name)
-                if Path::extension(full) != Some("md") {
-                    recur((ei + 1)..en)
-                }
-                let text = Fs::read_text(full)?
-                let lines = String::lines(text)
-                var mut buf = String::builder()
-                recur 0..len(lines) as li..ln, false as in_ril {
-                    if li < ln {
-                        let raw = lines[li]
-                        let trimmed = String::trim_start(raw)
-                        if String::starts_with(trimmed, "```") {
-                            if !in_ril {
-                                let info = String::trim(String::strip_prefix(trimmed, "```") ?? "")
-                                if info == "ril" || String::starts_with(info, "ril ") {
-                                    buf = String::builder()
-                                    recur((li + 1)..ln, true)
-                                } else {
-                                    recur((li + 1)..ln, false)
-                                }
-                            } else {
-                                let body = String::finish_builder(mut buf)
-                                let blines = String::lines(body)
-                                if len(blines) > 0 {
-                                    let first = String::trim(blines[0])
-                                    if let Some(
-                                        case_meta,
-                                    ) = String::strip_prefix(first, "-- @case ") {
-                                        let parts = String::split_whitespace(case_meta)
-                                        if len(parts) >= 3 && parts[1] == "compile-fail" {
-                                            let cid = parts[0]
-                                            let code_expect = parts[2]
-                                            let (
-                                                tier,
-                                                unit,
-                                                stage,
-                                            ) = recur 3..len(
-                                                parts,
-                                            ) as pi..pn, "T1" as tier, "lib" as unit, "" as stage {
-                                                if pi < pn {
-                                                    let tok = parts[pi]
-                                                    match {
-                                                        let Some(
-                                                            v,
-                                                        ) = String::strip_prefix(
-                                                            tok,
-                                                            "tier=",
-                                                        ) -> recur((pi + 1)..pn, v, unit, stage)
-                                                        let Some(
-                                                            v,
-                                                        ) = String::strip_prefix(
-                                                            tok,
-                                                            "unit=",
-                                                        ) -> recur((pi + 1)..pn, tier, v, stage)
-                                                        let Some(
-                                                            v,
-                                                        ) = String::strip_prefix(
-                                                            tok,
-                                                            "stage=",
-                                                        ) -> recur((pi + 1)..pn, tier, unit, v)
-                                                        else -> recur(
-                                                            (pi + 1)..pn,
-                                                            tier,
-                                                            unit,
-                                                            stage,
-                                                        )
-                                                    }
-                                                } else {
-                                                    (tier, unit, stage)
-                                                }
-                                            }
-                                            Array::push(
-                                                mut out,
-                                                CompileFailCase.{
-                                                    case_id: "compile-fail::{cid}",
-                                                    source_path: full,
-                                                    tier,
-                                                    expect_code: code_expect,
-                                                    unit,
-                                                    stage,
-                                                    code: body,
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                                recur((li + 1)..ln, false)
-                            }
-                        } else {
-                            if in_ril {
-                                String::push_str(mut buf, raw)
-                                String::push_str(mut buf, "\n")
-                            }
-                            recur((li + 1)..ln, in_ril)
-                        }
-                    }
-                }
-                recur((ei + 1)..en)
+        recur 0..len(entries) as ei {
+            let entry = entries[ei]
+            let full = Path::join(dir, entry.name)
+            if Path::extension(full) != Some("md") {
+                recur(ei + 1)
             }
+            let text = Fs::read_text(full)?
+            let lines = String::lines(text)
+            var mut buf = String::builder()
+            recur 0..len(lines) as li, false as in_ril {
+                let raw = lines[li]
+                let trimmed = String::trim_start(raw)
+                if String::starts_with(trimmed, "```") {
+                    if !in_ril {
+                        let info = String::trim(String::strip_prefix(trimmed, "```") ?? "")
+                        if info == "ril" || String::starts_with(info, "ril ") {
+                            buf = String::builder()
+                            recur(li + 1, true)
+                        } else {
+                            recur(li + 1, false)
+                        }
+                    } else {
+                        let body = String::finish_builder(mut buf)
+                        let blines = String::lines(body)
+                        if len(blines) > 0 {
+                            let first = String::trim(blines[0])
+                            if let Some(
+                                case_meta,
+                            ) = String::strip_prefix(first, "-- @case ") {
+                                let parts = String::split_whitespace(case_meta)
+                                if len(parts) >= 3 && parts[1] == "compile-fail" {
+                                    let cid = parts[0]
+                                    let code_expect = parts[2]
+                                    let (
+                                        tier,
+                                        unit,
+                                        stage,
+                                    ) = recur 3..len(
+                                        parts,
+                                    ) as pi, "T1" as tier, "lib" as unit, "" as stage {
+                                        let tok = parts[pi]
+                                        match {
+                                            let Some(
+                                                v,
+                                            ) = String::strip_prefix(
+                                                tok,
+                                                "tier=",
+                                            ) -> recur(
+                                                pi: pi + 1,
+                                                tier: v,
+                                            )
+                                            let Some(
+                                                v,
+                                            ) = String::strip_prefix(
+                                                tok,
+                                                "unit=",
+                                            ) -> recur(
+                                                pi: pi + 1,
+                                                unit: v,
+                                            )
+                                            let Some(
+                                                v,
+                                            ) = String::strip_prefix(
+                                                tok,
+                                                "stage=",
+                                            ) -> recur(
+                                                pi: pi + 1,
+                                                stage: v,
+                                            )
+                                            else -> recur(pi: pi + 1)
+                                        }
+                                    } else {
+                                        (tier, unit, stage)
+                                    }
+                                    Array::push(
+                                        mut out,
+                                        CompileFailCase.{
+                                            case_id: "compile-fail::{cid}",
+                                            source_path: full,
+                                            tier,
+                                            expect_code: code_expect,
+                                            unit,
+                                            stage,
+                                            code: body,
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        recur(li + 1, false)
+                    }
+                } else {
+                    if in_ril {
+                        String::push_str(mut buf, raw)
+                        String::push_str(mut buf, "\n")
+                    }
+                    recur(li: li + 1)
+                }
+            }
+            recur(ei + 1)
         }
         out
     }
@@ -359,78 +348,74 @@ pub fn discover_cases(root: str) @io -> new !<[]StandaloneCase, str> {
     let entries = Fs::read_dir(dir)?
     let frozen: []StandaloneCase = {
         let mut out: []StandaloneCase = []
-        recur 0..len(entries) as ei..en {
-            if ei < en {
-                let entry = entries[ei]
-                let cdir = Path::join(dir, entry.name)
-                let manifest = Path::join(cdir, "case.toml")
-                if !Fs::is_file(manifest) {
-                    recur((ei + 1)..en)
-                }
-                let text = Fs::read_text(manifest)?
-                let tbl = Toml::parse(text)?
-                let cid = Toml::get_str(tbl, "id") ?? entry.name
-                let tier = Toml::get_str(tbl, "tier") ?? "T1"
-                let kind = Toml::get_str(tbl, "kind") ?? "compile-pass"
-                let c_entry = Toml::get_str(tbl, "entry") ?? "src/main.ril"
-                let unit = Toml::get_str(tbl, "unit") ?? ""
-                let expect_code = Toml::get_str(tbl, "expect_code") ?? ""
-                let expect_stdout = Toml::get_str(tbl, "expect_stdout") ?? ""
-                let expect_exit = Toml::get_int(tbl, "expect_exit") ?? 0
-                let expect_panic = Toml::get_str(tbl, "expect_panic") ?? ""
-                let empty_str_arr: []str = []
-                let provider_modules = Toml::get_str_array(tbl, "provider_modules") ?? empty_str_arr
-                let consumer_entry = Toml::get_str(tbl, "consumer_entry") ?? "consumer"
-                let consumer_unit = Toml::get_str(tbl, "consumer_unit") ?? "lib"
-                let consumer_kind = Toml::get_str(tbl, "consumer_kind") ?? "compile-pass"
-                let inspect_checks: []InspectExpect = {
-                    let mut checks: []InspectExpect = []
-                    if let Some(arr) = Toml::get_table_array(tbl, "inspect") {
-                        recur 0..len(arr) as ai..an {
-                            if ai < an {
-                                let it = arr[ai]
-                                let sym = Toml::get_str(it, "symbol") ?? ""
-                                if sym != "" {
-                                    Array::push(
-                                        mut checks,
-                                        InspectExpect.{
-                                            symbol: sym,
-                                            pure: Toml::get_bool(it, "pure"),
-                                            total: Toml::get_bool(it, "total"),
-                                            may_panic: Toml::get_bool(it, "may_panic"),
-                                            may_abort: Toml::get_bool(it, "may_abort"),
-                                            may_diverge: Toml::get_bool(it, "may_diverge"),
-                                        },
-                                    )
-                                }
-                                recur((ai + 1)..an)
-                            }
-                        }
-                    }
-                    checks
-                }
-                Array::push(
-                    mut out,
-                    StandaloneCase.{
-                        case_id: "conformance::{cid}",
-                        dir: cdir,
-                        tier,
-                        kind,
-                        entry: c_entry,
-                        unit,
-                        expect_code,
-                        expect_stdout,
-                        expect_exit,
-                        expect_panic,
-                        provider_modules,
-                        consumer_entry,
-                        consumer_unit,
-                        consumer_kind,
-                        inspect_checks,
-                    },
-                )
-                recur((ei + 1)..en)
+        recur 0..len(entries) as ei {
+            let entry = entries[ei]
+            let cdir = Path::join(dir, entry.name)
+            let manifest = Path::join(cdir, "case.toml")
+            if !Fs::is_file(manifest) {
+                recur(ei + 1)
             }
+            let text = Fs::read_text(manifest)?
+            let tbl = Toml::parse(text)?
+            let cid = Toml::get_str(tbl, "id") ?? entry.name
+            let tier = Toml::get_str(tbl, "tier") ?? "T1"
+            let kind = Toml::get_str(tbl, "kind") ?? "compile-pass"
+            let c_entry = Toml::get_str(tbl, "entry") ?? "src/main.ril"
+            let unit = Toml::get_str(tbl, "unit") ?? ""
+            let expect_code = Toml::get_str(tbl, "expect_code") ?? ""
+            let expect_stdout = Toml::get_str(tbl, "expect_stdout") ?? ""
+            let expect_exit = Toml::get_int(tbl, "expect_exit") ?? 0
+            let expect_panic = Toml::get_str(tbl, "expect_panic") ?? ""
+            let empty_str_arr: []str = []
+            let provider_modules = Toml::get_str_array(tbl, "provider_modules") ?? empty_str_arr
+            let consumer_entry = Toml::get_str(tbl, "consumer_entry") ?? "consumer"
+            let consumer_unit = Toml::get_str(tbl, "consumer_unit") ?? "lib"
+            let consumer_kind = Toml::get_str(tbl, "consumer_kind") ?? "compile-pass"
+            let inspect_checks: []InspectExpect = {
+                let mut checks: []InspectExpect = []
+                if let Some(arr) = Toml::get_table_array(tbl, "inspect") {
+                    recur 0..len(arr) as ai {
+                        let it = arr[ai]
+                        let sym = Toml::get_str(it, "symbol") ?? ""
+                        if sym != "" {
+                            Array::push(
+                                mut checks,
+                                InspectExpect.{
+                                    symbol: sym,
+                                    pure: Toml::get_bool(it, "pure"),
+                                    total: Toml::get_bool(it, "total"),
+                                    may_panic: Toml::get_bool(it, "may_panic"),
+                                    may_abort: Toml::get_bool(it, "may_abort"),
+                                    may_diverge: Toml::get_bool(it, "may_diverge"),
+                                },
+                            )
+                        }
+                        recur(ai + 1)
+                    }
+                }
+                checks
+            }
+            Array::push(
+                mut out,
+                StandaloneCase.{
+                    case_id: "conformance::{cid}",
+                    dir: cdir,
+                    tier,
+                    kind,
+                    entry: c_entry,
+                    unit,
+                    expect_code,
+                    expect_stdout,
+                    expect_exit,
+                    expect_panic,
+                    provider_modules,
+                    consumer_entry,
+                    consumer_unit,
+                    consumer_kind,
+                    inspect_checks,
+                },
+            )
+            recur(ei + 1)
         }
         out
     }

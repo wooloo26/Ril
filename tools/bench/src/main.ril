@@ -26,37 +26,33 @@ fn ns_to_ms(ns: int) -> f64 {
 
 fn load_baseline(path: str) @io -> new [str: (f64, f64)] {
     let mut out: [str: (f64, f64)] = [:]
-    let text = match Fs::read_text(path) {
-        Ok(t) -> t
-        Err(_) -> return out
+    let Ok(text) = Fs::read_text(path) else {
+        return out
     }
-    let root = match Json::parse(text) {
-        Ok(v) -> v
-        Err(_) -> return out
+    let Ok(root) = Json::parse(text) else {
+        return out
     }
     if let Some(items) = Json::as_array(root) {
-        recur 0..len(items) as idx..n {
-            if idx < n {
-                let item = items[idx]
-                let name = match Json::get(item, "name") {
-                    Some(v) -> Json::as_str(v) ?? ""
-                    None -> ""
-                }
-                let c_ms = match Json::get(item, "compile_ms") {
-                    Some(Json::Value::Float(f)) -> f
-                    Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-                    _ -> 0.0
-                }
-                let r_ms = match Json::get(item, "run_ms") {
-                    Some(Json::Value::Float(f)) -> f
-                    Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-                    _ -> 0.0
-                }
-                if name != "" {
-                    out[name] = (c_ms, r_ms)
-                }
-                recur((idx + 1)..n)
+        recur 0..len(items) as idx {
+            let item = items[idx]
+            let name = match Json::get(item, "name") {
+                Some(v) -> Json::as_str(v) ?? ""
+                None -> ""
             }
+            let c_ms = match Json::get(item, "compile_ms") {
+                Some(Json::Value::Float(f)) -> f
+                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+                _ -> 0.0
+            }
+            let r_ms = match Json::get(item, "run_ms") {
+                Some(Json::Value::Float(f)) -> f
+                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+                _ -> 0.0
+            }
+            if name != "" {
+                out[name] = (c_ms, r_ms)
+            }
+            recur(idx + 1)
         }
     }
     out
@@ -89,29 +85,19 @@ fn run_one(
     let name = Path::file_stem(bench_file) ?? bench_file
     let exe = Path::join(tmp_root, "{name}.bin")
 
-    let mut args: []str = ["build"]
-    recur 0..len(build_flags) as i..n {
-        if i < n {
+    let frozen_args: []str = {
+        let mut args: []str = ["build"]
+        recur 0..len(build_flags) as i {
             let flag = build_flags[i]
             if flag != "" {
                 Array::push(mut args, flag)
             }
-            recur((i + 1)..n)
+            recur(i + 1)
         }
-    }
-    Array::push(mut args, bench_file)
-    Array::push(mut args, "-o")
-    Array::push(mut args, exe)
-
-    let frozen_args: []str = {
-        let mut a: []str = []
-        recur 0..len(ref args) as i..n {
-            if i < n {
-                Array::push(mut a, args[i])
-                recur((i + 1)..n)
-            }
-        }
-        a
+        Array::push(mut args, bench_file)
+        Array::push(mut args, "-o")
+        Array::push(mut args, exe)
+        args
     }
 
     let t0 = Time::now_ns()
@@ -123,19 +109,17 @@ fn run_one(
     }
 
     let iter_count = if runs < 1 { 1 } else { runs }
-    let total_run_ns = recur 0..iter_count as r..n, 0 as total {
-        if r < n {
-            let rt0 = Time::now_ns()
-            let run_out = Process::exec(exe, [])?
-            let rt1 = Time::now_ns()
-            if !Process::ok(ref run_out) {
-                let err_text = Process::stderr_text(ref run_out)
-                return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
-            }
-            recur((r + 1)..n, total + (rt1 - rt0))
-        } else {
-            total
+    let total_run_ns = recur 0..iter_count as r, 0 as total {
+        let rt0 = Time::now_ns()
+        let run_out = Process::exec(exe, [])?
+        let rt1 = Time::now_ns()
+        if !Process::ok(ref run_out) {
+            let err_text = Process::stderr_text(ref run_out)
+            return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
         }
+        recur(r + 1, total + (rt1 - rt0))
+    } else {
+        total
     }
 
     let compile_ms = ns_to_ms(t1 - t0)
@@ -147,19 +131,17 @@ fn run_one(
 fn results_to_json(results: []BenchResult) -> str {
     let items: []Json::Value = {
         let mut arr: []Json::Value = []
-        recur 0..len(results) as i..n {
-            if i < n {
-                let r = results[i]
-                let obj: [str: Json::Value] = {
-                    let mut m: [str: Json::Value] = [:]
-                    m["name"] = Json::Value::Str(r.name)
-                    m["compile_ms"] = Json::Value::Float(r.compile_ms)
-                    m["run_ms"] = Json::Value::Float(r.run_ms)
-                    m
-                }
-                Array::push(mut arr, Json::Value::Object(obj))
-                recur((i + 1)..n)
+        recur 0..len(results) as i {
+            let r = results[i]
+            let obj: [str: Json::Value] = {
+                let mut m: [str: Json::Value] = [:]
+                m["name"] = Json::Value::Str(r.name)
+                m["compile_ms"] = Json::Value::Float(r.compile_ms)
+                m["run_ms"] = Json::Value::Float(r.run_ms)
+                m
             }
+            Array::push(mut arr, Json::Value::Object(obj))
+            recur(i + 1)
         }
         arr
     }
@@ -169,14 +151,7 @@ fn results_to_json(results: []BenchResult) -> str {
 fn main() @io -> () {
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
-        let mut rest: []str = []
-        recur 1..len(raw_args) as i..n {
-            if i < n {
-                Array::push(mut rest, raw_args[i])
-                recur((i + 1)..n)
-            }
-        }
-        rest
+        raw_args[1..len(raw_args)]
     } else {
         []
     }
@@ -232,15 +207,13 @@ fn main() @io -> () {
     }
     let bench_files: []str = {
         let mut xs: []str = []
-        recur 0..len(entries) as i..n {
-            if i < n {
-                let entry = entries[i]
-                let full = Path::join(bench_dir, entry.name)
-                if Path::extension(full) == Some("ril") {
-                    Array::push(mut xs, full)
-                }
-                recur((i + 1)..n)
+        recur 0..len(entries) as i {
+            let entry = entries[i]
+            let full = Path::join(bench_dir, entry.name)
+            if Path::extension(full) == Some("ril") {
+                Array::push(mut xs, full)
             }
+            recur(i + 1)
         }
         xs
     }
@@ -258,28 +231,26 @@ fn main() @io -> () {
     Io::println("=== Benchmark Suite ({compiler_bin}) ===")
     let results: []BenchResult = {
         let mut out: []BenchResult = []
-        recur 0..len(bench_files) as i..n {
-            if i < n {
-                let bf = bench_files[i]
-                match run_one(compiler_bin, build_flags, bf, tmp_root, runs) {
-                    Ok(res) -> {
-                        let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
-                        let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)
-                        let name_col = Fmt::pad_right(res.name, 28)
-                        let delta = match baseline?[res.name] {
-                            Some((_, base_run)) -> format_delta(res.run_ms, base_run)
-                            None -> ""
-                        }
-                        Io::println("{name_col} compile={c_txt}ms  run={r_txt}ms{delta}")
-                        Array::push(mut out, res)
+        recur 0..len(bench_files) as i {
+            let bf = bench_files[i]
+            match run_one(compiler_bin, build_flags, bf, tmp_root, runs) {
+                Ok(res) -> {
+                    let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
+                    let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)
+                    let name_col = Fmt::pad_right(res.name, 28)
+                    let delta = match baseline?[res.name] {
+                        Some((_, base_run)) -> format_delta(res.run_ms, base_run)
+                        None -> ""
                     }
-                    Err(e) -> {
-                        Io::eprintln("bench: {e}")
-                        Process::exit(1)
-                    }
+                    Io::println("{name_col} compile={c_txt}ms  run={r_txt}ms{delta}")
+                    Array::push(mut out, res)
                 }
-                recur((i + 1)..n)
+                Err(e) -> {
+                    Io::eprintln("bench: {e}")
+                    Process::exit(1)
+                }
             }
+            recur(i + 1)
         }
         out
     }

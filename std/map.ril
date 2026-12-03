@@ -54,12 +54,10 @@ pub fn values<K, V>(via map: [K: V]) &return(map) -> new []V |> SameLen<map> {
 -- Builds a new map from an array of `(key, value)` pairs (later duplicates overwrite earlier ones).
 pub fn from_entries<K, V>(via pairs: [](K, V)) &return(pairs) -> new [K: V] {
     let mut out: [K: V] = [:]
-    recur 0..len(pairs) as i..n {
-        if i < n {
-            let (k, v) = pairs[i]
-            out[k] = v
-            recur((i + 1)..n)
-        }
+    recur 0..len(pairs) as i {
+        let (k, v) = pairs[i]
+        out[k] = v
+        recur(i + 1)
     }
     out
 }
@@ -68,12 +66,10 @@ pub fn from_entries<K, V>(via pairs: [](K, V)) &return(pairs) -> new [K: V] {
 pub fn map_values<K, V, U>(via map: [K: V], via f: fn(V) @& -> U) -> new [K: U] {
     let es = entries(map)
     let mut out: [K: U] = [:]
-    recur 0..len(es) as i..n {
-        if i < n {
-            let (k, v) = es[i]
-            out[k] = f(v)
-            recur((i + 1)..n)
-        }
+    recur 0..len(es) as i {
+        let (k, v) = es[i]
+        out[k] = f(v)
+        recur(i + 1)
     }
     out
 }
@@ -82,15 +78,13 @@ pub fn map_values<K, V, U>(via map: [K: V], via f: fn(V) @& -> U) -> new [K: U] 
 pub fn filter<K, V>(via map: [K: V], via pred: fn(K, V) @& -> bool) &return(map) -> new [K: V] {
     let es = entries(map)
     let mut out: [K: V] = [:]
-    recur 0..len(es) as i..n {
-        if i < n {
-            let (k, fallback_v) = es[i]
-            let v = map?[k] ?? fallback_v
-            if pred(k, v) {
-                out[k] = v
-            }
-            recur((i + 1)..n)
+    recur 0..len(es) as i {
+        let (k, fallback_v) = es[i]
+        let v = map?[k] ?? fallback_v
+        if pred(k, v) {
+            out[k] = v
         }
+        recur(i + 1)
     }
     out
 }
@@ -99,22 +93,18 @@ pub fn filter<K, V>(via map: [K: V], via pred: fn(K, V) @& -> bool) &return(map)
 pub fn merge<K, V>(via base: [K: V], via overrides: [K: V]) &return(base, overrides) -> new [K: V] {
     let mut out: [K: V] = [:]
     let base_entries = entries(base)
-    recur 0..len(base_entries) as i..n {
-        if i < n {
-            let (k, fallback_v) = base_entries[i]
-            let v = base?[k] ?? fallback_v
-            out[k] = v
-            recur((i + 1)..n)
-        }
+    recur 0..len(base_entries) as i {
+        let (k, fallback_v) = base_entries[i]
+        let v = base?[k] ?? fallback_v
+        out[k] = v
+        recur(i + 1)
     }
     let override_entries = entries(overrides)
-    recur 0..len(override_entries) as i..n {
-        if i < n {
-            let (k, fallback_v) = override_entries[i]
-            let v = overrides?[k] ?? fallback_v
-            out[k] = v
-            recur((i + 1)..n)
-        }
+    recur 0..len(override_entries) as i {
+        let (k, fallback_v) = override_entries[i]
+        let v = overrides?[k] ?? fallback_v
+        out[k] = v
+        recur(i + 1)
     }
     out
 }
@@ -136,11 +126,9 @@ pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V) &return(map, fallb
 -- Calls `f(k, v)` for each entry of `map` in insertion order.
 pub fn each<K, V>(map: [K: V], via f: fn(K, V) @& -> ()) -> () {
     let es = entries(map)
-    recur 0..len(es) as i..n {
-        if i < n {
-            let (k, v) = es[i]
-            f(k, v)
-            recur((i + 1)..n)
-        }
+    recur 0..len(es) as i {
+        let (k, v) = es[i]
+        f(k, v)
+        recur(i + 1)
     }
 }

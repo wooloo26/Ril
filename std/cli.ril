@@ -37,12 +37,7 @@ pub fn get_opt(via p: Parsed, name: str) -> new ?str {
 pub fn get_multi(via p: Parsed, name: str) -> new []str {
     let mut out: []str = []
     if let Some(xs) = p.multi?[name] {
-        recur 0..len(xs) as i..n {
-            if i < n {
-                Array::push(mut out, xs[i])
-                recur((i + 1)..n)
-            }
-        }
+        Array::each(xs, \s -> Array::push(mut out, s))
     }
     out
 }
@@ -110,12 +105,7 @@ pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
                         let updated = {
                             let mut prev: []str = []
                             if let Some(xs) = multi?[name] {
-                                recur 0..len(xs) as j..m {
-                                    if j < m {
-                                        Array::push(mut prev, xs[j])
-                                        recur((j + 1)..m)
-                                    }
-                                }
+                                Array::extend(mut prev, xs)
                             }
                             Array::push(mut prev, val)
                             prev

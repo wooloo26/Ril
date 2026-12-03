@@ -12,11 +12,9 @@ pub fn empty<T>() -> new Set<T> |> LenEq<0> {
 -- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
 pub fn from_array<T>(via items: []T) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    recur 0..len(items) as i..n {
-        if i < n {
-            m[items[i]] = ()
-            recur((i + 1)..n)
-        }
+    recur 0..len(items) as i {
+        m[items[i]] = ()
+        recur(i + 1)
     }
     Set::(m)
 }
@@ -50,18 +48,14 @@ pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
 pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     let ka = Map::keys(a::_)
-    recur 0..len(ka) as i..n {
-        if i < n {
-            m[ka[i]] = ()
-            recur((i + 1)..n)
-        }
+    recur 0..len(ka) as i {
+        m[ka[i]] = ()
+        recur(i + 1)
     }
     let kb = Map::keys(b::_)
-    recur 0..len(kb) as i..n {
-        if i < n {
-            m[kb[i]] = ()
-            recur((i + 1)..n)
-        }
+    recur 0..len(kb) as i {
+        m[kb[i]] = ()
+        recur(i + 1)
     }
     Set::(m)
 }
@@ -70,14 +64,12 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     let ka = Map::keys(a::_)
-    recur 0..len(ka) as i..n {
-        if i < n {
-            let k = ka[i]
-            if b::_?[k] != None {
-                m[k] = ()
-            }
-            recur((i + 1)..n)
+    recur 0..len(ka) as i {
+        let k = ka[i]
+        if b::_?[k] != None {
+            m[k] = ()
         }
+        recur(i + 1)
     }
     Set::(m)
 }
@@ -86,14 +78,12 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     let ka = Map::keys(a::_)
-    recur 0..len(ka) as i..n {
-        if i < n {
-            let k = ka[i]
-            if b::_?[k] == None {
-                m[k] = ()
-            }
-            recur((i + 1)..n)
+    recur 0..len(ka) as i {
+        let k = ka[i]
+        if b::_?[k] == None {
+            m[k] = ()
         }
+        recur(i + 1)
     }
     Set::(m)
 }
@@ -102,24 +92,20 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
     let ka = Map::keys(a::_)
-    recur 0..len(ka) as i..n {
-        if i < n {
-            let k = ka[i]
-            if b::_?[k] == None {
-                m[k] = ()
-            }
-            recur((i + 1)..n)
+    recur 0..len(ka) as i {
+        let k = ka[i]
+        if b::_?[k] == None {
+            m[k] = ()
         }
+        recur(i + 1)
     }
     let kb = Map::keys(b::_)
-    recur 0..len(kb) as i..n {
-        if i < n {
-            let k = kb[i]
-            if a::_?[k] == None {
-                m[k] = ()
-            }
-            recur((i + 1)..n)
+    recur 0..len(kb) as i {
+        let k = kb[i]
+        if a::_?[k] == None {
+            m[k] = ()
         }
+        recur(i + 1)
     }
     Set::(m)
 }
@@ -130,16 +116,14 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
         return false
     }
     let ka = Map::keys(a::_)
-    recur 0..len(ka) as i..n {
-        if i < n {
-            if b::_?[ka[i]] == None {
-                false
-            } else {
-                recur((i + 1)..n)
-            }
+    recur 0..len(ka) as i {
+        if b::_?[ka[i]] == None {
+            false
         } else {
-            true
+            recur(i + 1)
         }
+    } else {
+        true
     }
 }
 
@@ -147,29 +131,25 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
 pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) <= len(b) {
         let ka = Map::keys(a::_)
-        recur 0..len(ka) as i..n {
-            if i < n {
-                if b::_?[ka[i]] != None {
-                    false
-                } else {
-                    recur((i + 1)..n)
-                }
+        recur 0..len(ka) as i {
+            if b::_?[ka[i]] != None {
+                false
             } else {
-                true
+                recur(i + 1)
             }
+        } else {
+            true
         }
     } else {
         let kb = Map::keys(b::_)
-        recur 0..len(kb) as i..n {
-            if i < n {
-                if a::_?[kb[i]] != None {
-                    false
-                } else {
-                    recur((i + 1)..n)
-                }
+        recur 0..len(kb) as i {
+            if a::_?[kb[i]] != None {
+                false
             } else {
-                true
+                recur(i + 1)
             }
+        } else {
+            true
         }
     }
 }

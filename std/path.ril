@@ -34,26 +34,24 @@ pub fn normalize(path: str) -> str {
     let drive_abs = drive != "" && String::starts_with(body, "/")
     let parts = String::split(body, "/")
     let mut stack: []str = []
-    recur 0..len(parts) as i..n {
-        if i < n {
-            let seg = parts[i]
-            if seg == "" || seg == "." {
-                recur((i + 1)..n)
-            }
-            if seg == ".." {
-                let slen = len(ref stack)
-                match {
-                    slen > 0 && stack[slen - 1] != ".." -> {
-                        let _ = Array::pop(mut stack)
-                    }
-                    !abs && !drive_abs -> Array::push(mut stack, "..")
-                    else -> ()
-                }
-            } else {
-                Array::push(mut stack, seg)
-            }
-            recur((i + 1)..n)
+    recur 0..len(parts) as i {
+        let seg = parts[i]
+        if seg == "" || seg == "." {
+            recur(i + 1)
         }
+        if seg == ".." {
+            let slen = len(ref stack)
+            match {
+                slen > 0 && stack[slen - 1] != ".." -> {
+                    let _ = Array::pop(mut stack)
+                }
+                !abs && !drive_abs -> Array::push(mut stack, "..")
+                else -> ()
+            }
+        } else {
+            Array::push(mut stack, seg)
+        }
+        recur(i + 1)
     }
     let joined = String::join(ref stack, "/")
     match {
@@ -87,12 +85,10 @@ pub fn join(base: str, child: str) -> str {
 
 -- Joins an array of path segments from left to right.
 pub fn join_many(via segments: []str) -> str {
-    recur 0..len(segments) as i..n, "" as acc {
-        if i < n {
-            recur((i + 1)..n, join(acc, segments[i]))
-        } else {
-            acc
-        }
+    recur 0..len(segments) as i, "" as acc {
+        recur(i + 1, join(acc, segments[i]))
+    } else {
+        acc
     }
 }
 
@@ -134,10 +130,7 @@ pub fn file_name(path: str) -> new ?str {
 
 -- Returns the extension of `path` (without leading `.`), or `None`.
 pub fn extension(path: str) -> new ?str {
-    let name = match file_name(path) {
-        Some(n) -> n
-        None -> return None
-    }
+    let name = file_name(path)?
     match String::rsplit_once(name, ".") {
         Some((stem, ext)) -> {
             if stem == "" || ext == "" {
@@ -152,10 +145,7 @@ pub fn extension(path: str) -> new ?str {
 
 -- Returns the final component of `path` without its extension, or `None`.
 pub fn file_stem(path: str) -> new ?str {
-    let name = match file_name(path) {
-        Some(n) -> n
-        None -> return None
-    }
+    let name = file_name(path)?
     match String::rsplit_once(name, ".") {
         Some((stem, ext)) -> {
             if stem == "" || ext == "" {
@@ -171,10 +161,7 @@ pub fn file_stem(path: str) -> new ?str {
 -- Replaces or adds file extension `ext` (without leading `.`) on `path`.
 pub fn with_extension(path: str, ext: str) -> str {
     let p = normalize(path)
-    let name = match file_name(p) {
-        Some(n) -> n
-        None -> return p
-    }
+    let Some(name) = file_name(p) else { return p }
     let stem = match String::rsplit_once(name, ".") {
         Some((s, e)) -> {
             if s == "" || e == "" {

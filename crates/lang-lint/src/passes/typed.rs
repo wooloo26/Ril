@@ -13,6 +13,34 @@ use lang_syntax::syntax::{
 
 use crate::{LintContext, ProofPlacement, registry};
 
+#[derive(Clone, Copy)]
+struct WalkFlags<'a> {
+    in_loop: bool,
+    in_fallible_fn: bool,
+    in_option_fn: bool,
+    file_path: &'a str,
+    suppress_checked_index_span: Option<Span>,
+}
+
+impl<'a> WalkFlags<'a> {
+    fn clear_suppress(self) -> Self {
+        Self {
+            suppress_checked_index_span: None,
+            ..self
+        }
+    }
+
+    fn reset_fn(self) -> Self {
+        Self {
+            in_loop: false,
+            in_fallible_fn: false,
+            in_option_fn: false,
+            file_path: self.file_path,
+            suppress_checked_index_span: None,
+        }
+    }
+}
+
 pub fn run(ctx: &mut LintContext<'_>) {
     let Some(typed) = ctx.typed else {
         return;
@@ -24,6 +52,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         };
         let ast = file.ast.clone();
         let src = ctx.source_text(file_id).to_owned();
+        let file_path = file.path.to_string_lossy().replace('\\', "/");
         if ctx.may_fire(&registry::UNREACHABLE_MATCH_ARM) {
             for &arm_span in &typed.unreachable_match_arms {
                 if arm_span.file == file_id && !ctx.is_in_pruned_meta_branch(arm_span) {
@@ -36,8 +65,15 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 }
             }
         }
+        let root_flags = WalkFlags {
+            in_loop: false,
+            in_fallible_fn: false,
+            in_option_fn: false,
+            file_path: &file_path,
+            suppress_checked_index_span: None,
+        };
         for &stmt_id in &ast.items {
-            walk_stmt(ctx, typed, file_id, &ast, &src, stmt_id, false, false);
+            walk_stmt(ctx, typed, file_id, &ast, &src, stmt_id, root_flags);
         }
     }
 }
@@ -50,13 +86,13 @@ fn walk_stmt(
     ast: &Ast,
     src: &str,
     stmt_id: StmtId,
-    in_loop: bool,
-    in_fallible_fn: bool,
+    flags: WalkFlags<'_>,
 ) {
     let spanned = ast.stmt(stmt_id);
     if ctx.is_in_pruned_meta_branch(spanned.span) {
         return;
     }
+    let clean_flags = flags.clear_suppress();
     match &spanned.value.kind {
         StmtKind::Function(fun) => {
             let fn_def = typed
@@ -66,6 +102,7 @@ fn walk_stmt(
                 .map(|(id, _)| id);
             let fn_callable = fn_def.and_then(|id| typed.callables.get(&id));
             let fn_fallible = fn_callable.is_some_and(|c| c.result.is_result(&typed.hir));
+            let fn_option = fn_callable.is_some_and(|c| c.result.is_option(&typed.hir));
             check_redundant_proof_base_types(
                 ctx,
                 typed,
@@ -77,12 +114,20 @@ fn walk_stmt(
             );
             check_redundant_generic_proof_base_types(ctx, typed, file_id, src, &fun.generics);
             check_proof_placement(ctx, typed, ast, src, fun);
+            let helper_flags = clean_flags.reset_fn();
             for &h in &fun.helpers {
-                walk_stmt(ctx, typed, file_id, ast, src, h, false, false);
+                walk_stmt(ctx, typed, file_id, ast, src, h, helper_flags);
             }
             if let Some(body) = fun.body {
                 check_needless_return(ctx, file_id, ast, src, body);
-                walk_expr(ctx, typed, file_id, ast, src, body, false, fn_fallible);
+                let body_flags = WalkFlags {
+                    in_loop: false,
+                    in_fallible_fn: fn_fallible,
+                    in_option_fn: fn_option,
+                    file_path: flags.file_path,
+                    suppress_checked_index_span: None,
+                };
+                walk_expr(ctx, typed, file_id, ast, src, body, body_flags);
             }
         }
         StmtKind::Type(decl) => {
@@ -97,13 +142,15 @@ fn walk_stmt(
             ..
         } => {
             check_redundant_generic_proof_base_types(ctx, typed, file_id, src, generics);
+            let op_flags = clean_flags.reset_fn();
             for &op in operations {
-                walk_stmt(ctx, typed, file_id, ast, src, op, false, false);
+                walk_stmt(ctx, typed, file_id, ast, src, op, op_flags);
             }
         }
         StmtKind::Sub { items, .. } => {
+            let sub_flags = clean_flags.reset_fn();
             for &item in items {
-                walk_stmt(ctx, typed, file_id, ast, src, item, false, false);
+                walk_stmt(ctx, typed, file_id, ast, src, item, sub_flags);
             }
         }
         StmtKind::Binding {
@@ -165,7 +212,8 @@ fn walk_stmt(
                     .with_fix(fix);
                 }
             }
-            // `prefer_let_else`: `let x = match e { Pat(v) -> v; _ -> return ... }`
+            // `prefer_let_else`: `let x = match e { Pat(v) -> v; (_ | None | Err(_)) -> <never> }`
+            // Skip if `manual_question_mark` already covers this `match`.
             if let Pattern::Binding(_, bind_name) = &ast.pattern(*pattern).value
                 && fallback.is_none()
                 && ctx.may_fire(&registry::PREFER_LET_ELSE)
@@ -179,49 +227,57 @@ fn walk_stmt(
                 && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
                 && a0.guard.is_none()
                 && a1.guard.is_none()
-                && matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard)
+                && is_let_else_fallback_arm_pattern(ast, a1.pattern)
                 && typed.types.get(&ast.expr(a1.body).span) == Some(&Ty::Never)
-                && let Expr::Path(p) = &ast.expr(a0.body).value
+                && let Expr::Path(p) = &ast.expr(unwrap_single_block_expr(ast, a0.body)).value
                 && p.segments.len() == 1
+                && classify_manual_question_mark(
+                    typed,
+                    ast,
+                    *scrutinee,
+                    arms,
+                    clean_flags.in_option_fn,
+                )
+                .is_none()
             {
                 let _ = (bind_name, scrutinee);
                 ctx.report(
                     &registry::PREFER_LET_ELSE,
                     spanned.span,
-                    "`let x = match ...` with a diverging wildcard arm can use `let ... else`",
+                    "`let x = match ...` with a diverging fallback arm can use `let ... else`",
                 );
             }
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *val_id,
-                in_loop,
-                in_fallible_fn,
-            );
+            walk_expr(ctx, typed, file_id, ast, src, *val_id, clean_flags);
             if let Some(fb) = fallback {
-                walk_expr(ctx, typed, file_id, ast, src, *fb, in_loop, in_fallible_fn);
+                walk_expr(ctx, typed, file_id, ast, src, *fb, clean_flags);
             }
         }
         StmtKind::Defer(e) => {
-            walk_expr(ctx, typed, file_id, ast, src, *e, in_loop, in_fallible_fn);
+            walk_expr(ctx, typed, file_id, ast, src, *e, clean_flags);
         }
         StmtKind::With(h) => {
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                h.value,
-                in_loop,
-                in_fallible_fn,
-            );
+            walk_expr(ctx, typed, file_id, ast, src, h.value, clean_flags);
         }
         StmtKind::Expr(e) => {
-            walk_expr(ctx, typed, file_id, ast, src, *e, in_loop, in_fallible_fn);
+            // `prefer_let_else`: statement `if let Pat = expr { ... } else { <never> }`
+            if ctx.may_fire(&registry::PREFER_LET_ELSE)
+                && let Expr::If {
+                    is_meta: false,
+                    condition: Condition::Binding { .. },
+                    yes,
+                    no: Some(no_id),
+                } = &ast.expr(*e).value
+                && !matches!(ast.expr(*no_id).value, Expr::If { .. })
+                && typed.types.get(&ast.expr(*no_id).span) == Some(&Ty::Never)
+                && typed.types.get(&ast.expr(*yes).span) != Some(&Ty::Never)
+            {
+                ctx.report(
+                    &registry::PREFER_LET_ELSE,
+                    spanned.span,
+                    "`if let ... else` with a diverging `else` branch can use `let ... else`",
+                );
+            }
+            walk_expr(ctx, typed, file_id, ast, src, *e, clean_flags);
         }
         _ => {}
     }
@@ -287,32 +343,24 @@ fn walk_expr(
     ast: &Ast,
     src: &str,
     expr_id: ExprId,
-    in_loop: bool,
-    in_fallible_fn: bool,
+    flags: WalkFlags<'_>,
 ) {
     let spanned = ast.expr(expr_id);
     let span = spanned.span;
     if ctx.is_in_pruned_meta_branch(span) {
         return;
     }
+    let clean_flags = flags.clear_suppress();
 
     match &spanned.value {
         Expr::Block {
             statements,
             helpers,
         } => {
-            check_block_statements(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                statements,
-                in_loop,
-                in_fallible_fn,
-            );
+            check_block_statements(ctx, typed, file_id, ast, src, statements, clean_flags);
+            let helper_flags = clean_flags.reset_fn();
             for &h in helpers {
-                walk_stmt(ctx, typed, file_id, ast, src, h, false, false);
+                walk_stmt(ctx, typed, file_id, ast, src, h, helper_flags);
             }
         }
         Expr::With {
@@ -321,29 +369,12 @@ fn walk_expr(
             helpers,
         } => {
             for h in handlers {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    h.value,
-                    in_loop,
-                    in_fallible_fn,
-                );
+                walk_expr(ctx, typed, file_id, ast, src, h.value, clean_flags);
             }
-            check_block_statements(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                statements,
-                in_loop,
-                in_fallible_fn,
-            );
+            check_block_statements(ctx, typed, file_id, ast, src, statements, clean_flags);
+            let helper_flags = clean_flags.reset_fn();
             for &h in helpers {
-                walk_stmt(ctx, typed, file_id, ast, src, h, false, false);
+                walk_stmt(ctx, typed, file_id, ast, src, h, helper_flags);
             }
         }
         Expr::Binary { op, left, right } => {
@@ -351,6 +382,22 @@ fn walk_expr(
             let r_span = ast.expr(*right).span;
             let l_txt = src.get(l_span.start..l_span.end).unwrap_or("").trim();
             let r_txt = src.get(r_span.start..r_span.end).unwrap_or("").trim();
+
+            // `redundant_checked_access_fallback`: `xs?[i] ?? fb` / `m?[k] ?? fb` when proved in bounds/present.
+            let mut suppress_left_checked = None;
+            if op.value == "??"
+                && matches!(ast.expr(*left).value, Expr::Index { safe: true, .. })
+                && typed.proved_checked_ops.contains(&l_span)
+                && ctx.may_fire(&registry::REDUNDANT_CHECKED_ACCESS_FALLBACK)
+            {
+                suppress_left_checked = Some(l_span);
+                ctx.report(
+                    &registry::REDUNDANT_CHECKED_ACCESS_FALLBACK,
+                    span,
+                    "checked `?[...]` access with `??` fallback is redundant because the access is already statically proved in bounds/present",
+                )
+                .with_help("use direct `[...]` indexing without `??`");
+            }
 
             // `self_assignment`: `x = x`
             if op.value == "="
@@ -366,7 +413,7 @@ fn walk_expr(
             }
 
             // `string_concat_in_loop`: `s = "{s}..."` on outer var str in loop.
-            if in_loop
+            if clean_flags.in_loop
                 && op.value == "="
                 && matches!(typed.types.get(&l_span), Some(Ty::Str))
                 && let Expr::Interpolated(parts) = &ast.expr(*right).value
@@ -470,26 +517,12 @@ fn walk_expr(
                 .with_fix(fix);
             }
 
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *left,
-                in_loop,
-                in_fallible_fn,
-            );
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *right,
-                in_loop,
-                in_fallible_fn,
-            );
+            let left_flags = WalkFlags {
+                suppress_checked_index_span: suppress_left_checked,
+                ..clean_flags
+            };
+            walk_expr(ctx, typed, file_id, ast, src, *left, left_flags);
+            walk_expr(ctx, typed, file_id, ast, src, *right, clean_flags);
         }
         Expr::If {
             is_meta,
@@ -603,24 +636,15 @@ fn walk_expr(
             }
             match condition {
                 Condition::Expr(c) => {
-                    walk_expr(ctx, typed, file_id, ast, src, *c, in_loop, in_fallible_fn);
+                    walk_expr(ctx, typed, file_id, ast, src, *c, clean_flags);
                 }
                 Condition::Binding { value, .. } => {
-                    walk_expr(
-                        ctx,
-                        typed,
-                        file_id,
-                        ast,
-                        src,
-                        *value,
-                        in_loop,
-                        in_fallible_fn,
-                    );
+                    walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
                 }
             }
-            walk_expr(ctx, typed, file_id, ast, src, *yes, in_loop, in_fallible_fn);
+            walk_expr(ctx, typed, file_id, ast, src, *yes, clean_flags);
             if let Some(n) = no {
-                walk_expr(ctx, typed, file_id, ast, src, *n, in_loop, in_fallible_fn);
+                walk_expr(ctx, typed, file_id, ast, src, *n, clean_flags);
             }
         }
         Expr::RecurLoop {
@@ -629,146 +653,82 @@ fn walk_expr(
             body,
             exit,
         } => {
-            check_recur_lints(ctx, typed, ast, span, inits, *body, *exit);
+            check_recur_lints(
+                ctx,
+                typed,
+                ast,
+                src,
+                clean_flags.file_path,
+                span,
+                inits,
+                spec,
+                *body,
+                *exit,
+            );
             for init in inits {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    init.value,
-                    in_loop,
-                    in_fallible_fn,
-                );
+                walk_expr(ctx, typed, file_id, ast, src, init.value, clean_flags);
             }
+            let loop_flags = WalkFlags {
+                in_loop: true,
+                ..clean_flags
+            };
             for &h in &spec.helpers {
-                walk_stmt(ctx, typed, file_id, ast, src, h, true, in_fallible_fn);
+                walk_stmt(ctx, typed, file_id, ast, src, h, loop_flags);
             }
-            walk_expr(ctx, typed, file_id, ast, src, *body, true, in_fallible_fn);
+            walk_expr(ctx, typed, file_id, ast, src, *body, loop_flags);
             if let Some(exit) = exit {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    *exit,
-                    in_loop,
-                    in_fallible_fn,
-                );
+                walk_expr(ctx, typed, file_id, ast, src, *exit, clean_flags);
             }
         }
         Expr::RecurJump { args } => {
             for arg in args {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    arg.value,
-                    in_loop,
-                    in_fallible_fn,
-                );
+                walk_expr(ctx, typed, file_id, ast, src, arg.value, clean_flags);
             }
         }
         Expr::Match {
             is_meta,
+            mode,
             value,
             arms,
-            ..
         } => {
             if !*is_meta {
-                check_match_idioms(ctx, typed, file_id, ast, src, span, *value, arms);
-            }
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *value,
-                in_loop,
-                in_fallible_fn,
-            );
-            for arm in arms {
-                if let Some(g) = arm.guard {
-                    walk_expr(ctx, typed, file_id, ast, src, g, in_loop, in_fallible_fn);
-                }
-                walk_expr(
+                check_match_idioms(
                     ctx,
                     typed,
                     file_id,
                     ast,
                     src,
-                    arm.body,
-                    in_loop,
-                    in_fallible_fn,
+                    span,
+                    *mode,
+                    *value,
+                    arms,
+                    clean_flags,
                 );
+            }
+            walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
+            for arm in arms {
+                if let Some(g) = arm.guard {
+                    walk_expr(ctx, typed, file_id, ast, src, g, clean_flags);
+                }
+                walk_expr(ctx, typed, file_id, ast, src, arm.body, clean_flags);
             }
         }
         Expr::GuardMatch { arms, helpers, .. } => {
             for &h in helpers {
-                walk_stmt(ctx, typed, file_id, ast, src, h, in_loop, in_fallible_fn);
+                walk_stmt(ctx, typed, file_id, ast, src, h, clean_flags);
             }
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        walk_expr(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *condition,
-                            in_loop,
-                            in_fallible_fn,
-                        );
-                        walk_expr(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *body,
-                            in_loop,
-                            in_fallible_fn,
-                        );
+                        walk_expr(ctx, typed, file_id, ast, src, *condition, clean_flags);
+                        walk_expr(ctx, typed, file_id, ast, src, *body, clean_flags);
                     }
                     lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                        walk_expr(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *value,
-                            in_loop,
-                            in_fallible_fn,
-                        );
-                        walk_expr(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *body,
-                            in_loop,
-                            in_fallible_fn,
-                        );
+                        walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
+                        walk_expr(ctx, typed, file_id, ast, src, *body, clean_flags);
                     }
                     lang_syntax::syntax::GuardArm::Else(body) => {
-                        walk_expr(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *body,
-                            in_loop,
-                            in_fallible_fn,
-                        );
+                        walk_expr(ctx, typed, file_id, ast, src, *body, clean_flags);
                     }
                 }
             }
@@ -778,105 +738,127 @@ fn walk_expr(
             obligations,
             body,
         } => {
-            // `prefer_accessor_shorthand`: `\x -> x.a.b` → `\.a.b`
-            if params.len() == 1
-                && obligations.effects.is_empty()
+            let empty_obligations = obligations.effects.is_empty()
                 && obligations.state.is_empty()
                 && !obligations.open_effects
-                && !obligations.open_state
+                && !obligations.direct_open_effects
+                && !obligations.open_state;
+
+            // `prefer_accessor_shorthand`: `\x -> x.a.b` → `\.a.b`
+            if params.len() == 1
+                && empty_obligations
                 && let Some(p) = params.first()
                 && p.mode == Mode::Plain
                 && p.ty.is_none()
                 && p.default.is_none()
                 && !p.is_meta
+                && p.guards.is_empty()
                 && let Some(p_name) = &p.name
+                && ctx.may_fire(&registry::PREFER_ACCESSOR_SHORTHAND)
+                && let Some(chain) = extract_accessor_chain(ast, *body, &p_name.value)
             {
-                if ctx.may_fire(&registry::PREFER_ACCESSOR_SHORTHAND)
-                    && let Some(chain) = extract_accessor_chain(ast, *body, &p_name.value)
-                {
+                let fix = Fix {
+                    id: format!("prefer_accessor_shorthand:{}:{}", file_id.0, span.start),
+                    title: format!("Use accessor shorthand `\\{chain}`"),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(span, format!("\\{chain}"))],
+                    delta: None,
+                };
+                ctx.report(
+                    &registry::PREFER_ACCESSOR_SHORTHAND,
+                    span,
+                    format!("projection closure can use shorthand `\\{chain}`"),
+                )
+                .with_fix(fix);
+            }
+
+            // `redundant_closure`: `\-> f()`, `\x -> f(x)`, `\a, b -> f(a, b)` → `f`
+            if empty_obligations
+                && ctx.may_fire(&registry::REDUNDANT_CLOSURE)
+                && params.iter().all(|p| {
+                    p.mode == Mode::Plain
+                        && p.ty.is_none()
+                        && p.default.is_none()
+                        && !p.is_meta
+                        && p.guards.is_empty()
+                        && p.name.is_some()
+                })
+                && let Expr::Call { callee, args } = &ast.expr(*body).value
+                && args.len() == params.len()
+                && params.iter().zip(args.iter()).all(|(param, arg)| {
+                    if arg.name.is_none()
+                        && arg.mode == Mode::Plain
+                        && let Some(p_name) = &param.name
+                        && let Expr::Path(arg_p) = &ast.expr(arg.value).value
+                    {
+                        arg_p.segments.len() == 1
+                            && arg_p
+                                .segments
+                                .first()
+                                .is_some_and(|s| s.name.value == p_name.value)
+                    } else {
+                        false
+                    }
+                })
+                && let Expr::Path(callee_p) = &ast.expr(*callee).value
+                && let Some(def_id) = typed
+                    .hir
+                    .resolve(callee_p.span)
+                    .and_then(|r| r.definition())
+                && typed.hir.operation_effect(def_id).is_none()
+                && let def = typed.hir.definition(def_id)
+                && def.kind == DefinitionKind::Function
+                && let Some(sig) = typed.callables.get(&def_id)
+                && sig.parameters.len() == params.len()
+                && sig
+                    .parameters
+                    .iter()
+                    .all(|sp| sp.mode == Mode::Plain && !sp.is_meta && !sp.optional)
+                && !fn_is_meta_or_has_proofs(typed, def_id)
+            {
+                let callee_txt = src
+                    .get(callee_p.span.start..callee_p.span.end)
+                    .unwrap_or("");
+                if !callee_txt.is_empty() {
                     let fix = Fix {
-                        id: format!("prefer_accessor_shorthand:{}:{}", file_id.0, span.start),
-                        title: format!("Use accessor shorthand `\\{chain}`"),
+                        id: format!("redundant_closure:{}:{}", file_id.0, span.start),
+                        title: format!("Replace closure with `{callee_txt}`"),
                         safety: FixSafety::Safe,
                         kind: FixKind::Lint,
                         is_preferred: true,
                         is_organize_imports: false,
-                        edits: vec![TextEdit::new(span, format!("\\{chain}"))],
+                        edits: vec![TextEdit::new(span, callee_txt.to_owned())],
                         delta: None,
                     };
                     ctx.report(
-                        &registry::PREFER_ACCESSOR_SHORTHAND,
+                        &registry::REDUNDANT_CLOSURE,
                         span,
-                        format!("projection closure can use shorthand `\\{chain}`"),
+                        format!("redundant closure can be simplified to `{callee_txt}`"),
                     )
                     .with_fix(fix);
                 }
-
-                // `redundant_closure`: `\x -> f(x)` → `f`
-                if ctx.may_fire(&registry::REDUNDANT_CLOSURE)
-                    && let Expr::Call { callee, args } = &ast.expr(*body).value
-                    && args.len() == 1
-                    && let Some(arg0) = args.first()
-                    && arg0.name.is_none()
-                    && arg0.mode == Mode::Plain
-                    && let Expr::Path(arg_p) = &ast.expr(arg0.value).value
-                    && arg_p.segments.len() == 1
-                    && arg_p
-                        .segments
-                        .first()
-                        .is_some_and(|s| s.name.value == p_name.value)
-                    && let Expr::Path(callee_p) = &ast.expr(*callee).value
-                    && let Some(def_id) = typed
-                        .hir
-                        .resolve(callee_p.span)
-                        .and_then(|r| r.definition())
-                    && let def = typed.hir.definition(def_id)
-                    && def.kind == DefinitionKind::Function
-                    && let Some(sig) = typed.callables.get(&def_id)
-                    && sig.parameters.len() == 1
-                    && sig
-                        .parameters
-                        .first()
-                        .is_some_and(|sp| sp.mode == Mode::Plain && !sp.is_meta)
-                    && !fn_is_meta_or_has_proofs(typed, def_id)
-                {
-                    let callee_txt = src
-                        .get(callee_p.span.start..callee_p.span.end)
-                        .unwrap_or("");
-                    if !callee_txt.is_empty() {
-                        let fix = Fix {
-                            id: format!("redundant_closure:{}:{}", file_id.0, span.start),
-                            title: format!("Replace closure with `{callee_txt}`"),
-                            safety: FixSafety::Safe,
-                            kind: FixKind::Lint,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![TextEdit::new(span, callee_txt.to_owned())],
-                            delta: None,
-                        };
-                        ctx.report(
-                            &registry::REDUNDANT_CLOSURE,
-                            span,
-                            format!("redundant closure can be simplified to `{callee_txt}`"),
-                        )
-                        .with_fix(fix);
-                    }
-                }
             }
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *body,
-                in_loop,
-                in_fallible_fn,
-            );
+
+            let (cl_fallible, cl_option) = match typed.types.get(&span) {
+                Some(Ty::Callable(c)) => (
+                    c.result.is_result(&typed.hir),
+                    c.result.is_option(&typed.hir),
+                ),
+                _ => (false, false),
+            };
+            let body_flags = WalkFlags {
+                in_fallible_fn: cl_fallible,
+                in_option_fn: cl_option,
+                ..clean_flags
+            };
+            walk_expr(ctx, typed, file_id, ast, src, *body, body_flags);
         }
         Expr::Call { callee, args } => {
             // `panic_in_fallible_fn`
-            if in_fallible_fn
+            if clean_flags.in_fallible_fn
                 && ctx.may_fire(&registry::PANIC_IN_FALLIBLE_FN)
                 && let Expr::Path(p) = &ast.expr(*callee).value
                 && let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition())
@@ -889,27 +871,73 @@ fn walk_expr(
                 )
                 .with_help("consider returning `Err(...)` instead");
             }
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *callee,
-                in_loop,
-                in_fallible_fn,
-            );
+
+            // `set_len_via_to_array`: `len(Set::to_array(s))` → `len(s)`
+            if args.len() == 1
+                && ctx.may_fire(&registry::SET_LEN_VIA_TO_ARRAY)
+                && let Expr::Path(outer_p) = &ast.expr(*callee).value
+                && let Some(outer_def) =
+                    typed.hir.resolve(outer_p.span).and_then(|r| r.definition())
+                && typed.hir.intrinsic(outer_def) == Some(Intrinsic::Len)
+                && let Some(outer_arg) = args.first()
+                && outer_arg.name.is_none()
+                && let Expr::Call {
+                    callee: inner_callee,
+                    args: inner_args,
+                } = &ast.expr(outer_arg.value).value
+                && inner_args.len() == 1
+                && let Some(inner_arg) = inner_args.first()
+                && let Expr::Path(inner_p) = &ast.expr(*inner_callee).value
+                && let Some(inner_def_id) =
+                    typed.hir.resolve(inner_p.span).and_then(|r| r.definition())
+                && let inner_def = typed.hir.definition(inner_def_id)
+                && inner_def.name.value == "to_array"
+                && (typed.hir.primitive_module(inner_def_id) == Some("Set")
+                    || typed
+                        .hir
+                        .file(inner_def.name.span.file)
+                        .path
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .ends_with("std/set.ril")
+                    || typed
+                        .types
+                        .get(&ast.expr(inner_arg.value).span)
+                        .is_some_and(|t| t.is_set(&typed.hir)))
+            {
+                let callee_txt = src
+                    .get(outer_p.span.start..outer_p.span.end)
+                    .unwrap_or("len");
+                let inner_arg_span = ast.expr(inner_arg.value).span;
+                if let Some(arg_txt) = src.get(inner_arg_span.start..inner_arg_span.end) {
+                    let repl = match inner_arg.mode.as_str() {
+                        Some(mode_str) => format!("{callee_txt}({mode_str} {arg_txt})"),
+                        None => format!("{callee_txt}({arg_txt})"),
+                    };
+                    let fix = Fix {
+                        id: format!("set_len_via_to_array:{}:{}", file_id.0, span.start),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(span, repl.clone())],
+                        delta: None,
+                    };
+                    ctx.report(
+                        &registry::SET_LEN_VIA_TO_ARRAY,
+                        span,
+                        format!(
+                            "`{callee_txt}(Set::to_array(...))` allocates an intermediate array; use `{repl}` directly"
+                        ),
+                    )
+                    .with_fix(fix);
+                }
+            }
+
+            walk_expr(ctx, typed, file_id, ast, src, *callee, clean_flags);
             for a in args {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    a.value,
-                    in_loop,
-                    in_fallible_fn,
-                );
+                walk_expr(ctx, typed, file_id, ast, src, a.value, clean_flags);
             }
         }
         Expr::Raw(base) => {
@@ -949,16 +977,7 @@ fn walk_expr(
                     .with_fix(fix);
                 }
             }
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *base,
-                in_loop,
-                in_fallible_fn,
-            );
+            walk_expr(ctx, typed, file_id, ast, src, *base, clean_flags);
         }
         Expr::Wrap { path, args } => {
             // `needless_nominal_roundtrip`: `T::(w::_)` where `typeof(w) == T`
@@ -991,22 +1010,14 @@ fn walk_expr(
                 }
             }
             for a in args {
-                walk_expr(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    a.value,
-                    in_loop,
-                    in_fallible_fn,
-                );
+                walk_expr(ctx, typed, file_id, ast, src, a.value, clean_flags);
             }
         }
         Expr::Index { base, index, safe } => {
-            // `redundant_checked_access`: driven STRICTLY by DBM `proved_ops` (never heuristic!).
+            // `redundant_checked_access`: driven STRICTLY by DBM `proved_checked_ops` (never heuristic!).
             if *safe
-                && typed.proved_ops.contains(&span)
+                && flags.suppress_checked_index_span != Some(span)
+                && typed.proved_checked_ops.contains(&span)
                 && ctx.may_fire(&registry::REDUNDANT_CHECKED_ACCESS)
             {
                 ctx.report(
@@ -1016,26 +1027,8 @@ fn walk_expr(
                 )
                 .with_help("direct `[...]` indexing is statically safe here");
             }
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *base,
-                in_loop,
-                in_fallible_fn,
-            );
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *index,
-                in_loop,
-                in_fallible_fn,
-            );
+            walk_expr(ctx, typed, file_id, ast, src, *base, clean_flags);
+            walk_expr(ctx, typed, file_id, ast, src, *index, clean_flags);
         }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
@@ -1044,61 +1037,34 @@ fn walk_expr(
         | Expr::Transfer {
             value: Some(value), ..
         } => {
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *value,
-                in_loop,
-                in_fallible_fn,
-            );
+            walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
         }
         Expr::Pipeline { value, target, .. } => {
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *value,
-                in_loop,
-                in_fallible_fn,
-            );
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *target,
-                in_loop,
-                in_fallible_fn,
-            );
+            walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
+            walk_expr(ctx, typed, file_id, ast, src, *target, clean_flags);
         }
         Expr::Array(items) | Expr::Tuple(items) => {
             for &e in items {
-                walk_expr(ctx, typed, file_id, ast, src, e, in_loop, in_fallible_fn);
+                walk_expr(ctx, typed, file_id, ast, src, e, clean_flags);
             }
         }
         Expr::Map(entries) => {
             for &(k, v) in entries {
-                walk_expr(ctx, typed, file_id, ast, src, k, in_loop, in_fallible_fn);
-                walk_expr(ctx, typed, file_id, ast, src, v, in_loop, in_fallible_fn);
+                walk_expr(ctx, typed, file_id, ast, src, k, clean_flags);
+                walk_expr(ctx, typed, file_id, ast, src, v, clean_flags);
             }
         }
         Expr::Record { fields, .. } => {
             for f in fields {
                 if let Some(v) = f.value {
-                    walk_expr(ctx, typed, file_id, ast, src, v, in_loop, in_fallible_fn);
+                    walk_expr(ctx, typed, file_id, ast, src, v, clean_flags);
                 }
             }
         }
         Expr::Interpolated(parts) => {
             for p in parts {
                 if let StringPart::Interpolation(e) = p {
-                    walk_expr(ctx, typed, file_id, ast, src, *e, in_loop, in_fallible_fn);
+                    walk_expr(ctx, typed, file_id, ast, src, *e, clean_flags);
                 }
             }
         }
@@ -1114,8 +1080,7 @@ fn check_block_statements(
     ast: &Ast,
     src: &str,
     statements: &[StmtId],
-    in_loop: bool,
-    in_fallible_fn: bool,
+    flags: WalkFlags<'_>,
 ) {
     let mut diverged_at: Option<Span> = None;
     let last_idx = statements.len().saturating_sub(1);
@@ -1164,16 +1129,7 @@ fn check_block_statements(
             .with_fix(fix);
         }
 
-        walk_stmt(
-            ctx,
-            typed,
-            file_id,
-            ast,
-            src,
-            stmt_id,
-            in_loop,
-            in_fallible_fn,
-        );
+        walk_stmt(ctx, typed, file_id, ast, src, stmt_id, flags);
 
         if let StmtKind::Expr(e_id) = ast.stmt(stmt_id).value.kind
             && typed.types.get(&ast.expr(e_id).span) == Some(&Ty::Never)
@@ -1181,6 +1137,169 @@ fn check_block_statements(
             diverged_at = Some(s_span);
         }
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ManualQuestionMarkKind {
+    Result,
+    Option,
+}
+
+fn unwrap_refined_ty(mut ty: &Ty) -> &Ty {
+    while let Ty::Refined(inner, _) = ty {
+        ty = inner;
+    }
+    ty
+}
+
+fn unwrap_single_block_expr(ast: &Ast, id: ExprId) -> ExprId {
+    single_block_expr(ast, id).unwrap_or(id)
+}
+
+fn is_stdlib_non_test_file(typed: &TypedProgram, file_id: FileId, file_path: &str) -> bool {
+    if typed.hir.is_stdlib_file(file_id) {
+        return true;
+    }
+    let under_std = file_path.starts_with("std/") || file_path.contains("/std/");
+    let under_std_tests = file_path.starts_with("std/tests/") || file_path.contains("/std/tests/");
+    under_std && !under_std_tests
+}
+
+fn is_ctor_unit_identity_arm(
+    ast: &Ast,
+    pat_id: lang_syntax::syntax::PatternId,
+    body_id: ExprId,
+    ctor_name: &str,
+    payload_is_unit: bool,
+) -> bool {
+    let body = unwrap_single_block_expr(ast, body_id);
+    if is_ctor_name_with_single_binding(ast, pat_id, ctor_name, body) {
+        return true;
+    }
+    if !payload_is_unit || !is_unit_expr(ast, body) {
+        return false;
+    }
+    let Pattern::Constructor(p, Some(items)) = &ast.pattern(pat_id).value else {
+        return false;
+    };
+    if !p.segments.last().is_some_and(|s| s.name.value == ctor_name) {
+        return false;
+    }
+    items.is_empty()
+        || (items.len() == 1
+            && items.first().is_some_and(|&item| {
+                matches!(ast.pattern(item).value, Pattern::Unit | Pattern::Wildcard)
+            }))
+}
+
+fn is_err_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {
+    let Some(err_name) = single_ctor_binding_name(ast, pat_id, "Err") else {
+        return false;
+    };
+    let body = unwrap_single_block_expr(ast, body_id);
+    let Expr::Transfer {
+        kind: Transfer::Return,
+        value: Some(ret_val),
+    } = ast.expr(body).value
+    else {
+        return false;
+    };
+    let Expr::Call { callee, args } = &ast.expr(ret_val).value else {
+        return false;
+    };
+    is_ctor_path_name(ast, *callee, "Err")
+        && args.len() == 1
+        && args.first().is_some_and(|a| {
+            a.name.is_none() && a.mode == Mode::Plain && is_path_name(ast, a.value, &err_name)
+        })
+}
+
+fn is_none_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {
+    if !is_ctor_unit_pat(ast, pat_id, "None") {
+        return false;
+    }
+    let body = unwrap_single_block_expr(ast, body_id);
+    let Expr::Transfer {
+        kind: Transfer::Return,
+        value: Some(ret_val),
+    } = ast.expr(body).value
+    else {
+        return false;
+    };
+    is_ctor_path_name(ast, ret_val, "None")
+}
+
+fn classify_manual_question_mark(
+    typed: &TypedProgram,
+    ast: &Ast,
+    scrutinee: ExprId,
+    arms: &[lang_syntax::syntax::MatchArm],
+    in_option_fn: bool,
+) -> Option<ManualQuestionMarkKind> {
+    if arms.len() != 2 || arms.iter().any(|a| a.guard.is_some()) {
+        return None;
+    }
+    let (Some(a0), Some(a1)) = (arms.first(), arms.get(1)) else {
+        return None;
+    };
+    let scr_ty = typed.types.get(&ast.expr(scrutinee).span)?;
+    if let Some((ok_ty, _)) = scr_ty.as_result(&typed.hir) {
+        let ok_is_unit = matches!(unwrap_refined_ty(ok_ty), Ty::Unit);
+        let fwd = is_ctor_unit_identity_arm(ast, a0.pattern, a0.body, "Ok", ok_is_unit)
+            && is_err_return_arm(ast, a1.pattern, a1.body);
+        let rev = is_err_return_arm(ast, a0.pattern, a0.body)
+            && is_ctor_unit_identity_arm(ast, a1.pattern, a1.body, "Ok", ok_is_unit);
+        if fwd || rev {
+            return Some(ManualQuestionMarkKind::Result);
+        }
+    }
+    if in_option_fn && let Some(inner_ty) = scr_ty.as_option(&typed.hir) {
+        let inner_is_unit = matches!(unwrap_refined_ty(inner_ty), Ty::Unit);
+        let fwd = is_ctor_unit_identity_arm(ast, a0.pattern, a0.body, "Some", inner_is_unit)
+            && is_none_return_arm(ast, a1.pattern, a1.body);
+        let rev = is_none_return_arm(ast, a0.pattern, a0.body)
+            && is_ctor_unit_identity_arm(ast, a1.pattern, a1.body, "Some", inner_is_unit);
+        if fwd || rev {
+            return Some(ManualQuestionMarkKind::Option);
+        }
+    }
+    None
+}
+
+fn is_ctor_unit_pat(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, ctor: &str) -> bool {
+    matches!(
+        &ast.pattern(pat_id).value,
+        Pattern::Constructor(p, None) if p.segments.last().is_some_and(|s| s.name.value == ctor)
+    )
+}
+
+fn is_err_wildcard_pattern(ast: &Ast, pat_id: lang_syntax::syntax::PatternId) -> bool {
+    let Pattern::Constructor(p, Some(items)) = &ast.pattern(pat_id).value else {
+        return false;
+    };
+    p.segments.last().is_some_and(|s| s.name.value == "Err")
+        && items.len() == 1
+        && items
+            .first()
+            .is_some_and(|&item| matches!(ast.pattern(item).value, Pattern::Wildcard))
+}
+
+fn is_let_else_fallback_arm_pattern(ast: &Ast, pat_id: lang_syntax::syntax::PatternId) -> bool {
+    matches!(ast.pattern(pat_id).value, Pattern::Wildcard)
+        || is_ctor_unit_pat(ast, pat_id, "None")
+        || is_err_wildcard_pattern(ast, pat_id)
+}
+
+fn is_ctor_path_name(ast: &Ast, expr_id: ExprId, ctor: &str) -> bool {
+    matches!(
+        &ast.expr(expr_id).value,
+        Expr::Path(p) if p.segments.last().is_some_and(|s| s.name.value == ctor)
+            && (p.segments.len() == 1
+                || (p.segments.len() == 2
+                    && p.segments
+                        .first()
+                        .is_some_and(|s| matches!(s.name.value.as_str(), "Option" | "Result"))))
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1191,12 +1310,15 @@ fn check_match_idioms(
     ast: &Ast,
     src: &str,
     match_span: Span,
+    match_mode: Mode,
     scrutinee: ExprId,
     arms: &[lang_syntax::syntax::MatchArm],
+    flags: WalkFlags<'_>,
 ) {
     let scr_span = ast.expr(scrutinee).span;
     let scr_ty = typed.types.get(&scr_span);
     let scr_txt = src.get(scr_span.start..scr_span.end).unwrap_or("");
+    let is_std = is_stdlib_non_test_file(typed, file_id, flags.file_path);
 
     // `match_on_bool`
     if scr_ty == Some(&Ty::Bool)
@@ -1217,12 +1339,13 @@ fn check_match_idioms(
         );
     }
 
-    // `single_arm_match` on `?T` (exempt `!<T, E>` and linear types!).
+    // Option match idioms (exempt linear / must-consume types!).
     if arms.len() == 2
         && arms.iter().all(|a| a.guard.is_none())
         && scr_ty.is_some_and(|t| t.is_option(&typed.hir) && !typed.is_must_consume(t))
         && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
     {
+        // `single_arm_match`
         if is_ctor_name(ast, a0.pattern, "Some")
             && (is_ctor_name(ast, a1.pattern, "None")
                 || matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard))
@@ -1236,13 +1359,34 @@ fn check_match_idioms(
             );
         }
 
-        // `manual_fallback`: `match opt { Some(v) -> v; None -> fb }` → `opt ?? fb`
-        if is_ctor_name_with_single_binding(ast, a0.pattern, "Some", a0.body)
-            && is_ctor_name(ast, a1.pattern, "None")
-            && !contains_control_transfer(ast, a1.body)
+        // `manual_fallback` (`Option`): `match opt { Some(v) -> v; (None | _) -> fb }` → `opt ?? fb`
+        let opt_fb_body = if is_ctor_name_with_single_binding(
+            ast,
+            a0.pattern,
+            "Some",
+            unwrap_single_block_expr(ast, a0.body),
+        ) && (is_ctor_unit_pat(ast, a1.pattern, "None")
+            || matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard))
+        {
+            Some(a1.body)
+        } else if is_ctor_unit_pat(ast, a0.pattern, "None")
+            && is_ctor_name_with_single_binding(
+                ast,
+                a1.pattern,
+                "Some",
+                unwrap_single_block_expr(ast, a1.body),
+            )
+        {
+            Some(a0.body)
+        } else {
+            None
+        };
+        if let Some(fb_body) = opt_fb_body
+            && !contains_control_transfer(ast, fb_body)
+            && typed.types.get(&ast.expr(fb_body).span) != Some(&Ty::Never)
             && ctx.may_fire(&registry::MANUAL_FALLBACK)
         {
-            let fb_span = ast.expr(a1.body).span;
+            let fb_span = ast.expr(fb_body).span;
             if let Some(fb_txt) = src.get(fb_span.start..fb_span.end) {
                 let fix = Fix {
                     id: format!("manual_fallback:{}:{}", file_id.0, match_span.start),
@@ -1264,6 +1408,7 @@ fn check_match_idioms(
         }
 
         // `manual_safe_nav`: `match opt { Some(v) -> Some(v.f); None -> None }`
+        let mut fired_safe_nav = false;
         if is_ctor_name(ast, a1.pattern, "None")
             && is_path_name(ast, a1.body, "None")
             && let Some(bound_name) = single_ctor_binding_name(ast, a0.pattern, "Some")
@@ -1284,6 +1429,7 @@ fn check_match_idioms(
                 .is_some_and(|t| t.is_option(&typed.hir))
             && ctx.may_fire(&registry::MANUAL_SAFE_NAV)
         {
+            fired_safe_nav = true;
             let repl = format!("{scr_txt}?.{}", field_name.value);
             let fix = Fix {
                 id: format!("manual_safe_nav:{}:{}", file_id.0, match_span.start),
@@ -1302,33 +1448,116 @@ fn check_match_idioms(
             )
             .with_fix(fix);
         }
+
+        // `manual_option_combinator`: `match opt { Some(v) -> Some(expr); None -> None }`
+        if !fired_safe_nav
+            && !is_std
+            && match_mode == Mode::Plain
+            && ctx.may_fire(&registry::MANUAL_OPTION_COMBINATOR)
+        {
+            let opt_map_pair = if is_ctor_unit_pat(ast, a1.pattern, "None")
+                && is_ctor_path_name(ast, unwrap_single_block_expr(ast, a1.body), "None")
+            {
+                Some(a0)
+            } else if is_ctor_unit_pat(ast, a0.pattern, "None")
+                && is_ctor_path_name(ast, unwrap_single_block_expr(ast, a0.body), "None")
+            {
+                Some(a1)
+            } else {
+                None
+            };
+            if let Some(some_arm) = opt_map_pair
+                && let Some(bound_name) = single_ctor_binding_name(ast, some_arm.pattern, "Some")
+                && let Expr::Call { callee, args } =
+                    &ast.expr(unwrap_single_block_expr(ast, some_arm.body)).value
+                && is_ctor_path_name(ast, *callee, "Some")
+                && args.len() == 1
+                && let Some(arg0) = args.first()
+                && arg0.name.is_none()
+                && arg0.mode == Mode::Plain
+            {
+                let inner = arg0.value;
+                let is_bare_v = is_path_name(ast, inner, &bound_name);
+                let is_v_field = matches!(
+                    &ast.expr(inner).value,
+                    Expr::Member {
+                        base,
+                        member: lang_syntax::syntax::Member::Name(_),
+                        safe: false,
+                    } if is_path_name(ast, *base, &bound_name)
+                );
+                if !is_bare_v && !is_v_field && !contains_control_transfer(ast, inner) {
+                    let inner_span = ast.expr(inner).span;
+                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                    ctx.report(
+                        &registry::MANUAL_OPTION_COMBINATOR,
+                        match_span,
+                        "manual `Option` mapping `match` can use `Options::map`",
+                    )
+                    .with_help(format!(
+                        "consider `Options::map({scr_txt}, \\{bound_name} -> {inner_txt})`"
+                    ));
+                }
+            }
+        }
     }
 
-    // `manual_question_mark`: `match e { Ok(v) -> v; Err(err) -> return Err(err) }`
-    if arms.len() == 2
+    // `manual_fallback` (`Result`): `match r { Ok(v) -> v; (Err(_) | _) -> fb }` → `Results::ok(r) ?? fb`
+    if !is_std
+        && arms.len() == 2
         && arms.iter().all(|a| a.guard.is_none())
-        && scr_ty.is_some_and(|t| t.is_result(&typed.hir))
+        && scr_ty.is_some_and(|t| t.is_result(&typed.hir) && !typed.is_must_consume(t))
+        && ctx.may_fire(&registry::MANUAL_FALLBACK)
         && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
-        && is_ctor_name_with_single_binding(ast, a0.pattern, "Ok", a0.body)
-        && let Some(err_name) = single_ctor_binding_name(ast, a1.pattern, "Err")
-        && let Expr::Transfer {
-            kind: Transfer::Return,
-            value: Some(ret_val),
-        } = ast.expr(a1.body).value
-        && let Expr::Call { callee, args } = &ast.expr(ret_val).value
-        && is_path_name(ast, *callee, "Err")
-        && args.len() == 1
-        && args
-            .first()
-            .is_some_and(|a| is_path_name(ast, a.value, &err_name))
-        && ctx.may_fire(&registry::MANUAL_QUESTION_MARK)
     {
-        ctx.report(
-            &registry::MANUAL_QUESTION_MARK,
-            match_span,
-            "trivial `Result` propagation `match` can use `?`",
-        )
-        .with_help(format!("consider replacing with `{scr_txt}?`"));
+        let res_fb_body = if is_ctor_name_with_single_binding(
+            ast,
+            a0.pattern,
+            "Ok",
+            unwrap_single_block_expr(ast, a0.body),
+        ) && (is_err_wildcard_pattern(ast, a1.pattern)
+            || matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard))
+        {
+            Some(a1.body)
+        } else if is_err_wildcard_pattern(ast, a0.pattern)
+            && is_ctor_name_with_single_binding(
+                ast,
+                a1.pattern,
+                "Ok",
+                unwrap_single_block_expr(ast, a1.body),
+            )
+        {
+            Some(a0.body)
+        } else {
+            None
+        };
+        if let Some(fb_body) = res_fb_body
+            && !contains_control_transfer(ast, fb_body)
+            && typed.types.get(&ast.expr(fb_body).span) != Some(&Ty::Never)
+        {
+            let fb_span = ast.expr(fb_body).span;
+            let fb_txt = src.get(fb_span.start..fb_span.end).unwrap_or("...");
+            ctx.report(
+                &registry::MANUAL_FALLBACK,
+                match_span,
+                "manual `Result` fallback `match` can use `Results::ok(...) ?? ...`",
+            )
+            .with_help(format!("consider `Results::ok({scr_txt}) ?? {fb_txt}`"));
+        }
+    }
+
+    // `manual_question_mark`: `Result` (`Ok(v)/Ok(())/Ok(_)` + `Err(e) -> return Err(e)`)
+    // and `Option` (`Some(v) -> v` + `None -> return None`, only in `?T`-returning fns).
+    if ctx.may_fire(&registry::MANUAL_QUESTION_MARK)
+        && let Some(kind) =
+            classify_manual_question_mark(typed, ast, scrutinee, arms, flags.in_option_fn)
+    {
+        let msg = match kind {
+            ManualQuestionMarkKind::Result => "trivial `Result` propagation `match` can use `?`",
+            ManualQuestionMarkKind::Option => "trivial `Option` propagation `match` can use `?`",
+        };
+        ctx.report(&registry::MANUAL_QUESTION_MARK, match_span, msg)
+            .with_help(format!("consider replacing with `{scr_txt}?`"));
     }
 
     // `identical_branches` across adjacent match arms (when neither binds new names).
@@ -1379,6 +1608,10 @@ fn is_pure_syntactic(ast: &Ast, id: ExprId) -> bool {
 
 fn is_zero_int(ast: &Ast, id: ExprId) -> bool {
     matches!(&ast.expr(id).value, Expr::Literal(l) if l.kind == LiteralKind::Int && l.text == "0")
+}
+
+fn is_one_int(ast: &Ast, id: ExprId) -> bool {
+    matches!(&ast.expr(id).value, Expr::Literal(l) if l.kind == LiteralKind::Int && l.text == "1")
 }
 
 fn is_bool_lit(ast: &Ast, id: ExprId, expected: bool) -> bool {
@@ -1445,6 +1678,8 @@ fn fn_is_meta_or_has_proofs(typed: &TypedProgram, def_id: lang_hir::DefinitionId
     match &ast.stmt(stmt_id).value.kind {
         StmtKind::Function(fun) => {
             fun.is_meta
+                || fun.signature.is_ctl
+                || !fun.signature.where_proofs.is_empty()
                 || fun
                     .signature
                     .params
@@ -1513,17 +1748,87 @@ fn is_unit_expr(ast: &Ast, id: ExprId) -> bool {
 fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
     match &ast.expr(id).value {
         Expr::Transfer { .. } | Expr::RecurJump { .. } => true,
-        Expr::Block { statements, .. } => {
+        Expr::Unary { op, value } => op.value == "?" || contains_control_transfer(ast, *value),
+        Expr::Binary { left, right, .. } => {
+            contains_control_transfer(ast, *left) || contains_control_transfer(ast, *right)
+        }
+        Expr::Pipeline {
+            value,
+            target,
+            propagate,
+            ..
+        } => {
+            *propagate
+                || contains_control_transfer(ast, *value)
+                || contains_control_transfer(ast, *target)
+        }
+        Expr::Call { callee, args } => {
+            contains_control_transfer(ast, *callee)
+                || args.iter().any(|a| contains_control_transfer(ast, a.value))
+        }
+        Expr::Wrap { args, .. } => args.iter().any(|a| contains_control_transfer(ast, a.value)),
+        Expr::Raw(e) | Expr::Cast { value: e, .. } | Expr::Member { base: e, .. } => {
+            contains_control_transfer(ast, *e)
+        }
+        Expr::Index { base, index, .. } => {
+            contains_control_transfer(ast, *base) || contains_control_transfer(ast, *index)
+        }
+        Expr::Range { start, end, .. } => {
+            start.is_some_and(|e| contains_control_transfer(ast, e))
+                || end.is_some_and(|e| contains_control_transfer(ast, e))
+        }
+        Expr::Array(items) | Expr::Tuple(items) => {
+            items.iter().any(|&e| contains_control_transfer(ast, e))
+        }
+        Expr::Map(entries) => entries
+            .iter()
+            .any(|&(k, v)| contains_control_transfer(ast, k) || contains_control_transfer(ast, v)),
+        Expr::Record { fields, .. } => fields
+            .iter()
+            .any(|f| f.value.is_some_and(|v| contains_control_transfer(ast, v))),
+        Expr::Interpolated(parts) => parts.iter().any(
+            |p| matches!(p, StringPart::Interpolation(e) if contains_control_transfer(ast, *e)),
+        ),
+        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             statements.iter().any(|&s| match ast.stmt(s).value.kind {
-                StmtKind::Expr(e) => contains_control_transfer(ast, e),
-                StmtKind::Binding { value: Some(e), .. } => contains_control_transfer(ast, e),
+                StmtKind::Expr(e) | StmtKind::Defer(e) => contains_control_transfer(ast, e),
+                StmtKind::Binding {
+                    value, fallback, ..
+                } => {
+                    value.is_some_and(|e| contains_control_transfer(ast, e))
+                        || fallback.is_some_and(|e| contains_control_transfer(ast, e))
+                }
                 _ => false,
             })
         }
-        Expr::If { yes, no, .. } => {
-            contains_control_transfer(ast, *yes)
+        Expr::If {
+            condition, yes, no, ..
+        } => {
+            let cond_has = match condition {
+                Condition::Expr(e) | Condition::Binding { value: e, .. } => {
+                    contains_control_transfer(ast, *e)
+                }
+            };
+            cond_has
+                || contains_control_transfer(ast, *yes)
                 || no.is_some_and(|n| contains_control_transfer(ast, n))
         }
+        Expr::Match { value, arms, .. } => {
+            contains_control_transfer(ast, *value)
+                || arms.iter().any(|a| {
+                    a.guard.is_some_and(|g| contains_control_transfer(ast, g))
+                        || contains_control_transfer(ast, a.body)
+                })
+        }
+        Expr::GuardMatch { arms, .. } => arms.iter().any(|a| match a {
+            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                contains_control_transfer(ast, *condition) || contains_control_transfer(ast, *body)
+            }
+            lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                contains_control_transfer(ast, *value) || contains_control_transfer(ast, *body)
+            }
+            lang_syntax::syntax::GuardArm::Else(body) => contains_control_transfer(ast, *body),
+        }),
         _ => false,
     }
 }
@@ -2056,12 +2361,103 @@ fn check_proof_placement(
     }
 }
 
+fn is_path_to_def(typed: &TypedProgram, ast: &Ast, id: ExprId, def: DefinitionId) -> bool {
+    matches!(
+        &ast.expr(id).value,
+        Expr::Path(p) if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(def)
+    )
+}
+
+fn is_var_plus_one(typed: &TypedProgram, ast: &Ast, id: ExprId, def: DefinitionId) -> bool {
+    matches!(
+        &ast.expr(id).value,
+        Expr::Binary { op, left, right }
+            if op.value == "+"
+                && ((is_path_to_def(typed, ast, *left, def) && is_one_int(ast, *right))
+                    || (is_one_int(ast, *left) && is_path_to_def(typed, ast, *right, def)))
+    )
+}
+
+fn is_low_layer_array_stdlib(file_path: &str) -> bool {
+    file_path.ends_with("std/core.ril")
+        || file_path.ends_with("std/meta.ril")
+        || file_path.ends_with("std/proof.ril")
+        || file_path.ends_with("std/array.ril")
+}
+
+fn is_array_push_callee(typed: &TypedProgram, ast: &Ast, callee: ExprId) -> bool {
+    let Expr::Path(p) = &ast.expr(callee).value else {
+        return false;
+    };
+    let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition()) else {
+        return false;
+    };
+    let def = typed.hir.definition(def_id);
+    def.name.value == "push"
+        && (typed.hir.primitive_module(def_id) == Some("Array")
+            || typed
+                .hir
+                .file(def.name.span.file)
+                .path
+                .to_string_lossy()
+                .replace('\\', "/")
+                .ends_with("std/array.ril"))
+}
+
+fn len_of_expr_mode(
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    len_expr: ExprId,
+    target_expr: ExprId,
+) -> Option<Mode> {
+    let Expr::Call { callee, args } = &ast.expr(len_expr).value else {
+        return None;
+    };
+    if args.len() != 1 {
+        return None;
+    }
+    let arg0 = args.first()?;
+    if arg0.name.is_some() || !matches!(arg0.mode, Mode::Plain | Mode::Ref) {
+        return None;
+    }
+    let Expr::Path(callee_p) = &ast.expr(*callee).value else {
+        return None;
+    };
+    let is_len = typed
+        .hir
+        .resolve(callee_p.span)
+        .and_then(|r| r.definition())
+        .is_some_and(|d| typed.hir.intrinsic(d) == Some(Intrinsic::Len));
+    if !is_len {
+        return None;
+    }
+    if let (Expr::Path(a_p), Expr::Path(t_p)) =
+        (&ast.expr(arg0.value).value, &ast.expr(target_expr).value)
+        && let (Some(a_def), Some(t_def)) = (
+            typed.hir.resolve(a_p.span).and_then(|r| r.definition()),
+            typed.hir.resolve(t_p.span).and_then(|r| r.definition()),
+        )
+    {
+        return (a_def == t_def).then_some(arg0.mode);
+    }
+    let a_span = ast.expr(arg0.value).span;
+    let t_span = ast.expr(target_expr).span;
+    let a_txt = src.get(a_span.start..a_span.end).map(str::trim);
+    let t_txt = src.get(t_span.start..t_span.end).map(str::trim);
+    (a_txt.is_some() && a_txt == t_txt).then_some(arg0.mode)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn check_recur_lints(
     ctx: &mut LintContext<'_>,
     typed: &TypedProgram,
     ast: &Ast,
+    src: &str,
+    file_path: &str,
     loop_span: Span,
     inits: &[lang_syntax::syntax::RecurInit],
+    spec: &lang_syntax::syntax::LoopSpec,
     body: ExprId,
     exit: Option<ExprId>,
 ) {
@@ -2069,7 +2465,19 @@ fn check_recur_lints(
     let want_invariant = ctx.may_fire(&registry::RECUR_INVARIANT_SLOT);
     let want_swap = ctx.may_fire(&registry::RECUR_ARG_SWAP);
     let want_missing = ctx.may_fire(&registry::MISSING_RECUR_IN_UNIT_BRANCH);
-    if !want_trivial && !want_invariant && !want_swap && !want_missing {
+    let want_single_cursor = ctx.may_fire(&registry::RECUR_SINGLE_CURSOR);
+    let want_named_partial = ctx.may_fire(&registry::RECUR_NAMED_PARTIAL_UPDATE);
+    let want_array_extend = ctx.may_fire(&registry::MANUAL_ARRAY_EXTEND);
+    let want_array_slice = ctx.may_fire(&registry::MANUAL_ARRAY_SLICE);
+    if !want_trivial
+        && !want_invariant
+        && !want_swap
+        && !want_missing
+        && !want_single_cursor
+        && !want_named_partial
+        && !want_array_extend
+        && !want_array_slice
+    {
         return;
     }
 
@@ -2462,6 +2870,378 @@ fn check_recur_lints(
             }
         }
         check_unit_branches(ctx, typed, ast, body, true);
+    }
+
+    // 5. `manual_array_extend` & `manual_array_slice`
+    let mut reported_array_copy_loop = false;
+    if (want_array_extend || want_array_slice)
+        && !is_low_layer_array_stdlib(file_path)
+        && inits.len() == 1
+        && exit.is_none()
+        && let Some(init) = inits.first()
+        && let Expr::Range {
+            start: Some(lo_expr),
+            end: Some(hi_expr),
+            inclusive: false,
+        } = &ast.expr(init.value).value
+    {
+        let pat_id = match &ast.pattern(init.pattern).value {
+            Pattern::Typed { pattern, .. } => *pattern,
+            _ => init.pattern,
+        };
+        let cursor_body = match &ast.pattern(pat_id).value {
+            Pattern::Binding(_, cursor_name) => typed
+                .hir
+                .resolve(cursor_name.span)
+                .and_then(|r| r.definition())
+                .map(|cdef| (cursor_name.value.as_str(), cdef, None, body)),
+            Pattern::RangeBind {
+                lo,
+                hi,
+                inclusive: false,
+            } => {
+                if let (Some(lo_def), Some(hi_def)) = (
+                    typed.hir.resolve(lo.span).and_then(|r| r.definition()),
+                    typed.hir.resolve(hi.span).and_then(|r| r.definition()),
+                ) && let top = unwrap_single_block_expr(ast, body)
+                    && let Expr::If {
+                        is_meta: false,
+                        condition: Condition::Expr(cond),
+                        yes,
+                        no: None,
+                    } = &ast.expr(top).value
+                    && let Expr::Binary { op, left, right } = &ast.expr(*cond).value
+                    && op.value == "<"
+                    && is_path_to_def(typed, ast, *left, lo_def)
+                    && is_path_to_def(typed, ast, *right, hi_def)
+                {
+                    Some((lo.value.as_str(), lo_def, Some(hi_def), *yes))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((cursor_name, cursor_def, end_def, eff_body)) = cursor_body
+            && let Expr::Block {
+                statements,
+                helpers,
+            } = &ast.expr(eff_body).value
+            && helpers.is_empty()
+            && statements.len() == 2
+            && let (Some(&s0), Some(&s1)) = (statements.first(), statements.get(1))
+            && let StmtKind::Expr(push_e) = ast.stmt(s0).value.kind
+            && let StmtKind::Expr(jump_e) = ast.stmt(s1).value.kind
+            && let Expr::Call {
+                callee: push_callee,
+                args: push_args,
+            } = &ast.expr(push_e).value
+            && is_array_push_callee(typed, ast, *push_callee)
+            && push_args.len() == 2
+            && let (Some(dst_arg), Some(elem_arg)) = (push_args.first(), push_args.get(1))
+            && dst_arg.name.is_none()
+            && dst_arg.mode == Mode::Mut
+            && elem_arg.name.is_none()
+            && elem_arg.mode == Mode::Plain
+            && let Expr::Index {
+                base: src_expr,
+                index: idx_expr,
+                safe: false,
+            } = &ast.expr(elem_arg.value).value
+            && is_path_to_def(typed, ast, *idx_expr, cursor_def)
+            && let Expr::RecurJump { args: jump_args } = &ast.expr(jump_e).value
+            && jump_args.len() == 1
+            && let Some(jarg) = jump_args.first()
+        {
+            let valid_jump = match end_def {
+                None => {
+                    (jarg.name.is_none()
+                        || jarg.name.as_ref().is_some_and(|n| n.value == cursor_name))
+                        && is_var_plus_one(typed, ast, jarg.value, cursor_def)
+                }
+                Some(hi_def) => {
+                    if let Some(jname) = &jarg.name {
+                        jname.value == cursor_name
+                            && is_var_plus_one(typed, ast, jarg.value, cursor_def)
+                    } else {
+                        matches!(
+                            &ast.expr(jarg.value).value,
+                            Expr::Range {
+                                start: Some(s),
+                                end: Some(e),
+                                inclusive: false,
+                            } if is_var_plus_one(typed, ast, *s, cursor_def)
+                                && is_path_to_def(typed, ast, *e, hi_def)
+                        )
+                    }
+                }
+            };
+            let src_span = ast.expr(*src_expr).span;
+            let dst_span = ast.expr(dst_arg.value).span;
+            let src_plain_array = typed.types.get(&src_span).is_some_and(|t| {
+                matches!(
+                    unwrap_refined_ty(t),
+                    Ty::Array(elem) if elem.mode.mode == Mode::Plain && !elem.mode.variable
+                )
+            });
+            let dst_plain_array = typed.types.get(&dst_span).is_some_and(|t| {
+                matches!(
+                    unwrap_refined_ty(t),
+                    Ty::Array(elem) if elem.mode.mode == Mode::Plain && !elem.mode.variable
+                )
+            });
+            if valid_jump && src_plain_array && dst_plain_array {
+                let dst_txt = src.get(dst_span.start..dst_span.end).unwrap_or("dst");
+                let src_txt = src.get(src_span.start..src_span.end).unwrap_or("src");
+                let lo_is_zero = is_zero_int(ast, *lo_expr);
+                let hi_src_len_mode = len_of_expr_mode(typed, ast, src, *hi_expr, *src_expr);
+                if lo_is_zero && let Some(src_mode) = hi_src_len_mode {
+                    if want_array_extend {
+                        let src_arg = match src_mode.as_str() {
+                            Some(m) => format!("{m} {src_txt}"),
+                            None => src_txt.to_owned(),
+                        };
+                        reported_array_copy_loop = true;
+                        ctx.report(
+                            &registry::MANUAL_ARRAY_EXTEND,
+                            loop_span,
+                            "manual `recur` loop pushing every element into an array can use `Array::extend`",
+                        )
+                        .with_help(format!("consider `Array::extend(mut {dst_txt}, {src_arg})`"));
+                    }
+                } else if want_array_slice {
+                    let lo_span = ast.expr(*lo_expr).span;
+                    let hi_span = ast.expr(*hi_expr).span;
+                    let lo_txt = src.get(lo_span.start..lo_span.end).unwrap_or("lo");
+                    let hi_txt = src.get(hi_span.start..hi_span.end).unwrap_or("hi");
+                    reported_array_copy_loop = true;
+                    ctx.report(
+                        &registry::MANUAL_ARRAY_SLICE,
+                        loop_span,
+                        "manual `recur` loop copying a contiguous subrange can use array slicing",
+                    )
+                    .with_help(format!(
+                        "consider `{src_txt}[{lo_txt}..{hi_txt}]` or `Array::extend(mut {dst_txt}, {src_txt}[{lo_txt}..{hi_txt}])`"
+                    ));
+                }
+            }
+        }
+    }
+
+    // 6. `recur_single_cursor`
+    if want_single_cursor && !reported_array_copy_loop && !jumps.is_empty() && exit.is_none() {
+        let top = unwrap_single_block_expr(ast, body);
+        if let Expr::If {
+            is_meta: false,
+            condition: Condition::Expr(cond),
+            yes,
+            no,
+        } = &ast.expr(top).value
+            && let Expr::Binary { op, left, right } = &ast.expr(*cond).value
+            && (no.is_some() || typed.types.get(&ast.expr(*yes).span) == Some(&Ty::Never))
+        {
+            for (slot_idx, init) in inits.iter().enumerate() {
+                if !matches!(
+                    ast.expr(init.value).value,
+                    Expr::Range {
+                        start: Some(_),
+                        end: Some(_),
+                        ..
+                    }
+                ) {
+                    continue;
+                }
+                let pat_id = match &ast.pattern(init.pattern).value {
+                    Pattern::Typed { pattern, .. } => *pattern,
+                    _ => init.pattern,
+                };
+                let Pattern::RangeBind { lo, hi, inclusive } = &ast.pattern(pat_id).value else {
+                    continue;
+                };
+                let expected_op = if *inclusive { "<=" } else { "<" };
+                if op.value != expected_op {
+                    continue;
+                }
+                let (Some(lo_def), Some(hi_def)) = (
+                    typed.hir.resolve(lo.span).and_then(|r| r.definition()),
+                    typed.hir.resolve(hi.span).and_then(|r| r.definition()),
+                ) else {
+                    continue;
+                };
+                if !is_path_to_def(typed, ast, *left, lo_def)
+                    || !is_path_to_def(typed, ast, *right, hi_def)
+                {
+                    continue;
+                }
+
+                // Verify `hi` is never changed on any jump and record excluded jump-end spans.
+                let mut excluded_hi_spans: std::collections::HashSet<Span> =
+                    std::collections::HashSet::new();
+                let mut hi_invariant = true;
+                for &(_, args) in &jumps {
+                    let is_named = args.iter().any(|a| a.name.is_some());
+                    if is_named {
+                        if let Some(hi_arg) = args
+                            .iter()
+                            .find(|a| a.name.as_ref().is_some_and(|n| n.value == hi.value))
+                        {
+                            if let Expr::Path(p) = &ast.expr(hi_arg.value).value
+                                && typed.hir.resolve(p.span).and_then(|r| r.definition())
+                                    == Some(hi_def)
+                            {
+                                excluded_hi_spans.insert(p.span);
+                            } else {
+                                hi_invariant = false;
+                                break;
+                            }
+                        }
+                    } else if let Some(slot_arg) = args.get(slot_idx)
+                        && let Expr::Range {
+                            start: Some(_),
+                            end: Some(end_expr),
+                            inclusive: jump_inc,
+                        } = &ast.expr(slot_arg.value).value
+                        && *jump_inc == *inclusive
+                        && let Expr::Path(p) = &ast.expr(*end_expr).value
+                        && typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(hi_def)
+                    {
+                        excluded_hi_spans.insert(p.span);
+                    } else {
+                        hi_invariant = false;
+                        break;
+                    }
+                }
+                if !hi_invariant {
+                    continue;
+                }
+
+                // Verify `hi` is never referenced anywhere in `yes`, `no`, `spec.invariants`,
+                // or `spec.helpers` (other than the unchanged jump endpoints).
+                let yes_refs_hi = typed
+                    .hir
+                    .references_within(ast.expr(*yes).span)
+                    .any(|(sp, def)| def == hi_def && !excluded_hi_spans.contains(&sp));
+                let no_refs_hi = no.is_some_and(|n| {
+                    typed
+                        .hir
+                        .references_within(ast.expr(n).span)
+                        .any(|(sp, def)| def == hi_def && !excluded_hi_spans.contains(&sp))
+                });
+                let inv_refs_hi = spec.invariants.iter().any(|wp| {
+                    typed
+                        .hir
+                        .references_within(wp.span)
+                        .any(|(_, def)| def == hi_def)
+                });
+                let helper_refs_hi = spec.helpers.iter().any(|&h| {
+                    typed
+                        .hir
+                        .references_within(ast.stmt(h).span)
+                        .any(|(_, def)| def == hi_def)
+                });
+                if yes_refs_hi || no_refs_hi || inv_refs_hi || helper_refs_hi {
+                    continue;
+                }
+
+                let dots = if *inclusive { "..=" } else { ".." };
+                ctx.report(
+                    &registry::RECUR_SINGLE_CURSOR,
+                    ast.pattern(init.pattern).span,
+                    format!(
+                        "two-endpoint range `{}{dots}{}` has invariant upper bound `{}` and can use single-cursor `as {}`",
+                        lo.value, hi.value, hi.value, lo.value
+                    ),
+                )
+                .with_help(format!(
+                    "rewrite to `recur ... as {}` and remove the outer `if {} {expected_op} {}` guard",
+                    lo.value, lo.value, hi.value
+                ));
+                break;
+            }
+        }
+    }
+
+    // 7. `recur_named_partial_update`
+    if want_named_partial && inits.len() >= 3 && !jumps.is_empty() {
+        enum SlotIdentity {
+            Single(DefinitionId),
+            Range {
+                lo: DefinitionId,
+                hi: DefinitionId,
+                inclusive: bool,
+            },
+            Other,
+        }
+        let slot_ids: Vec<SlotIdentity> = inits
+            .iter()
+            .map(|init| {
+                let pat_id = match &ast.pattern(init.pattern).value {
+                    Pattern::Typed { pattern, .. } => *pattern,
+                    _ => init.pattern,
+                };
+                match &ast.pattern(pat_id).value {
+                    Pattern::Binding(_, name) => typed
+                        .hir
+                        .resolve(name.span)
+                        .and_then(|r| r.definition())
+                        .map_or(SlotIdentity::Other, SlotIdentity::Single),
+                    Pattern::RangeBind { lo, hi, inclusive } => {
+                        match (
+                            typed.hir.resolve(lo.span).and_then(|r| r.definition()),
+                            typed.hir.resolve(hi.span).and_then(|r| r.definition()),
+                        ) {
+                            (Some(lo_def), Some(hi_def)) => SlotIdentity::Range {
+                                lo: lo_def,
+                                hi: hi_def,
+                                inclusive: *inclusive,
+                            },
+                            _ => SlotIdentity::Other,
+                        }
+                    }
+                    _ => SlotIdentity::Other,
+                }
+            })
+            .collect();
+
+        for &(jump_span, args) in &jumps {
+            if args.iter().any(|a| a.name.is_some()) || args.len() != inits.len() {
+                continue;
+            }
+            let mut unchanged = 0usize;
+            let mut changed = 0usize;
+            for (slot, arg) in slot_ids.iter().zip(args.iter()) {
+                let is_same = match slot {
+                    SlotIdentity::Single(def) => is_path_to_def(typed, ast, arg.value, *def),
+                    SlotIdentity::Range { lo, hi, inclusive } => matches!(
+                        &ast.expr(arg.value).value,
+                        Expr::Range {
+                            start: Some(s),
+                            end: Some(e),
+                            inclusive: inc,
+                        } if inc == inclusive
+                            && is_path_to_def(typed, ast, *s, *lo)
+                            && is_path_to_def(typed, ast, *e, *hi)
+                    ),
+                    SlotIdentity::Other => false,
+                };
+                if is_same {
+                    unchanged += 1;
+                } else {
+                    changed += 1;
+                }
+            }
+            if unchanged >= 2 && changed >= 1 {
+                ctx.report(
+                    &registry::RECUR_NAMED_PARTIAL_UPDATE,
+                    jump_span,
+                    format!(
+                        "positional `recur(...)` passes {unchanged} of {} slots unchanged; use named updates `recur(slot: expr)`",
+                        inits.len()
+                    ),
+                )
+                .with_help("pass only the changed slots by name, e.g. `recur(slot: next_val)`");
+            }
+        }
     }
 }
 
