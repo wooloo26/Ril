@@ -1135,3 +1135,215 @@ fn manual_array_extend_and_slice_distinguish_full_copy_subrange_and_transform() 
     );
     Ok(())
 }
+
+#[test]
+fn effects_default_lints_cover_mixed_io_unnecessary_ctl_untagged_test_and_callback()
+-> Result<(), String> {
+    let src = concat!(
+        "use std/fs\n",
+        "use std/io\n",
+        "use std/testing::(Test, tag)\n",
+        "\n",
+        "-- 1. mixed_ambient_io_and_capability: fires on helper, exempts with_host\n",
+        "pub fn bad_mix() @io @Io::Ops -> () {\n",
+        "    let td = Fs::temp_dir(\"x_\")\n",
+        "    match td { Ok(d) -> Fs::cleanup_temp_dir(d); Err(_) -> () }\n",
+        "    Io::println(\"hi\")\n",
+        "}\n",
+        "pub fn with_custom_host<T, @E>(via action: fn() @Io::Ops @E & -> infer T) @io @E -> infer T {\n",
+        "    with Io::with_host\n",
+        "    action()\n",
+        "}\n",
+        "\n",
+        "-- 2. unnecessary_ctl_op: fires on private strictly tail-resumptive ctl, exempts pub and aborting\n",
+        "eff PrivTail {\n",
+        "    ctl ask(x: int) -> int\n",
+        "}\n",
+        "eff PrivAbort {\n",
+        "    ctl stop(x: int) -> int\n",
+        "}\n",
+        "pub eff PubTail {\n",
+        "    ctl read() -> int\n",
+        "}\n",
+        "pub fn use_ctls() -> int {\n",
+        "    let a = with {\n",
+        "        ctl PrivTail::ask = \\x, k -> k(x + 1)\n",
+        "        PrivTail::ask(10)\n",
+        "    }\n",
+        "    let b = with {\n",
+        "        ctl PrivAbort::stop = \\x, _ -> x\n",
+        "        PrivAbort::stop(20)\n",
+        "    }\n",
+        "    let c = with {\n",
+        "        ctl PubTail::read = \\k -> k(30)\n",
+        "        PubTail::read()\n",
+        "    }\n",
+        "    a + b + c\n",
+        "}\n",
+        "\n",
+        "-- 3. io_in_untagged_test: fires on untagged @io test, exempts tagged & sub-tagged\n",
+        "meta(Test)\n",
+        "fn untagged_io_test() @io -> () {\n",
+        "    with Io::with_host\n",
+        "    Io::println(\"untagged\")\n",
+        "}\n",
+        "meta(Test, tag(\"os\"))\n",
+        "fn tagged_io_test() @io -> () {\n",
+        "    with Io::with_host\n",
+        "    Io::println(\"tagged\")\n",
+        "}\n",
+        "meta(tag(\"integration\"))\n",
+        "sub SubTagged {\n",
+        "    meta(Test)\n",
+        "    fn inherited_tag_io_test() @io -> () {\n",
+        "        with Io::with_host\n",
+        "        Io::println(\"inherited\")\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "-- 4. missing_open_effect_on_callback: fires on pub via callback omitting @/@fn/@E, exempts @ and non-via\n",
+        "pub fn bad_hof(via f: fn(int) -> int) -> int {\n",
+        "    f(1)\n",
+        "}\n",
+        "pub fn good_hof(via f: fn(int) @ -> int) -> int {\n",
+        "    f(1)\n",
+        "}\n",
+        "pub fn intentionally_pure(f: fn(int) -> int) -> int {\n",
+        "    f(1)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let count = |rule: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("mixed_ambient_io_and_capability").len(),
+        1,
+        "expected 1 mixed_ambient_io_and_capability, got: {:?}",
+        count("mixed_ambient_io_and_capability")
+    );
+    assert_eq!(
+        count("unnecessary_ctl_op").len(),
+        1,
+        "expected 1 unnecessary_ctl_op (PrivTail::ask only), got: {:?}",
+        count("unnecessary_ctl_op")
+    );
+    assert_eq!(
+        count("io_in_untagged_test").len(),
+        1,
+        "expected 1 io_in_untagged_test (untagged_io_test only), got: {:?}",
+        count("io_in_untagged_test")
+    );
+    assert_eq!(
+        count("missing_open_effect_on_callback").len(),
+        1,
+        "expected 1 missing_open_effect_on_callback (bad_hof only), got: {:?}",
+        count("missing_open_effect_on_callback")
+    );
+    Ok(())
+}
+
+#[test]
+fn effects_opt_in_lints_cover_ambient_io_mixed_computation_too_many_effects_and_pub_ctl()
+-> Result<(), String> {
+    let src = concat!(
+        "use std/env\n",
+        "use std/fs\n",
+        "use std/io\n",
+        "use std/process\n",
+        "use std/time\n",
+        "\n",
+        "pub eff Yield {\n",
+        "    ctl emit(x: int) -> ()\n",
+        "}\n",
+        "\n",
+        "pub fn exposes_ctl(x: int) @Yield -> () {\n",
+        "    Yield::emit(x)\n",
+        "}\n",
+        "\n",
+        "pub fn pub_ambient_io() @io -> () {\n",
+        "    with Io::with_host\n",
+        "    Io::println(\"hi\")\n",
+        "}\n",
+        "\n",
+        "pub fn many_effects() @Io::Ops @Fs::Read @Env::Ops @Time::Clock @Process::Ops -> () {\n",
+        "    let _ = Env::args()\n",
+        "    let _ = Fs::exists(\".\")\n",
+        "    let _ = Time::now_ms()\n",
+        "    let _ = Process::exec(\"true\", [])\n",
+        "    Io::println(\"done\")\n",
+        "}\n",
+        "\n",
+        "fn heavy_io(n: int) @io -> int {\n",
+        "    with Io::with_host\n",
+        "    let sum = recur 0..n as i, 0 as acc {\n",
+        "        let v = if i > 0 {\n",
+        "            i * 2\n",
+        "        } else {\n",
+        "            0\n",
+        "        }\n",
+        "        let w = if v > 10 {\n",
+        "            v - 1\n",
+        "        } else {\n",
+        "            v + 1\n",
+        "        }\n",
+        "        let z = if w > 20 {\n",
+        "            w\n",
+        "        } else {\n",
+        "            w + 2\n",
+        "        }\n",
+        "        Io::println(\"{z}\")\n",
+        "        recur(i + 1, acc + z)\n",
+        "    } else {\n",
+        "        acc\n",
+        "    }\n",
+        "    sum\n",
+        "}\n",
+    );
+    let mut cfg = LintConfig::default();
+    for rule in [
+        "ambient_io_in_pub_fn",
+        "mixed_io_and_computation",
+        "too_many_effects",
+        "pub_unhandled_ctl_effect",
+    ] {
+        cfg.rules.insert(rule.to_owned(), LintLevel::Warn);
+    }
+    let report = run(src, &cfg)?;
+    let count = |rule: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == rule)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        count("ambient_io_in_pub_fn").len(),
+        1,
+        "expected 1 ambient_io_in_pub_fn, got: {:?}",
+        count("ambient_io_in_pub_fn")
+    );
+    assert_eq!(
+        count("pub_unhandled_ctl_effect").len(),
+        1,
+        "expected 1 pub_unhandled_ctl_effect, got: {:?}",
+        count("pub_unhandled_ctl_effect")
+    );
+    assert_eq!(
+        count("too_many_effects").len(),
+        1,
+        "expected 1 too_many_effects, got: {:?}",
+        count("too_many_effects")
+    );
+    assert_eq!(
+        count("mixed_io_and_computation").len(),
+        1,
+        "expected 1 mixed_io_and_computation, got: {:?}",
+        count("mixed_io_and_computation")
+    );
+    Ok(())
+}

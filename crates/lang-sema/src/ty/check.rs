@@ -1691,18 +1691,21 @@ impl<'a> Checker<'a> {
         }
         let effects_ok = if !expected.effect_infers.is_empty() {
             // Union any effects of `actual` not already covered by `expected`'s explicit effects/vars
-            // into each effect inference variable on `expected`.
-            let extra_concrete: Vec<String> = actual
+            // into each effect inference variable on `expected`. Pure-spread composite effects
+            // expand into their constituent leaf effects so partial handlers discharge subsets.
+            let mut extra_concrete: Vec<String> = actual
                 .effects
                 .iter()
+                .flat_map(|eff| self.expand_pure_spread_effect(eff))
                 .filter(|eff| {
                     !expected
                         .effects
                         .iter()
                         .any(|cover| self.effect_covers(cover, eff))
                 })
-                .cloned()
                 .collect();
+            extra_concrete.sort();
+            extra_concrete.dedup();
             let extra_vars: Vec<DefinitionId> = actual
                 .effect_vars
                 .iter()
@@ -1731,25 +1734,33 @@ impl<'a> Checker<'a> {
             true
         } else if expected.direct_open_effects {
             !actual.open_effects
-                && actual.effects.iter().all(|eff| {
-                    expected
-                        .effects
-                        .iter()
-                        .any(|cover| self.effect_covers(cover, eff))
-                        || !self.effect_label_has_ctl(eff)
-                })
+                && actual
+                    .effects
+                    .iter()
+                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                    .all(|eff| {
+                        expected
+                            .effects
+                            .iter()
+                            .any(|cover| self.effect_covers(cover, &eff))
+                            || !self.effect_label_has_ctl(&eff)
+                    })
                 && actual.effect_vars.iter().all(|v| {
                     expected.effect_vars.contains(v) || self.hir.is_direct_effect_param(*v)
                 })
         } else {
             !actual.open_effects
                 && !actual.direct_open_effects
-                && actual.effects.iter().all(|effect| {
-                    expected
-                        .effects
-                        .iter()
-                        .any(|cover| self.effect_covers(cover, effect))
-                })
+                && actual
+                    .effects
+                    .iter()
+                    .flat_map(|effect| self.expand_pure_spread_effect(effect))
+                    .all(|effect| {
+                        expected
+                            .effects
+                            .iter()
+                            .any(|cover| self.effect_covers(cover, &effect))
+                    })
                 && actual
                     .effect_vars
                     .iter()
@@ -1809,13 +1820,17 @@ impl<'a> Checker<'a> {
             let direct_ctl_mismatch = expected.direct_open_effects
                 && !expected.open_effects
                 && (actual.open_effects
-                    || actual.effects.iter().any(|eff| {
-                        !expected
-                            .effects
-                            .iter()
-                            .any(|cover| self.effect_covers(cover, eff))
-                            && self.effect_label_has_ctl(eff)
-                    })
+                    || actual
+                        .effects
+                        .iter()
+                        .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                        .any(|eff| {
+                            !expected
+                                .effects
+                                .iter()
+                                .any(|cover| self.effect_covers(cover, &eff))
+                                && self.effect_label_has_ctl(&eff)
+                        })
                     || actual.effect_vars.iter().any(|v| {
                         !expected.effect_vars.contains(v) && !self.hir.is_direct_effect_param(*v)
                     }));

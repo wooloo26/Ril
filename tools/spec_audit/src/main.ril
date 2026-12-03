@@ -6,6 +6,7 @@ use std/env
 use std/fs
 use std/io
 use std/json
+use std/os
 use std/path
 use std/process
 use std/string
@@ -17,7 +18,7 @@ fn skip_hidden(name: str) -> bool {
     String::starts_with(name, ".") || name == "target" || name == "node_modules"
 }
 
-fn collect_ext(dir: str, ext: str) @io -> new []str {
+fn collect_ext(dir: str, ext: str) @Fs::Read -> new []str {
     if !Fs::is_dir(dir) {
         return []
     }
@@ -35,7 +36,7 @@ fn collect_ext(dir: str, ext: str) @io -> new []str {
     out
 }
 
-fn collect_case_files(dir: str) @io -> new []str {
+fn collect_case_files(dir: str) @Fs::Read -> new []str {
     if !Fs::is_dir(dir) {
         return []
     }
@@ -54,7 +55,11 @@ fn collect_case_files(dir: str) @io -> new []str {
     out
 }
 
-fn run_audit(root: str, json_mode: bool, check_std_docs: bool) @io -> new !<bool, str> {
+fn run_audit(
+    root: str,
+    json_mode: bool,
+    check_std_docs: bool,
+) @Fs::Read @Io::Ops -> new !<bool, str> {
     let spec_path = Path::join(root, "doc/SPEC.md")
     let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
     let spec_text = match Fs::read_text(spec_path) {
@@ -149,6 +154,7 @@ fn run_audit(root: str, json_mode: bool, check_std_docs: bool) @io -> new !<bool
 }
 
 fn main() @io -> () {
+    with Os::with_host
     let t0 = Time::now_ms()
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {

@@ -86,6 +86,7 @@ pub struct LintOptionsOverlay {
     pub max_args: Option<usize>,
     pub max_nesting: Option<usize>,
     pub max_lines: Option<usize>,
+    pub max_effects: Option<usize>,
     pub proof_placement: Option<lang_lint::ProofPlacement>,
 }
 
@@ -99,6 +100,9 @@ impl LintOptionsOverlay {
         }
         if let Some(v) = self.max_lines {
             target.max_lines = v;
+        }
+        if let Some(v) = self.max_effects {
+            target.max_effects = v;
         }
         if let Some(v) = self.proof_placement {
             target.proof_placement = v;
@@ -490,7 +494,7 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                     .map_err(|e| format!("ril.toml:{line_no}: {e}"))?;
             }
             "lint.options" => match key {
-                "max_args" | "max_nesting" | "max_lines" => {
+                "max_args" | "max_nesting" | "max_lines" | "max_effects" => {
                     let num = value.parse::<usize>().map_err(|_| {
                         format!(
                             "ril.toml:{line_no}: expected non-negative integer for `lint.options.{key}`"
@@ -508,6 +512,10 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         "max_lines" => {
                             manifest.lint.options.max_lines = num;
                             manifest.lint_options.max_lines = Some(num);
+                        }
+                        "max_effects" => {
+                            manifest.lint.options.max_effects = num;
+                            manifest.lint_options.max_effects = Some(num);
                         }
                         _ => {}
                     }

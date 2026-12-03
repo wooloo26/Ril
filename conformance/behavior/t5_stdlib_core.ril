@@ -14,6 +14,7 @@ use std/string
 use std/testing
 
 fn main() @io -> () {
+    with Io::with_host
     let mut b = String::builder()
     String::push_str(mut b, "你好")
     String::push_str(mut b, "，")

@@ -431,7 +431,8 @@ fn lsp_stdlib_bodyless_primitives_have_zero_diagnostics() -> Result<(), String> 
         "std/array.ril",
         "std/string.ril",
         "std/io.ril",
-        "std/file.ril",
+        "std/fs.ril",
+        "std/os.ril",
         "std/panic.ril",
     ];
     for rel in std_files {
@@ -598,7 +599,7 @@ fn demo() -> () {
         "should not recommend Array::map for str: {text_labels:?}"
     );
 
-    // `fallible |?> ` unwraps `!<str, str>` -> `str` and suggests `String::split` + auto-import `File::read`
+    // `fallible |?> ` unwraps `!<str, str>` -> `str` and suggests `String::split` + auto-import `Fs::read_text`
     let prop_items = frames
         .get(4)
         .and_then(|v| v.pointer("/result/items"))
@@ -612,15 +613,15 @@ fn demo() -> () {
         prop_labels.contains(&"String::split"),
         "expected unwrapped str suggestions for |?>, got: {prop_labels:?}"
     );
-    let file_read = prop_items
+    let fs_read = prop_items
         .iter()
-        .find(|it| it.get("label").and_then(Value::as_str) == Some("File::read"));
+        .find(|it| it.get("label").and_then(Value::as_str) == Some("Fs::read_text"));
     assert!(
-        file_read
+        fs_read
             .and_then(|it| it.pointer("/additionalTextEdits/0/newText"))
             .and_then(Value::as_str)
-            == Some("use std/file\n"),
-        "expected auto-import edit for File::read, got: {file_read:?}"
+            == Some("use std/fs\n"),
+        "expected auto-import edit for Fs::read_text, got: {fs_read:?}"
     );
 
     // `nums |> mut ` omits duplicate `mut` prefix on Array::push
@@ -739,7 +740,7 @@ fn main() -> () {
             "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 12, "character": 0 } }
         }
     })));
-    // id 8: codeAction quickfix for missing `use std/file`
+    // id 8: codeAction quickfix for missing `use std/fs`
     input.extend(frame_lsp(&json!({
         "jsonrpc": "2.0",
         "id": 8,
@@ -749,10 +750,10 @@ fn main() -> () {
             "range": { "start": { "line": 7, "character": 0 }, "end": { "line": 7, "character": 10 } },
             "context": {
                 "diagnostics": [{
-                    "range": { "start": { "line": 7, "character": 0 }, "end": { "line": 7, "character": 5 } },
+                    "range": { "start": { "line": 7, "character": 0 }, "end": { "line": 7, "character": 3 } },
                     "severity": 1,
                     "code": "E0204",
-                    "message": "cannot resolve File"
+                    "message": "cannot resolve Fs"
                 }]
             }
         }
@@ -841,7 +842,7 @@ fn main() -> () {
         "expected `: int` inlay hint, got: {hints:?}"
     );
 
-    // Code action quickfix imports `std/file`
+    // Code action quickfix imports `std/fs`
     let actions = frames
         .get(8)
         .and_then(|v| v.get("result"))
@@ -851,9 +852,9 @@ fn main() -> () {
         actions.iter().any(|a| {
             a.get("title")
                 .and_then(Value::as_str)
-                .is_some_and(|t| t.contains("std/file"))
+                .is_some_and(|t| t.contains("std/fs"))
         }),
-        "expected Import std/file code action, got: {actions:?}"
+        "expected Import std/fs code action, got: {actions:?}"
     );
     Ok(())
 }
@@ -877,6 +878,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "    head\n",
         "}\n",
         "fn main() @io -> () {\n",
+        "    with Io::with_host\n",
         "    let mut out = [1, 2]\n",
         "    let log_push = \\x: int -> {\n",
         "        Io::println(String::repr(x))\n",
@@ -981,7 +983,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     );
 
     // Inlay hints show implicit `@panic @abort @diverge ` on `strict_rec`,
-    // and `@io @diverge &up(mut out)` on `log_push` closure
+    // and `@std/io.ril::Ops &up(mut out)` on `log_push` closure
     let hints = frames
         .get(4)
         .and_then(|v| v.get("result"))
@@ -1000,7 +1002,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     assert!(
         labels
             .iter()
-            .any(|l| l.contains("@io") && l.contains("&up(mut out)")),
+            .any(|l| l.contains("@std/io.ril::Ops") && l.contains("&up(mut out)")),
         "expected closure effect/capture tail hint, got: {labels:?}"
     );
     Ok(())

@@ -94,25 +94,6 @@ runtime_functions! {
     fn lrt_neg(rt, a: Value) -> Value { unary(rt, "-", a) }
     fn lrt_not(rt, a: Value) -> Value { unary(rt, "!", a) }
     fn lrt_bit_not(rt, a: Value) -> Value { unary(rt, "~", a) }
-    fn lrt_file_read(rt, path: Value) -> Value {
-        let result = read_text(rt, path).map_err(str::to_owned).and_then(|path|
-            std::fs::read_to_string(path).map_err(|error| error.to_string()));
-        match result {
-            Ok(text) => {
-                let payload = rt.gc.alloc(Object::Str(RtStr::new(text)));
-                rt.gc.alloc(Object::Tag("Ok".into(), vec![payload]))
-            }
-            Err(error) => file_error(rt, error),
-        }
-    }
-    fn lrt_file_write(rt, path: Value, value: Value) -> Value {
-        let result = read_text(rt, path).and_then(|path| read_text(rt, value).map(|value| (path, value)))
-            .map_err(str::to_owned).and_then(|(path, value)| std::fs::write(path, value).map_err(|error| error.to_string()));
-        match result {
-            Ok(()) => rt.gc.alloc(Object::Tag("Ok".into(), vec![Value::UNIT])),
-            Err(error) => file_error(rt, error),
-        }
-    }
     fn lrt_time_now_ms(rt) -> Value {
         let ms = rt.now_ms();
         rt.gc.int_i64(ms)
@@ -602,11 +583,6 @@ runtime_functions! {
             .unwrap_or(0);
         rt.gc.int_i64(idx)
     }
-}
-
-fn file_error(rt: &mut Runtime, error: String) -> Value {
-    let payload = rt.gc.alloc(Object::Str(RtStr::new(error)));
-    rt.gc.alloc(Object::Tag("Err".into(), vec![payload]))
 }
 
 fn math_unary(rt: &mut Runtime, value: Value, op: fn(f64) -> f64) -> Value {

@@ -1092,7 +1092,7 @@ pub fn change(mut holder: .{ var marker: int, via child: Cell }) -> int {
 -- @case a_smaller_published_effect_set_is_compatible compat-pass
 -- @baseline
 use std/io
-pub fn report() @io -> () { Io::println("message") }
+pub fn report() @Io::Ops -> () { Io::println("message") }
 -- @revision
 pub fn report() -> () { () }
 
@@ -1101,7 +1101,7 @@ pub fn report() -> () { () }
 pub fn report() -> () { () }
 -- @revision
 use std/io
-pub fn report() @io -> () { Io::println("message") }
+pub fn report() @Io::Ops -> () { Io::println("message") }
 -- ^ E0552
 
 -- @case tightening_an_appended_callable_snapshot_contract_breaks_compatibility compat-fail E0552

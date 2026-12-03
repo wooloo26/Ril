@@ -1,4 +1,5 @@
--- Standard Fs module: host filesystem primitives, linear TempDir RAII, and mockable effect facade.
+-- Standard Fs module: capability-based filesystem effects (`Fs::Read`, `Fs::Write`, `Fs::Ops`),
+-- linear `TempDir` RAII, and host / in-memory handlers.
 
 use std/array
 use std/core
@@ -28,30 +29,23 @@ pub type Metadata = .{
     modified_ms: int,
 }
 
--- Reads the entire contents of `path` as raw `bytes` (`@io`).
-pub fn read_bytes(path: str) @io -> new !<bytes, str>
+fn read_bytes_raw(path: str) @io -> new !<bytes, str>
 
--- Writes raw `data` to `path`, creating or truncating it (`@io`).
-pub fn write_bytes(path: str, data: bytes) @io -> new !<(), str>
+fn write_bytes_raw(path: str, data: bytes) @io -> new !<(), str>
 
 fn read_dir_raw(path: str) @io -> new !<[](str, int), str>
 
 fn metadata_raw(path: str) @io -> new !<(int, int, bool, int), str>
 
--- Resolves all symlinks and returns the canonical absolute path (`@io`).
-pub fn canonicalize(path: str) @io -> new !<str, str>
+fn canonicalize_raw(path: str) @io -> new !<str, str>
 
--- Recursively creates directory `path` and any missing parents (`@io`).
-pub fn create_dir_all(path: str) @io -> new !<(), str>
+fn create_dir_all_raw(path: str) @io -> new !<(), str>
 
--- Removes the file at `path` (`@io`).
-pub fn remove_file(path: str) @io -> new !<(), str>
+fn remove_file_raw(path: str) @io -> new !<(), str>
 
--- Recursively removes directory `path` and all of its contents (`@io`).
-pub fn remove_dir_all(path: str) @io -> new !<(), str>
+fn remove_dir_all_raw(path: str) @io -> new !<(), str>
 
--- Renames or moves `from` to `to` (`@io`).
-pub fn rename(from: str, to: str) @io -> new !<(), str>
+fn rename_raw(from: str, to: str) @io -> new !<(), str>
 
 fn make_temp_dir(prefix: str) @io -> new !<str, str>
 
@@ -64,22 +58,7 @@ fn decode_kind(tag: int) -> new FileKind {
     }
 }
 
--- Reads the entire contents of `path` as UTF-8 text (`@io`).
-pub fn read_text(path: str) @io -> new !<str, str> {
-    let raw = read_bytes(path)?
-    match String::decode_utf8(raw) {
-        Some(text) -> Ok(text)
-        None -> Err("file is not valid UTF-8: {path}")
-    }
-}
-
--- Writes UTF-8 `text` to `path`, creating or truncating it (`@io`).
-pub fn write_text(path: str, text: str) @io -> new !<(), str> {
-    write_bytes(path, String::encode_utf8(text))
-}
-
--- Reads sorted entries of directory `path` (`@io`).
-pub fn read_dir(path: str) @io -> new !<[]DirEntry, str> {
+fn read_dir_host(path: str) @io -> new !<[]DirEntry, str> {
     let raw = read_dir_raw(path)?
     let mut out: []DirEntry = []
     recur 0..Core::len(raw) as i {
@@ -90,8 +69,7 @@ pub fn read_dir(path: str) @io -> new !<[]DirEntry, str> {
     Ok(out)
 }
 
--- Queries filesystem metadata for `path` (`@io`).
-pub fn metadata(path: str) @io -> new !<Metadata, str> {
+fn metadata_host(path: str) @io -> new !<Metadata, str> {
     let (tag, size, readonly, modified_ms) = metadata_raw(path)?
     Ok(
         Metadata.{
@@ -103,43 +81,125 @@ pub fn metadata(path: str) @io -> new !<Metadata, str> {
     )
 }
 
--- Reports whether `path` exists on disk (`@io`).
-pub fn exists(path: str) @io -> bool {
-    match metadata_raw(path) {
+-- Read-only filesystem capability effect.
+pub eff Read {
+    fn read_bytes(path: str) -> new !<bytes, str>
+    fn read_dir(path: str) -> new !<[]DirEntry, str>
+    fn metadata(path: str) -> new !<Metadata, str>
+    fn canonicalize(path: str) -> new !<str, str>
+}
+
+-- Mutating filesystem capability effect.
+pub eff Write {
+    fn write_bytes(path: str, data: bytes) -> new !<(), str>
+    fn create_dir_all(path: str) -> new !<(), str>
+    fn remove_file(path: str) -> new !<(), str>
+    fn remove_dir_all(path: str) -> new !<(), str>
+    fn rename(from: str, to: str) -> new !<(), str>
+}
+
+-- Composite read/write filesystem capability effect.
+pub eff Ops {
+    ..Read
+    ..Write
+}
+
+-- Reads the entire contents of `path` as raw `bytes` (`@Fs::Read`).
+pub fn read_bytes(path: str) @Read -> new !<bytes, str> {
+    Read::read_bytes(path)
+}
+
+-- Reads the entire contents of `path` as UTF-8 text (`@Fs::Read`).
+pub fn read_text(path: str) @Read -> new !<str, str> {
+    let raw = Read::read_bytes(path)?
+    match String::decode_utf8(raw) {
+        Some(text) -> Ok(text)
+        None -> Err("file is not valid UTF-8: {path}")
+    }
+}
+
+-- Reads sorted entries of directory `path` (`@Fs::Read`).
+pub fn read_dir(path: str) @Read -> new !<[]DirEntry, str> {
+    Read::read_dir(path)
+}
+
+-- Queries filesystem metadata for `path` (`@Fs::Read`).
+pub fn metadata(path: str) @Read -> new !<Metadata, str> {
+    Read::metadata(path)
+}
+
+-- Resolves all symlinks and returns the canonical absolute path (`@Fs::Read`).
+pub fn canonicalize(path: str) @Read -> new !<str, str> {
+    Read::canonicalize(path)
+}
+
+-- Reports whether `path` exists (`@Fs::Read`).
+pub fn exists(path: str) @Read -> bool {
+    match Read::metadata(path) {
         Ok(_) -> true
         Err(_) -> false
     }
 }
 
--- Reports whether `path` exists and is a regular file (`@io`).
-pub fn is_file(path: str) @io -> bool {
-    match metadata_raw(path) {
-        Ok((tag, _, _, _)) -> tag == 0
+-- Reports whether `path` exists and is a regular file (`@Fs::Read`).
+pub fn is_file(path: str) @Read -> bool {
+    match Read::metadata(path) {
+        Ok(meta_val) -> meta_val.kind == FileKind::File
         Err(_) -> false
     }
 }
 
--- Reports whether `path` exists and is a directory (`@io`).
-pub fn is_dir(path: str) @io -> bool {
-    match metadata_raw(path) {
-        Ok((tag, _, _, _)) -> tag == 1
+-- Reports whether `path` exists and is a directory (`@Fs::Read`).
+pub fn is_dir(path: str) @Read -> bool {
+    match Read::metadata(path) {
+        Ok(meta_val) -> meta_val.kind == FileKind::Dir
         Err(_) -> false
     }
 }
 
--- Copies file `src` to `dst`, creating parent directories of `dst` if needed (`@io`).
-pub fn copy_file(src: str, dst: str) @io -> new !<(), str> {
-    let data = read_bytes(src)?
+-- Writes raw `data` to `path`, creating or truncating it (`@Fs::Write`).
+pub fn write_bytes(path: str, data: bytes) @Write -> new !<(), str> {
+    Write::write_bytes(path, data)
+}
+
+-- Writes UTF-8 `text` to `path`, creating or truncating it (`@Fs::Write`).
+pub fn write_text(path: str, text: str) @Write -> new !<(), str> {
+    Write::write_bytes(path, String::encode_utf8(text))
+}
+
+-- Recursively creates directory `path` and any missing parents (`@Fs::Write`).
+pub fn create_dir_all(path: str) @Write -> new !<(), str> {
+    Write::create_dir_all(path)
+}
+
+-- Removes the file at `path` (`@Fs::Write`).
+pub fn remove_file(path: str) @Write -> new !<(), str> {
+    Write::remove_file(path)
+}
+
+-- Recursively removes directory `path` and all of its contents (`@Fs::Write`).
+pub fn remove_dir_all(path: str) @Write -> new !<(), str> {
+    Write::remove_dir_all(path)
+}
+
+-- Renames or moves `from` to `to` (`@Fs::Write`).
+pub fn rename(from: str, to: str) @Write -> new !<(), str> {
+    Write::rename(from, to)
+}
+
+-- Copies file `src` to `dst`, creating parent directories of `dst` if needed (`@Fs::Ops`).
+pub fn copy_file(src: str, dst: str) @Ops -> new !<(), str> {
+    let data = Read::read_bytes(src)?
     if let Some(dir) = Path::parent(dst) {
-        create_dir_all(dir)?
+        Write::create_dir_all(dir)?
     }
-    write_bytes(dst, data)
+    Write::write_bytes(dst, data)
 }
 
--- Recursively copies directory `src` into `dst` (`@io`).
-pub fn copy_dir_all(src: str, dst: str) @io -> new !<(), str> {
-    create_dir_all(dst)?
-    let entries = read_dir(src)?
+-- Recursively copies directory `src` into `dst` (`@Fs::Ops`).
+pub fn copy_dir_all(src: str, dst: str) @Ops -> new !<(), str> {
+    Write::create_dir_all(dst)?
+    let entries = Read::read_dir(src)?
     recur 0..Core::len(entries) as i {
         let entry = entries[i]
         let from = Path::join(src, entry.name)
@@ -156,10 +216,10 @@ pub fn copy_dir_all(src: str, dst: str) @io -> new !<(), str> {
 
 fn walk_into(
     dir: str,
-    should_skip_dir: fn(str) -> bool,
+    via should_skip_dir: fn(str) @& -> bool,
     mut out: []str,
-) @io -> new !<(), str> {
-    let entries = read_dir(dir)?
+) @Read -> new !<(), str> {
+    let entries = Read::read_dir(dir)?
     recur 0..Core::len(entries) as i {
         let entry = entries[i]
         let full = Path::join(dir, entry.name)
@@ -177,8 +237,9 @@ fn walk_into(
     Ok()
 }
 
--- Recursively collects all regular file paths under `root`, pruning directories where `should_skip_dir(name)` is true (`@io`).
-pub fn walk(root: str, should_skip_dir: fn(str) -> bool) @io -> new !<[]str, str> {
+-- Recursively collects all regular file paths under `root`, pruning directories where
+-- `should_skip_dir(name)` is true (`@Fs::Read`).
+pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[]str, str> {
     if is_file(root) {
         let single: []str = [Path::normalize(root)]
         return Ok(single)
@@ -209,13 +270,13 @@ pub fn temp_path(ref d: TempDir) -> str {
 -- Consumes `d` and removes its directory tree, returning any I/O error (`@io`).
 pub fn remove_temp_dir(d: TempDir) @io -> new !<(), str> {
     let TempDir::(path) = d
-    remove_dir_all(path)
+    remove_dir_all_raw(path)
 }
 
 -- Best-effort non-panicking `defer`-safe cleanup that consumes `d` and deletes its directory (`@io`).
 pub fn cleanup_temp_dir(d: TempDir) @io -> () {
     let TempDir::(path) = d
-    match remove_dir_all(path) {
+    match remove_dir_all_raw(path) {
         Ok() -> ()
         Err(_) -> ()
     }
@@ -227,20 +288,26 @@ pub fn keep_temp_dir(d: TempDir) -> str {
     path
 }
 
--- Mockable filesystem capability for deterministic tests without `@io`.
-pub eff Ops {
-    fn read_bytes(path: str) -> new !<bytes, str>
-    fn write_bytes(path: str, data: bytes) -> new !<(), str>
-    fn read_dir(path: str) -> new !<[]DirEntry, str>
-    fn metadata(path: str) -> new !<Metadata, str>
+-- Executes `action` with `Fs::Read` bridged to the host filesystem (`@io`).
+pub fn with_read_host<T, @E>(via action: fn() @Read @E & -> infer T) @io @E -> infer T {
+    with Read::read_bytes = read_bytes_raw
+    with Read::read_dir = read_dir_host
+    with Read::metadata = metadata_host
+    with Read::canonicalize = canonicalize_raw
+    action()
 }
 
--- Executes `action` with `Fs::Ops` bridged to the host filesystem (`@io`).
+-- Executes `action` with `Fs::Ops` (`Fs::Read` + `Fs::Write`) bridged to the host filesystem (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Ops::read_bytes = \p -> read_bytes(p)
-    with Ops::write_bytes = \p, d -> write_bytes(p, d)
-    with Ops::read_dir = read_dir
-    with Ops::metadata = metadata
+    with Read::read_bytes = read_bytes_raw
+    with Read::read_dir = read_dir_host
+    with Read::metadata = metadata_host
+    with Read::canonicalize = canonicalize_raw
+    with Write::write_bytes = write_bytes_raw
+    with Write::create_dir_all = create_dir_all_raw
+    with Write::remove_file = remove_file_raw
+    with Write::remove_dir_all = remove_dir_all_raw
+    with Write::rename = rename_raw
     action()
 }
 
@@ -251,7 +318,7 @@ pub fn with_memory<
     @E,
 >(
     initial: [str: bytes],
-    action: fn() @Ops @E & -> T,
+    via action: fn() @Ops @E & -> T,
 ) @E -> new (T, [str: bytes]) {
     let mut base: [str: bytes] = [:]
     let init_entries = Map::entries(initial)
@@ -262,18 +329,14 @@ pub fn with_memory<
     }
     let ^mut store = base
     let res = with {
-        Ops::read_bytes = \p -> {
+        Read::read_bytes = \p -> {
             let norm = Path::normalize(p)
             match store?[norm] {
                 Some(data) -> Ok(data)
                 None -> Err("not found: {p}")
             }
         }
-        Ops::write_bytes = \p, data -> {
-            Map::insert(mut store, Path::normalize(p), data)
-            Ok()
-        }
-        Ops::read_dir = \p -> {
+        Read::read_dir = \p -> {
             let norm = Path::normalize(p)
             let prefix = match norm {
                 "." | "" -> ""
@@ -318,7 +381,7 @@ pub fn with_memory<
             }
             Ok(entries)
         }
-        Ops::metadata = \p -> {
+        Read::metadata = \p -> {
             let norm = Path::normalize(p)
             match store?[norm] {
                 Some(data) ->
@@ -355,6 +418,40 @@ pub fn with_memory<
                         Err("not found: {p}")
                     }
                 }
+            }
+        }
+        Read::canonicalize = \p -> Ok(Path::normalize(p))
+        Write::write_bytes = \p, data -> {
+            Map::insert(mut store, Path::normalize(p), data)
+            Ok()
+        }
+        Write::create_dir_all = \_ -> Ok()
+        Write::remove_file = \p -> {
+            match Map::remove(mut store, Path::normalize(p)) {
+                Some(_) -> Ok()
+                None -> Err("not found: {p}")
+            }
+        }
+        Write::remove_dir_all = \p -> {
+            let norm = Path::normalize(p)
+            let prefix = if norm == "/" { "/" } else { "{norm}/" }
+            let ks = Map::keys(ref store)
+            recur 0..Core::len(ks) as i {
+                let k = ks[i]
+                if k == norm || String::starts_with(k, prefix) {
+                    let _ = Map::remove(mut store, k)
+                }
+                recur(i + 1)
+            }
+            Ok()
+        }
+        Write::rename = \from, to -> {
+            match Map::remove(mut store, Path::normalize(from)) {
+                Some(data) -> {
+                    Map::insert(mut store, Path::normalize(to), data)
+                    Ok()
+                }
+                None -> Err("not found: {from}")
             }
         }
         action()

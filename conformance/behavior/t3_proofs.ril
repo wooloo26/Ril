@@ -71,7 +71,7 @@ fn lerp(a |> Finite, b |> Finite, t |> UnitInterval) -> f64 {
     a + (b - a) * t
 }
 
-fn test_index_checked() @io -> () {
+fn test_index_checked() @Io::Ops -> () {
     let xs = [10, 20, 30]
     let a = match xs?[1] {
         Some(v) -> "{v}"
@@ -84,17 +84,17 @@ fn test_index_checked() @io -> () {
     Io::println("[index-checked] {a}:{b}")
 }
 
-fn test_index_guarded() @io -> () {
+fn test_index_guarded() @Io::Ops -> () {
     let total = sum_guarded([10, 20, 30])
     Io::println("[index-guarded] {total}")
 }
 
-fn test_linear_arithmetic() @io -> () {
+fn test_linear_arithmetic() @Io::Ops -> () {
     let ans = pair_sum([10, 20, 30])
     Io::println("[proof-linear-arithmetic] {ans}")
 }
 
-fn test_preserved_on_swap() @io -> () {
+fn test_preserved_on_swap() @Io::Ops -> () {
     let mut xs = [10, 20, 30]
     if len(ref xs) >= 3 {
         Array::swap(mut xs, 0, 2)
@@ -102,7 +102,7 @@ fn test_preserved_on_swap() @io -> () {
     }
 }
 
-fn test_restored_after_pop() @io -> () {
+fn test_restored_after_pop() @Io::Ops -> () {
     let mut xs = [10, 20]
     if len(ref xs) >= 2 {
         let _ = Array::pop(mut xs)
@@ -113,13 +113,13 @@ fn test_restored_after_pop() @io -> () {
     }
 }
 
-fn test_restored_after_call() @io -> () {
+fn test_restored_after_call() @Io::Ops -> () {
     let mut xs = [1, 2]
     refill(mut xs)
     Io::println("[proof-restored-after-call] {xs[0]}")
 }
 
-fn test_alias_preserves_unrelated_field() @io -> () {
+fn test_alias_preserves_unrelated_field() @Io::Ops -> () {
     let mut s = UnrelatedState.{ count: 0, items: [10, 20, 30] }
     if len(ref s.items) >= 2 {
         s.count += 5
@@ -127,7 +127,7 @@ fn test_alias_preserves_unrelated_field() @io -> () {
     }
 }
 
-fn test_stride_elements_and_f64() @io -> () {
+fn test_stride_elements_and_f64() @Io::Ops -> () {
     let grid = [1, 2, 3, 4, 5, 6]
     let w = 3
     let h = 2
@@ -140,6 +140,7 @@ fn test_stride_elements_and_f64() @io -> () {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     test_index_checked()
     test_index_guarded()
     test_linear_arithmetic()

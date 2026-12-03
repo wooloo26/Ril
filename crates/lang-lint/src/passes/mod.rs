@@ -1,4 +1,5 @@
 pub mod access;
+pub mod effects;
 pub mod hir;
 pub mod syntax;
 pub mod typed;
@@ -12,6 +13,7 @@ pub fn run_all(ctx: &mut LintContext<'_>) {
     }
     if ctx.typed.is_some() {
         typed::run(ctx);
+        effects::run(ctx);
     }
     if ctx.typed.is_some() && ctx.analysis.is_some() {
         access::run(ctx);

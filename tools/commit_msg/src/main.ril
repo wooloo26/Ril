@@ -9,12 +9,11 @@ use std/process
 use pkg/validator
 
 fn main() @io -> () {
-    let code = Io::with_host \-> {
-        Env::with_host \-> {
-            Fs::with_host \-> {
-                Validator::run_cli()
-            }
-        }
+    let code = {
+        with Io::with_host
+        with Env::with_host
+        with Fs::with_read_host
+        Validator::run_cli()
     }
     if code != 0 {
         Process::exit(code)

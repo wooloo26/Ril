@@ -60,6 +60,8 @@ fn visit(
 }
 
 fn main() @io -> () {
+    with Io::with_host
+    with Fs::with_read_host
     let entries = match Fs::read_dir("std") {
         Ok(xs) -> xs
         Err(e) -> panic("failed to list std/: {e}")

@@ -468,11 +468,41 @@ impl Checker<'_> {
         ctl_arm_results: &mut Vec<Ty>,
     ) -> Ty {
         let mut result = Ty::Unit;
+        let mut direct_handlers: Vec<syntax::Handler> = Vec::new();
+        let mut saved_pre_direct: Option<HashSet<String>> = None;
+        let mut handler_arm_effects: HashSet<String> = HashSet::new();
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
-            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind
-                && handler.is_ctl
-            {
+            if let StmtKind::WithExpr { desugared, .. } = self.ast(env.file).stmt(item).value.kind {
+                if check_tail {
+                    env.checking_fn_tail = true;
+                    *tail_checked_inside = true;
+                }
+                let right = self.expr(env, desugared, expected);
+                if result != Ty::Never {
+                    result = right;
+                }
+                if result == Ty::Never {
+                    env.refinements.dbm.unsat = true;
+                }
+                break;
+            }
+            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind {
+                if !handler.is_ctl {
+                    let handler = handler.as_ref().clone();
+                    if saved_pre_direct.is_none() {
+                        saved_pre_direct = Some(std::mem::take(&mut env.effects_seen));
+                    }
+                    let body_so_far = std::mem::take(&mut env.effects_seen);
+                    let _ = self.statement(env, item, last);
+                    handler_arm_effects.extend(std::mem::take(&mut env.effects_seen));
+                    env.effects_seen = body_so_far;
+                    direct_handlers.push(handler);
+                    if result != Ty::Never && last {
+                        result = Ty::Unit;
+                    }
+                    continue;
+                }
                 let pre_refinements = env.refinements.clone();
                 let saved_effects = std::mem::take(&mut env.effects_seen);
                 let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
@@ -539,6 +569,14 @@ impl Checker<'_> {
             if result == Ty::Never {
                 env.refinements.dbm.unsat = true;
             }
+        }
+        if let Some(saved) = saved_pre_direct {
+            let handled = self.handled_effect_labels(env, &direct_handlers);
+            let body_effects = std::mem::take(&mut env.effects_seen);
+            env.effects_seen = saved;
+            env.effects_seen.extend(handler_arm_effects);
+            env.effects_seen
+                .extend(body_effects.into_iter().filter(|e| !handled.contains(e)));
         }
         result
     }
@@ -1257,12 +1295,20 @@ impl Checker<'_> {
                 self.statement(env, helper, false);
             }
         }
-        let has_ctl_stmt = statements.iter().any(|&item| {
-            matches!(
-                &self.ast(env.file).stmt(item).value.kind,
-                StmtKind::With(h) if h.is_ctl
-            )
-        });
+        let has_ctl_stmt = statements
+            .iter()
+            .take_while(|&&item| {
+                !matches!(
+                    self.ast(env.file).stmt(item).value.kind,
+                    StmtKind::WithExpr { .. }
+                )
+            })
+            .any(|&item| {
+                matches!(
+                    &self.ast(env.file).stmt(item).value.kind,
+                    StmtKind::With(h) if h.is_ctl
+                )
+            });
         let ctl_answer = if has_ctl_stmt {
             Some(expected.cloned().unwrap_or_else(|| self.fresh()))
         } else {
@@ -1270,11 +1316,41 @@ impl Checker<'_> {
         };
         let mut result = Ty::Unit;
         let mut ctl_arm_results = Vec::new();
+        let mut direct_handlers: Vec<syntax::Handler> = Vec::new();
+        let mut saved_pre_direct: Option<HashSet<String>> = None;
+        let mut handler_arm_effects: HashSet<String> = HashSet::new();
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
-            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind
-                && handler.is_ctl
-            {
+            if let StmtKind::WithExpr { desugared, .. } = self.ast(env.file).stmt(item).value.kind {
+                if check_tail {
+                    env.checking_fn_tail = true;
+                    *tail_checked_inside = true;
+                }
+                let right = self.expr(env, desugared, expected);
+                if result != Ty::Never {
+                    result = right;
+                }
+                if result == Ty::Never {
+                    env.refinements.dbm.unsat = true;
+                }
+                break;
+            }
+            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind {
+                if !handler.is_ctl {
+                    let handler = handler.as_ref().clone();
+                    if saved_pre_direct.is_none() {
+                        saved_pre_direct = Some(std::mem::take(&mut env.effects_seen));
+                    }
+                    let body_so_far = std::mem::take(&mut env.effects_seen);
+                    let _ = self.statement(env, item, last);
+                    handler_arm_effects.extend(std::mem::take(&mut env.effects_seen));
+                    env.effects_seen = body_so_far;
+                    direct_handlers.push(handler);
+                    if result != Ty::Never && last {
+                        result = Ty::Unit;
+                    }
+                    continue;
+                }
                 let pre_refinements = env.refinements.clone();
                 let saved_effects = std::mem::take(&mut env.effects_seen);
                 let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
@@ -1341,6 +1417,14 @@ impl Checker<'_> {
             if result == Ty::Never {
                 env.refinements.dbm.unsat = true;
             }
+        }
+        if let Some(saved) = saved_pre_direct {
+            let handled = self.handled_effect_labels(env, &direct_handlers);
+            let body_effects = std::mem::take(&mut env.effects_seen);
+            env.effects_seen = saved;
+            env.effects_seen.extend(handler_arm_effects);
+            env.effects_seen
+                .extend(body_effects.into_iter().filter(|e| !handled.contains(e)));
         }
         if result == Ty::Unit
             && env.refinements.dbm.unsat

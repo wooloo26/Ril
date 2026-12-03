@@ -375,6 +375,9 @@ fn walk_stmt(
         StmtKind::With(h) => {
             walk_expr(ctx, file_id, ast, tokens, src, h.value, nesting);
         }
+        StmtKind::WithExpr { expr, .. } => {
+            walk_expr(ctx, file_id, ast, tokens, src, *expr, nesting);
+        }
         StmtKind::Expr(e) => {
             walk_expr(ctx, file_id, ast, tokens, src, *e, nesting);
         }

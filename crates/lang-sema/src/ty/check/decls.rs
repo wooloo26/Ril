@@ -333,8 +333,15 @@ impl Checker<'_> {
             syntax::Expr::Closure { body, .. } => {
                 let span = ast.expr(*body).span;
                 for (_, id) in self.hir.references_within(span) {
-                    self.captured_locals.insert(id);
+                    let def_span = self.hir.definition(id).name.span;
+                    if !(def_span.file == span.file
+                        && def_span.start >= span.start
+                        && def_span.end <= span.end)
+                    {
+                        self.captured_locals.insert(id);
+                    }
                 }
+                self.collect_captured_locals(file, *body);
             }
             syntax::Expr::Block {
                 statements,
@@ -481,6 +488,10 @@ impl Checker<'_> {
                     for (_, id) in self.hir.references_within(span) {
                         self.captured_locals.insert(id);
                     }
+                }
+                syntax::StmtKind::WithExpr { desugared, .. } => {
+                    self.collect_captured_locals(file, *desugared);
+                    break;
                 }
                 syntax::StmtKind::Function(nested) => {
                     if let Some(b) = nested.body {
@@ -1018,6 +1029,10 @@ impl Checker<'_> {
             StmtKind::With(handler) => {
                 let answer = env.expected_return.clone();
                 self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
+            }
+            StmtKind::WithExpr { desugared, .. } => {
+                let answer = env.expected_return.clone();
+                return self.expr(env, *desugared, answer.as_ref());
             }
             StmtKind::Import(_) | StmtKind::Error => {}
         }

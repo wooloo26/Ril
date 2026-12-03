@@ -19,6 +19,7 @@ fn suspended_work() @Pause -> int {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let result = with {
         ctl Pause::yield_now = \k -> {
             let mut noise: []Boxed = []

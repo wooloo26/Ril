@@ -370,6 +370,17 @@ fn walk_stmt(
                 refs,
             );
         }
+        StmtKind::WithExpr { desugared, .. } => {
+            walk_expr(
+                hir,
+                ast,
+                *desugared,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs,
+            );
+        }
         StmtKind::Expr(expr) => {
             walk_expr(hir, ast, *expr, all_var_defs, fn_up_captures, boxed, refs);
         }
@@ -458,12 +469,13 @@ fn walk_expr(
         } => {
             let mut ctl_tail_start = None;
             for (idx, &stmt) in statements.iter().enumerate() {
-                if matches!(
-                    &ast.stmt(stmt).value.kind,
-                    StmtKind::With(h) if h.is_ctl
-                ) {
-                    ctl_tail_start = Some(idx);
-                    break;
+                match &ast.stmt(stmt).value.kind {
+                    StmtKind::WithExpr { .. } => break,
+                    StmtKind::With(h) if h.is_ctl => {
+                        ctl_tail_start = Some(idx);
+                        break;
+                    }
+                    _ => {}
                 }
             }
             if let Some(split) = ctl_tail_start {
@@ -483,6 +495,8 @@ fn walk_expr(
                     .map_or(span.start, |&stmt| ast.stmt(stmt).span.end);
                 let mut inner_refs = BTreeSet::new();
                 for &stmt in statements.iter().skip(split + 1) {
+                    let is_with_expr =
+                        matches!(ast.stmt(stmt).value.kind, StmtKind::WithExpr { .. });
                     walk_stmt(
                         hir,
                         ast,
@@ -492,6 +506,9 @@ fn walk_expr(
                         boxed,
                         Some(&mut inner_refs),
                     );
+                    if is_with_expr {
+                        break;
+                    }
                 }
                 for &helper in helpers {
                     walk_stmt(
@@ -520,6 +537,8 @@ fn walk_expr(
                 }
             } else {
                 for &stmt in statements {
+                    let is_with_expr =
+                        matches!(ast.stmt(stmt).value.kind, StmtKind::WithExpr { .. });
                     walk_stmt(
                         hir,
                         ast,
@@ -529,6 +548,9 @@ fn walk_expr(
                         boxed,
                         refs.as_deref_mut(),
                     );
+                    if is_with_expr {
+                        break;
+                    }
                 }
                 for &helper in helpers {
                     walk_stmt(

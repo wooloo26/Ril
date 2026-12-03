@@ -15,6 +15,7 @@ fn emit_squares(nums: []int) @Emit -> () {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let nums = [2, 3, 4, 5]
     let squares = Array::map(nums, Calc::square)
     assert(squares?[2] == Some(16))
@@ -29,8 +30,12 @@ fn main() @io -> () {
         let mut collected: []int = []
         with {
             ctl Emit::emit = \v, k -> {
-                Array::push(mut collected, v)
-                k()
+                if v < 0 {
+                    Ctl::unwind(k)
+                } else {
+                    Array::push(mut collected, v)
+                    k()
+                }
             }
             defer {
                 cleaned = true

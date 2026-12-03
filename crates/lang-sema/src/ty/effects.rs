@@ -75,7 +75,60 @@ fn label(hir: &Program, definition: DefinitionId, arguments: &[GenericValue]) ->
     format!("{identity}<{}>", args.join(", "))
 }
 
+pub(crate) fn is_pure_spread_effect(hir: &Program, def_id: DefinitionId) -> bool {
+    let def = hir.definition(def_id);
+    let Some(stmt) = def.stmt else {
+        return false;
+    };
+    matches!(
+        &hir.file(def.name.span.file).ast.stmt(stmt).value.kind,
+        StmtKind::Effect {
+            operations,
+            spreads,
+            ..
+        } if operations.is_empty() && !spreads.is_empty()
+    )
+}
+
 impl Checker<'_> {
+    pub(super) fn effect_definition(&self, label: &str) -> Option<DefinitionId> {
+        self.effect_instances
+            .get(label)
+            .map(|instance| instance.definition)
+            .or_else(|| self.hir.effect_by_label(label))
+    }
+
+    pub(super) fn expand_pure_spread_effect(&self, label: &str) -> Vec<String> {
+        let Some(def_id) = self.effect_definition(label) else {
+            return vec![label.to_owned()];
+        };
+        if !is_pure_spread_effect(self.hir, def_id) {
+            return vec![label.to_owned()];
+        }
+        let leaves: Vec<String> = if let Some(instance) = self.effect_instances.get(label) {
+            instance
+                .includes
+                .iter()
+                .filter(|inc| {
+                    self.effect_definition(inc)
+                        .is_none_or(|id| !is_pure_spread_effect(self.hir, id))
+                })
+                .cloned()
+                .collect()
+        } else {
+            self.hir
+                .included_effects(def_id)
+                .filter(|&id| id != def_id && !is_pure_spread_effect(self.hir, id))
+                .map(|id| self.hir.effect_label(id))
+                .collect()
+        };
+        if leaves.is_empty() {
+            vec![label.to_owned()]
+        } else {
+            leaves
+        }
+    }
+
     pub(super) fn effect_label(&mut self, env: &mut Env, path: &Path) -> String {
         if let Some(effect) = self.resolve(path.span)
             && matches!(self.hir.definition(effect).kind, DefinitionKind::Effect(_))

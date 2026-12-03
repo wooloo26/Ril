@@ -30,7 +30,7 @@ eff Bail {
     ctl stop() -> int
 }
 
-fn ask_work() @Ask @io -> int {
+fn ask_work() @Ask @Io::Ops -> int {
     defer Io::println("cleanup")
     Io::println("before")
     let v = Ask::get()
@@ -38,7 +38,7 @@ fn ask_work() @Ask @io -> int {
     v
 }
 
-fn stop_work() @Stop @io -> int {
+fn stop_work() @Stop @Io::Ops -> int {
     defer Io::println("outer")
     Io::println("enter")
     {
@@ -47,7 +47,7 @@ fn stop_work() @Stop @io -> int {
     }
 }
 
-fn bail_work() @Bail @io -> int {
+fn bail_work() @Bail @Io::Ops -> int {
     defer Io::println("outer")
     {
         defer Io::println("inner")
@@ -55,7 +55,7 @@ fn bail_work() @Bail @io -> int {
     }
 }
 
-fn test_ctl_resume_cleanup() @io -> () {
+fn test_ctl_resume_cleanup() @Io::Ops -> () {
     Io::println("[ctl-resume-cleanup]")
     let out = with {
         ctl Ask::get = \k -> {
@@ -67,7 +67,7 @@ fn test_ctl_resume_cleanup() @io -> () {
     Io::println("{out}")
 }
 
-fn test_ctl_unwind_cleanup() @io -> () {
+fn test_ctl_unwind_cleanup() @Io::Ops -> () {
     Io::println("[ctl-unwind-cleanup]")
     let msg = with {
         ctl Stop::abort = \k -> {
@@ -80,7 +80,7 @@ fn test_ctl_unwind_cleanup() @io -> () {
     Io::println(msg)
 }
 
-fn test_ctl_wildcard_cleanup() @io -> () {
+fn test_ctl_wildcard_cleanup() @Io::Ops -> () {
     Io::println("[ctl-wildcard-cleanup]")
     let msg = with {
         ctl Bail::stop = \_ -> "wildcard"
@@ -91,6 +91,7 @@ fn test_ctl_wildcard_cleanup() @io -> () {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     test_ctl_resume_cleanup()
     test_ctl_unwind_cleanup()
     test_ctl_wildcard_cleanup()

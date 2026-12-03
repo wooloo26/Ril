@@ -63,8 +63,6 @@ pub enum Intrinsic {
     Print,
     Eprint,
     ReadStdinBytes,
-    FileRead,
-    FileWrite,
     EnvArgs,
     EnvVar,
     EnvVars,
@@ -154,8 +152,6 @@ impl Intrinsic {
                 | Print
                 | Eprint
                 | ReadStdinBytes
-                | FileRead
-                | FileWrite
                 | EnvArgs
                 | EnvVar
                 | EnvVars

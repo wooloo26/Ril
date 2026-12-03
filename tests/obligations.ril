@@ -3,7 +3,7 @@
 
 -- @case exact_io_asserted compile-pass
 use std/io
-fn emit() @io -> () { Io::println("message") }
+fn emit() @Io::Ops -> () { Io::println("message") }
 
 -- @case prelude_does_not_export_println compile-fail E0204 stage=hir
 fn emit() @io -> () { println("message") }
@@ -33,7 +33,7 @@ fn read() -> int {
 -- @case handler_installation_charges_outward_effects compile-pass
 use std/io
 eff Notify { fn log() -> () }
-fn install() @io -> () {
+fn install() @Io::Ops -> () {
     with Notify::log = \-> Io::println("registered")
 }
 
@@ -69,9 +69,9 @@ fn use_number() -> () { use number = 0 }
 -- @case synchronous_cleanup compile-pass
 use std/io
 opaque type Handle(.{ id: int })
-fn close(ref _resource: Handle) @io -> () { Io::println("closed") }
+fn close(ref _resource: Handle) @Io::Ops -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
-fn scoped() @io -> int {
+fn scoped() @Io::Ops -> int {
     let handle = acquire()
     defer close(ref handle)
     handle.id
@@ -783,7 +783,7 @@ fn bad(mut xs: []int, idx: int) -> () {
 
 -- @case defer_allows_io_println_and_safe_ops compile-pass
 use std/io
-fn ok(mut xs: []int, i: int) @io -> () {
+fn ok(mut xs: []int, i: int) @Io::Ops -> () {
     defer {
         if i >= 0 && i < len(ref xs) {
             xs[i] = 0
@@ -2706,4 +2706,45 @@ fn bad_coll_invariant(xs: []int) -> int {
             len(cur)
         }
     }
+}
+
+-- @case nested_with_expr_forbids_return compile-fail E0707 stage=hir
+eff Ping { fn ping() -> int }
+fn with_ping<T>(action: fn() @Ping & -> T) -> T {
+    with Ping::ping = \-> 1
+    action()
+}
+fn bad(flag: bool) -> int {
+    let v = {
+        with with_ping
+        if flag {
+            return 99
+            -- ^ E0707
+        }
+        Ping::ping()
+    }
+    v + 1
+}
+
+-- @case nested_with_expr_forbids_propagation compile-fail E0707 stage=hir
+eff Ping { fn ping() -> int }
+fn with_ping<T>(action: fn() @Ping & -> T) -> T {
+    with Ping::ping = \-> 1
+    action()
+}
+fn bad(flag: bool) -> !<int, str> {
+    let v = {
+        with with_ping
+        let x = if flag { Err("no") } else { Ok(Ping::ping()) }?
+        --                                                     ^ E0707
+        x
+    }
+    Ok(v)
+}
+
+-- @case with_expr_rejects_assignment_syntax compile-fail E0120 stage=parse
+fn bad() -> () {
+    with x = 1
+    --     ^ E0120
+    ()
 }

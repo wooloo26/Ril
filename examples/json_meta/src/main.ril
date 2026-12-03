@@ -84,6 +84,7 @@ fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     assert(String::contains(TYPE_NAME, "ServiceConfig"))
     assert(len(FIELD_KEYS) == 4)
     assert(HAS_PORT_DEFAULT)

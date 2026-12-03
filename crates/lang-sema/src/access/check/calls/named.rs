@@ -38,17 +38,21 @@ impl<'program> Analyzer<'program> {
                     invocation,
                 );
                 if let Ty::Callable(actual) = arg_ty {
-                    for effect in &actual.effects {
+                    for effect in actual
+                        .effects
+                        .iter()
+                        .flat_map(|e| self.program.expand_pure_spread_effect(e))
+                    {
                         if formal_covered
                             .iter()
-                            .any(|cov| self.program.effect_covers(cov, effect))
+                            .any(|cov| self.program.effect_covers(cov, &effect))
                         {
                             continue;
                         }
                         self.use_effect(
                             ctx,
                             ledger,
-                            Obligation::Effect(effect.clone()),
+                            Obligation::Effect(effect),
                             arg_span,
                             invocation.cloned(),
                         );
@@ -73,14 +77,18 @@ impl<'program> Analyzer<'program> {
                 value.latent_open_effect
                     || value.latent_direct_open_effect
                     || !value.latent_effect_vars.is_empty()
-                    || value.latent_effects.iter().any(|eff| {
-                        eff != "io"
-                            && !is_covered(eff)
-                            && self
-                                .effect_operations(eff)
-                                .iter()
-                                .any(|op| !ctx.handlers.contains_key(op))
-                    })
+                    || value
+                        .latent_effects
+                        .iter()
+                        .flat_map(|eff| self.program.expand_pure_spread_effect(eff))
+                        .any(|eff| {
+                            eff != "io"
+                                && !is_covered(&eff)
+                                && self
+                                    .effect_operations(&eff)
+                                    .iter()
+                                    .any(|op| !ctx.handlers.contains_key(op))
+                        })
                     || value.latent_operations.iter().any(|(op_id, eff)| {
                         !is_covered(eff)
                             && !ctx.handlers.contains_key(&crate::access::check::Operation {

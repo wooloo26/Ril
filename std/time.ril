@@ -1,27 +1,56 @@
--- Standard Time module: monotonic clock and thread sleep primitives plus helpers.
+-- Standard Time module: capability-based monotonic clock (`Time::Clock`) and sleep (`Time::Sleep`).
 
 use std/core::Nat
 
--- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
-pub fn now_ms() @io -> |> Nat
+fn now_ms_raw() @io -> |> Nat
 
--- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@io`).
-pub fn now_ns() @io -> |> Nat
+fn now_ns_raw() @io -> |> Nat
 
--- Blocks the current thread for at least `ms` milliseconds (`@io`).
-pub fn sleep_ms(ms |> Nat) @io -> ()
+fn sleep_ms_raw(ms |> Nat) @io -> ()
 
--- Blocks the current thread for at least `secs` seconds (`@io`).
-pub fn sleep_secs(secs |> Nat) @io -> () {
+-- Monotonic clock capability effect.
+pub eff Clock {
+    fn now_ms() -> |> Nat
+    fn now_ns() -> |> Nat
+}
+
+-- Thread sleep capability effect.
+pub eff Sleep {
+    fn sleep_ms(ms |> Nat) -> ()
+}
+
+-- Composite clock and sleep capability effect.
+pub eff Ops {
+    ..Clock
+    ..Sleep
+}
+
+-- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
+pub fn now_ms() @Clock -> |> Nat {
+    Clock::now_ms()
+}
+
+-- Returns monotonic nanoseconds elapsed since an arbitrary process-local origin (`@Time::Clock`).
+pub fn now_ns() @Clock -> |> Nat {
+    Clock::now_ns()
+}
+
+-- Blocks the current thread for at least `ms` milliseconds (`@Time::Sleep`).
+pub fn sleep_ms(ms |> Nat) @Sleep -> () {
+    Sleep::sleep_ms(ms)
+}
+
+-- Blocks the current thread for at least `secs` seconds (`@Time::Sleep`).
+pub fn sleep_secs(secs |> Nat) @Sleep -> () {
     let ms = secs * 1000
     if ms >= 0 {
-        sleep_ms(ms)
+        Sleep::sleep_ms(ms)
     }
 }
 
--- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@io`).
-pub fn elapsed_ms(since_ms |> Nat) @io -> |> Nat {
-    let diff = now_ms() - since_ms
+-- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@Time::Clock`).
+pub fn elapsed_ms(since_ms |> Nat) @Clock -> |> Nat {
+    let diff = Clock::now_ms() - since_ms
     if diff < 0 {
         0
     } else {
@@ -29,9 +58,9 @@ pub fn elapsed_ms(since_ms |> Nat) @io -> |> Nat {
     }
 }
 
--- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@io`).
-pub fn elapsed_ns(since_ns |> Nat) @io -> |> Nat {
-    let diff = now_ns() - since_ns
+-- Returns nanoseconds elapsed since `since_ns`, clamped to `0` (`@Time::Clock`).
+pub fn elapsed_ns(since_ns |> Nat) @Clock -> |> Nat {
+    let diff = Clock::now_ns() - since_ns
     if diff < 0 {
         0
     } else {
@@ -39,36 +68,33 @@ pub fn elapsed_ns(since_ns |> Nat) @io -> |> Nat {
     }
 }
 
--- Executes `action` and returns `(result, elapsed_ms)` (`@io`).
+-- Executes `action` and returns `(result, elapsed_ms)` (`@Time::Clock`).
 --
 -- ```ril
 -- use std/time
--- fn bench() @io -> () {
+-- fn bench() @Time::Clock -> () {
 --     let (value, dt) = Time::measure_ms(\-> 20 + 22)
 --     assert(value == 42 && dt >= 0)
 -- }
 -- ```
-pub fn measure_ms<T>(via action: fn() @& -> T) @io -> new (T, int) {
-    let start = now_ms()
+pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, int) {
+    let start = Clock::now_ms()
     let out = action()
     (out, elapsed_ms(start))
 }
 
--- Executes `action` and returns `(result, elapsed_ns)` (`@io`).
-pub fn measure_ns<T>(via action: fn() @& -> T) @io -> new (T, int) {
-    let start = now_ns()
+-- Executes `action` and returns `(result, elapsed_ns)` (`@Time::Clock`).
+pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, int) {
+    let start = Clock::now_ns()
     let out = action()
     (out, elapsed_ns(start))
 }
 
--- Mockable monotonic clock effect for deterministic tests without `@io`.
-pub eff Clock {
-    fn now_ns() -> |> Nat
-}
-
--- Executes `action` with `Time::Clock` bridged to the host monotonic clock (`@io`).
-pub fn with_host<T, @E>(via action: fn() @Clock @E & -> infer T) @io @E -> infer T {
-    with Clock::now_ns = \-> now_ns()
+-- Executes `action` with `Time::Ops` (`Time::Clock` + `Time::Sleep`) bridged to the host (`@io`).
+pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
+    with Clock::now_ms = \-> now_ms_raw()
+    with Clock::now_ns = \-> now_ns_raw()
+    with Sleep::sleep_ms = sleep_ms_raw
     action()
 }
 
@@ -79,13 +105,25 @@ pub fn with_fake_clock<
 >(
     start_ns |> Nat,
     step_ns |> Nat,
-    action: fn() @Clock @E & -> T,
-) @E -> T {
+    via action: fn() @Clock @E & -> infer T,
+) @E -> infer T {
     var current = start_ns
     with Clock::now_ns = \-> {
         let now = current
         current += step_ns
         if now >= 0 { now } else { 0 }
     }
+    with Clock::now_ms = \-> {
+        let now = current
+        current += step_ns
+        let ms = now / 1000000
+        if ms >= 0 { ms } else { 0 }
+    }
+    action()
+}
+
+-- Executes `action` with `Time::Sleep` handled as an instant no-op (no `@io`).
+pub fn with_fake_sleep<T, @E>(via action: fn() @Sleep @E & -> infer T) @E -> infer T {
+    with Sleep::sleep_ms = \_ -> ()
     action()
 }

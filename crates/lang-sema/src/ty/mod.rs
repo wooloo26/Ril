@@ -1160,14 +1160,14 @@ impl TypedProgram {
         Some(layout.specialize(&arguments))
     }
 
-    pub(crate) fn effect_definition(&self, label: &str) -> Option<DefinitionId> {
+    pub fn effect_definition(&self, label: &str) -> Option<DefinitionId> {
         self.effect_instances
             .get(label)
             .map(|instance| instance.definition)
             .or_else(|| self.hir.effect_by_label(label))
     }
 
-    pub(crate) fn effect_has_ctl(&self, label: &str) -> bool {
+    pub fn effect_has_ctl(&self, label: &str) -> bool {
         self.effect_definition(label)
             .is_some_and(|id| self.hir.effect_has_ctl(id))
     }
@@ -1178,6 +1178,37 @@ impl TypedProgram {
                 || self.hir.effect_covers(covering, actual),
                 |instance| instance.includes.contains(actual),
             )
+    }
+
+    pub fn expand_pure_spread_effect(&self, label: &str) -> Vec<String> {
+        let Some(def_id) = self.effect_definition(label) else {
+            return vec![label.to_owned()];
+        };
+        if !effects::is_pure_spread_effect(&self.hir, def_id) {
+            return vec![label.to_owned()];
+        }
+        let leaves: Vec<String> = if let Some(instance) = self.effect_instances.get(label) {
+            instance
+                .includes
+                .iter()
+                .filter(|inc| {
+                    self.effect_definition(inc)
+                        .is_none_or(|id| !effects::is_pure_spread_effect(&self.hir, id))
+                })
+                .cloned()
+                .collect()
+        } else {
+            self.hir
+                .included_effects(def_id)
+                .filter(|&id| id != def_id && !effects::is_pure_spread_effect(&self.hir, id))
+                .map(|id| self.hir.effect_label(id))
+                .collect()
+        };
+        if leaves.is_empty() {
+            vec![label.to_owned()]
+        } else {
+            leaves
+        }
     }
 
     pub fn operation_evidence(

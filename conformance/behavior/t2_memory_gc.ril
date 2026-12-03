@@ -10,7 +10,7 @@ use std/io
 
 type CycleNode(.{ var value: int, var ^mut next: ?CycleNode })
 
-fn test_cycles_clone_and_equality() @io -> () {
+fn test_cycles_clone_and_equality() @Io::Ops -> () {
     Io::println("[cycles-clone-and-equality]")
     let mut first = CycleNode::(.{ value: 20, next: None })
     let mut second = CycleNode::(.{ value: 22, next: None })
@@ -25,7 +25,7 @@ fn test_cycles_clone_and_equality() @io -> () {
     Io::println("cycles-ok")
 }
 
-fn test_map_gc_stress() @io -> () {
+fn test_map_gc_stress() @Io::Ops -> () {
     Io::println("[map-gc-stress]")
     let mut m: [int: str] = [:]
     recur 0..500 as i..end {
@@ -43,6 +43,7 @@ fn test_map_gc_stress() @io -> () {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     test_cycles_clone_and_equality()
     test_map_gc_stress()
 }

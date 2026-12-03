@@ -3,6 +3,7 @@
 use std/array
 use std/fs
 use std/json
+use std/os
 use std/path
 use std/process
 use std/regex
@@ -42,7 +43,7 @@ fn run_cmd(
     args: []str,
     cwd: ?str = None,
     gc_stress: bool = false,
-) @io -> new !<Process::Output, str> {
+) @Process::Ops -> new !<Process::Output, str> {
     let env: [str: str] = if gc_stress {
         ["RIL_GC_STRESS": "1"]
     } else {
@@ -75,6 +76,7 @@ fn run_compile_fail_wave(
     opt_stack_promote: bool,
     mut outcomes: []Model::Outcome,
 ) @io -> int {
+    with Fs::with_host
     let total = len(cases)
     let mut active_children: []Process::Child = []
     defer {
@@ -235,7 +237,7 @@ pub fn run_behavior_cases(
     profile: Model::Profile,
     cases: []Model::BehaviorCase,
     opt_stack_promote: bool,
-) @io -> new []Model::Outcome {
+) @Process::Ops -> new []Model::Outcome {
     let mut outcomes: []Model::Outcome = []
     recur 0..len(cases) as ci {
         let c = cases[ci]
@@ -338,7 +340,7 @@ fn run_inspect_case(
     ril_bin: str,
     profile: Model::Profile,
     c: Model::StandaloneCase,
-) @io -> new Model::Outcome {
+) @Process::Ops -> new Model::Outcome {
     if !profile.inspect {
         return make_outcome(c.case_id, c.tier, "skip", "CUT profile disables inspect")
     }
@@ -457,6 +459,7 @@ fn run_interface_equiv_case(
     }
     defer Fs::cleanup_temp_dir(td)
     let work = Path::join(Fs::temp_path(ref td), "case")
+    with Os::with_host
     match Fs::copy_dir_all(c.dir, work) {
         Ok() -> ()
         Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "copy_dir_all failed: {e}")
@@ -568,6 +571,7 @@ pub fn run_standalone_cases(
     profile: Model::Profile,
     cases: []Model::StandaloneCase,
 ) @io -> new []Model::Outcome {
+    with Process::with_host
     let mut outcomes: []Model::Outcome = []
     recur 0..len(cases) as i {
         let c = cases[i]

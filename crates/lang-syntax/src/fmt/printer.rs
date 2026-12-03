@@ -201,6 +201,11 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let h = self.print_handler(&handler);
                 parts.push(self.arena.concat(&[kw, h]));
             }
+            StmtKind::WithExpr { expr, .. } => {
+                let kw = self.arena.text("with ");
+                let e = self.print_expr(expr);
+                parts.push(self.arena.concat(&[kw, e]));
+            }
             StmtKind::Expr(expr_id) => {
                 let e = self.print_expr(expr_id);
                 parts.push(e);

@@ -678,7 +678,7 @@ impl Parser<'_> {
 
     fn with_expr(&mut self) -> Result<Expr> {
         self.require("with")?;
-        self.open("{", "}", Layout::Block)?;
+        let start = self.open("{", "}", Layout::Block)?;
         self.separators();
         let mut handlers = Vec::new();
         while self.is_handler_arm() {
@@ -704,6 +704,8 @@ impl Parser<'_> {
             Vec::new()
         };
         self.close("}")?;
+        let block_span = start.join(self.last);
+        self.desugar_with_exprs(&statements, block_span);
         Ok(Expr::With {
             handlers,
             statements,
@@ -738,13 +740,86 @@ impl Parser<'_> {
             Vec::new()
         };
         self.close("}")?;
+        let block_span = start.join(self.last);
+        self.desugar_with_exprs(&statements, block_span);
         Ok(self.ast.add_expr(
-            start.join(self.last),
+            block_span,
             Expr::Block {
                 statements,
                 helpers,
             },
         ))
+    }
+
+    fn desugar_with_exprs(
+        &mut self,
+        statements: &[crate::syntax::StmtId],
+        block_span: lang_source::span::Span,
+    ) {
+        use crate::syntax::{Argument, Mode, Obligations, StmtKind};
+        for idx in (0..statements.len()).rev() {
+            let Some(&stmt_id) = statements.get(idx) else {
+                continue;
+            };
+            let stmt_node = self.ast.stmt(stmt_id);
+            let stmt_span = stmt_node.span;
+            let StmtKind::WithExpr { expr, .. } = stmt_node.value.kind else {
+                continue;
+            };
+            // Guarantee three strictly distinct spans anchored inside the 4-byte ASCII `with`
+            // keyword (`s..end`, `s+1..end`, `s+2..end`) so `TypedProgram::types` and
+            // `Hir::resolutions` never collide with real source nodes or with one another.
+            let desugared_span =
+                lang_source::span::Span::new(stmt_span.file, stmt_span.start, block_span.end);
+            let closure_span =
+                lang_source::span::Span::new(stmt_span.file, stmt_span.start + 1, block_span.end);
+            let rest_span =
+                lang_source::span::Span::new(stmt_span.file, stmt_span.start + 2, block_span.end);
+            let rest = statements.get(idx + 1..).unwrap_or_default().to_vec();
+            let rest_block = self.ast.add_expr(
+                rest_span,
+                Expr::Block {
+                    statements: rest,
+                    helpers: Vec::new(),
+                },
+            );
+            let closure = self.ast.add_expr(
+                closure_span,
+                Expr::Closure {
+                    params: Vec::new(),
+                    obligations: Obligations::default(),
+                    body: rest_block,
+                },
+            );
+            let closure_arg = Argument {
+                name: None,
+                mode: Mode::Plain,
+                mode_span: None,
+                pipe_span: None,
+                value: closure,
+            };
+            let call_expr = match &self.ast.expr(expr).value {
+                Expr::Call { callee, args } => {
+                    let mut new_args = args.clone();
+                    new_args.push(closure_arg);
+                    Expr::Call {
+                        callee: *callee,
+                        args: new_args,
+                    }
+                }
+                _ => Expr::Call {
+                    callee: expr,
+                    args: vec![closure_arg],
+                },
+            };
+            let desugared = self.ast.add_expr(desugared_span, call_expr);
+            if let StmtKind::WithExpr {
+                desugared: slot, ..
+            } = &mut self.ast.stmt_mut(stmt_id).value.kind
+            {
+                *slot = desugared;
+            }
+        }
     }
 
     fn value_fields(&mut self) -> Result<Vec<ValueField>> {

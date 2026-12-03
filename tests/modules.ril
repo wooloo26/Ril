@@ -165,7 +165,14 @@ pub sub Ctl {
 -- @file pkg/main.ril
 use std/io
 -- @file std/io.ril
-pub fn print(text: str) @io -> ()
+fn print_raw(text: str) @io -> ()
+pub eff Ops {
+    fn print(text: str) -> ()
+}
+pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
+    with Ops::print = print_raw
+    action()
+}
 
 -- @case registered_core_primitive_signature_must_match compile-fail E0909 unit=lib
 -- @file pkg/main.ril

@@ -371,7 +371,11 @@ impl Program {
                     imports.push((scope, id));
                     continue;
                 }
-                StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::Expr(_) | StmtKind::Error => {
+                StmtKind::Defer(_)
+                | StmtKind::With(_)
+                | StmtKind::WithExpr { .. }
+                | StmtKind::Expr(_)
+                | StmtKind::Error => {
                     continue;
                 }
             };

@@ -16,7 +16,7 @@ pub type Error {
 -- ```ril
 -- use std/io
 -- use std/panic
--- fn safe_run() @io -> () {
+-- fn safe_run() @Io::Ops -> () {
 --     match Panic::recover(\-> panic("boom")) {
 --         Ok(_) -> ()
 --         Err(Panic::Error::Panicked(report)) -> Io::println(Panic::message(report))

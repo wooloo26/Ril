@@ -48,6 +48,7 @@ fn self_hosted_stdlib_combinators_execute_under_gc_stress() -> Result<(), String
     let source = r#"
         use std/io
         fn main() @io -> () {
+            with Io::with_host
             assert(Numeric::abs(-42) == 42)
             assert(Numeric::min(42, 6) == 6)
             assert(Numeric::max(42, 6) == 42)
@@ -127,6 +128,7 @@ fn top_level_monomorphization_projects_out_unrelated_caller_type_params() -> Res
             helper(identity(n))
         }
         fn main() @io -> () {
+            with Io::with_host
             assert(wrap(1, 10) == 11)
             assert(wrap("hi", 20) == 21)
             assert(wrap(true, 30) == 31)
@@ -222,6 +224,7 @@ fn prelude_real_sums_platform_math_and_removed_aliases() -> Result<(), String> {
         fn check_set_sig(s: Set<int>) -> int { len(s) }
 
         fn main() @io -> new Result<(), str> {
+            with Io::with_host
             let opt: Option<int> = Option::Some(42)
             assert(opt == Some(42))
             let none_val: Option<int> = Option::None
@@ -284,6 +287,7 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
         fn sub_named(left: int, right: int) -> int { left - right }
 
         fn main() @io -> () {
+            with Io::with_host
             -- Array::{pop, insert, remove, sort, clear, len}
             let mut xs = [30, 10, 20]
             Array::sort(mut xs)
@@ -428,6 +432,7 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
         }
 
         fn main() @io -> () {
+            with Io::with_host
             -- Nominal wrap inside closure
             let ids = Array::map([1, 2, 3], \x -> UserId::(x))
             assert(len(ids) == 3 && ids[0]::_ == 1 && ids[2]::_ == 3)
@@ -551,6 +556,7 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
         }
 
         fn main() @io -> () {
+            with Io::with_host
             -- -> new T into -> T
             assert(take_plain(make_box) == 7)
 
@@ -668,6 +674,7 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
         type FieldRec<S: Meta::Slot, A: Meta::Access, V> = .{ S A item: V }
 
         fn main() @io -> () {
+            with Io::with_host
             -- Self-hosted LenTarget in std/prelude.ril
             assert(len("hello") == 5)
             assert(len([1, 2, 3]) == 3)
@@ -926,6 +933,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         meta let STATIC_TOTAL = static_stdlib_check()
 
         fn main() @io -> () {
+            with Io::with_host
             -- Wrapper vs alias distinction
             let uid = UserId::(7)
             let alias: AliasInt = 7
@@ -1269,6 +1277,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         }
 
         fn main() @io -> () {
+            with Io::with_host
             -- ::_ projection & Meta::FieldKey / LenTarget
             let u: UserId::_ = 42
             assert(u == 42)

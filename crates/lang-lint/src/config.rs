@@ -118,11 +118,17 @@ impl FromStr for ProofPlacement {
     }
 }
 
+fn default_max_effects() -> usize {
+    4
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct LintOptions {
     pub max_args: usize,
     pub max_nesting: usize,
     pub max_lines: usize,
+    #[serde(default = "default_max_effects")]
+    pub max_effects: usize,
     #[serde(default)]
     pub proof_placement: ProofPlacement,
 }
@@ -133,6 +139,7 @@ impl Default for LintOptions {
             max_args: 7,
             max_nesting: 5,
             max_lines: 100,
+            max_effects: default_max_effects(),
             proof_placement: ProofPlacement::Signature,
         }
     }

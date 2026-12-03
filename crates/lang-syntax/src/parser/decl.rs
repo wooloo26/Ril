@@ -290,7 +290,15 @@ impl Parser<'_> {
             }
             "with" if !top && self.next_text() != "{" => {
                 self.bump();
-                StmtKind::With(Box::new(self.handler()?))
+                if self.is_handler_arm() {
+                    StmtKind::With(Box::new(self.handler()?))
+                } else {
+                    let expr = self.expression(2, super::expr::ExprContext::default())?;
+                    StmtKind::WithExpr {
+                        expr,
+                        desugared: expr,
+                    }
+                }
             }
             _ if !top && visibility == Visibility::Private && attrs.is_empty() => {
                 StmtKind::Expr(self.expr()?)

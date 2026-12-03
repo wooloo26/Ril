@@ -54,6 +54,7 @@ fn smallint_63bit_boundaries_overflow_and_demotion_across_opt_levels() -> Result
     let source = r#"
         use std/io
         fn main() @io -> () {
+            with Io::with_host
             let max = 4611686018427387903
             let min = -4611686018427387904
             let big_pos = max + 1
@@ -118,6 +119,7 @@ fn leaf_rootframe_elision_const_folding_effect_op_ids_and_concat_many() -> Resul
         }
 
         fn main() @io -> () {
+            with Io::with_host
             assert(flip(true) == false)
             assert(flip(false) == true)
             assert(folded() == 15)

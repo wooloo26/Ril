@@ -928,6 +928,21 @@ impl Analyzer<'_> {
                                     ),
                                 );
                             }
+                            StmtKind::WithExpr { desugared, .. } => {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *desugared,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                                break;
+                            }
                             _ => {}
                         }
                     }
@@ -1881,6 +1896,7 @@ impl Analyzer<'_> {
                 }
                 StmtKind::Defer(e) | StmtKind::Expr(e) => walk_expr(ast, *e, holes, meta),
                 StmtKind::With(h) => walk_expr(ast, h.value, holes, meta),
+                StmtKind::WithExpr { desugared, .. } => walk_expr(ast, *desugared, holes, meta),
                 StmtKind::Function(f) => {
                     if let Some(b) = f.body {
                         walk_expr(ast, b, holes, meta);

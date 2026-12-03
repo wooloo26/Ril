@@ -56,30 +56,24 @@ pkg fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
 
 -- Effect-polymorphic CLI entry point testable purely with `Env::with_fake`,
 -- `Fs::with_memory`, and `Io::with_capture` (no `@io` required).
-pkg fn run_cli() @Env::Ops @Fs::Ops @Io::Ops -> int {
-    let args = Env::Ops::args()
+pkg fn run_cli() @Env::Ops @Fs::Read @Io::Ops -> int {
+    let args = Env::args()
     if len(args) < 2 {
-        Io::Ops::eprint("Usage: commit_msg <COMMIT_MSG_FILE>\n")
+        Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
         return 2
     }
-    let text = match Fs::Ops::read_bytes(args[1]) {
-        Ok(raw) -> match String::decode_utf8(raw) {
-            Some(s) -> s
-            None -> {
-                Io::Ops::eprint("commit_msg: invalid UTF-8 in commit message\n")
-                return 2
-            }
-        }
+    let text = match Fs::read_text(args[1]) {
+        Ok(s) -> s
         Err(e) -> {
-            Io::Ops::eprint("commit_msg: {e}\n")
+            Io::eprintln("commit_msg: {e}")
             return 2
         }
     }
-    let strip_comments = Env::Ops::get("GIT_EDITOR") != Some(":")
+    let strip_comments = Env::get("GIT_EDITOR") != Some(":")
     match validate(text, strip_comments) {
         Ok() -> 0
         Err(msg) -> {
-            Io::Ops::eprint("{msg}\n")
+            Io::eprintln(msg)
             1
         }
     }

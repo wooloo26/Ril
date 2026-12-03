@@ -184,6 +184,21 @@ fn walk_stmt(
                 ctx, typed, analysis, file_id, ast, src, h.value, in_loop, in_new_fn,
             );
         }
+        StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
+            Expr::Call { callee, args } => {
+                walk_expr(
+                    ctx, typed, analysis, file_id, ast, src, *callee, in_loop, in_new_fn,
+                );
+                for arg in args {
+                    walk_expr(
+                        ctx, typed, analysis, file_id, ast, src, arg.value, in_loop, in_new_fn,
+                    );
+                }
+            }
+            _ => walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *expr, in_loop, in_new_fn,
+            ),
+        },
         StmtKind::Expr(e) => {
             walk_expr(
                 ctx, typed, analysis, file_id, ast, src, *e, in_loop, in_new_fn,

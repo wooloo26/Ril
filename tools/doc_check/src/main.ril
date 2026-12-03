@@ -5,6 +5,7 @@ use std/cli
 use std/env
 use std/fs
 use std/io
+use std/os
 use std/path
 use std/process
 use std/string
@@ -19,7 +20,7 @@ fn should_skip_dir(name: str) -> bool {
         name == "__pycache__"
 }
 
-fn find_root(start: str) @io -> str {
+fn find_root(start: str) @Fs::Read -> str {
     let initial = Results::ok(Fs::canonicalize(start)) ?? start
     recur 0..16 as depth, initial as cur {
         if Fs::is_file(Path::join(cur, "doc/SPEC.md")) {
@@ -41,7 +42,7 @@ fn find_root(start: str) @io -> str {
     }
 }
 
-fn load_doc_check_config(root: str) @io -> new !<(Set<str>, Set<str>), str> {
+fn load_doc_check_config(root: str) @Fs::Read -> new !<(Set<str>, Set<str>), str> {
     let cfg_path = Path::join(root, "doc/doc_check.toml")
     let text = match Fs::read_text(cfg_path) {
         Ok(t) -> t
@@ -72,7 +73,7 @@ fn load_doc_check_config(root: str) @io -> new !<(Set<str>, Set<str>), str> {
     Ok((externals, notation))
 }
 
-fn collect_markdown_files(inputs: []str) @io -> new !<[]str, str> {
+fn collect_markdown_files(inputs: []str) @Fs::Read -> new !<[]str, str> {
     let mut seen: Set<str> = Set::empty<str>()
     let frozen: []str = {
         let mut out: []str = []
@@ -120,6 +121,7 @@ fn render_diag(d: Ebnf::Diag, root: str) -> str {
 }
 
 fn main() @io -> () {
+    with Os::with_host
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
         raw_args[1..len(raw_args)]

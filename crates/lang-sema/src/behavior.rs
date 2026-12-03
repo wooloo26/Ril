@@ -787,8 +787,6 @@ impl<'a> Collector<'a> {
                     Intrinsic::Print
                     | Intrinsic::Eprint
                     | Intrinsic::ReadStdinBytes
-                    | Intrinsic::FileRead
-                    | Intrinsic::FileWrite
                     | Intrinsic::EnvArgs
                     | Intrinsic::EnvVar
                     | Intrinsic::EnvVars
@@ -981,6 +979,10 @@ impl<'a> Collector<'a> {
                 StmtKind::With(handler) => {
                     let scope = Span::new(ctx.file, stmt_span.start, block_span.end);
                     self.register_handler(ctx, handler, stmt_span, scope, all_fns);
+                }
+                StmtKind::WithExpr { desugared, .. } => {
+                    self.walk_expr(ctx, *desugared, all_fns);
+                    break;
                 }
                 StmtKind::Expr(expr) => {
                     self.walk_expr(ctx, *expr, all_fns);

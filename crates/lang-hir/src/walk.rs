@@ -369,6 +369,9 @@ impl Walk<'_> {
                 self.expr(handler.value);
                 self.fn_top_block = prev_top;
             }
+            StmtKind::WithExpr { desugared, .. } => {
+                self.expr(*desugared);
+            }
             StmtKind::Expr(expr) => self.expr(*expr),
             StmtKind::Import(import) => {
                 if !self.frames.is_empty() {
@@ -640,6 +643,9 @@ impl Walk<'_> {
         self.frames.push(Frame::default());
         self.hoist(helpers);
         for &item in statements {
+            if matches!(self.ast.stmt(item).value.kind, StmtKind::WithExpr { .. }) {
+                break;
+            }
             if let StmtKind::Binding { pattern, .. } = self.ast.stmt(item).value.kind {
                 self.reserve_pattern(pattern);
             }
@@ -667,6 +673,45 @@ impl Walk<'_> {
         let saved_barrier = self.in_barrier;
         let mut entered_nested_ctl = false;
         for &item in statements {
+            if let StmtKind::WithExpr { desugared, .. } = self.ast.stmt(item).value.kind {
+                if let Expr::Call { callee, args } = &self.ast.expr(desugared).value
+                    && let Some((last_arg, init_args)) = args.split_last()
+                    && let Expr::Closure { body, .. } = &self.ast.expr(last_arg.value).value
+                {
+                    let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                    self.expr(*callee);
+                    for arg in init_args {
+                        self.expr(arg.value);
+                    }
+                    self.fn_top_block = prev_top;
+                    if is_fn_top {
+                        let recurs = std::mem::take(&mut self.recurs);
+                        self.funcs += 1;
+                        self.frames.push(Frame::default());
+                        let prev_top = std::mem::replace(&mut self.fn_top_block, true);
+                        self.expr(*body);
+                        self.fn_top_block = prev_top;
+                        self.frames.pop();
+                        self.funcs -= 1;
+                        self.recurs = recurs;
+                    } else {
+                        let prev_funcs = std::mem::take(&mut self.funcs);
+                        let prev_recurs = std::mem::take(&mut self.recurs);
+                        self.in_barrier += 1;
+                        self.frames.push(Frame::default());
+                        let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                        self.expr(*body);
+                        self.fn_top_block = prev_top;
+                        self.frames.pop();
+                        self.in_barrier -= 1;
+                        self.funcs = prev_funcs;
+                        self.recurs = prev_recurs;
+                    }
+                } else {
+                    self.expr(desugared);
+                }
+                break;
+            }
             if !is_fn_top
                 && !entered_nested_ctl
                 && matches!(
@@ -1025,6 +1070,10 @@ impl Walk<'_> {
                     if handler.is_ctl {
                         ctl_active = true;
                     }
+                }
+                StmtKind::WithExpr { desugared, .. } => {
+                    self.check_recur_tail(*desugared, false);
+                    break;
                 }
                 StmtKind::Defer(expr) => {
                     // `defer` is already a barrier (`recurs == 0` emitted E0707), don't double-report.

@@ -2952,7 +2952,11 @@ impl Checker<'_> {
         varying_outer.extend(mutated_vars.iter().copied());
         varying_outer.extend(resized_colls.iter().copied());
         if has_open {
-            varying_outer.extend(self.live.iter().copied());
+            for &id in &self.live {
+                if !self.confined_locals.contains(&id) {
+                    varying_outer.insert(id);
+                }
+            }
         }
         let mut out = base.clone();
         for var in mutated_vars {
@@ -3199,7 +3203,12 @@ impl Checker<'_> {
             }
             Expr::Block { statements, .. } => {
                 for &stmt in statements {
+                    let is_with_expr =
+                        matches!(ast.stmt(stmt).value.kind, StmtKind::WithExpr { .. });
                     self.collect_stmt_mutations(env, stmt, mutated_vars, resized_colls, has_open);
+                    if is_with_expr {
+                        break;
+                    }
                 }
             }
             Expr::If {
@@ -3414,6 +3423,9 @@ impl Checker<'_> {
             }
             StmtKind::With(h) => {
                 self.collect_loop_mutations(env, h.value, mutated_vars, resized_colls, has_open);
+            }
+            StmtKind::WithExpr { desugared, .. } => {
+                self.collect_loop_mutations(env, *desugared, mutated_vars, resized_colls, has_open);
             }
             _ => {}
         }

@@ -10,21 +10,21 @@
 use std/io
 eff Sched {
     ctl yield_now() -> ()
-    ctl spawn(work: fn() @Sched @io -> ()) -> ()
+    ctl spawn(work: fn() @Sched @Io::Ops -> ()) -> ()
 }
 
 type Step {
     Done
-    Yielded(ctl() @io -> new Step)
-    Spawned(.{ child: fn() @Sched @io -> (), cont: ctl() @io -> new Step })
+    Yielded(ctl() @Io::Ops -> new Step)
+    Spawned(.{ child: fn() @Sched @Io::Ops -> (), cont: ctl() @Io::Ops -> new Step })
 }
 
 type TaskItem {
-    Fresh(fn() @Sched @io -> ())
-    Cont(ctl() @io -> new Step)
+    Fresh(fn() @Sched @Io::Ops -> ())
+    Cont(ctl() @Io::Ops -> new Step)
 }
 
-fn step_fresh(work: fn() @Sched @io -> ()) @io -> new Step {
+fn step_fresh(work: fn() @Sched @Io::Ops -> ()) @Io::Ops -> new Step {
     with {
         ctl Sched::yield_now = \k -> Step::Yielded(k)
         ctl Sched::spawn = \child, k -> Step::Spawned(.{
@@ -37,7 +37,7 @@ fn step_fresh(work: fn() @Sched @io -> ()) @io -> new Step {
     }
 }
 
-fn run_fifo(entry: fn() @Sched @io -> ()) @io -> () {
+fn run_fifo(entry: fn() @Sched @Io::Ops -> ()) @Io::Ops -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
         recur {
@@ -70,6 +70,7 @@ fn run_fifo(entry: fn() @Sched @io -> ()) @io -> () {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     run_fifo(\-> {
         Sched::spawn(\-> {
             Io::println("b1")
@@ -92,6 +93,7 @@ eff Yield<T> {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let mut out: []int = []
     with {
         ctl Yield<int>::emit = \v, k -> {
@@ -113,7 +115,7 @@ eff Fail<E> {
     ctl raise(err: E) -> never
 }
 
-fn run_fail(flag: bool) @io -> int {
+fn run_fail(flag: bool) @Io::Ops -> int {
     with ctl Fail<str>::raise = \_err -> {
         Io::println("arm-body")
         80
@@ -124,6 +126,7 @@ fn run_fail(flag: bool) @io -> int {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     Io::println("{run_fail(true)}")
 }
 
@@ -139,6 +142,7 @@ eff Inner {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let mut out: []int = []
     with {
         ctl Outer::emit = \v, k -> {
@@ -168,6 +172,7 @@ eff Tag {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let read = \-> Tag::get()
     with Tag::get = \-> "outer"
     let result = with {
@@ -195,6 +200,7 @@ fn early(mut log: []str) -> int {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let mut normal: []str = []
     {
         defer Array::push(mut normal, "n1")
@@ -243,6 +249,7 @@ eff Tick {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let total = recur 0..100 as i..end, 0 as total {
         if i < end {
             let step = with {
@@ -270,17 +277,17 @@ eff Yield {
 
 type Step {
     Done
-    Paused(ctl() @io -> new Step)
+    Paused(ctl() @Io::Ops -> new Step)
 }
 
-fn unwind_step(step: Step) @io -> () {
+fn unwind_step(step: Step) @Io::Ops -> () {
     match step {
         Step::Done -> ()
         Step::Paused(k) -> Ctl::unwind(k)
     }
 }
 
-fn start(work: fn() @Yield @io -> ()) @io -> new Step {
+fn start(work: fn() @Yield @Io::Ops -> ()) @Io::Ops -> new Step {
     with {
         ctl Yield::pause = \k -> Step::Paused(k)
         work()
@@ -289,6 +296,7 @@ fn start(work: fn() @Yield @io -> ()) @io -> new Step {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let mut suspended: [int: Step] = [:]
     defer {
         recur {

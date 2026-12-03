@@ -208,7 +208,7 @@ fn make_doc_case(stage: Stage, line: usize, snippet: &[(usize, String)], no_run:
         }
         // Only wrap snippets that contain executable top-level statements (not declaration-only examples)
         // and avoid wrapping `@io` snippets unless they declare `fn main`.
-        let uses_io = ["Io::", "Fs::", "File::", "Env::", "Time::", "Process::"]
+        let uses_io = ["Io::", "Fs::", "Env::", "Time::", "Process::", "Os::"]
             .iter()
             .any(|tok| joined.contains(tok));
         let mut decls = Vec::new();

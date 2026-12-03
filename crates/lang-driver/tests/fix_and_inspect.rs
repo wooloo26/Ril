@@ -33,6 +33,7 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
         "    leaf(msg)\n",
         "}\n\n",
         "fn main() -> () {\n",
+        "    with Io::with_host\n",
         "    mid(\"hello\")\n",
         "}\n",
     );
@@ -56,7 +57,7 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
     );
     assert!(
         report.has_capability_widening(),
-        "expected capability delta banner for @io"
+        "expected capability delta banner for @io / @Io::Ops"
     );
     let banner = report
         .format_capability_banner()
@@ -68,11 +69,11 @@ fn fix_converges_missing_stdlib_import_and_multihop_io_chain() -> Result<(), Str
         "missing import:\n{updated}"
     );
     assert!(
-        updated.contains("fn leaf(msg: str) @io -> ()"),
+        updated.contains("fn leaf(msg: str) @Io::Ops -> ()"),
         "leaf:\n{updated}"
     );
     assert!(
-        updated.contains("fn mid(msg: str) @io -> ()"),
+        updated.contains("fn mid(msg: str) @Io::Ops -> ()"),
         "mid:\n{updated}"
     );
     assert!(updated.contains("fn main() @io -> ()"), "main:\n{updated}");
@@ -169,7 +170,7 @@ fn fix_stops_at_pub_api_boundary_unless_allow_api_change() -> Result<(), String>
     );
     let mid_text = pkg_text(&pkg)?;
     assert!(
-        mid_text.contains("fn inner() @io -> ()"),
+        mid_text.contains("fn inner() @Io::Ops -> ()"),
         "private inner should be fixed:\n{mid_text}"
     );
     assert!(
@@ -190,8 +191,8 @@ fn fix_stops_at_pub_api_boundary_unless_allow_api_change() -> Result<(), String>
     );
     let final_text = pkg_text(&pkg)?;
     assert!(
-        final_text.contains("pub fn greet() @io -> ()"),
-        "expected pub fn greet to receive @io:\n{final_text}"
+        final_text.contains("pub fn greet() @Io::Ops -> ()"),
+        "expected pub fn greet to receive @Io::Ops:\n{final_text}"
     );
     Ok(())
 }
@@ -289,9 +290,9 @@ fn fix_dry_run_does_not_mutate_package_and_inspect_fix_hints_works() -> Result<(
             h.kind == FixKind::SignatureSync
                 && h.capability_delta
                     .as_ref()
-                    .is_some_and(|d| d.symbol == "say" && d.added.contains(&"@io".to_owned()))
+                    .is_some_and(|d| d.symbol == "say" && d.added.contains(&"@Io::Ops".to_owned()))
         }),
-        "expected fix_hint for `fn say` +@io, got: {:#?}",
+        "expected fix_hint for `fn say` +@Io::Ops, got: {:#?}",
         inspect_report.fix_hints
     );
     Ok(())

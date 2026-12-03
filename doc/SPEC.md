@@ -1508,21 +1508,21 @@ use std/io
 
 pub opaque type DbConn(.{ var open: bool, mut log: []str })
 
-pub fn flush(mut c: DbConn) @io -> () {
+pub fn flush(mut c: DbConn) @Io::Ops -> () {
     let count = len(ref c.log)
     Array::clear(mut c.log)
     Io::println("flushed {count} queries")
 }
-pub fn close(mut c: DbConn) @io -> () {
+pub fn close(mut c: DbConn) @Io::Ops -> () {
     c.open = false
     Io::println("closed")
 }
-pub fn acquire() @io -> new !<DbConn, str> {
+pub fn acquire() @Io::Ops -> new !<DbConn, str> {
     Io::println("connected")
     Ok(DbConn::(.{ open: true, log: [] }))
 }
 
-fn run_query() @io -> new !<int, str> {
+fn run_query() @Io::Ops -> new !<int, str> {
     let mut conn = acquire()?
     defer close(mut conn)              -- Runs last on exit
     defer flush(mut conn)              -- Valid LIFO: flush(mut conn) runs before close(mut conn)
@@ -2392,14 +2392,14 @@ fn run_step(mut f: Step) -> int { f() }   -- OK: '&up' invoked through 'mut' pat
 -- fn bad_open() @ -> () {}                    -- Error [E0547]: named definitions cannot declare bare '@', '@fn', or '&' on their outer arrow
 -- fn bad_ret(ref a: []int) -> []int { a }     -- Error [E0544]: missing 'ref(a)' return mode annotation
 -- fn bad_new_omit() -> []int { [1, 2] }       -- Error [E0544]: missing 'new' return mode annotation
--- let pure_cb: fn() -> () = \-> Io::println("hi") -- Error [E0534]: '@io' incompatible with pure 'fn() -> ()'
+-- let pure_cb: fn() -> () = \-> Io::println("hi") -- Error [E0534]: '@Io::Ops' incompatible with pure 'fn() -> ()'
 -- let mode_cb: fn([]int) -> () = \mut xs: []int -> Array::push(mut xs, 1) -- Error [E0407]: mode 'mut' vs plain
 -- let idle_cb = \mut _xs: []int -> ()         -- Error [E0527]: wildcard does not waive 'mut' use
 ```
 
 Under `MatchCallable`, a callable of actual signature $C_{\text{act}}$ matches expected `CallableType` $C_{\text{exp}}$ (`E0534` on signature/return-mode mismatch, `E0407` on parameter mode mismatch, `E0616` on `ctl` effect into `@fn` or `<@E: fn>`) iff:
 1. **Types & modes**: Parameter count matches (`E0314`), parameter types are contravariant, return type is covariant, concrete parameter modes match (`E0407`; `mut`/`^mut` definitions still satisfy `E0527`), and return modes/sources satisfy $C_{\text{exp}}$ (`E0534`; a caller's plain `-> T` target may receive a freezable `-> new T` result).
-2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (or is covered by an `@SupEff` spread in $C_{\text{exp}}$, unified into an effect row parameter `<@E>`, or permitted by open `@` / `@fn` / `@&`).
+2. **Effects**: Every effect in $C_{\text{act}}$ appears in $C_{\text{exp}}$ (or is covered by an `@SupEff` spread in $C_{\text{exp}}$, unified into an effect row parameter `<@E>`, or permitted by open `@` / `@fn` / `@&`). Pure-spread composite effects (declaring only `..SubEff` spreads and no direct operations) expand into their constituent leaf effects so chained partial handlers discharge subsets cleanly.
 3. **State & captures**: Every non-pure state/capture obligation in $C_{\text{act}}$ is permitted by $C_{\text{exp}}$ (`&` / `@&` opens state obligations):
    - `&up(ref)` admits pure or read-only observer closures callable via `ref`.
    - `&up` admits mutable closure environments; invoking an `&up` callable requires a `mut` or `^mut` path and exercises the callable's writable authority (`E0527`).
@@ -2582,7 +2582,7 @@ test_defaults()
 -- connect("db.local", prt: 90)           -- Error [E0339]: unknown parameter label 'prt'
 -- fn bad_mut_def(mut n: Node = Node.{ val: 0 }) -> () { n.val += 1 } -- Error [E0404]
 -- fn bad_fwd_def(a: int = b, b: int = 1) -> int { a + b }                 -- Error [E0408]
--- fn bad_io_def(s: str = { Io::println("x"); "a" }) @io -> str { s }      -- Error [E0409]
+-- fn bad_io_def(s: str = { Io::println("x"); "a" }) @Io::Ops -> str { s } -- Error [E0409]
 ```
 
 - **Permitted default modes (`E0404`)**: Plain, `ref`, and `meta` parameters on `FunctionDecl`, `MetaFnDecl`, and `AnonFnExpr` may declare `= default_expr`; defaults on `mut`, `^mut`, `new`, or `via` parameters fail `E0404`.
@@ -2629,7 +2629,7 @@ assert(test_closures_and_accessors() == Ok(200))
 ```
 
 - **Closure Body Termination**: When `{` immediately follows `->`, `AnonFnBody` parses as a self-delimited `Block` ending at `}`; non-block bodies parse as `Expression`.
-- **Trailing Closures**: A `CallExpr` or `PipelineStep` may pass its final callable argument as a trailing `AnonFnExpr` or `AccessorExpr` after `(...)`—or omit `()` when no other arguments remain (`Panic::recover \-> { ... }`, `File::with_open(path) \mut f -> { ... }`). Postfix `?` and outer `|>` attach directly after a block-bodied trailing closure.
+- **Trailing Closures**: A `CallExpr` or `PipelineStep` may pass its final callable argument as a trailing `AnonFnExpr` or `AccessorExpr` after `(...)`—or omit `()` when no other arguments remain (`Panic::recover \-> { ... }`, `Fs::with_memory(files) \-> { ... }`). Postfix `?` and outer `|>` attach directly after a block-bodied trailing closure.
 - **Shorthand Projection Accessors (`\.field`, `\.0`, `\?.field`)**: Desugar to unary pure closures (`\x -> x.field`, `\x -> x.0`, `\x -> x?.field`) over records and tuples (`E0336` unknown field, `E0312` tuple index out of bounds, `E0337` on sums, collections, or primitives). Any `?.` segment lifts the result to `?T`.
 
 ```ebnf
@@ -2990,13 +2990,13 @@ assert(ints == [1] && tags == ["a"])
 
 | Effect / handler aspect | Rule |
 | :--- | :--- |
-| Two `with` forms (`E0120`, `E0623`) | **Statement `with`** (`with [ctl] Op = [mode] expr`) governs the remaining statements of its enclosing block (prior locals, `defer`s, and outer `with`s stay outside its `with` boundary). **Expression `with { ... }`** governs strictly its own body (`E0120` if body omitted). Arm `ctl` prefix must match the op's kind (`E0623`). Arm RHSs evaluate once top-to-bottom in the outer handler environment before all arms activate together (`E0535`/`E0548`/`E0549`) |
+| `with` forms (`E0120`, `E0623`) | **Statement handler `with`** (`with [ctl] Op = [mode] expr`) governs the remaining statements of its enclosing block (prior locals, `defer`s, and outer `with`s stay outside its `with` boundary). **Statement function `with`** (`with handler_expr`, parsed at non-assignment precedence so `with x = 1` fails `E0120`) desugars the remainder of the enclosing block into a trailing zero-argument closure passed to `handler_expr` (`with Io::with_host` -> `Io::with_host(\-> { rest })`; `with Fs::with_memory(files)` -> `Fs::with_memory(files, \-> { rest })`). **Expression `with { ... }`** governs strictly its own body (`E0120` if body omitted). Arm `ctl` prefix must match the op's kind (`E0623`). Arm RHSs evaluate once top-to-bottom in the outer handler environment before all arms activate together (`E0535`/`E0548`/`E0549`) |
 | `EffectOpDecl` limits (`E0412`, `E0538`, `E0547`, `E0401`, `E0546`) | Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`@fn`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit effect row parameters `<@E>` declared on `eff` are allowed). `ctl` ops additionally forbid call-scoped `ref`/`mut` parameters and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`) |
 | Dynamic stack dispatch | Closures and `where`-local `fn`s do not capture outer `with` handlers; all invoked `@Eff` effects remain in their signatures and dispatch dynamically along the active call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s **parent** stack frame. For `ctl` ops, frames from `H` (inclusive, deep handler) to the `op` call site are captured in `k`; `k(v)` splices that slice onto the resumer's stack |
 | `ctl(...)` typing & `Ctl::unwind` (`E0625`, `E0549`, `E0301`) | Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter of type `ctl() @E_res [&S_res] -> R` (when `OpRet ≡ ()`) or `ctl(OpRet) @E_res [&S_res] -> R`. Every `ctl(...)` is **must-consume (`E0625`)**, discharged by invoking `k(...)` once (`E0549` on reuse) or calling `Ctl::unwind(k)`. A wildcard `_` continuation parameter runs `Ctl::unwind(k)` before the arm body. `Ctl::unwind(k)` (`E0301` on non-`ctl(...)`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels |
-| Control-flow & escape (`E0707`, `E0528`, `E0510`, `E0604`) | A `ctl`-bearing `with { ... }` or nested-block statement `with ctl` forbids outer `return`/`recur(...)`/`?` (`E0707`). At a function's top-level block, `return e`/`?` under statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary with `e`. Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`). If `k` escapes the `with` boundary, outer captures are checked as escaping captures (forbidding unshared `let mut`, call-scoped `mut`, `var`, and `ref`) |
+| Control-flow & escape (`E0707`, `E0528`, `E0510`, `E0604`) | A `ctl`-bearing `with { ... }`, nested-block statement `with ctl`, or nested-block statement `with handler_expr` forbids outer `return`/`recur(...)`/`?` (`E0707`). At a function's top-level block, `return e`/`?` under statement `with ctl` or `with handler_expr` completes that handler boundary with `e`. Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`). If `k` escapes the `with` boundary, outer captures are checked as escaping captures (forbidding unshared `let mut`, call-scoped `mut`, `var`, and `ref`) |
 | Arm compatibility (`E0407`, `E0534`, `E0616`) | Deep handler arms run 0..N times and reject `ctl(...)` (`E0534`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter modes (`E0407`), return mode, and parameter `&^mut`/`&return(...)` exact (`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations |
-| Spreading & labels (`E0620`–`E0622`, `E0313`, `E0612`, `E0618`, `E0626`) | `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, and spliced ops share identity (`E0622` if handled twice in one `with`). Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`). Uncovered effects fail `E0612` (block-local `eff` fails `E0618`); declared effects never exercised on any reachable path fail `E0626` |
+| Spreading & labels (`E0620`–`E0622`, `E0313`, `E0612`, `E0618`, `E0626`) | `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, spliced ops share identity (`E0622` if handled twice in one `with`), and pure-spread composites expand to their constituent leaf effects when discharged by chained handlers. Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`). Uncovered effects fail `E0612` (block-local `eff` fails `E0618`); declared effects never exercised on any reachable path fail `E0626` |
 
 Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block-scoped read/write locks against freezing (`E0535`) and overlapping mutation (`E0523`/`E0524`/`E0537`):
 
@@ -3019,7 +3019,7 @@ EffectClause       ::= "@" ( SystemEffect | EffectIdentifier )
 SystemEffect       ::= "io"
 EffectIdentifier   ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ]
 EffectOperationRef ::= { "Super" "::" } { PathSegment "::" } PascalCase [ GenericArgs ] "::" ValueName
-WithStatement      ::= "with" HandlerArm
+WithStatement      ::= "with" ( HandlerArm | Expression )
 WithExpression     ::= "with" "{" HandlerArm { Separator HandlerArm } Separator StatementSequence [ BlockWhereClause ] "}"
 HandlerArm         ::= [ "ctl" ] EffectOperationRef "=" [ ArgumentMode ] Expression
 ```
@@ -3030,7 +3030,7 @@ The prelude predeclares `@io` as the sole lowercase built-in system effect label
 
 | System effect | Purpose & handling boundary |
 | :--- | :--- |
-| `@io` | Host I/O, timers, and filesystem/network access; serviced solely by the host runtime on `fn main` |
+| `@io` | Host OS boundary effect serviced by the host runtime on `fn main` and bridged into capability effects by stdlib `with_host` handlers (`Io::with_host`, `Fs::with_host`, `Env::with_host`, `Time::with_host`, `Process::with_host`, `Os::with_host`) |
 
 ### Panic Recovery with `Panic::recover`
 
@@ -3434,10 +3434,11 @@ ImportItem  ::= Identifier [ "as" Identifier ]
 ### Program Entry Point
 
 ```ril
-use std/file
+use std/fs
 
 fn main() @io -> new !<(), str> {
-    let raw = File::read("config.json")?
+    with Fs::with_read_host
+    let raw = Fs::read_text("config.json")?
     if raw == "" { Err("empty config") } else { Ok() }
 }
 -- Missing 'fn main' in executable root       -- Error [E0903]
@@ -3455,7 +3456,7 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 - **Types & effects**: Primitive types, range aliases `Nat` (`0..`) and `Positive` (`1..`), the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
 - **Static checks & erased `std/core` type functions**: `LenTarget`, `KeyType`, the three core erased built-in type functions (`Len`, `Pre`, `In`), standard self-hosted erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `LenEq`, `SameLen`, `InBounds`, `WithinLen`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`), and `Meta::*` checks (`Meta::SharedObject`, `Meta::InTarget`, `Meta::KeyOf`).
 - **Core modules**: `Ctl` (`Ctl::unwind`, exported via `pub sub Ctl` in `std/core`), `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::try_each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `KeyType`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
-- **Explicit standard imports**: `use std/panic`, `use std/io`, `use std/file`, `use std/time`, and `use std/platform`.
+- **Explicit standard imports**: `use std/panic`, `use std/io` (`@Io::Ops`, `Io::with_host`, `Io::with_capture`), `use std/fs` (`@Fs::Read`, `@Fs::Write`, `@Fs::Ops`, `Fs::with_host`, `Fs::with_read_host`, `Fs::with_memory`), `use std/env` (`@Env::Ops`, `Env::with_host`, `Env::with_fake`), `use std/time` (`@Time::Clock`, `@Time::Sleep`, `@Time::Ops`, `Time::with_host`, `Time::with_fake_clock`, `Time::with_fake_sleep`), `use std/process` (`@Process::Ops`, `Process::with_host`, `Process::with_fake`, `Process::exit`), `use std/os` (`@Os::Ops`, `Os::with_host`), and `use std/platform`.
 
 #### Built-in Foundational Operations
 
@@ -3478,7 +3479,7 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | `compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |
 | `assert` | `pub fn assert(condition: bool, message: str = "assertion failed") -> ()` | Dual-phase: panics with `message` when `false` at runtime; `E0830` when `false` in static eval |
-| `Io::print` / `Io::println` (`std/io`) | `pub fn print(text: str) @io -> ()`<br>`pub fn println(text: str) @io -> ()` | Runtime (`@io`): best-effort non-panicking UTF-8 writes to stdout (safe inside `defer`); requires explicit `use std/io` (not exported by prelude) |
+| `Io::print` / `Io::println` (`std/io`) | `pub fn print(text: str) @Io::Ops -> ()`<br>`pub fn println(text: str) @Io::Ops -> ()` | Runtime (`@Io::Ops`, bridged to `@io` via `Io::with_host` / `Os::with_host` or captured purely via `Io::with_capture`): best-effort non-panicking UTF-8 writes to stdout (safe inside `defer`); requires explicit `use std/io` |
 
 ### Mandatory Inspection of Fallible Results
 
@@ -3487,11 +3488,11 @@ Every `!<T, E>` (`Result<T, E>`)—including `!<T, E>` parameters—must be insp
 ```ril
 use std/io
 
-fn write_entry(line: str) @io -> new !<(), str> {
+fn write_entry(line: str) @Io::Ops -> new !<(), str> {
     Io::println(line)
     Ok()
 }
-fn handle_log() @io -> new !<(), str> {
+fn handle_log() @Io::Ops -> new !<(), str> {
     write_entry("propagated")?            -- OK: propagated via '?'
     match write_entry("matched") {        -- OK: handled via 'match'
         Ok()   -> ()

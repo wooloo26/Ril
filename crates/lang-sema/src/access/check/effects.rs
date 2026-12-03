@@ -200,6 +200,21 @@ impl Analyzer<'_> {
             }
             return;
         }
+        if let Obligation::Effect(effect) = &obligation {
+            let expanded = self.program.expand_pure_spread_effect(effect);
+            if expanded.len() > 1 || expanded.first().is_some_and(|leaf| leaf != effect) {
+                for leaf in expanded {
+                    self.use_effect(
+                        ctx,
+                        ledger,
+                        Obligation::Effect(leaf),
+                        span,
+                        if_exercised.clone(),
+                    );
+                }
+                return;
+            }
+        }
         let has_ctl = match &obligation {
             Obligation::Operation(op) => self.program.hir.is_ctl_operation(op.id),
             Obligation::Effect(effect) => self.program.effect_has_ctl(effect),
@@ -402,17 +417,21 @@ impl Analyzer<'_> {
                 if_exercised.cloned(),
             );
         }
-        for effect in &value.latent_effects {
+        for effect in value
+            .latent_effects
+            .iter()
+            .flat_map(|e| self.program.expand_pure_spread_effect(e))
+        {
             if covered
                 .iter()
-                .any(|cov| self.program.effect_covers(cov, effect))
+                .any(|cov| self.program.effect_covers(cov, &effect))
             {
                 continue;
             }
             self.use_effect(
                 ctx,
                 ledger,
-                Obligation::Effect(effect.clone()),
+                Obligation::Effect(effect),
                 span,
                 if_exercised.cloned(),
             );
@@ -462,12 +481,18 @@ impl Analyzer<'_> {
             return true;
         }
         let check_effect = |effect: &str| {
-            !covered
-                .iter()
-                .any(|cov| self.program.effect_covers(cov, effect))
-                && self.program.effect_has_ctl(effect)
-                && self.effect_operations(effect).iter().any(|op| {
-                    self.program.hir.is_ctl_operation(op.id) && !ctx.handlers.contains_key(op)
+            self.program
+                .expand_pure_spread_effect(effect)
+                .into_iter()
+                .any(|leaf| {
+                    !covered
+                        .iter()
+                        .any(|cov| self.program.effect_covers(cov, &leaf))
+                        && self.program.effect_has_ctl(&leaf)
+                        && self.effect_operations(&leaf).iter().any(|op| {
+                            self.program.hir.is_ctl_operation(op.id)
+                                && !ctx.handlers.contains_key(op)
+                        })
                 })
         };
         if value.latent_effects.iter().any(|eff| check_effect(eff)) {

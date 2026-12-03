@@ -16,6 +16,7 @@ fn cli_opt_stack_promote_matches_jit_and_aot_and_emits_promoted_ir() {
 use std/io
 type Point = .{ var x: int, var y: int }
 fn main() @io -> () {
+    with Io::with_host
     let total = recur 0..40 as i..end, 0 as acc {
         if i < end {
             let mut p = Point.{ x: i, y: i + 1 }
@@ -149,7 +150,7 @@ fn cli_incremental_cache_reuses_and_invalidates_on_source_dep_and_option_changes
     let exe = dir.path().join("app_bin");
     fs::write(
         &app,
-        "use std/io\nfn main() @io -> () { Io::println(\"v1\") }\n",
+        "use std/io\nfn main() @io -> () { with Io::with_host; Io::println(\"v1\") }\n",
     )
     .unwrap();
     for flag in [None, Some("--opt-stack-promote")] {
@@ -174,7 +175,7 @@ fn cli_incremental_cache_reuses_and_invalidates_on_source_dep_and_option_changes
 
     fs::write(
         &app,
-        "use std/io\nfn main() @io -> () { Io::println(\"v2\") }\n",
+        "use std/io\nfn main() @io -> () { with Io::with_host; Io::println(\"v2\") }\n",
     )
     .unwrap();
     let rebuilt = Command::new(ril_bin())

@@ -2,6 +2,7 @@ use std/io
 use metrics_lib/metrics
 
 fn main() @io -> () {
+    with Io::with_host
     let sample = #"-- @case demo run-pass
 -- helper comment
 

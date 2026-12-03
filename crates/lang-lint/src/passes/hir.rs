@@ -578,6 +578,42 @@ fn walk_stmt(
                 outer_live,
             );
         }
+        StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
+            Expr::Call { callee, args } => {
+                walk_expr(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    src,
+                    *callee,
+                    referenced_defs,
+                    outer_live,
+                );
+                for arg in args {
+                    walk_expr(
+                        ctx,
+                        hir,
+                        file_id,
+                        ast,
+                        src,
+                        arg.value,
+                        referenced_defs,
+                        outer_live,
+                    );
+                }
+            }
+            _ => walk_expr(
+                ctx,
+                hir,
+                file_id,
+                ast,
+                src,
+                *expr,
+                referenced_defs,
+                outer_live,
+            ),
+        },
         StmtKind::Expr(e) => {
             walk_expr(ctx, hir, file_id, ast, src, *e, referenced_defs, outer_live);
         }

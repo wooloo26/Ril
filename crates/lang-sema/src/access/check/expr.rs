@@ -79,6 +79,9 @@ impl Analyzer<'_> {
                     ctx.ctl_boundary = Some(node.span);
                 }
             }
+            StmtKind::WithExpr { desugared, .. } => {
+                return self.expr(ctx, ledger, *desugared);
+            }
             StmtKind::Defer(defer_expr) => {
                 ctx.defers.push(DeferredAction {
                     expr: *defer_expr,
@@ -473,6 +476,21 @@ impl Analyzer<'_> {
                 let mut result = Datum::default();
                 for (i, &item) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
+                    if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
+                        result = self.eval_exit_expr(
+                            &mut local_ctx,
+                            ledger,
+                            desugared,
+                            &prior,
+                            prior_holds,
+                            prior_defers,
+                            false,
+                        );
+                        if self.ty(ast.expr(desugared).span) == &Ty::Never {
+                            local_ctx.reachable = false;
+                        }
+                        break;
+                    }
                     if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
                         result = self.eval_exit_expr(
                             &mut local_ctx,
@@ -563,6 +581,21 @@ impl Analyzer<'_> {
                 let mut result = Datum::default();
                 for (i, &item) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
+                    if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
+                        result = self.eval_exit_expr(
+                            &mut local_ctx,
+                            ledger,
+                            desugared,
+                            &prior,
+                            prior_holds,
+                            prior_defers,
+                            false,
+                        );
+                        if self.ty(ast.expr(desugared).span) == &Ty::Never {
+                            local_ctx.reachable = false;
+                        }
+                        break;
+                    }
                     if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
                         result = self.eval_exit_expr(
                             &mut local_ctx,

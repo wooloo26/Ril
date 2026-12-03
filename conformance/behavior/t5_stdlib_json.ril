@@ -7,6 +7,7 @@ use std/json
 use std/testing
 
 fn main() @io -> () {
+    with Io::with_host
     let j = match Json::parse("{{\"name\":\"ril\",\"ok\":true,\"nums\":[1,2,3],\"nil\":null}}") {
         Ok(v) -> v
         Err(e) -> panic("json parse failed: {e}")

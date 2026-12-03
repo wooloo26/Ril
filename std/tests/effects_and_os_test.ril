@@ -1,21 +1,22 @@
--- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`),
--- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration.
+-- Native tests for pure algebraic effect mocks (`Io`, `Env`, `Time`, `Fs`, `Process`),
+-- `Testing::panics` / `should_panic` / `skip`, and real `@io` OS integration via `Os::with_host`.
 
 use std/env
 use std/fs
 use std/io
+use std/os
 use std/path
 use std/process
 use std/testing::(Test, contains, eq, fail, ok, panics, should_panic, skip, tag)
 use std/time
 
--- Pure helper using mockable stdlib effects (ZERO `@io`).
+-- Pure helper using stdlib capability effects directly (ZERO `@io`).
 fn render_banner() @Io::Ops @Env::Ops @Time::Clock -> str {
-    let who = Env::Ops::get("TEST_USER") ?? "guest"
-    let t0 = Time::Clock::now_ns()
-    let t1 = Time::Clock::now_ns()
+    let who = Env::get("TEST_USER") ?? "guest"
+    let t0 = Time::now_ns()
+    let t1 = Time::now_ns()
     let msg = "hello {who} dt={t1 - t0}"
-    Io::Ops::print("{msg}\n")
+    Io::println(msg)
     msg
 }
 
@@ -23,11 +24,9 @@ meta(Test, tag("effects"))
 fn pure_effect_mocks_run_without_io() -> () {
     let vars: [str: str] = ["TEST_USER": "ada"]
     let (res, captured) = Io::with_capture \-> {
-        Env::with_fake(["prog", "--flag"], vars, "/virtual") \-> {
-            Time::with_fake_clock(1000, 250) \-> {
-                render_banner()
-            }
-        }
+        with Env::with_fake(["prog", "--flag"], vars, "/virtual")
+        with Time::with_fake_clock(1000, 250)
+        render_banner()
     }
     eq(res, "hello ada dt=250")
     eq(captured.stdout, "hello ada dt=250\n")
@@ -41,10 +40,10 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> new !<(), str> {
         "/app/sub/b.txt": bytes"beta",
     ]
     let (read_val, final_files) = Fs::with_memory(initial) \-> {
-        ok(Fs::Ops::write_bytes("/app/c.txt", bytes"gamma"))
-        let raw = ok(Fs::Ops::read_bytes("/app/a.txt"))
-        let entries = ok(Fs::Ops::read_dir("/app"))
-        let meta_dir = ok(Fs::Ops::metadata("/app/sub"))
+        ok(Fs::write_bytes("/app/c.txt", bytes"gamma"))
+        let raw = ok(Fs::read_bytes("/app/a.txt"))
+        let entries = ok(Fs::read_dir("/app"))
+        let meta_dir = ok(Fs::metadata("/app/sub"))
         (raw, len(entries), meta_dir.kind)
     }
     eq(read_val.0, bytes"alpha")
@@ -52,6 +51,26 @@ fn pure_in_memory_fs_mock_reads_writes_and_lists() -> new !<(), str> {
     eq(read_val.2, Fs::FileKind::Dir)
     eq(final_files?["/app/c.txt"], Some(bytes"gamma"))
     Ok()
+}
+
+meta(Test, tag("effects"))
+fn pure_fake_process_and_sleep_run_without_io() -> () {
+    with Time::with_fake_sleep
+    with Process::with_fake(
+        \cmd ->
+            Ok(
+                Process::Output.{
+                    status: 0,
+                    signal: None,
+                    timed_out: false,
+                    stdout: String::encode_utf8("ran:{cmd.program}"),
+                    stderr: bytes"",
+                },
+            ),
+    )
+    Time::sleep_ms(5000)
+    let out = ok(Process::exec("demo", ["--fast"]))
+    eq(Process::stdout_text(ref out), "ran:demo")
 }
 
 meta(Test)
@@ -80,6 +99,7 @@ fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
     let td = Fs::temp_dir("std_fs_test_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_path(ref td)
+    with Os::with_host
     let file = Path::join(root, "note.txt")
     Fs::write_text(file, "hello-fs")?
     eq(Fs::read_text(file)?, "hello-fs")

@@ -5,6 +5,7 @@ use std/cli
 use std/env
 use std/fs
 use std/io
+use std/os
 use std/path
 use std/process
 use std/string
@@ -13,7 +14,7 @@ fn skip_hidden(name: str) -> bool {
     String::starts_with(name, ".")
 }
 
-fn find_formal_dir(start: str) @io -> str {
+fn find_formal_dir(start: str) @Fs::Read -> str {
     let initial = Results::ok(Fs::canonicalize(start)) ?? start
     recur 0..16 as depth, initial as cur {
         if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
@@ -35,7 +36,7 @@ fn find_formal_dir(start: str) @io -> str {
     }
 }
 
-fn run_lake(formal_dir: str, args: []str) @io -> new !<str, str> {
+fn run_lake(formal_dir: str, args: []str) @Process::Ops -> new !<str, str> {
     let cmd = Process::Command::(
         .{
             program: "lake",
@@ -51,7 +52,7 @@ fn run_lake(formal_dir: str, args: []str) @io -> new !<str, str> {
     Ok(combined)
 }
 
-fn run_lake_unchecked(formal_dir: str, args: []str) @io -> new !<(int, str), str> {
+fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Ops -> new !<(int, str), str> {
     let cmd = Process::Command::(
         .{
             program: "lake",
@@ -84,7 +85,7 @@ fn extract_audited_modules(output: str) -> new Set<str> {
     mods
 }
 
-fn verify_imports(output: str, root: str) @io -> new !<(), str> {
+fn verify_imports(output: str, root: str) @Fs::Read -> new !<(), str> {
     let actual = extract_audited_modules(output)
     let mut expected: Set<str> = Set::empty<str>()
     Set::insert(mut expected, "AccessModel")
@@ -124,6 +125,7 @@ fn audit_entrypoint(formal_dir: str, module_name: str) @io -> new !<str, str> {
     let td = Fs::temp_dir("formal_entry_")?
     defer Fs::cleanup_temp_dir(td)
     let probe = Path::join(Fs::temp_path(ref td), "Entry.lean")
+    with Os::with_host
     Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n")?
     let output = run_lake(formal_dir, ["env", "lean", probe])?
     Io::print(output)
@@ -144,6 +146,7 @@ fn audit_rejection(
     let td = Fs::temp_dir("formal_probe_")?
     defer Fs::cleanup_temp_dir(td)
     let probe = Path::join(Fs::temp_path(ref td), "Probe.lean")
+    with Os::with_host
     let src = "import AccessModel\nimport AuditSupport\nnamespace {namespace}\n{body}\nend {namespace}\naudit_access\n"
     Fs::write_text(probe, src)?
     let (status, output) = run_lake_unchecked(formal_dir, ["env", "lean", probe])?
@@ -155,6 +158,7 @@ fn audit_rejection(
 }
 
 fn trailing_declaration_rejection(formal_dir: str) @io -> new !<(), str> {
+    with Os::with_host
     let library = Path::join(formal_dir, ".lake/build/lib/lean")
     let probe_dir = Path::join(library, "AccessModel/AuditTailProbe")
     Fs::create_dir_all(probe_dir)?
@@ -193,6 +197,7 @@ fn orphan_rejection(output: str) @io -> new !<(), str> {
     let td = Fs::temp_dir("formal_orphan_")?
     defer Fs::cleanup_temp_dir(td)
     let root = Fs::temp_path(ref td)
+    with Os::with_host
     let pkg_dir = Path::join(root, "AccessModel")
     Fs::create_dir_all(pkg_dir)?
     Fs::write_text(Path::join(pkg_dir, "OrphanProbe.lean"), "def orphan : Nat := 0\n")?
@@ -209,6 +214,7 @@ fn orphan_rejection(output: str) @io -> new !<(), str> {
 }
 
 fn run_all(formal_dir: str) @io -> new !<(), str> {
+    with Os::with_host
     let build_out = run_lake(formal_dir, ["build"])?
     if build_out != "" {
         Io::print(build_out)
@@ -265,6 +271,7 @@ fn run_all(formal_dir: str) @io -> new !<(), str> {
 }
 
 fn main() @io -> () {
+    with Os::with_host
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
         raw_args[1..len(raw_args)]

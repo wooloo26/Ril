@@ -258,6 +258,15 @@ fn walk_stmt(
         StmtKind::With(h) => {
             walk_expr(ctx, typed, file_id, ast, src, h.value, clean_flags);
         }
+        StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
+            Expr::Call { callee, args } => {
+                walk_expr(ctx, typed, file_id, ast, src, *callee, clean_flags);
+                for arg in args {
+                    walk_expr(ctx, typed, file_id, ast, src, arg.value, clean_flags);
+                }
+            }
+            _ => walk_expr(ctx, typed, file_id, ast, src, *expr, clean_flags),
+        },
         StmtKind::Expr(e) => {
             // `prefer_let_else`: statement `if let Pat = expr { ... } else { <never> }`
             if ctx.may_fire(&registry::PREFER_LET_ELSE)

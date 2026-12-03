@@ -9,6 +9,7 @@ use std/io
 use std/json
 use std/math
 use std/numeric
+use std/os
 use std/path
 use std/process
 use std/string
@@ -24,7 +25,7 @@ fn ns_to_ms(ns: int) -> f64 {
     Numeric::to_f64(ns) / 1000000.0
 }
 
-fn load_baseline(path: str) @io -> new [str: (f64, f64)] {
+fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
     let mut out: [str: (f64, f64)] = [:]
     let Ok(text) = Fs::read_text(path) else {
         return out
@@ -81,7 +82,7 @@ fn run_one(
     bench_file: str,
     tmp_root: str,
     runs: int,
-) @io -> new !<BenchResult, str> {
+) @Time::Clock @Process::Ops -> new !<BenchResult, str> {
     let name = Path::file_stem(bench_file) ?? bench_file
     let exe = Path::join(tmp_root, "{name}.bin")
 
@@ -149,6 +150,7 @@ fn results_to_json(results: []BenchResult) -> str {
 }
 
 fn main() @io -> () {
+    with Os::with_host
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
         raw_args[1..len(raw_args)]

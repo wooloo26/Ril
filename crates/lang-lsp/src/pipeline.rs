@@ -394,7 +394,7 @@ struct PipeCandidate {
     call_path: String,
     /// Short name for filtering (e.g. `"map"`).
     short_name: String,
-    /// Optional module import path to add if not yet imported (e.g. `"std/file"`).
+    /// Optional module import path to add if not yet imported (e.g. `"std/fs"`).
     auto_import: Option<String>,
     /// Match tier score (higher is better).
     score: u32,

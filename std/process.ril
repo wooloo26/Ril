@@ -1,4 +1,5 @@
--- Standard Process module: subprocess execution, clean exit unwinding, and linear Child handles.
+-- Standard Process module: capability-based subprocess execution (`Process::Ops`),
+-- clean exit unwinding, and linear `Child` handles.
 
 use std/core::(Err, None, Ok, Some)
 use std/string
@@ -60,8 +61,7 @@ fn decode_output(raw: (int, ?int, bool, bytes, bytes)) -> new Output {
     Output.{ status, signal, timed_out, stdout, stderr }
 }
 
--- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@io`).
-pub fn run(cmd: Command) @io -> new !<Output, str> {
+fn run_host(cmd: Command) @io -> new !<Output, str> {
     let raw = run_raw(
         cmd.program,
         cmd.args,
@@ -74,9 +74,19 @@ pub fn run(cmd: Command) @io -> new !<Output, str> {
     Ok(decode_output(raw))
 }
 
--- Convenience helper running `program` with `args` and default environment (`@io`).
-pub fn exec(program: str, args: []str) @io -> new !<Output, str> {
-    run(Command::(.{ program, args }))
+-- Subprocess execution capability effect.
+pub eff Ops {
+    fn run(cmd: Command) -> new !<Output, str>
+}
+
+-- Spawns `cmd`, waits for completion (or `timeout_ms`), and returns captured `Output` (`@Process::Ops`).
+pub fn run(cmd: Command) @Ops -> new !<Output, str> {
+    Ops::run(cmd)
+}
+
+-- Convenience helper running `program` with `args` and default environment (`@Process::Ops`).
+pub fn exec(program: str, args: []str) @Ops -> new !<Output, str> {
+    Ops::run(Command::(.{ program, args }))
 }
 
 -- Reports whether `out` completed normally with exit code `0`.
@@ -142,13 +152,23 @@ pub fn cleanup_child(child: Child) @io -> () {
     }
 }
 
--- Mockable subprocess execution capability for deterministic tests without `@io`.
-pub eff Ops {
-    fn run(cmd: Command) -> new !<Output, str>
-}
-
 -- Executes `action` with `Process::Ops` bridged to host subprocess execution (`@io`).
 pub fn with_host<T, @E>(via action: fn() @Ops @E & -> infer T) @io @E -> infer T {
-    with Ops::run = run
+    with Ops::run = run_host
+    action()
+}
+
+-- Executes `action` with `Process::Ops` handled by deterministic fake `handler` (no `@io`).
+pub fn with_fake<
+    T,
+    @E,
+>(
+    via handler: fn(Command) @fn & -> !<Output, str>,
+    via action: fn() @Ops @E & -> infer T,
+) @E -> infer T {
+    with Ops::run = \cmd -> {
+        let out = handler(cmd)?
+        Ok(out)
+    }
     action()
 }

@@ -52,6 +52,7 @@ use pkg/lib
 use std/io
 
 fn main() @io -> () {
+    with Io::with_host
     let t = Lib::make_token(21)
     Io::println("{Lib::token_value(t)}")
 }

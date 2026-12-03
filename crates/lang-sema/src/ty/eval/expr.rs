@@ -174,6 +174,10 @@ impl Checker<'_> {
                             Value::Unit
                         }
                         StmtKind::Expr(expr) => self.evaluate(env, slots, *expr, fuel)?,
+                        StmtKind::WithExpr { desugared, .. } => {
+                            result = self.evaluate(env, slots, *desugared, fuel)?;
+                            break;
+                        }
                         StmtKind::Type(_) | StmtKind::Import(_) | StmtKind::Function(_) => {
                             Value::Unit
                         }

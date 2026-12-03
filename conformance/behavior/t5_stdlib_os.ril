@@ -5,6 +5,7 @@
 use std/env
 use std/fs
 use std/io
+use std/os
 use std/path
 use std/process
 use std/string
@@ -12,6 +13,7 @@ use std/testing
 use std/time
 
 fn main() @io -> () {
+    with Os::with_host
     let t0 = Time::now_ns()
     assert(t0 > 0)
     let t_eff = Time::with_host(\-> Time::Clock::now_ns())

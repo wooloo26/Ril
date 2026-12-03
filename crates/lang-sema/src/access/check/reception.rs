@@ -520,6 +520,21 @@ impl Analyzer<'_> {
                 let mut result = Datum::default();
                 for (i, &item) in statements.iter().enumerate() {
                     let is_tail = i + 1 == statements.len();
+                    if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
+                        result = self.eval_exit_expr(
+                            &mut local_ctx,
+                            ledger,
+                            desugared,
+                            prior_slots,
+                            prior_holds,
+                            prior_defers,
+                            true,
+                        );
+                        if self.ty(ast.expr(desugared).span) == &Ty::Never {
+                            local_ctx.reachable = false;
+                        }
+                        break;
+                    }
                     if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
                         result = self.eval_exit_expr(
                             &mut local_ctx,

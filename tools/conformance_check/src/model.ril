@@ -95,7 +95,7 @@ pub fn tier_allowed(tier: str, max_tier: str) -> bool {
     tier_rank(tier) <= tier_rank(max_tier)
 }
 
-pub fn load_profile(path: str) @io -> new !<Profile, str> {
+pub fn load_profile(path: str) @Fs::Read -> new !<Profile, str> {
     let text = Fs::read_text(path)?
     let tbl = Toml::parse(text)?
     let name = Toml::get_str(tbl, "name") ?? "unknown"
@@ -155,7 +155,7 @@ fn unquote_str(raw: str) -> str {
     }
 }
 
-pub fn discover_behavior(root: str) @io -> new !<[]BehaviorCase, str> {
+pub fn discover_behavior(root: str) @Fs::Read -> new !<[]BehaviorCase, str> {
     let dir = Path::join(root, "conformance/behavior")
     if !Fs::is_dir(dir) {
         let empty: []BehaviorCase = []
@@ -224,7 +224,7 @@ pub fn discover_behavior(root: str) @io -> new !<[]BehaviorCase, str> {
     Ok(frozen)
 }
 
-pub fn discover_compile_fail(root: str) @io -> new !<[]CompileFailCase, str> {
+pub fn discover_compile_fail(root: str) @Fs::Read -> new !<[]CompileFailCase, str> {
     let dir = Path::join(root, "conformance/compile_fail")
     if !Fs::is_dir(dir) {
         let empty: []CompileFailCase = []
@@ -339,7 +339,7 @@ pub fn discover_compile_fail(root: str) @io -> new !<[]CompileFailCase, str> {
     Ok(frozen)
 }
 
-pub fn discover_cases(root: str) @io -> new !<[]StandaloneCase, str> {
+pub fn discover_cases(root: str) @Fs::Read -> new !<[]StandaloneCase, str> {
     let dir = Path::join(root, "conformance/cases")
     if !Fs::is_dir(dir) {
         let empty: []StandaloneCase = []

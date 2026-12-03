@@ -48,6 +48,7 @@ use std/io
 type Point = .{ var x: int, var y: int }
 type Pair = .{ a: Point, b: Point }
 fn main() @io -> () {
+    with Io::with_host
     let total = recur 0..50 as i..end, 0 as total {
         if i < end {
             let mut p = Point.{ x: i, y: i + 1 }
@@ -116,6 +117,7 @@ fn bump(mut n: Node) -> int {
     n.value
 }
 fn main() @io -> () {
+    with Io::with_host
     -- Loop-carried alias must NOT merge distinct iterations' allocations.
     let (prev, sum) = recur 1..5 as i..end, Node.{ label: "init", value: 0 } as prev, 0 as sum {
         if i < end {

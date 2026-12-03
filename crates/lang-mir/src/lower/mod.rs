@@ -1376,6 +1376,10 @@ impl<'a> Builder<'_, 'a> {
                 break;
             }
             let stmt_node = self.ast().stmt(stmt_id);
+            if let StmtKind::WithExpr { desugared, .. } = stmt_node.value.kind {
+                result = self.expr(desugared)?;
+                break;
+            }
             if let StmtKind::With(handler) = &stmt_node.value.kind
                 && handler.is_ctl
             {
@@ -1476,6 +1480,7 @@ impl<'a> Builder<'_, 'a> {
                         stmt.value.kind,
                         StmtKind::Defer(_)
                             | StmtKind::With(_)
+                            | StmtKind::WithExpr { .. }
                             | StmtKind::Binding {
                                 fallback: Some(_),
                                 ..
@@ -1692,6 +1697,7 @@ impl<'a> Builder<'_, 'a> {
                 self.scopes.push(ScopeAction::PopHandler);
                 Ok(self.unit())
             }
+            StmtKind::WithExpr { desugared, .. } => self.expr(*desugared),
             _ => Ok(self.unit()),
         }
     }

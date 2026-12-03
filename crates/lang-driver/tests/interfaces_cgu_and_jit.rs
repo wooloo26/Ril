@@ -144,6 +144,7 @@ fn combine(x: int) -> int {
     b + len(s)
 }
 fn main() @io -> () {
+    with Io::with_host
     let res = combine(20)
     Io::println(String::repr(res))
 }

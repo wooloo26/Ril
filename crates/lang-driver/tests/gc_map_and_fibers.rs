@@ -10,6 +10,7 @@ fn large_indexmap_and_utf8_str_metadata_under_gc_stress() -> Result<(), String> 
     let source = r#"
         use std/io
         fn main() @io -> () {
+            with Io::with_host
             let frozen: [int: int] = {
                 let mut m: [int: int] = [:]
                 recur 0..1000 as i..end {
@@ -78,6 +79,7 @@ fn ctl_stack_pool_reuses_stacks_across_many_prompts_under_gc_stress() -> Result<
         }
 
         fn main() @io -> () {
+            with Io::with_host
             let mut out: []int = []
             recur 0..120 as i..end {
                 if i < end {

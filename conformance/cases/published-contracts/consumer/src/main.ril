@@ -2,6 +2,7 @@ use std/io
 use provider/lib
 
 fn main() @io -> () {
+    with Io::with_host
     let mut c = Lib::Counter.{ value: 40 }
     Lib::bump(mut c, 2)
     let v = Lib::peek(ref c)

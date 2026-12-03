@@ -431,7 +431,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
 }
 
 -- Resolves all local file and `#anchor` links across parsed documents (MD004).
-pub fn check_links(docs: [str: Document], root: str) @io -> new []Ebnf::Diag {
+pub fn check_links(docs: [str: Document], root: str) @Fs::Read -> new []Ebnf::Diag {
     let mut diags: []Ebnf::Diag = []
     let mut extra_anchors: [str: Set<str>] = [:]
 

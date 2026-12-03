@@ -798,6 +798,7 @@ fn main() -> () {
 -- @expect-stdout parts
 use std/io
 fn main() @io -> () {
+    with Io::with_host
     let joined = String::join(
         separator: { Io::println("separator"); "/" },
         parts: { Io::println("parts"); ["a", "β"] },
@@ -812,6 +813,7 @@ fn main() @io -> () {
 -- @expect-stdout -2:-1
 use std/io
 fn main() @io -> () {
+    with Io::with_host
     let big = 1 << 100
     Io::println("{big}")
     Io::println("{-7 / 3}:{-7 % 3}")
@@ -854,6 +856,7 @@ fn main() -> new !<(), str> { Err("message on stderr") }
 -- @expect-stdout 2:β
 use std/io
 fn main() @io -> () {
+    with Io::with_host
     let text = "αβ"
     assert(bytes"\xFF\0"[0] == 255 && bytes"\xFF\0"?[5] == None)
     assert(String::scalar_at(text, 1) == 946)
@@ -865,6 +868,7 @@ fn main() @io -> () {
 use std/io
 type Cell = .{ var count: int }
 fn main() @io -> () {
+    with Io::with_host
     let snap = Cell.{ count: 1 }
     let mut cell = clone(snap)
     cell.count += 10
@@ -884,6 +888,7 @@ fn sum(limit: int) -> int {
     }
 }
 fn main() @io -> () {
+    with Io::with_host
     let choose = sum(5)
     let value = if choose > 10 { choose } else { 0 }
     Io::println("{value}")
@@ -894,6 +899,7 @@ fn main() @io -> () {
 use std/io
 meta fn values(scale: int) -> []int { [scale, scale * 2, scale * 3] }
 fn main() @io -> () {
+    with Io::with_host
     let vector = meta values(2)
     Io::println("{vector?[2] ?? 0}")
 }
@@ -925,6 +931,7 @@ fn describe<T>(item: T) -> str {
     }
 }
 fn main() @io -> () {
+    with Io::with_host
     Io::println(describe(7))
     Io::println(describe(true))
 }
@@ -970,6 +977,7 @@ fn unwrap(value: ??int) -> int {
     value + 1
 }
 fn main() @io -> () {
+    with Io::with_host
     let identity = \x -> x
     let value: int = identity(unwrap(Some(Some(4))))
     let truth: bool = identity(true)
@@ -981,6 +989,7 @@ fn main() @io -> () {
 use std/io
 type Settings(.{ start: int, finish: int = start + 10 })
 fn main() @io -> () {
+    with Io::with_host
     let settings = Settings::(.{ start: 12 })
     Io::println("{settings.finish}")
 }
@@ -997,6 +1006,7 @@ fn create(low |> Below<high>, high: int) -> new Span |> NonEmptySpan {
 }
 
 fn main() @io -> () {
+    with Io::with_host
     let low |> Nat = 2
     let high: int |> Positive = 5
     let span = create(low, high)
@@ -1007,6 +1017,7 @@ fn main() @io -> () {
 -- @expect-stdout βγ
 use std/io
 fn main() @io -> () {
+    with Io::with_host
     assert([0, 1, 2, 3][1..=2] == [1, 2])
     assert([0, 1]?[4..] == None)
     Io::println("αβγ"[1..])
@@ -1020,6 +1031,7 @@ type Route = .{ pair: (str, int) }
 fn host(config: ?Config) -> str { config?.host ?? "localhost" }
 fn port(route: ?Route) -> int { route?.pair.1 ?? 80 }
 fn main() @io -> () {
+    with Io::with_host
     Io::println("{host(None)}:{host(Some(Config.{ host: Some("db") }))}:{port(Some(Route.{ pair: ("db", 5432) }))}")
     assert(host(Some(Config.{ host: None })) == "localhost")
     assert(port(None) == 80)
@@ -1184,8 +1196,9 @@ use std/io
 use pkg/secret
 fn describe<T>(value: T) -> str { String::repr(value) }
 fn describe_items<T>(items: []?T) -> str { describe(items) }
-fn make() @io -> Secret::Token { Io::println("evaluated"); Secret::token(42) }
+fn make() @Io::Ops -> Secret::Token { Io::println("evaluated"); Secret::token(42) }
 fn main() @io -> () {
+    with Io::with_host
     assert(Secret::inside() == "42")
     assert(String::repr(make()) == "<Token>")
     assert(String::repr(Secret::packet()) == "<Packet>")
@@ -1596,6 +1609,7 @@ fn main() -> () {
 use std/time
 
 fn main() @io -> () {
+    with Time::with_host
     let t0 = Time::now_ms()
     Time::sleep_ms(1)
     Time::sleep_secs(0)

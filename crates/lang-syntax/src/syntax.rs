@@ -60,6 +60,12 @@ arenas! {
 }
 
 impl Ast {
+    pub(crate) fn stmt_mut(&mut self, id: StmtId) -> &mut Spanned<Stmt> {
+        self.statements
+            .get_mut(id.0)
+            .unwrap_or_else(|| lang_source::ice!("invalid syntax node {:?}", id))
+    }
+
     pub(crate) fn add_group(&mut self, span: Span, inner: ExprId) -> ExprId {
         let id = self.add_expr(span, self.expr(inner).value.clone());
         self.grouped.insert(id);
@@ -439,6 +445,10 @@ pub enum StmtKind {
     },
     Defer(ExprId),
     With(Box<Handler>),
+    WithExpr {
+        expr: ExprId,
+        desugared: ExprId,
+    },
     Expr(ExprId),
     Error,
 }

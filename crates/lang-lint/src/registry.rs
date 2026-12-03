@@ -686,6 +686,78 @@ pub const PREFER_MATCH_OVER_IF_CHAIN: LintDescriptor = LintDescriptor {
     fix_safety: None,
     tags: NO_TAGS,
 };
+pub const MIXED_AMBIENT_IO_AND_CAPABILITY: LintDescriptor = LintDescriptor {
+    id: "mixed_ambient_io_and_capability",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Function declares both ambient `@io` and stdlib capability effects instead of bridging at the host boundary",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const UNNECESSARY_CTL_OP: LintDescriptor = LintDescriptor {
+    id: "unnecessary_ctl_op",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Private `ctl` effect operation is strictly tail-resumptive at every handler site and can be a direct `fn` op",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const IO_IN_UNTAGGED_TEST: LintDescriptor = LintDescriptor {
+    id: "io_in_untagged_test",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`meta(Test)` function declares `@io` without a `Testing::tag(...)` attribute",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const MISSING_OPEN_EFFECT_ON_CALLBACK: LintDescriptor = LintDescriptor {
+    id: "missing_open_effect_on_callback",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Public `via` callback parameter omits `@` / `@fn` / `<@E>`, locking callers out of effectful closures",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const AMBIENT_IO_IN_PUB_FN: LintDescriptor = LintDescriptor {
+    id: "ambient_io_in_pub_fn",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Public function declares ambient `@io` instead of mockable capability effects",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const MIXED_IO_AND_COMPUTATION: LintDescriptor = LintDescriptor {
+    id: "mixed_io_and_computation",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "`@io` function mixes host I/O with substantial looping or branching computation",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const TOO_MANY_EFFECTS: LintDescriptor = LintDescriptor {
+    id: "too_many_effects",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Function effect count exceeds `lint.options.max_effects`",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const PUB_UNHANDLED_CTL_EFFECT: LintDescriptor = LintDescriptor {
+    id: "pub_unhandled_ctl_effect",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Public function exposes an unhandled `ctl` effect across its module boundary",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -760,6 +832,14 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &MANUAL_ARRAY_SLICE,
     &MANUAL_OPTION_COMBINATOR,
     &PREFER_MATCH_OVER_IF_CHAIN,
+    &MIXED_AMBIENT_IO_AND_CAPABILITY,
+    &UNNECESSARY_CTL_OP,
+    &IO_IN_UNTAGGED_TEST,
+    &MISSING_OPEN_EFFECT_ON_CALLBACK,
+    &AMBIENT_IO_IN_PUB_FN,
+    &MIXED_IO_AND_COMPUTATION,
+    &TOO_MANY_EFFECTS,
+    &PUB_UNHANDLED_CTL_EFFECT,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

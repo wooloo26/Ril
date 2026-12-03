@@ -5,6 +5,7 @@ use std/cli
 use std/env
 use std/fs
 use std/io
+use std/os
 use std/path
 use std/process
 use std/string
@@ -12,7 +13,7 @@ use std/time
 use pkg/model
 use pkg/runner
 
-fn find_root(start: str) @io -> str {
+fn find_root(start: str) @Fs::Read -> str {
     let initial = Results::ok(Fs::canonicalize(start)) ?? start
     recur 0..16 as depth, initial as cur {
         if Fs::is_file(Path::join(cur, "doc/SPEC.md")) &&
@@ -35,7 +36,7 @@ fn find_root(start: str) @io -> str {
     }
 }
 
-fn default_ril_bin(root: str) @io -> str {
+fn default_ril_bin(root: str) @Env::Ops @Fs::Read -> str {
     if let Some(env_bin) = Env::get("RIL_BIN") {
         if env_bin != "" {
             return env_bin
@@ -63,6 +64,7 @@ fn run_for_cut(
     jobs: int,
     opt_stack_promote: bool,
 ) @io -> new !<[]Model::Outcome, str> {
+    with Os::with_host
     let frozen: []Model::Outcome = {
         let mut all: []Model::Outcome = []
         if subset_enabled(only, "behavior") {
@@ -132,7 +134,7 @@ fn print_summary(
     profile_name: str,
     outcomes: []Model::Outcome,
     elapsed_ms: int,
-) @io -> int {
+) @Io::Ops -> int {
     let mut verified: Set<str> = Set::empty<str>()
     let (pass_c, fail_c, skip_c) = recur 0..len(outcomes) as i, 0 as p, 0 as f, 0 as s {
         let o = outcomes[i]
@@ -225,6 +227,7 @@ fn diff_outcomes(cut: []Model::Outcome, ref_out: []Model::Outcome) -> new []str 
 }
 
 fn main() @io -> () {
+    with Os::with_host
     let t0 = Time::now_ms()
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {

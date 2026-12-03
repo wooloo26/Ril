@@ -23,7 +23,7 @@ fn scan_files(
     mut unknown_seen: Set<str>,
     mut unknown_list: []str,
     mut errors: []str,
-) @io -> int {
+) @Fs::Read -> int {
     recur 0..len(paths) as pi {
         let path = paths[pi]
         match Fs::read_text(path) {
@@ -55,7 +55,7 @@ pub fn analyze_traceability(
     suite_paths: []str,
     compile_fail_paths: []str,
     case_paths: []str,
-) @io -> new TraceReport {
+) @Fs::Read -> new TraceReport {
     let spec_set = Set::from_array(spec_codes)
     let rust_set = Set::from_array(rust_codes)
     let mut covered: Set<str> = Set::empty<str>()
