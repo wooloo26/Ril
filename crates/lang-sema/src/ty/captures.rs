@@ -212,14 +212,10 @@ fn collect_pattern_defs(hir: &Program, ast: &Ast, pat: PatternId, out: &mut Hash
             collect_pattern_defs(hir, ast, *binding, out);
         }
         Pattern::RangeBind { lo, hi, .. } => {
-            if let Some(name) = lo
-                && let Some(Resolution::Definition(id)) = hir.resolve(name.span)
-            {
+            if let Some(Resolution::Definition(id)) = hir.resolve(lo.span) {
                 out.insert(id);
             }
-            if let Some(name) = hi
-                && let Some(Resolution::Definition(id)) = hir.resolve(name.span)
-            {
+            if let Some(Resolution::Definition(id)) = hir.resolve(hi.span) {
                 out.insert(id);
             }
         }

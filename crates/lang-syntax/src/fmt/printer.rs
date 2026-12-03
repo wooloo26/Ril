@@ -469,6 +469,22 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let r = self.arena.text(")");
                 self.arena.concat(&[l, e, r])
             }
+            crate::syntax::RefinementPred::Range {
+                start,
+                end,
+                inclusive,
+                ..
+            } => {
+                let mut parts = Vec::new();
+                if let Some(s) = start {
+                    parts.push(self.print_expr(*s));
+                }
+                parts.push(self.arena.text(if *inclusive { "..=" } else { ".." }));
+                if let Some(e) = end {
+                    parts.push(self.print_expr(*e));
+                }
+                self.arena.concat(&parts)
+            }
         }
     }
 
@@ -712,7 +728,11 @@ impl<'src, 'a> Printer<'src, 'a> {
         }
         if let Some(ty) = p.ty {
             if p.name.is_some() || p.pattern.is_some() {
-                parts.push(self.arena.text(": "));
+                if matches!(self.ast.ty(ty).value, Type::Refined(None, _)) {
+                    parts.push(self.arena.text(" "));
+                } else {
+                    parts.push(self.arena.text(": "));
+                }
             }
             parts.push(self.print_type(ty));
         }
@@ -1308,7 +1328,11 @@ impl<'src, 'a> Printer<'src, 'a> {
         }
         parts.push(self.print_pattern(pattern));
         if let Some(ty_id) = ty {
-            parts.push(self.arena.text(": "));
+            if matches!(self.ast.ty(ty_id).value, Type::Refined(None, _)) {
+                parts.push(self.arena.text(" "));
+            } else {
+                parts.push(self.arena.text(": "));
+            }
             parts.push(self.print_type(ty_id));
         }
         for guard in guards {
@@ -1679,10 +1703,22 @@ impl<'src, 'a> Printer<'src, 'a> {
                 self.arena.concat(&parts)
             }
             Type::Refined(base, preds) => {
-                let mut parts = vec![self.print_type(base)];
-                for pred in preds {
-                    parts.push(self.arena.text(" |> "));
-                    parts.push(self.print_refinement_pred(&pred));
+                let mut parts = Vec::new();
+                if let Some(b) = base {
+                    parts.push(self.print_type(b));
+                    for pred in preds {
+                        parts.push(self.arena.text(" |> "));
+                        parts.push(self.print_refinement_pred(&pred));
+                    }
+                } else {
+                    for (idx, pred) in preds.iter().enumerate() {
+                        if idx == 0 {
+                            parts.push(self.arena.text("|> "));
+                        } else {
+                            parts.push(self.arena.text(" |> "));
+                        }
+                        parts.push(self.print_refinement_pred(pred));
+                    }
                 }
                 self.arena.concat(&parts)
             }
@@ -1770,7 +1806,11 @@ impl<'src, 'a> Printer<'src, 'a> {
             }
             fparts.push(self.print_storage(&f.storage, true));
             fparts.push(self.arena.owned(f.name.value.clone()));
-            fparts.push(self.arena.text(": "));
+            if matches!(self.ast.ty(f.ty).value, Type::Refined(None, _)) {
+                fparts.push(self.arena.text(" "));
+            } else {
+                fparts.push(self.arena.text(": "));
+            }
             fparts.push(self.print_type(f.ty));
             if let Some(def) = f.default {
                 fparts.push(self.arena.text(" = "));
@@ -2609,10 +2649,7 @@ impl<'src, 'a> Printer<'src, 'a> {
         let no_span = no.map(|n| self.ast.expr(n).span);
         let total_span = no_span.map_or(yes_span, |ns| yes_span.join(ns));
         let force_multiline_branches = self.tokens.has_newline_in_span(yes_span)
-            || no_span.is_some_and(|ns| {
-                !matches!(self.ast.expr(no.unwrap_or(yes)).value, Expr::If { .. })
-                    && self.tokens.has_newline_in_span(ns)
-            })
+            || no_span.is_some_and(|ns| self.tokens.has_newline_in_span(ns))
             || total_span.end.saturating_sub(total_span.start) > 80;
 
         parts.push(self.print_block(yes, force_multiline_branches));
@@ -2628,11 +2665,7 @@ impl<'src, 'a> Printer<'src, 'a> {
             } else {
                 parts.push(self.arena.text(" else "));
             }
-            match &self.ast.expr(no_id).value {
-                Expr::If { .. } => parts.push(self.print_expr(no_id)),
-                Expr::Block { .. } => parts.push(self.print_block(no_id, force_multiline_branches)),
-                _ => parts.push(self.print_expr(no_id)),
-            }
+            parts.push(self.print_block(no_id, force_multiline_branches));
         }
         self.arena.concat(&parts)
     }
@@ -2873,13 +2906,9 @@ impl<'src, 'a> Printer<'src, 'a> {
                 self.arena.concat(&[l, op, h])
             }
             Pattern::RangeBind { lo, hi, inclusive } => {
-                let l = lo
-                    .map(|n| self.arena.owned(n.value))
-                    .unwrap_or_else(|| self.arena.text("_"));
+                let l = self.arena.owned(lo.value);
                 let op = self.arena.text(if inclusive { "..=" } else { ".." });
-                let h = hi
-                    .map(|n| self.arena.owned(n.value))
-                    .unwrap_or_else(|| self.arena.text("_"));
+                let h = self.arena.owned(hi.value);
                 self.arena.concat(&[l, op, h])
             }
             Pattern::Subset { ty, binding } => {
@@ -2890,7 +2919,11 @@ impl<'src, 'a> Printer<'src, 'a> {
             }
             Pattern::Typed { pattern, ty } => {
                 let p = self.print_pattern(pattern);
-                let c = self.arena.text(": ");
+                let c = if matches!(self.ast.ty(ty).value, Type::Refined(None, _)) {
+                    self.arena.text(" ")
+                } else {
+                    self.arena.text(": ")
+                };
                 let t = self.print_type(ty);
                 self.arena.concat(&[p, c, t])
             }

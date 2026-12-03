@@ -673,7 +673,7 @@ impl Analyzer<'_> {
                 self.bind(ctx, ledger, *binding, storage, value, site);
             }
             Pattern::RangeBind { lo, hi, .. } => {
-                for name in lo.iter().chain(hi.iter()) {
+                for name in [lo, hi] {
                     let binding = self
                         .definition(name.span)
                         .unwrap_or_else(|| lang_source::ice!("unresolved range bind pattern"));
@@ -698,8 +698,7 @@ impl Analyzer<'_> {
 
     pub(super) fn pattern_has_binding(ast: &Ast, id: PatternId) -> bool {
         match &ast.pattern(id).value {
-            Pattern::Binding(..) | Pattern::Rest(Some(_)) => true,
-            Pattern::RangeBind { lo, hi, .. } => lo.is_some() || hi.is_some(),
+            Pattern::Binding(..) | Pattern::Rest(Some(_)) | Pattern::RangeBind { .. } => true,
             Pattern::Wildcard
             | Pattern::Unit
             | Pattern::Literal(_)
@@ -1003,8 +1002,8 @@ impl Analyzer<'_> {
             let (single_cursor, lo_decl, lo_name, hi_decl, guard_if_span) = match pat {
                 Pattern::Binding(_, name) => (true, name.span, name.value.clone(), None, None),
                 Pattern::RangeBind {
-                    lo: Some(lo_name),
-                    hi: Some(hi_name),
+                    lo: lo_name,
+                    hi: hi_name,
                     inclusive: false,
                 } => {
                     let Some((guard_span, cond_lo_decl, cond_hi_decl)) = two_end_guard else {
@@ -1116,8 +1115,8 @@ impl Analyzer<'_> {
         let (single_cursor, lo_decl, lo_name, hi_decl, body_block_id) = match pat {
             Pattern::Binding(_, name) => (true, name.span, name.value.clone(), None, body),
             Pattern::RangeBind {
-                lo: Some(lo_name),
-                hi: Some(hi_name),
+                lo: lo_name,
+                hi: hi_name,
                 inclusive: pat_inc,
             } => {
                 if *pat_inc != inclusive {
@@ -1218,11 +1217,10 @@ impl Analyzer<'_> {
             inclusive: jump_inc,
         } = ast.expr(jump_arg.value).value
         {
-            let same_hi = ast.expr(next_e).value.is_wildcard()
-                || matches!(
-                    &ast.expr(next_e).value,
-                    Expr::Path(p) if hi_decl.is_some() && self.declaration(p.span) == hi_decl
-                );
+            let same_hi = matches!(
+                &ast.expr(next_e).value,
+                Expr::Path(p) if hi_decl.is_some() && self.declaration(p.span) == hi_decl
+            );
             jump_inc == inclusive && same_hi && is_lo_plus_one(next_s)
         } else {
             false
@@ -1378,9 +1376,9 @@ impl Analyzer<'_> {
                     }
                     Pattern::RangeBind { lo, hi, .. } => (
                         false,
-                        lo.as_ref().map(|n| n.value.clone()),
-                        hi.as_ref().map(|n| n.value.clone()),
-                        lo.as_ref().map(|n| n.span),
+                        Some(lo.value.clone()),
+                        Some(hi.value.clone()),
+                        Some(lo.span),
                     ),
                     _ => (false, None, None, None),
                 };

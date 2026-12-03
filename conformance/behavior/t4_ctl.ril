@@ -71,7 +71,7 @@ fn test_ctl_unwind_cleanup() @io -> () {
     Io::println("[ctl-unwind-cleanup]")
     let msg = with {
         ctl Stop::abort = \k -> {
-            unwind(k)
+            Ctl::unwind(k)
             "aborted"
         }
         let _ = stop_work()

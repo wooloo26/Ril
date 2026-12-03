@@ -43,21 +43,7 @@ impl Parser<'_> {
         let kind = match self.text() {
             "_" => {
                 self.bump();
-                if matches!(self.text(), ".." | "..=") {
-                    let inclusive = self.bump().text(self.file) == "..=";
-                    let hi = if self.eat("_") {
-                        None
-                    } else {
-                        Some(self.name(Some(Word::Value), false)?)
-                    };
-                    Pattern::RangeBind {
-                        lo: None,
-                        hi,
-                        inclusive,
-                    }
-                } else {
-                    Pattern::Wildcard
-                }
+                Pattern::Wildcard
             }
             "<" => {
                 self.open("<", ">", Layout::List)?;
@@ -156,13 +142,9 @@ impl Parser<'_> {
                     let first = self.name(Some(Word::Value), false)?;
                     if matches!(self.text(), ".." | "..=") {
                         let inclusive = self.bump().text(self.file) == "..=";
-                        let hi = if self.eat("_") {
-                            None
-                        } else {
-                            Some(self.name(Some(Word::Value), false)?)
-                        };
+                        let hi = self.name(Some(Word::Value), false)?;
                         Pattern::RangeBind {
-                            lo: Some(first),
+                            lo: first,
                             hi,
                             inclusive,
                         }
@@ -184,11 +166,14 @@ impl Parser<'_> {
                     }
                 }
                 _ if self.is("-")
-                    || self.is("true")
-                    || self.is("false")
                     || matches!(
                         self.current().kind,
-                        Kind::Int | Kind::Float | Kind::RawString | Kind::Bytes | Kind::RawBytes
+                        Kind::Int
+                            | Kind::Float
+                            | Kind::Bool
+                            | Kind::RawString
+                            | Kind::Bytes
+                            | Kind::RawBytes
                     ) =>
                 {
                     let low = self.pattern_literal()?;
@@ -216,6 +201,12 @@ impl Parser<'_> {
         if allow_typed && self.eat(":") {
             self.skip_lines();
             let ty = self.ty()?;
+            return Ok(self
+                .ast
+                .add_pattern(start.join(self.last), Pattern::Typed { pattern: base, ty }));
+        }
+        if allow_typed && self.is("|>") {
+            let ty = self.guard_only_type()?;
             return Ok(self
                 .ast
                 .add_pattern(start.join(self.last), Pattern::Typed { pattern: base, ty }));

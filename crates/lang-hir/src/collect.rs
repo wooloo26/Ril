@@ -194,16 +194,18 @@ impl Program {
                 StmtKind::Function(function) => {
                     let kind =
                         if function.body.is_none() && self.file(file).kind != FileKind::Interface {
-                            let registered = if module_root {
-                                builtins::bodyless(
-                                    self.file(file),
-                                    self.is_embedded_stdlib_file(file),
-                                    node.span,
-                                    &function,
-                                )
-                            } else {
-                                Err(builtins::missing_body(function.name.span))
-                            };
+                            let registered =
+                                if let Some(prim_mod) = self.scope(scope).primitive_module {
+                                    builtins::bodyless(
+                                        self.file(file),
+                                        self.is_embedded_stdlib_file(file),
+                                        prim_mod,
+                                        node.span,
+                                        &function,
+                                    )
+                                } else {
+                                    Err(builtins::missing_body(function.name.span))
+                                };
                             match registered {
                                 Ok(phase) => DefinitionKind::Primitive(phase),
                                 Err(diagnostic) => {
@@ -326,6 +328,12 @@ impl Program {
                 }
                 StmtKind::Sub { name, items } => {
                     let namespace = self.child(scope, vis, true);
+                    if let Some(parent_prim) = self.scope(scope).primitive_module
+                        && let Some(sub_prim) = builtins::sub_module(parent_prim, &name.value)
+                        && let Some(child_scope) = self.scopes.get_mut(namespace.0)
+                    {
+                        child_scope.primitive_module = Some(sub_prim);
+                    }
                     let result =
                         self.register(scope, name, DefinitionKind::Namespace(namespace), id, vis);
                     self.collect(namespace, &items, imports, errors);

@@ -507,7 +507,7 @@ fn first_class_range_refinement_rili_roundtrip_and_compatibility() -> Result<(),
     let v1 = build_iface(
         r#"
 pub type Port(1..=65535)
-pub fn accept(x: 1..=10) -> 1..=10 { x }
+pub fn accept(x |> 1..=10) -> 1..=10 { x }
 "#,
     )?;
     // Widening a parameter range (`1..=10` -> `0..=20`) is compatible (contravariant);
@@ -515,7 +515,7 @@ pub fn accept(x: 1..=10) -> 1..=10 { x }
     let compat = build_iface(
         r#"
 pub type Port(1..=65535)
-pub fn accept(x: 0..=20) -> 1..=5 {
+pub fn accept(x |> 0..=20) -> 1..=5 {
     if x >= 1 && x <= 5 { x } else { 1 }
 }
 "#,
@@ -530,7 +530,7 @@ pub fn accept(x: 0..=20) -> 1..=5 {
     let narrowed_param = build_iface(
         r#"
 pub type Port(1..=65535)
-pub fn accept(x: 2..=10) -> 1..=10 { x }
+pub fn accept(x |> 2..=10) -> 1..=10 { x }
 "#,
     )?;
     assert!(
@@ -544,7 +544,7 @@ pub fn accept(x: 2..=10) -> 1..=10 { x }
     let widened_ret = build_iface(
         r#"
 pub type Port(1..=65535)
-pub fn accept(x: 1..=10) -> 0..=20 { x }
+pub fn accept(x |> 1..=10) -> 0..=20 { x }
 "#,
     )?;
     assert!(

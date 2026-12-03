@@ -441,6 +441,14 @@ impl Walk<'_> {
         match pred {
             lang_syntax::syntax::RefinementPred::Named(path) => self.path(path),
             lang_syntax::syntax::RefinementPred::Expr(expr) => self.expr(*expr),
+            lang_syntax::syntax::RefinementPred::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.expr(*s);
+                }
+                if let Some(e) = end {
+                    self.expr(*e);
+                }
+            }
         }
     }
 
@@ -854,7 +862,7 @@ impl Walk<'_> {
                                     }
                                 }
                                 Pattern::RangeBind { lo, hi, .. } => {
-                                    for n in lo.iter().chain(hi.iter()) {
+                                    for n in [lo, hi] {
                                         if let Some(&def) =
                                             frames.last().and_then(|f| f.bound.get(&n.value))
                                         {
@@ -1077,23 +1085,6 @@ impl Walk<'_> {
     }
 
     fn recur_arg_expr(&mut self, id: ExprId) {
-        let node = self.ast.expr(id);
-        if node.value.is_wildcard() {
-            return;
-        }
-        if let Expr::Range { start, end, .. } = &node.value {
-            if let Some(s) = start
-                && !self.ast.expr(*s).value.is_wildcard()
-            {
-                self.expr(*s);
-            }
-            if let Some(e) = end
-                && !self.ast.expr(*e).value.is_wildcard()
-            {
-                self.expr(*e);
-            }
-            return;
-        }
         self.expr(id);
     }
 
@@ -1385,7 +1376,9 @@ impl Walk<'_> {
                 }
             }
             Type::Refined(base, preds) => {
-                self.ty(*base);
+                if let Some(b) = base {
+                    self.ty(*b);
+                }
                 for pred in preds {
                     self.refinement_pred(pred);
                 }
@@ -1561,7 +1554,9 @@ impl Walk<'_> {
                 self.ty_pattern(*elem, alias, seen);
             }
             Type::Refined(base, preds) => {
-                self.ty_pattern(*base, alias, seen);
+                if let Some(b) = base {
+                    self.ty_pattern(*b, alias, seen);
+                }
                 for pred in preds {
                     self.refinement_pred(pred);
                 }
@@ -1698,12 +1693,8 @@ impl Walk<'_> {
                 self.declare(name, DefinitionKind::Generic, None, false);
             }
             Pattern::RangeBind { lo, hi, .. } => {
-                if let Some(name) = lo {
-                    self.bind_pattern_name(name, alias, seen);
-                }
-                if let Some(name) = hi {
-                    self.bind_pattern_name(name, alias, seen);
-                }
+                self.bind_pattern_name(lo, alias, seen);
+                self.bind_pattern_name(hi, alias, seen);
             }
             Pattern::Wildcard
             | Pattern::Unit

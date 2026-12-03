@@ -16,27 +16,119 @@ impl Parser<'_> {
     }
 
     /// Parses a type in a position that already accepts trailing `|> Guard` clauses (function
-    /// parameters, return types, `let` bindings): consumes `|> (expr)` inline refinements into
-    /// `Type::Refined`, while leaving `|> Path` guards to `self.guards()`.
+    /// parameters, return types, `let` bindings): consumes `|> (expr)` inline refinements and
+    /// `|> lo..hi` range refinements into `Type::Refined`, while leaving `|> Path` guards to
+    /// `self.guards()`.
     pub(super) fn ty_for_guarded_slot(&mut self) -> Result<TypeId> {
         self.nested(|p| {
             let base = p.type_union(false)?;
             p.layout();
             p.continue_lines(|tok| tok == "|>");
-            if !(p.is("|>") && p.next_text() == "(") {
+            if !(p.is("|>") && p.next_pipe_is_non_path()) {
                 return Ok(base);
             }
             let start = p.ast.ty(base).span;
             let mut preds = Vec::new();
-            while p.is("|>") && p.next_text() == "(" {
+            while p.is("|>") && p.next_pipe_is_non_path() {
                 p.eat("|>");
                 p.skip_lines();
                 preds.push(p.refinement_pred()?);
                 p.layout();
                 p.continue_lines(|tok| tok == "|>");
             }
-            Ok(p.ast.add_ty(start.join(p.last), Type::Refined(base, preds)))
+            Ok(p.ast
+                .add_ty(start.join(p.last), Type::Refined(Some(base), preds)))
         })
+    }
+
+    /// Parses one or more `|> RefinementPred` clauses without a preceding `: BaseType`,
+    /// producing `Type::Refined(None, preds)` whose base type is inferred from the leading pred.
+    pub(super) fn guard_only_type(&mut self) -> Result<TypeId> {
+        self.nested(|p| {
+            p.layout();
+            let start = p.current().span;
+            let mut preds = Vec::new();
+            while p.eat("|>") {
+                p.skip_lines();
+                preds.push(p.refinement_pred()?);
+                p.layout();
+                p.continue_lines(|tok| tok == "|>");
+            }
+            Ok(p.ast.add_ty(start.join(p.last), Type::Refined(None, preds)))
+        })
+    }
+
+    /// Lookahead when `self.is("|>")`: returns `true` if the predicate after `|>` is an inline
+    /// `(expr)` or range (`a..b`, `0..`, `..=n`, `(a+1)..b`, `Mod::A..Mod::B`) rather than a pure
+    /// `Path` proof guard (`Nat`, `NonZero`, `Between<1, 65535>`).
+    pub(super) fn next_pipe_is_non_path(&self) -> bool {
+        let mut i = self.pos + 1;
+        while self.tokens.get(i).is_some_and(|t| t.kind == Kind::Newline) {
+            i += 1;
+        }
+        let Some(tok) = self.tokens.get(i) else {
+            return false;
+        };
+        let txt = tok.text(self.file);
+        if matches!(txt, "(" | ".." | "..=" | "-") || matches!(tok.kind, Kind::Int) {
+            return true;
+        }
+        if matches!(
+            tok.kind,
+            Kind::Word(Word::Pascal | Word::Value | Word::Constant)
+        ) {
+            // Skip path / member chain and check if immediately followed by `..` or `..=`.
+            let mut j = i + 1;
+            let mut angle_depth = 0usize;
+            while let Some(t) = self.tokens.get(j) {
+                let s = t.text(self.file);
+                if angle_depth > 0 {
+                    match s {
+                        "<" => angle_depth += 1,
+                        ">" => angle_depth -= 1,
+                        _ => {}
+                    }
+                    j += 1;
+                    continue;
+                }
+                if s == "<" {
+                    angle_depth = 1;
+                    j += 1;
+                } else if matches!(s, "::" | ".") {
+                    j += 1;
+                    if self.tokens.get(j).is_some() {
+                        j += 1;
+                    }
+                } else if matches!(s, ".." | "..=") {
+                    return true;
+                } else {
+                    break;
+                }
+            }
+        }
+        false
+    }
+
+    fn paren_followed_by_range(&self) -> bool {
+        let mut depth = 0usize;
+        let mut i = self.pos;
+        while let Some(tok) = self.tokens.get(i) {
+            match tok.text(self.file) {
+                "(" => depth += 1,
+                ")" => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return self
+                            .tokens
+                            .get(i + 1)
+                            .is_some_and(|next| matches!(next.text(self.file), ".." | "..="));
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        false
     }
 
     pub(super) fn type_set(&mut self, pattern: bool) -> Result<TypeId> {
@@ -67,20 +159,99 @@ impl Parser<'_> {
         }
         Ok(self
             .ast
-            .add_ty(start.join(self.last), Type::Refined(base, preds)))
+            .add_ty(start.join(self.last), Type::Refined(Some(base), preds)))
     }
 
     pub(super) fn refinement_pred(&mut self) -> Result<RefinementPred> {
+        let start = self.current().span;
+        if self.is("..") || self.is("..=") {
+            let inclusive = self.bump().text(self.file) == "..=";
+            if !inclusive && (self.current().kind == Kind::Newline || !self.starts_range_bound()) {
+                return Err(self.error(
+                    Code::E0120,
+                    start,
+                    "bare '..' is not a valid range refinement; write 'int' instead",
+                ));
+            }
+            if inclusive {
+                self.skip_lines();
+            }
+            let end_ty = self.type_postfix(false)?;
+            let end = self.type_to_static_expr(end_ty)?;
+            return Ok(RefinementPred::Range {
+                start: None,
+                end: Some(end),
+                inclusive,
+                span: start.join(self.last),
+            });
+        }
         if self.is("(") {
+            if self.paren_followed_by_range() {
+                let lhs = self.type_postfix(false)?;
+                return self.finish_range_refinement(start, lhs);
+            }
             self.open("(", ")", Layout::List)?;
             self.skip_lines();
             let expr = self.type_static_expr()?;
             self.skip_lines();
             self.close(")")?;
-            Ok(RefinementPred::Expr(expr))
-        } else {
-            Ok(RefinementPred::Named(self.path(Angle::Type, false)?))
+            return Ok(RefinementPred::Expr(expr));
         }
+        if matches!(self.current().kind, Kind::Int) || self.is("-") {
+            let lhs = self.type_postfix(false)?;
+            return self.finish_range_refinement(start, lhs);
+        }
+        if matches!(
+            self.current().kind,
+            Kind::Word(Word::Value | Word::Constant)
+        ) {
+            let lhs = self.type_postfix(false)?;
+            if self.is("..") || self.is("..=") {
+                return self.finish_range_refinement(start, lhs);
+            }
+            if let Type::Named(path) = self.ast.ty(lhs).value.clone() {
+                return Ok(RefinementPred::Named(path));
+            }
+            return self.finish_range_refinement(start, lhs);
+        }
+        let path = self.path(Angle::Type, false)?;
+        if self.is("..") || self.is("..=") {
+            let lhs = self.ast.add_ty(path.span, Type::Named(path));
+            return self.finish_range_refinement(start, lhs);
+        }
+        Ok(RefinementPred::Named(path))
+    }
+
+    fn finish_range_refinement(
+        &mut self,
+        start: lang_source::span::Span,
+        lhs: TypeId,
+    ) -> Result<RefinementPred> {
+        if !self.is("..") && !self.is("..=") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "expected '..' or '..=' in range refinement",
+            ));
+        }
+        let inclusive = self.bump().text(self.file) == "..=";
+        let start_expr = self.type_to_static_expr(lhs)?;
+        let end = if inclusive {
+            self.skip_lines();
+            let end_ty = self.type_postfix(false)?;
+            Some(self.type_to_static_expr(end_ty)?)
+        } else if self.current().kind != Kind::Newline && self.starts_range_bound() {
+            let end_ty = self.type_postfix(false)?;
+            Some(self.type_to_static_expr(end_ty)?)
+        } else {
+            None
+        };
+        Ok(RefinementPred::Range {
+            start: Some(start_expr),
+            end,
+            inclusive,
+            span: start.join(self.last),
+        })
     }
 
     fn type_union(&mut self, pattern: bool) -> Result<TypeId> {
@@ -519,17 +690,9 @@ impl Parser<'_> {
             }
             _ if matches!(
                 self.current().kind,
-                Kind::Int | Kind::RawString | Kind::Bytes | Kind::RawBytes
+                Kind::Int | Kind::Bool | Kind::RawString | Kind::Bytes | Kind::RawBytes
             ) || (pattern && self.current().kind == Kind::Float) =>
             {
-                let lit = self.literal()?;
-                if pattern {
-                    Type::PatternLiteral(lit)
-                } else {
-                    Type::Literal(lit)
-                }
-            }
-            "true" | "false" => {
                 let lit = self.literal()?;
                 if pattern {
                     Type::PatternLiteral(lit)
@@ -921,9 +1084,8 @@ impl Parser<'_> {
         }
         if matches!(
             self.current().kind,
-            Kind::Int | Kind::Float | Kind::RawString | Kind::Bytes | Kind::RawBytes
-        ) || matches!(self.text(), "true" | "false")
-        {
+            Kind::Int | Kind::Float | Kind::Bool | Kind::RawString | Kind::Bytes | Kind::RawBytes
+        ) {
             let lit = self.literal()?;
             return Ok(self.ast.add_expr(start.join(self.last), Expr::Literal(lit)));
         }
@@ -1115,8 +1277,12 @@ impl Parser<'_> {
             }
             let storage = self.type_storage(pattern, true, false)?;
             let name = self.name(Some(Word::Value), false)?;
-            self.require(":")?;
-            let ty = self.type_expr(pattern)?;
+            let ty = if !pattern && self.is("|>") {
+                self.guard_only_type()?
+            } else {
+                self.require(":")?;
+                self.type_expr(pattern)?
+            };
             self.skip_lines();
             if matches!(self.text(), "@" | "&") {
                 return Err(self.error(

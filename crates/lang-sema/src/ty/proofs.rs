@@ -640,6 +640,79 @@ impl Checker<'_> {
                     value_param_count: 1,
                 });
             }
+            if let TypeDefinition::Data(ty_id) = &decl.definition
+                && decl.kind == syntax::TypeKind::Alias
+                && let Type::Refined(_, preds) = &self.ast(file).ty(*ty_id).value
+            {
+                let preds = preds.clone();
+                let subj = ProofAtom::Val(ProofPlace {
+                    param_idx: 0,
+                    path: Vec::new(),
+                    is_entry: false,
+                });
+                let mut parts = Vec::new();
+                for pred in &preds {
+                    match pred {
+                        syntax::RefinementPred::Named(path) => {
+                            if let Some(inner_tf) = self.hir.resolve_static_proof_guard(path)
+                                && inner_tf != tf_id
+                                && let Ok(lowered) = self.lower_type_fn(inner_tf)
+                            {
+                                parts.push(lowered.pred);
+                            }
+                        }
+                        syntax::RefinementPred::Range {
+                            start: lo,
+                            end: hi,
+                            inclusive,
+                            ..
+                        } => {
+                            let const_int = |e: ExprId| -> Option<i128> {
+                                match &self.ast(file).expr(e).value {
+                                    Expr::Literal(lit) => match super::literal(lit).ok()? {
+                                        Value::Int(n) => n.to_i128(),
+                                        _ => None,
+                                    },
+                                    Expr::Unary { op, value } if op.value == "-" => {
+                                        if let Expr::Literal(lit) =
+                                            &self.ast(file).expr(*value).value
+                                            && let Ok(Value::Int(n)) = super::literal(lit)
+                                        {
+                                            n.to_i128().and_then(i128::checked_neg)
+                                        } else {
+                                            None
+                                        }
+                                    }
+                                    _ => None,
+                                }
+                            };
+                            if let Some(lo_e) = lo
+                                && let Some(lo_c) = const_int(*lo_e)
+                            {
+                                parts.push(ProofPred::DiffLe {
+                                    lhs: None,
+                                    rhs: Some(subj.clone()),
+                                    bound: -lo_c,
+                                });
+                            }
+                            if let Some(hi_e) = hi
+                                && let Some(hi_c) = const_int(*hi_e)
+                            {
+                                parts.push(ProofPred::DiffLe {
+                                    lhs: Some(subj.clone()),
+                                    rhs: None,
+                                    bound: if *inclusive { hi_c } else { hi_c - 1 },
+                                });
+                            }
+                        }
+                        syntax::RefinementPred::Expr(_) => {}
+                    }
+                }
+                return Ok(LoweredTypeFn {
+                    pred: ProofPred::and(parts),
+                    value_param_count: 1,
+                });
+            }
             if let TypeDefinition::BuiltinFunction(params, _) = &decl.definition {
                 let param_count = params.iter().filter(|p| !p.bound.is_empty()).count();
                 let pred = match self.hir.intrinsic(tf_id) {
@@ -1160,7 +1233,7 @@ impl Checker<'_> {
                                                 self.ast(self.hir.definition(id).name.span.file)
                                                     .ty(ty_id)
                                                     .value,
-                                                Type::Range { .. }
+                                                Type::Range { .. } | Type::Refined(..)
                                             )
                                 )
                         )
@@ -1692,7 +1765,7 @@ impl Checker<'_> {
             && decl.kind == syntax::TypeKind::Alias
             && matches!(
                 self.ast(def.name.span.file).ty(*ty_id).value,
-                Type::Range { .. }
+                Type::Range { .. } | Type::Refined(..)
             )
         {
             return Some(Vec::new());
@@ -1744,7 +1817,7 @@ impl Checker<'_> {
             && decl.kind == syntax::TypeKind::Alias
             && matches!(
                 self.ast(def.name.span.file).ty(*ty_id).value,
-                Type::Range { .. }
+                Type::Range { .. } | Type::Refined(..)
             )
         {
             let angle_args = path
@@ -2322,6 +2395,7 @@ impl Checker<'_> {
                         "function exit does not satisfy where predicate",
                     );
                 }
+                syntax::RefinementPred::Range { .. } => {}
             }
         }
     }
@@ -5933,6 +6007,7 @@ impl Checker<'_> {
                 syntax::RefinementPred::Expr(expr) => {
                     self.verify_expr_predicate(env, *expr, report_span, wp.span, msg_prefix);
                 }
+                syntax::RefinementPred::Range { .. } => {}
             }
         }
     }
@@ -5977,6 +6052,7 @@ impl Checker<'_> {
                         *dbm = scratch;
                     }
                 }
+                syntax::RefinementPred::Range { .. } => {}
             }
         }
     }

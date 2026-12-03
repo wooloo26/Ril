@@ -28,14 +28,11 @@ pub fn to_int_exact(x: f64) -> new ?int {
 }
 
 fn digit_value(b: int) -> int {
-    if b >= 48 && b <= 57 {
-        b - 48
-    } else if b >= 65 && b <= 90 {
-        b - 55
-    } else if b >= 97 && b <= 122 {
-        b - 87
-    } else {
-        -1
+    match b {
+        48..=57 -> b - 48
+        65..=90 -> b - 55
+        97..=122 -> b - 87
+        _ -> -1
     }
 }
 
@@ -53,17 +50,17 @@ pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
         return None
     }
     recur idx..n as i..end, 0 as acc {
-        if i < end {
-            let d = digit_value(data[i])
-            if d < 0 || d >= radix {
-                None
-            } else {
-                recur((i + 1)..end, acc * radix + d)
+        match {
+            i < end -> {
+                let d = digit_value(data[i])
+                if d < 0 || d >= radix {
+                    None
+                } else {
+                    recur((i + 1)..end, acc * radix + d)
+                }
             }
-        } else if neg {
-            Some(-acc)
-        } else {
-            Some(acc)
+            neg -> Some(-acc)
+            else -> Some(acc)
         }
     }
 }
@@ -80,12 +77,10 @@ pub fn parse_int(text: str) -> new ?int {
 
 -- Total ordering on `int`.
 pub fn cmp(a: int, b: int) -> new Ordering {
-    if a < b {
-        Ordering::Less
-    } else if a > b {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match {
+        a < b -> Ordering::Less
+        a > b -> Ordering::Greater
+        else -> Ordering::Equal
     }
 }
 
@@ -162,11 +157,9 @@ pub fn max(a: int, b: int) -> |> AtLeast<a> |> AtLeast<b> {
 
 -- Clamps `x` into the closed interval `[lo, hi]` (requires `lo <= hi`).
 pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> |> Between<lo, hi> {
-    if x < lo {
-        lo
-    } else if x > hi {
-        hi
-    } else {
-        x
+    match {
+        x < lo -> lo
+        x > hi -> hi
+        else -> x
     }
 }

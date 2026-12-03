@@ -506,22 +506,18 @@ impl Parser<'_> {
             }
             _ => match self.current().kind {
                 Kind::StringStart => return self.string(),
-                Kind::Int | Kind::Float | Kind::RawString | Kind::Bytes | Kind::RawBytes => {
-                    Expr::Literal(self.literal()?)
-                }
-                Kind::Word(Word::Keyword) if matches!(self.text(), "true" | "false") => {
-                    Expr::Literal(self.literal()?)
-                }
+                Kind::Int
+                | Kind::Float
+                | Kind::Bool
+                | Kind::RawString
+                | Kind::Bytes
+                | Kind::RawBytes => Expr::Literal(self.literal()?),
                 Kind::Word(Word::Wildcard) => {
-                    let token = self.bump();
-                    let name = self.owned(token);
-                    Expr::Path(crate::syntax::Path {
-                        span: token.span,
-                        segments: vec![crate::syntax::Segment {
-                            name,
-                            arguments: Vec::new(),
-                        }],
-                    })
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
+                    ));
                 }
                 Kind::Word(Word::Pascal | Word::Constant | Word::Value | Word::Primitive) => {
                     let path = self.path(Angle::Expression, true)?;
@@ -554,7 +550,7 @@ impl Parser<'_> {
         Ok(self.ast.add_expr(start.join(self.last), expression))
     }
 
-    fn if_expr(&mut self, is_meta: bool, context: ExprContext) -> Result<Expr> {
+    fn if_expr(&mut self, is_meta: bool, _context: ExprContext) -> Result<Expr> {
         self.bump();
         let condition = self.condition()?;
         self.skip_lines();
@@ -562,13 +558,14 @@ impl Parser<'_> {
         self.continue_lines(|tok| tok == "else");
         let no = if self.eat("else") {
             self.skip_lines();
-            Some(
-                if self.is("if") || (self.is("meta") && self.next_text() == "if") {
-                    self.nested(|p| p.atom(context))?
-                } else {
-                    self.block()?
-                },
-            )
+            if self.is("if") || (self.is("meta") && self.next_text() == "if") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'else if' is not supported; use 'match { cond -> ...; else -> ... }' (or 'meta match { ... }') for multi-way branches",
+                ));
+            }
+            Some(self.block()?)
         } else {
             None
         };
@@ -881,12 +878,10 @@ impl Parser<'_> {
         let kind = match self.current().kind {
             Kind::Int => LiteralKind::Int,
             Kind::Float => LiteralKind::F64,
+            Kind::Bool => LiteralKind::Bool,
             Kind::RawString => LiteralKind::RawString,
             Kind::Bytes => LiteralKind::Bytes,
             Kind::RawBytes => LiteralKind::RawBytes,
-            Kind::Word(Word::Keyword) if matches!(self.text(), "true" | "false") => {
-                LiteralKind::Bool
-            }
             _ => return Err(self.unexpected("expected literal")),
         };
         let token = self.bump();

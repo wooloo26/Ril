@@ -8,7 +8,7 @@ use lang_source::{
 use lang_syntax::{
     lexer,
     parser::{self, FileKind},
-    syntax::{Function, GenericParam, StmtKind, TypeDecl},
+    syntax::{Function, GenericParam, StmtId, StmtKind, TypeDecl},
 };
 
 use super::{File, Intrinsic, PrimitivePhase, StdType};
@@ -94,7 +94,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Prelude", "clone", Both, Some("lrt_clone"), Some(Clone)),
         prim("Prelude", "derive", Both, None, Some(Derive)),
         prim(
-            "Core",
+            "Core::Ctl",
             "unwind",
             Runtime,
             Some("lrt_abort_ctl"),
@@ -854,15 +854,20 @@ pub(super) fn registered_type(
     Some(Ok(registration))
 }
 
+pub(super) fn sub_module(parent: &'static str, sub: &str) -> Option<&'static str> {
+    match (parent, sub) {
+        ("Core", "Ctl") => Some("Core::Ctl"),
+        _ => None,
+    }
+}
+
 pub(super) fn bodyless(
     file: &File,
     is_embedded: bool,
+    module_name: &'static str,
     declaration: Span,
     function: &Function,
 ) -> Result<PrimitivePhase, Diagnostic> {
-    let Some(module_name) = module(&file.path) else {
-        return Err(missing_body(function.name.span));
-    };
     let name = function.name.value.as_str();
     let Some(spec) = lookup_primitive(module_name, name) else {
         return Err(missing_body(function.name.span));
@@ -870,10 +875,29 @@ pub(super) fn bodyless(
     if is_embedded {
         return Ok(spec.phase);
     }
-    let Some(registered) = registered_module_file(module_name) else {
+    let (root_module, sub_name) = match module_name.split_once("::") {
+        Some((root, sub)) => (root, Some(sub)),
+        None => (module_name, None),
+    };
+    let Some(registered) = registered_module_file(root_module) else {
         return Err(missing_body(function.name.span));
     };
-    let Some((node, expected)) = registered.ast.items.iter().find_map(|&item| {
+    let items: &[StmtId] = if let Some(sub) = sub_name {
+        let Some(sub_items) = registered.ast.items.iter().find_map(|&item| {
+            match &registered.ast.stmt(item).value.kind {
+                StmtKind::Sub { name: sname, items } if sname.value == sub => {
+                    Some(items.as_slice())
+                }
+                _ => None,
+            }
+        }) else {
+            return Err(missing_body(function.name.span));
+        };
+        sub_items
+    } else {
+        registered.ast.items.as_slice()
+    };
+    let Some((node, expected)) = items.iter().find_map(|&item| {
         let node = registered.ast.stmt(item);
         match &node.value.kind {
             StmtKind::Function(expected) if expected.name.value == name => Some((node, expected)),

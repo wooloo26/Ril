@@ -572,7 +572,11 @@ impl Parser<'_> {
         }
         let result_mode_span = result_mode_start.map(|start| start.join(self.last));
         let (result, guards) = if self.text() == "|>" {
-            (None, self.guards()?)
+            if self.next_pipe_is_non_path() {
+                (Some(self.guard_only_type()?), Vec::new())
+            } else {
+                (None, self.guards()?)
+            }
         } else {
             let result = if named || !is_ctl {
                 self.ty_for_guarded_slot()?
@@ -630,8 +634,12 @@ impl Parser<'_> {
         } else {
             None
         };
-        let ty = if (types_only && name.is_none() && !self.is("|>")) || self.eat(":") {
-            Some(self.ty_for_guarded_slot()?)
+        let (ty, guards) = if (types_only && name.is_none() && !self.is("|>")) || self.eat(":") {
+            let ty = self.ty_for_guarded_slot()?;
+            let guards = self.guards()?;
+            (Some(ty), guards)
+        } else if self.is("|>") && self.next_pipe_is_non_path() {
+            (Some(self.guard_only_type()?), Vec::new())
         } else if named
             && matches!(
                 self.current().kind,
@@ -639,11 +647,10 @@ impl Parser<'_> {
             )
         {
             self.require(":")?;
-            None
+            (None, self.guards()?)
         } else {
-            None
+            (None, self.guards()?)
         };
-        let guards = self.guards()?;
         let default = if !types_only && self.eat("=") {
             Some(self.expr()?)
         } else {
@@ -1107,13 +1114,24 @@ impl Parser<'_> {
             }
             self.pattern(false)?
         };
-        let ty = if self.eat(":") {
+        let (mut ty, mut guards) = if self.eat(":") {
             self.skip_lines();
-            Some(self.ty_for_guarded_slot()?)
+            let ty = self.ty_for_guarded_slot()?;
+            let guards = self.guards()?;
+            (Some(ty), guards)
+        } else if self.is("|>") && self.next_pipe_is_non_path() {
+            let pipe_span = self.current().span;
+            if variable || mode != Mode::Plain {
+                return Err(self.error(
+                    Code::E0120,
+                    pipe_span,
+                    "static proof guards are only allowed on immutable 'let' bindings",
+                ));
+            }
+            (Some(self.guard_only_type()?), Vec::new())
         } else {
-            None
+            (None, self.guards()?)
         };
-        let guards = self.guards()?;
         if let Some(first_guard) = guards.first()
             && (variable || mode != Mode::Plain)
         {
@@ -1134,8 +1152,6 @@ impl Parser<'_> {
         self.skip_lines();
         let value = Some(self.expr()?);
         self.continue_lines(|tok| tok == "else");
-        let mut ty = ty;
-        let mut guards = guards;
         let fallback = if self.eat("else") {
             if variable || is_meta {
                 return Err(self.error(
@@ -1145,24 +1161,21 @@ impl Parser<'_> {
                 ));
             }
             if !guards.is_empty() {
-                if let Some(base_ty) = ty {
-                    let base_span = self.ast.ty(base_ty).span;
-                    let end_span = guards.last().map_or(base_span, |g| g.span);
-                    let preds = guards
-                        .drain(..)
-                        .map(crate::syntax::RefinementPred::Named)
-                        .collect();
-                    ty = Some(self.ast.add_ty(
-                        base_span.join(end_span),
-                        crate::syntax::Type::Refined(base_ty, preds),
-                    ));
-                } else if let Some(first_guard) = guards.first() {
-                    return Err(self.error(
-                        Code::E0120,
-                        first_guard.span,
-                        "static proof guards cannot be combined with 'else' fallback",
-                    ));
-                }
+                let first_span = guards.first().map(|g| g.span).unwrap_or(self.last);
+                let end_span = guards.last().map(|g| g.span).unwrap_or(first_span);
+                let preds = guards
+                    .drain(..)
+                    .map(crate::syntax::RefinementPred::Named)
+                    .collect();
+                let (span, base_opt) = if let Some(base_ty) = ty {
+                    (self.ast.ty(base_ty).span.join(end_span), Some(base_ty))
+                } else {
+                    (first_span.join(end_span), None)
+                };
+                ty = Some(
+                    self.ast
+                        .add_ty(span, crate::syntax::Type::Refined(base_opt, preds)),
+                );
             }
             self.skip_lines();
             Some(self.block()?)

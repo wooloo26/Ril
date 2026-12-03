@@ -149,8 +149,9 @@ fn run_compile_fail_wave(
                     match Process::wait(child, Some(15000)) {
                         Ok(out) -> {
                             let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
-                            if out.status == 0 {
-                                Array::push(
+                            match {
+                                out.status ==
+                                    0 -> Array::push(
                                     mut outcomes,
                                     make_outcome(
                                         c.case_id,
@@ -159,8 +160,10 @@ fn run_compile_fail_wave(
                                         "expected compile failure {c.expect_code}, but check succeeded",
                                     ),
                                 )
-                            } else if !contains_code(combined, c.expect_code) {
-                                Array::push(
+                                !contains_code(
+                                    combined,
+                                    c.expect_code,
+                                ) -> Array::push(
                                     mut outcomes,
                                     make_outcome(
                                         c.case_id,
@@ -169,8 +172,7 @@ fn run_compile_fail_wave(
                                         "expected diagnostic {c.expect_code} not found in output",
                                     ),
                                 )
-                            } else {
-                                Array::push(
+                                else -> Array::push(
                                     mut outcomes,
                                     make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
                                 )
@@ -267,24 +269,29 @@ pub fn run_behavior_cases(
                     match run_cmd(ril_bin, args, None, c.gc_stress && profile.gc_stress) {
                         Ok(out) -> {
                             let stdout_s = normalize_newlines(Process::stdout_text(ref out))
-                            if out.status != 0 {
-                                let err_s = Process::stderr_text(ref out)
-                                (
-                                    first_stdout,
-                                    "{backend} exited with {out.status}: {String::trim(err_s)}",
-                                )
-                            } else if c.expect_stdout != "" &&
-                                !String::contains(stdout_s, c.expect_stdout) {
-                                (
+                            match {
+                                out.status != 0 -> {
+                                    let err_s = Process::stderr_text(ref out)
+                                    (
+                                        first_stdout,
+                                        "{backend} exited with {out.status}: {String::trim(err_s)}",
+                                    )
+                                }
+                                c.expect_stdout != "" &&
+                                    !String::contains(
+                                        stdout_s,
+                                        c.expect_stdout,
+                                    ) -> (
                                     first_stdout,
                                     "{backend} stdout missing expected '{c.expect_stdout}'",
                                 )
-                            } else if first_stdout == "" {
-                                recur((bi + 1)..bn, stdout_s)
-                            } else if stdout_s != first_stdout {
-                                (first_stdout, "JIT/AOT stdout divergence on {c.case_id}")
-                            } else {
-                                recur((bi + 1)..bn, first_stdout)
+                                first_stdout == "" -> recur((bi + 1)..bn, stdout_s)
+                                stdout_s !=
+                                    first_stdout -> (
+                                    first_stdout,
+                                    "JIT/AOT stdout divergence on {c.case_id}",
+                                )
+                                else -> recur((bi + 1)..bn, first_stdout)
                             }
                         }
                         Err(e) -> (first_stdout, "{backend} invocation failed: {e}")
@@ -428,18 +435,21 @@ fn check_interface_verdict(
     out: Process::Output,
 ) -> new ?str {
     let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
-    if c.consumer_kind == "compile-fail" {
-        if out.status == 0 {
-            return Some("{phase} expected compile-fail {c.expect_code}, got exit 0")
+    match {
+        c.consumer_kind == "compile-fail" -> {
+            if out.status == 0 {
+                return Some("{phase} expected compile-fail {c.expect_code}, got exit 0")
+            }
+            if c.expect_code != "" && !contains_code(combined, c.expect_code) {
+                return Some("{phase} missing expected code {c.expect_code}")
+            }
+            None
         }
-        if c.expect_code != "" && !contains_code(combined, c.expect_code) {
-            return Some("{phase} missing expected code {c.expect_code}")
-        }
-        None
-    } else if out.status != 0 {
-        Some("{phase} check exited {out.status}: {String::trim(Process::stderr_text(ref out))}")
-    } else {
-        None
+        out.status !=
+            0 -> Some(
+            "{phase} check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
+        )
+        else -> None
     }
 }
 
@@ -587,163 +597,191 @@ pub fn run_standalone_cases(
                 recur((i + 1)..n)
             }
             let target = Path::join(c.dir, c.entry)
-            if c.kind == "compile-pass" {
-                let args: []str = {
-                    let mut a: []str = ["check"]
-                    if c.unit != "" {
-                        Array::push(mut a, "--unit")
-                        Array::push(mut a, c.unit)
-                    }
-                    Array::push(mut a, target)
-                    a
-                }
-                match run_cmd(ril_bin, args) {
-                    Ok(out) -> {
-                        if out.status == 0 {
-                            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "pass", ""))
-                        } else {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
-                                ),
-                            )
+            match c.kind {
+                "compile-pass" -> {
+                    let args: []str = {
+                        let mut a: []str = ["check"]
+                        if c.unit != "" {
+                            Array::push(mut a, "--unit")
+                            Array::push(mut a, c.unit)
                         }
+                        Array::push(mut a, target)
+                        a
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
-                }
-            } else if c.kind == "compile-fail" {
-                let args: []str = {
-                    let mut a: []str = ["check"]
-                    if c.unit != "" {
-                        Array::push(mut a, "--unit")
-                        Array::push(mut a, c.unit)
-                    }
-                    Array::push(mut a, target)
-                    a
-                }
-                match run_cmd(ril_bin, args) {
-                    Ok(out) -> {
-                        let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
-                        if out.status == 0 {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "fail", "expected compile failure"),
-                            )
-                        } else if c.expect_code != "" && !contains_code(combined, c.expect_code) {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "missing expected code {c.expect_code}",
-                                ),
-                            )
-                        } else {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
-                            )
+                    match run_cmd(ril_bin, args) {
+                        Ok(out) -> {
+                            if out.status == 0 {
+                                Array::push(
+                                    mut outcomes,
+                                    make_outcome(c.case_id, c.tier, "pass", ""),
+                                )
+                            } else {
+                                Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
+                                    ),
+                                )
+                            }
                         }
+                        Err(e) ->
+                            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
                 }
-            } else if c.kind == "run-pass" {
-                match run_cmd(ril_bin, ["run", target]) {
-                    Ok(out) -> {
-                        let stdout_s = normalize_newlines(Process::stdout_text(ref out))
-                        if out.status != c.expect_exit {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "exit {out.status} != {c.expect_exit}: {String::trim(Process::stderr_text(ref out))}",
-                                ),
-                            )
-                        } else if c.expect_stdout != "" && stdout_s != c.expect_stdout {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "stdout '{stdout_s}' != '{c.expect_stdout}'",
-                                ),
-                            )
-                        } else {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
-                            )
+                "compile-fail" -> {
+                    let args: []str = {
+                        let mut a: []str = ["check"]
+                        if c.unit != "" {
+                            Array::push(mut a, "--unit")
+                            Array::push(mut a, c.unit)
                         }
+                        Array::push(mut a, target)
+                        a
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
-                }
-            } else if c.kind == "run-panic" {
-                match run_cmd(ril_bin, ["run", target]) {
-                    Ok(out) -> {
-                        let stderr_s = Process::stderr_text(ref out)
-                        let stdout_s = normalize_newlines(Process::stdout_text(ref out))
-                        let panic_matched = match Regex::compile(profile.panic_regex) {
-                            Ok(re) -> Regex::is_match(re, stderr_s)
-                            Err(_) -> String::contains(stderr_s, "PANIC")
+                    match run_cmd(ril_bin, args) {
+                        Ok(out) -> {
+                            let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
+                            match {
+                                out.status ==
+                                    0 -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "expected compile failure",
+                                    ),
+                                )
+                                c.expect_code != "" &&
+                                    !contains_code(
+                                        combined,
+                                        c.expect_code,
+                                    ) -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "missing expected code {c.expect_code}",
+                                    ),
+                                )
+                                else -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
+                                )
+                            }
                         }
-                        if out.status == 0 {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "fail", "expected panic, exited 0"),
-                            )
-                        } else if !panic_matched {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "stderr did not match panic regex: {String::trim(stderr_s)}",
-                                ),
-                            )
-                        } else if c.expect_panic != "" &&
-                            !String::contains(stderr_s, c.expect_panic) {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "panic stderr missing '{c.expect_panic}'",
-                                ),
-                            )
-                        } else if c.expect_stdout != "" && stdout_s != c.expect_stdout {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "panic stdout '{stdout_s}' != '{c.expect_stdout}'",
-                                ),
-                            )
-                        } else {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
-                            )
-                        }
+                        Err(e) ->
+                            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
                 }
-            } else {
-                Array::push(
-                    mut outcomes,
-                    make_outcome(c.case_id, c.tier, "skip", "unsupported kind {c.kind}"),
-                )
+                "run-pass" -> {
+                    match run_cmd(ril_bin, ["run", target]) {
+                        Ok(out) -> {
+                            let stdout_s = normalize_newlines(Process::stdout_text(ref out))
+                            match {
+                                out.status !=
+                                    c.expect_exit -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "exit {out.status} != {c.expect_exit}: {String::trim(Process::stderr_text(ref out))}",
+                                    ),
+                                )
+                                c.expect_stdout != "" &&
+                                    stdout_s !=
+                                        c.expect_stdout -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "stdout '{stdout_s}' != '{c.expect_stdout}'",
+                                    ),
+                                )
+                                else -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
+                                )
+                            }
+                        }
+                        Err(e) ->
+                            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                    }
+                }
+                "run-panic" -> {
+                    match run_cmd(ril_bin, ["run", target]) {
+                        Ok(out) -> {
+                            let stderr_s = Process::stderr_text(ref out)
+                            let stdout_s = normalize_newlines(Process::stdout_text(ref out))
+                            let panic_matched = match Regex::compile(profile.panic_regex) {
+                                Ok(re) -> Regex::is_match(re, stderr_s)
+                                Err(_) -> String::contains(stderr_s, "PANIC")
+                            }
+                            match {
+                                out.status ==
+                                    0 -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "expected panic, exited 0",
+                                    ),
+                                )
+                                !panic_matched -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "stderr did not match panic regex: {String::trim(stderr_s)}",
+                                    ),
+                                )
+                                c.expect_panic != "" &&
+                                    !String::contains(
+                                        stderr_s,
+                                        c.expect_panic,
+                                    ) -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "panic stderr missing '{c.expect_panic}'",
+                                    ),
+                                )
+                                c.expect_stdout != "" &&
+                                    stdout_s !=
+                                        c.expect_stdout -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "panic stdout '{stdout_s}' != '{c.expect_stdout}'",
+                                    ),
+                                )
+                                else -> Array::push(
+                                    mut outcomes,
+                                    make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
+                                )
+                            }
+                        }
+                        Err(e) ->
+                            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                    }
+                }
+                _ ->
+                    Array::push(
+                        mut outcomes,
+                        make_outcome(c.case_id, c.tier, "skip", "unsupported kind {c.kind}"),
+                    )
             }
             recur((i + 1)..n)
         }
@@ -761,15 +799,15 @@ pub fn build_scorecard_json(
     let (pass_c, fail_c, skip_c) = recur 0..len(outcomes) as i..n, 0 as p, 0 as f, 0 as s {
         if i < n {
             let o = outcomes[i]
-            if o.status == "pass" {
-                if o.verified_code != "" {
-                    Set::insert(mut verified, o.verified_code)
+            match o.status {
+                "pass" -> {
+                    if o.verified_code != "" {
+                        Set::insert(mut verified, o.verified_code)
+                    }
+                    recur((i + 1)..n, p + 1, f, s)
                 }
-                recur((i + 1)..n, p + 1, f, s)
-            } else if o.status == "fail" {
-                recur((i + 1)..n, p, f + 1, s)
-            } else {
-                recur((i + 1)..n, p, f, s + 1)
+                "fail" -> recur((i + 1)..n, p, f + 1, s)
+                _ -> recur((i + 1)..n, p, f, s + 1)
             }
         } else {
             (p, f, s)

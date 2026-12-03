@@ -156,8 +156,10 @@ pub fn pop<T>(mut xs: [via]T) -> new ?T
 -- @file pkg/main.ril
 use std/core
 -- @file std/core.ril
-pub fn unwind(x: int) -> ()
--- ^ E0909
+pub sub Ctl {
+    pub fn unwind(x: int) -> ()
+    -- ^ E0909
+}
 
 -- @case registered_io_primitive_can_be_bodyless compile-pass unit=lib
 -- @file pkg/main.ril

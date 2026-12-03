@@ -122,31 +122,38 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
                     Some(rest) -> String::trim(String::decode_utf8(rest) ?? "")
                     None -> ""
                 }
-                if !in_fence {
-                    let (next_cf, next_ef) = if info == "" {
-                        Array::push(
-                            mut errors,
-                            "doc/SPEC.md:{line_no}: code fence missing language tag",
-                        )
-                        (code_fences, ebnf_fences)
-                    } else {
-                        let lang = match String::split_once(info, " ") {
-                            Some((first, _)) -> first
-                            None -> info
-                        }
-                        if lang == "ril" {
-                            (code_fences + 1, ebnf_fences)
-                        } else if lang == "ebnf" {
-                            (code_fences, ebnf_fences + 1)
-                        } else {
+                match {
+                    !in_fence -> {
+                        let (next_cf, next_ef) = if info == "" {
+                            Array::push(
+                                mut errors,
+                                "doc/SPEC.md:{line_no}: code fence missing language tag",
+                            )
                             (code_fences, ebnf_fences)
+                        } else {
+                            let lang = match String::split_once(info, " ") {
+                                Some((first, _)) -> first
+                                None -> info
+                            }
+                            match lang {
+                                "ril" -> (code_fences + 1, ebnf_fences)
+                                "ebnf" -> (code_fences, ebnf_fences + 1)
+                                _ -> (code_fences, ebnf_fences)
+                            }
                         }
+                        recur((li + 1)..ln, true, ticks, line_no, next_cf, next_ef)
                     }
-                    recur((li + 1)..ln, true, ticks, line_no, next_cf, next_ef)
-                } else if ticks >= fence_ticks && info == "" {
-                    recur((li + 1)..ln, false, 0, fence_open_line, code_fences, ebnf_fences)
-                } else {
-                    recur(
+                    ticks >= fence_ticks &&
+                        info ==
+                            "" -> recur(
+                        (li + 1)..ln,
+                        false,
+                        0,
+                        fence_open_line,
+                        code_fences,
+                        ebnf_fences,
+                    )
+                    else -> recur(
                         (li + 1)..ln,
                         in_fence,
                         fence_ticks,

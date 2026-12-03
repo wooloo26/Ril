@@ -224,12 +224,14 @@ fn collect_lexical_tokens(
         let tok_txt = text.get(tok.span.start..tok.span.end).unwrap_or("");
 
         match tok.kind {
+            Kind::Bool => {
+                insert_token(tokens_by_start, text, tok.span, TT_KEYWORD, MOD_READONLY);
+            }
             Kind::Word(Word::Keyword) => {
                 let (tt, mods) = match tok_txt {
                     "let" | "var" | "fn" | "ctl" | "type" | "eff" | "sub" => {
                         (TT_KEYWORD, MOD_DECLARATION)
                     }
-                    "true" | "false" => (TT_KEYWORD, MOD_READONLY),
                     "pub" | "pkg" | "meta" | "mut" | "ref" | "new" | "via" | "infer" => {
                         (TT_MODIFIER, 0)
                     }

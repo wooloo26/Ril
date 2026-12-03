@@ -316,6 +316,7 @@ impl Checker<'_> {
                 self.check_subset_pattern(env, node.span, &subset, &normalized, Some(*binding));
             }
             Pattern::Typed { pattern, ty } => {
+                self.reject_colon_refinement_or_range(env, *ty);
                 let target_ty = self.type_expr(env, *ty);
                 self.check_typed_refinement_pattern(
                     env,

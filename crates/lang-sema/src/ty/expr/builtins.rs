@@ -293,7 +293,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0406,
                             arg_span,
-                            "unwind takes a plain ctl(...) continuation without an access mode",
+                            "Ctl::unwind takes a plain ctl(...) continuation without an access mode",
                         );
                     }
                     let norm = self.normalize(&first);
@@ -303,7 +303,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0301,
                             arg_span,
-                            "unwind requires a ctl(...) continuation",
+                            "Ctl::unwind requires a ctl(...) continuation",
                         );
                     }
                 }

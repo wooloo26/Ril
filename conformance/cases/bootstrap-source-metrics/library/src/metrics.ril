@@ -30,19 +30,18 @@ pub fn analyze(source: str) -> new SourceMetrics {
                 }
             }
             let next_lines = lines + 1
-            let (next_comments, next_code, next_blank, next_directives) = if p == line_end {
-                (comments, code, blank + 1, directives)
-            } else if p >= 0 && p + 1 < line_end && p + 1 < n && chars[p] == 45 &&
-                chars[p + 1] == 45 {
-                let d = if p + 3 < line_end && p + 3 < n && chars[p + 2] == 32 &&
-                    chars[p + 3] == 64 {
-                    directives + 1
-                } else {
-                    directives
+            let (next_comments, next_code, next_blank, next_directives) = match {
+                p == line_end -> (comments, code, blank + 1, directives)
+                p >= 0 && p + 1 < line_end && p + 1 < n && chars[p] == 45 && chars[p + 1] == 45 -> {
+                    let d = if p + 3 < line_end && p + 3 < n && chars[p + 2] == 32 &&
+                        chars[p + 3] == 64 {
+                        directives + 1
+                    } else {
+                        directives
+                    }
+                    (comments + 1, code, blank, d)
                 }
-                (comments + 1, code, blank, d)
-            } else {
-                (comments, code + 1, blank, directives)
+                else -> (comments, code + 1, blank, directives)
             }
             if line_end >= i && line_end < end {
                 recur(

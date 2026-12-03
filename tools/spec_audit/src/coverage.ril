@@ -33,11 +33,13 @@ fn scan_files(
                     recur 0..len(found) as fi..found_n {
                         if fi < found_n {
                             let code = found[fi]
-                            if Set::contains(ref spec_set, code) {
-                                Set::insert(mut covered, code)
-                            } else if !Set::contains(ref unknown_seen, code) {
-                                Set::insert(mut unknown_seen, code)
-                                Array::push(mut unknown_list, "{code} (referenced in {path})")
+                            match {
+                                Set::contains(ref spec_set, code) -> Set::insert(mut covered, code)
+                                !Set::contains(ref unknown_seen, code) -> {
+                                    Set::insert(mut unknown_seen, code)
+                                    Array::push(mut unknown_list, "{code} (referenced in {path})")
+                                }
+                                else -> ()
                             }
                             recur((fi + 1)..found_n)
                         }

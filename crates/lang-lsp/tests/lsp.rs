@@ -864,7 +864,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
     let source = concat!(
         "use std/io\n",
         "fn clamp(x: int, lo: int, hi: int) -> int {\n",
-        "    if x < lo { lo } else if x > hi { hi } else { x }\n",
+        "    match { x < lo -> lo; x > hi -> hi; else -> x }\n",
         "}\n",
         "fn strict_rec(n: int) -> int {\n",
         "    if n < 0 { panic(\"neg\") }\n",

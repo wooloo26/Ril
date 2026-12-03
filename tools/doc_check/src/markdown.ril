@@ -77,11 +77,15 @@ fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     recur 0..n as i..end_n {
         if i < end_n {
             let c = data[i]
-            if c == 32 {
-                String::push_str(mut b, "-")
-            } else if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 ||
-                c >= 128 {
-                String::push_str(mut b, slice_str(data, i, i + 1))
+            match {
+                c == 32 -> String::push_str(mut b, "-")
+                (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 ||
+                    c >=
+                        128 -> String::push_str(
+                    mut b,
+                    slice_str(data, i, i + 1),
+                )
+                else -> ()
             }
             recur((i + 1)..end_n)
         }
@@ -166,12 +170,10 @@ fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
                                     (ci, close)
                                 }
                             }
-                            if close == ticks {
-                                after_close
-                            } else if after_close > cur {
-                                recur(after_close)
-                            } else {
-                                recur(cur + 1)
+                            match {
+                                close == ticks -> after_close
+                                after_close > cur -> recur(after_close)
+                                else -> recur(cur + 1)
                             }
                         } else {
                             recur(cur + 1)
@@ -197,18 +199,11 @@ fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
                 let end = recur start as end, 0 as depth {
                     if end >= 0 && end < n {
                         let ch = data[end]
-                        if ch == 40 {
-                            recur(end + 1, depth + 1)
-                        } else if ch == 41 {
-                            if depth == 0 {
-                                end
-                            } else {
-                                recur(end + 1, depth - 1)
-                            }
-                        } else if (ch == 32 || ch == 9) && depth == 0 {
-                            end
-                        } else {
-                            recur(end + 1, depth)
+                        match {
+                            ch == 40 -> recur(end + 1, depth + 1)
+                            ch == 41 -> if depth == 0 { end } else { recur(end + 1, depth - 1) }
+                            (ch == 32 || ch == 9) && depth == 0 -> end
+                            else -> recur(end + 1, depth)
                         }
                     } else {
                         end
@@ -269,12 +264,10 @@ fn has_url_scheme(target: str) -> bool {
     recur 1..n as i..end_n {
         if i < end_n {
             let c = data[i]
-            if c == 58 {
-                true
-            } else if !String::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 {
-                false
-            } else {
-                recur((i + 1)..end_n)
+            match {
+                c == 58 -> true
+                !String::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 -> false
+                else -> recur((i + 1)..end_n)
             }
         } else {
             false
@@ -323,48 +316,52 @@ pub fn parse_document(path: str, text: str) -> new Document {
 
             if is_fence_line {
                 let info = String::trim(slice_str(tdata, run, tlen))
-                if !in_fence {
-                    let next_lang = match String::split_once(info, " ") {
-                        Some((first, _)) -> first
-                        None -> info
+                match {
+                    !in_fence -> {
+                        let next_lang = match String::split_once(info, " ") {
+                            Some((first, _)) -> first
+                            None -> info
+                        }
+                        if next_lang == "" {
+                            Array::push(
+                                mut diagnostics,
+                                Ebnf::Diag.{
+                                    path,
+                                    line: line_no,
+                                    col: 1,
+                                    code: "MD003",
+                                    message: "code fence needs a language tag",
+                                },
+                            )
+                        }
+                        fence_body = String::builder()
+                        recur((li + 1)..ln, prev_level, true, ch, run, line_no, next_lang)
                     }
-                    if next_lang == "" {
+                    ch == fence_char && run >= fence_len && info == "" -> {
+                        let content = String::finish_builder(mut fence_body)
+                        let sections: []str = {
+                            let mut s: []str = []
+                            recur 0..len(ref sec_titles) as si..sn {
+                                if si < sn {
+                                    Array::push(mut s, sec_titles[si])
+                                    recur((si + 1)..sn)
+                                }
+                            }
+                            s
+                        }
                         Array::push(
-                            mut diagnostics,
-                            Ebnf::Diag.{
+                            mut blocks,
+                            Ebnf::CodeBlock.{
                                 path,
-                                line: line_no,
-                                col: 1,
-                                code: "MD003",
-                                message: "code fence needs a language tag",
+                                line: fence_line + 1,
+                                language: fence_lang,
+                                content,
+                                sections,
                             },
                         )
+                        recur((li + 1)..ln, prev_level, false, 0, 0, fence_line, fence_lang)
                     }
-                    fence_body = String::builder()
-                    recur((li + 1)..ln, prev_level, true, ch, run, line_no, next_lang)
-                } else if ch == fence_char && run >= fence_len && info == "" {
-                    let content = String::finish_builder(mut fence_body)
-                    let sections: []str = {
-                        let mut s: []str = []
-                        recur 0..len(ref sec_titles) as si..sn {
-                            if si < sn {
-                                Array::push(mut s, sec_titles[si])
-                                recur((si + 1)..sn)
-                            }
-                        }
-                        s
-                    }
-                    Array::push(
-                        mut blocks,
-                        Ebnf::CodeBlock.{
-                            path,
-                            line: fence_line + 1,
-                            language: fence_lang,
-                            content,
-                            sections,
-                        },
-                    )
-                    recur((li + 1)..ln, prev_level, false, 0, 0, fence_line, fence_lang)
+                    else -> ()
                 }
             }
 
@@ -486,13 +483,13 @@ pub fn check_links(docs: [str: Document], root: str) @io -> new []Ebnf::Diag {
                         Some((p, _)) -> percent_decode(p)
                         None -> percent_decode(raw_path_part)
                     }
-                    let resolved_raw = if clean_path_part == "" {
-                        doc_path
-                    } else if String::starts_with(clean_path_part, "/") {
-                        let rel = String::strip_prefix(clean_path_part, "/") ?? clean_path_part
-                        Path::join(root, rel)
-                    } else {
-                        Path::join(doc_dir, clean_path_part)
+                    let resolved_raw = match {
+                        clean_path_part == "" -> doc_path
+                        String::starts_with(clean_path_part, "/") -> {
+                            let rel = String::strip_prefix(clean_path_part, "/") ?? clean_path_part
+                            Path::join(root, rel)
+                        }
+                        else -> Path::join(doc_dir, clean_path_part)
                     }
                     let resolved = match Fs::canonicalize(resolved_raw) {
                         Ok(c) -> c

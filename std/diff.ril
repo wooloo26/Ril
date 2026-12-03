@@ -31,13 +31,12 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
                         down < len(ref dp) &&
                         right_i >= 0 &&
                         right_i < len(ref dp) {
-                        if left[i] == right[j] {
-                            dp[idx] = dp[diag] + 1
-                        } else if dp[down] >= dp[right_i] {
-                            dp[idx] = dp[down]
-                        } else {
-                            dp[idx] = dp[right_i]
-                        }
+                        dp[idx] =
+                            match {
+                                left[i] == right[j] -> dp[diag] + 1
+                                dp[down] >= dp[right_i] -> dp[down]
+                                else -> dp[right_i]
+                            }
                     }
                     recur(j - 1)
                 }
@@ -49,29 +48,33 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
     let mut ops: []LineOp = []
     recur 0 as a, 0 as b {
         if a >= 0 && b >= 0 && (a < n || b < m) {
-            if a < n && b < m && left[a] == right[b] {
-                Array::push(mut ops, LineOp::Equal(left[a]))
-                recur(a + 1, b + 1)
-            } else if b < m {
-                let down = (a + 1) * stride + b
-                let right_i = a * stride + (b + 1)
-                let take_insert = if a >= n {
-                    true
-                } else if down >= 0 && down < len(ref dp) && right_i >= 0 && right_i < len(ref dp) {
-                    dp[right_i] >= dp[down]
-                } else {
-                    true
+            match {
+                a < n && b < m && left[a] == right[b] -> {
+                    Array::push(mut ops, LineOp::Equal(left[a]))
+                    recur(a + 1, b + 1)
                 }
-                if take_insert {
-                    Array::push(mut ops, LineOp::Insert(right[b]))
-                    recur(a, b + 1)
-                } else if a < n {
+                b < m -> {
+                    let down = (a + 1) * stride + b
+                    let right_i = a * stride + (b + 1)
+                    let take_insert = match {
+                        a >= n -> true
+                        down >= 0 && down < len(ref dp) && right_i >= 0 &&
+                            right_i < len(ref dp) -> dp[right_i] >= dp[down]
+                        else -> true
+                    }
+                    if take_insert || a >= n {
+                        Array::push(mut ops, LineOp::Insert(right[b]))
+                        recur(a, b + 1)
+                    } else {
+                        Array::push(mut ops, LineOp::Delete(left[a]))
+                        recur(a + 1, b)
+                    }
+                }
+                a < n -> {
                     Array::push(mut ops, LineOp::Delete(left[a]))
                     recur(a + 1, b)
                 }
-            } else if a < n {
-                Array::push(mut ops, LineOp::Delete(left[a]))
-                recur(a + 1, b)
+                else -> ()
             }
         }
     }

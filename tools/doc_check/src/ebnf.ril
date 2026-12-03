@@ -80,24 +80,21 @@ fn scan_char_class(data: bytes, pos: int) -> int {
     recur pos + 1 as cur, false as has_meta, 0 as count {
         if cur >= 0 && cur < n {
             let b = data[cur]
-            if b == 93 && count > 0 {
-                if has_meta {
-                    cur + 1
-                } else {
-                    -1
+            match {
+                b == 93 && count > 0 -> if has_meta { cur + 1 } else { -1 }
+                is_ws(b) -> -1
+                b == 92 -> {
+                    let next = cur + 1
+                    if next >= n || data[next] == 10 || data[next] == 13 {
+                        -1
+                    } else {
+                        recur(next + 1, true, count + 1)
+                    }
                 }
-            } else if is_ws(b) {
-                -1
-            } else if b == 92 {
-                let next = cur + 1
-                if next >= n || data[next] == 10 || data[next] == 13 {
-                    -1
-                } else {
-                    recur(next + 1, true, count + 1)
+                else -> {
+                    let next_meta = has_meta || b == 45 || b == 94
+                    recur(cur + 1, next_meta, count + 1)
                 }
-            } else {
-                let next_meta = has_meta || b == 45 || b == 94
-                recur(cur + 1, next_meta, count + 1)
             }
         } else {
             -1
@@ -119,124 +116,151 @@ fn tokenize_body(
         let (end_line, end_col) = recur 0..n as i..end_n, start_line as line, start_col as col {
             if i < end_n {
                 let b = data[i]
-                if b == 10 {
-                    recur((i + 1)..end_n, line + 1, 1)
-                } else if b == 32 || b == 9 || b == 13 {
-                    recur((i + 1)..end_n, line, col + 1)
-                } else {
-                    let tline = line
-                    let tcol = col
-                    if b == 124 {
-                        Array::push(mut toks, Tok.{ kind: TokKind::Pipe, line: tline, col: tcol })
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 42 {
-                        Array::push(mut toks, Tok.{ kind: TokKind::Star, line: tline, col: tcol })
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 43 {
-                        Array::push(mut toks, Tok.{ kind: TokKind::Plus, line: tline, col: tcol })
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 40 {
-                        Array::push(
-                            mut toks,
-                            Tok.{ kind: TokKind::LeftParen, line: tline, col: tcol },
-                        )
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 41 {
-                        Array::push(
-                            mut toks,
-                            Tok.{ kind: TokKind::RightParen, line: tline, col: tcol },
-                        )
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 123 {
-                        Array::push(
-                            mut toks,
-                            Tok.{ kind: TokKind::LeftBrace, line: tline, col: tcol },
-                        )
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 125 {
-                        Array::push(
-                            mut toks,
-                            Tok.{ kind: TokKind::RightBrace, line: tline, col: tcol },
-                        )
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 93 {
-                        Array::push(
-                            mut toks,
-                            Tok.{ kind: TokKind::RightBracket, line: tline, col: tcol },
-                        )
-                        recur((i + 1)..end_n, tline, tcol + 1)
-                    } else if b == 91 {
-                        let cc_end = scan_char_class(data, i)
-                        if cc_end > i {
-                            let text = slice_str(data, i, cc_end)
-                            Array::push(
-                                mut toks,
-                                Tok.{ kind: TokKind::CharClass(text), line: tline, col: tcol },
-                            )
-                            recur(cc_end..end_n, tline, tcol + (cc_end - i))
-                        } else {
-                            Array::push(
-                                mut toks,
-                                Tok.{ kind: TokKind::LeftBracket, line: tline, col: tcol },
-                            )
-                            recur((i + 1)..end_n, tline, tcol + 1)
-                        }
-                    } else if b == 34 || b == 39 {
-                        let quote = b
-                        let cur = recur (i + 1)..end_n as cur..hi {
-                            if cur < hi && data[cur] != quote && data[cur] != 10 &&
-                                data[cur] != 13 {
-                                recur((cur + 1)..hi)
-                            } else {
-                                cur
+                match {
+                    b == 10 -> recur((i + 1)..end_n, line + 1, 1)
+                    b == 32 || b == 9 || b == 13 -> recur((i + 1)..end_n, line, col + 1)
+                    else -> {
+                        let tline = line
+                        let tcol = col
+                        match {
+                            b == 124 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::Pipe, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
                             }
-                        }
-                        if cur < i + 1 || cur >= n || data[cur] != quote {
-                            return Err(
+                            b == 42 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::Star, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 43 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::Plus, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 40 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::LeftParen, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 41 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::RightParen, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 123 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::LeftBrace, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 125 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::RightBrace, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 93 -> {
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::RightBracket, line: tline, col: tcol },
+                                )
+                                recur((i + 1)..end_n, tline, tcol + 1)
+                            }
+                            b == 91 -> {
+                                let cc_end = scan_char_class(data, i)
+                                if cc_end > i {
+                                    let text = slice_str(data, i, cc_end)
+                                    Array::push(
+                                        mut toks,
+                                        Tok.{
+                                            kind: TokKind::CharClass(text),
+                                            line: tline,
+                                            col: tcol,
+                                        },
+                                    )
+                                    recur(cc_end..end_n, tline, tcol + (cc_end - i))
+                                } else {
+                                    Array::push(
+                                        mut toks,
+                                        Tok.{ kind: TokKind::LeftBracket, line: tline, col: tcol },
+                                    )
+                                    recur((i + 1)..end_n, tline, tcol + 1)
+                                }
+                            }
+                            b == 34 || b == 39 -> {
+                                let quote = b
+                                let cur = recur (i + 1)..end_n as cur..hi {
+                                    if cur < hi && data[cur] != quote && data[cur] != 10 &&
+                                        data[cur] != 13 {
+                                        recur((cur + 1)..hi)
+                                    } else {
+                                        cur
+                                    }
+                                }
+                                if cur < i + 1 || cur >= n || data[cur] != quote {
+                                    return Err(
+                                        Diag.{
+                                            path,
+                                            line: tline,
+                                            col: tcol,
+                                            code: "EBNF001",
+                                            message: "invalid EBNF in {prod_name}: unterminated string literal",
+                                        },
+                                    )
+                                }
+                                Array::push(
+                                    mut toks,
+                                    Tok.{ kind: TokKind::StrLit, line: tline, col: tcol },
+                                )
+                                recur((cur + 1)..end_n, tline, tcol + (cur + 1 - i))
+                            }
+                            is_ident_start(b) -> {
+                                let raw_cur = recur (i + 1)..end_n as cur..hi {
+                                    if cur < hi && is_ident_cont(data[cur]) {
+                                        recur((cur + 1)..hi)
+                                    } else {
+                                        cur
+                                    }
+                                }
+                                if raw_cur > i {
+                                    let name = slice_str(data, i, raw_cur)
+                                    Array::push(
+                                        mut toks,
+                                        Tok.{ kind: TokKind::Name(name), line: tline, col: tcol },
+                                    )
+                                    recur(raw_cur..end_n, tline, tcol + (raw_cur - i))
+                                } else {
+                                    let name = slice_str(data, i, i + 1)
+                                    Array::push(
+                                        mut toks,
+                                        Tok.{ kind: TokKind::Name(name), line: tline, col: tcol },
+                                    )
+                                    recur((i + 1)..end_n, tline, tcol + 1)
+                                }
+                            }
+                            else -> return Err(
                                 Diag.{
                                     path,
                                     line: tline,
                                     col: tcol,
                                     code: "EBNF001",
-                                    message: "invalid EBNF in {prod_name}: unterminated string literal",
+                                    message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
                                 },
                             )
                         }
-                        Array::push(mut toks, Tok.{ kind: TokKind::StrLit, line: tline, col: tcol })
-                        recur((cur + 1)..end_n, tline, tcol + (cur + 1 - i))
-                    } else if is_ident_start(b) {
-                        let raw_cur = recur (i + 1)..end_n as cur..hi {
-                            if cur < hi && is_ident_cont(data[cur]) {
-                                recur((cur + 1)..hi)
-                            } else {
-                                cur
-                            }
-                        }
-                        if raw_cur > i {
-                            let name = slice_str(data, i, raw_cur)
-                            Array::push(
-                                mut toks,
-                                Tok.{ kind: TokKind::Name(name), line: tline, col: tcol },
-                            )
-                            recur(raw_cur..end_n, tline, tcol + (raw_cur - i))
-                        } else {
-                            let name = slice_str(data, i, i + 1)
-                            Array::push(
-                                mut toks,
-                                Tok.{ kind: TokKind::Name(name), line: tline, col: tcol },
-                            )
-                            recur((i + 1)..end_n, tline, tcol + 1)
-                        }
-                    } else {
-                        return Err(
-                            Diag.{
-                                path,
-                                line: tline,
-                                col: tcol,
-                                code: "EBNF001",
-                                message: "invalid EBNF in {prod_name}: expected a valid expression or delimiter",
-                            },
-                        )
                     }
                 }
             } else {

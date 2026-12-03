@@ -2099,7 +2099,19 @@ fn check_recur_lints(
                     collect_jumps(typed, ast, arm.body, out);
                 }
             }
-            Expr::GuardMatch { arms, .. } => {
+            Expr::GuardMatch { is_meta, arms, .. } => {
+                if *is_meta
+                    && let Some(&chosen) = typed.meta_match_decisions.get(&node.span)
+                    && let Some(arm) = arms.get(chosen)
+                {
+                    let b = match arm {
+                        lang_syntax::syntax::GuardArm::Else(b)
+                        | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                        | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                    };
+                    collect_jumps(typed, ast, b, out);
+                    return;
+                }
                 for arm in arms {
                     match arm {
                         lang_syntax::syntax::GuardArm::Else(b)
@@ -2188,23 +2200,19 @@ fn check_recur_lints(
                         .find(|a| a.name.as_ref().is_some_and(|n| n.value == *name))
                     {
                         None => true,
-                        Some(arg) => {
-                            ast.expr(arg.value).value.is_wildcard()
-                                || matches!(
-                                    &ast.expr(arg.value).value,
-                                    Expr::Path(p)
-                                        if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(*slot_def)
-                                )
-                        }
+                        Some(arg) => matches!(
+                            &ast.expr(arg.value).value,
+                            Expr::Path(p)
+                                if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(*slot_def)
+                        ),
                     }
                 } else {
                     args.get(slot_idx).is_some_and(|arg| {
-                        ast.expr(arg.value).value.is_wildcard()
-                            || matches!(
-                                &ast.expr(arg.value).value,
-                                Expr::Path(p)
-                                    if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(*slot_def)
-                            )
+                        matches!(
+                            &ast.expr(arg.value).value,
+                            Expr::Path(p)
+                                if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(*slot_def)
+                        )
                     })
                 }
             });
@@ -2314,24 +2322,7 @@ fn check_recur_lints(
                         let no_ty = typed.types.get(&ast.expr(*no_id).span);
                         let yes_recurs = yes_ty == Some(&Ty::Never);
                         let no_recurs = no_ty == Some(&Ty::Never);
-                        let no_is_if =
-                            matches!(ast.expr(*no_id).value, Expr::If { is_meta: false, .. });
-                        if no_is_if {
-                            if no_recurs
-                                && yes_ty == Some(&Ty::Unit)
-                                && !is_explicit_unit_or_empty(ast, *yes)
-                            {
-                                ctx.report(
-                                    &registry::MISSING_RECUR_IN_UNIT_BRANCH,
-                                    ast.expr(*yes).span,
-                                    "branch in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
-                                )
-                                .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
-                            } else {
-                                check_unit_branches(ctx, typed, ast, *yes, false);
-                            }
-                            check_unit_branches(ctx, typed, ast, *no_id, at_loop_top);
-                        } else if yes_recurs
+                        if yes_recurs
                             && no_ty == Some(&Ty::Unit)
                             && !is_explicit_unit_or_empty(ast, *no_id)
                         {
@@ -2370,9 +2361,59 @@ fn check_recur_lints(
                         .any(|a| typed.types.get(&ast.expr(a.body).span) == Some(&Ty::Never));
                     if any_recurs {
                         for arm in arms {
+                            let arm_tail = tail_expr(ast, arm.body);
+                            if matches!(
+                                ast.expr(arm_tail).value,
+                                Expr::If { is_meta: false, .. }
+                                    | Expr::Match { is_meta: false, .. }
+                                    | Expr::GuardMatch { is_meta: false, .. }
+                            ) {
+                                check_unit_branches(ctx, typed, ast, arm.body, false);
+                                continue;
+                            }
                             let arm_span = ast.expr(arm.body).span;
                             if typed.types.get(&arm_span) == Some(&Ty::Unit)
                                 && !is_explicit_unit_or_empty(ast, arm.body)
+                            {
+                                ctx.report(
+                                    &registry::MISSING_RECUR_IN_UNIT_BRANCH,
+                                    arm_span,
+                                    "match arm in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
+                                )
+                                .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
+                            }
+                        }
+                    }
+                }
+                Expr::GuardMatch {
+                    is_meta: false,
+                    arms,
+                    ..
+                } => {
+                    let arm_body = |arm: &lang_syntax::syntax::GuardArm| match arm {
+                        lang_syntax::syntax::GuardArm::Else(b)
+                        | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                        | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                    };
+                    let any_recurs = arms
+                        .iter()
+                        .any(|a| typed.types.get(&ast.expr(arm_body(a)).span) == Some(&Ty::Never));
+                    if any_recurs {
+                        for arm in arms {
+                            let b = arm_body(arm);
+                            let arm_tail = tail_expr(ast, b);
+                            if matches!(
+                                ast.expr(arm_tail).value,
+                                Expr::If { is_meta: false, .. }
+                                    | Expr::Match { is_meta: false, .. }
+                                    | Expr::GuardMatch { is_meta: false, .. }
+                            ) {
+                                check_unit_branches(ctx, typed, ast, b, false);
+                                continue;
+                            }
+                            let arm_span = ast.expr(b).span;
+                            if typed.types.get(&arm_span) == Some(&Ty::Unit)
+                                && !is_explicit_unit_or_empty(ast, b)
                             {
                                 ctx.report(
                                     &registry::MISSING_RECUR_IN_UNIT_BRANCH,

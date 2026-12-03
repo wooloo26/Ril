@@ -75,24 +75,16 @@ pub type Outcome = .{
 }
 
 pub fn tier_rank(tier: str) -> int {
-    if tier == "T0" {
-        0
-    } else if tier == "T1" {
-        1
-    } else if tier == "T2" {
-        2
-    } else if tier == "T3" {
-        3
-    } else if tier == "T4" {
-        4
-    } else if tier == "T5" {
-        5
-    } else if tier == "T6" {
-        6
-    } else if tier == "T7" {
-        7
-    } else {
-        99
+    match tier {
+        "T0" -> 0
+        "T1" -> 1
+        "T2" -> 2
+        "T3" -> 3
+        "T4" -> 4
+        "T5" -> 5
+        "T6" -> 6
+        "T7" -> 7
+        _ -> 99
     }
 }
 
@@ -191,18 +183,33 @@ pub fn discover_behavior(root: str) @io -> new !<[]BehaviorCase, str> {
                 ) as li..ln, "T1" as tier, "" as expect_stdout, false as gc_stress {
                     if li < ln {
                         let line = String::trim(lines[li])
-                        if !String::starts_with(line, "--") {
-                            (tier, expect_stdout, gc_stress)
-                        } else if let Some(rest) = String::strip_prefix(line, "-- @tier ") {
-                            recur((li + 1)..ln, String::trim(rest), expect_stdout, gc_stress)
-                        } else if let Some(
-                            rest,
-                        ) = String::strip_prefix(line, "-- @expect-stdout ") {
-                            recur((li + 1)..ln, tier, unquote_str(rest), gc_stress)
-                        } else if line == "-- @gc-stress" {
-                            recur((li + 1)..ln, tier, expect_stdout, true)
-                        } else {
-                            recur((li + 1)..ln, tier, expect_stdout, gc_stress)
+                        match {
+                            !String::starts_with(line, "--") -> (tier, expect_stdout, gc_stress)
+                            let Some(
+                                rest,
+                            ) = String::strip_prefix(
+                                line,
+                                "-- @tier ",
+                            ) -> recur(
+                                (li + 1)..ln,
+                                String::trim(rest),
+                                expect_stdout,
+                                gc_stress,
+                            )
+                            let Some(
+                                rest,
+                            ) = String::strip_prefix(
+                                line,
+                                "-- @expect-stdout ",
+                            ) -> recur(
+                                (li + 1)..ln,
+                                tier,
+                                unquote_str(rest),
+                                gc_stress,
+                            )
+                            line ==
+                                "-- @gc-stress" -> recur((li + 1)..ln, tier, expect_stdout, true)
+                            else -> recur((li + 1)..ln, tier, expect_stdout, gc_stress)
                         }
                     } else {
                         (tier, expect_stdout, gc_stress)
@@ -279,20 +286,31 @@ pub fn discover_compile_fail(root: str) @io -> new !<[]CompileFailCase, str> {
                                             ) as pi..pn, "T1" as tier, "lib" as unit, "" as stage {
                                                 if pi < pn {
                                                     let tok = parts[pi]
-                                                    if let Some(
-                                                        v,
-                                                    ) = String::strip_prefix(tok, "tier=") {
-                                                        recur((pi + 1)..pn, v, unit, stage)
-                                                    } else if let Some(
-                                                        v,
-                                                    ) = String::strip_prefix(tok, "unit=") {
-                                                        recur((pi + 1)..pn, tier, v, stage)
-                                                    } else if let Some(
-                                                        v,
-                                                    ) = String::strip_prefix(tok, "stage=") {
-                                                        recur((pi + 1)..pn, tier, unit, v)
-                                                    } else {
-                                                        recur((pi + 1)..pn, tier, unit, stage)
+                                                    match {
+                                                        let Some(
+                                                            v,
+                                                        ) = String::strip_prefix(
+                                                            tok,
+                                                            "tier=",
+                                                        ) -> recur((pi + 1)..pn, v, unit, stage)
+                                                        let Some(
+                                                            v,
+                                                        ) = String::strip_prefix(
+                                                            tok,
+                                                            "unit=",
+                                                        ) -> recur((pi + 1)..pn, tier, v, stage)
+                                                        let Some(
+                                                            v,
+                                                        ) = String::strip_prefix(
+                                                            tok,
+                                                            "stage=",
+                                                        ) -> recur((pi + 1)..pn, tier, unit, v)
+                                                        else -> recur(
+                                                            (pi + 1)..pn,
+                                                            tier,
+                                                            unit,
+                                                            stage,
+                                                        )
                                                     }
                                                 } else {
                                                     (tier, unit, stage)

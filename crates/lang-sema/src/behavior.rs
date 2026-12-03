@@ -1416,8 +1416,28 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, arm.body, all_fns);
                 }
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => {
                 self.walk_block(ctx, &[], helpers, span, all_fns);
+                if *is_meta
+                    && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+                    && let Some(arm) = arms.get(chosen)
+                {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(body)
+                        | lang_syntax::syntax::GuardArm::Cond { body, .. } => {
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                            self.walk_expr(ctx, *value, all_fns);
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                    }
+                    return;
+                }
                 for arm in arms {
                     match arm {
                         lang_syntax::syntax::GuardArm::Else(body) => {

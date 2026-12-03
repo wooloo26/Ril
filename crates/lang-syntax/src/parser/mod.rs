@@ -387,6 +387,9 @@ impl Parser<'_> {
 
     fn name(&mut self, role: Option<Word>, wildcard: bool) -> Result<Name> {
         let token = self.current();
+        if token.kind == Kind::Bool {
+            return Err(self.error(Code::E0113, token.span, "reserved identifier"));
+        }
         let Kind::Word(kind) = token.kind else {
             return Err(self.unexpected("expected identifier"));
         };

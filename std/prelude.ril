@@ -9,6 +9,7 @@ pub use std/core::(
     AtMost,
     Between,
     BetweenF,
+    Ctl,
     Derived,
     Err,
     Finite,
@@ -42,7 +43,6 @@ pub use std/core::(
     assert,
     len,
     panic,
-    unwind,
 )
 pub use std/map
 pub use std/math

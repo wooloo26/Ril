@@ -637,7 +637,7 @@ fn main() -> () {
             Suspended::Done(v) -> v
             Suspended::Paused(k) -> match k() {
                 Suspended::Done(v) -> v
-                Suspended::Paused(k2) -> { unwind(k2); -1 }
+                Suspended::Paused(k2) -> { Ctl::unwind(k2); -1 }
             }
         }
     }

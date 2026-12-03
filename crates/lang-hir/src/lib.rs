@@ -931,6 +931,7 @@ impl Program {
                         && matches!(
                             self.file(def.name.span.file).ast.ty(ty_id).value,
                             lang_syntax::syntax::Type::Range { .. }
+                                | lang_syntax::syntax::Type::Refined(..)
                         )
             ))
         {
@@ -960,7 +961,8 @@ impl Program {
                     lang_syntax::syntax::RefinementPred::Named(p) => {
                         self.resolve_static_proof_guard(p).is_some()
                     }
-                    lang_syntax::syntax::RefinementPred::Expr(_) => true,
+                    lang_syntax::syntax::RefinementPred::Expr(_)
+                    | lang_syntax::syntax::RefinementPred::Range { .. } => true,
                 }
         })
     }

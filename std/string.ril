@@ -101,12 +101,10 @@ pub fn is_ascii_whitespace(ch: int) -> bool {
 
 -- Lexicographic ordering on `str`.
 pub fn cmp(a: str, b: str) -> new Ordering {
-    if a < b {
-        Ordering::Less
-    } else if a > b {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match {
+        a < b -> Ordering::Less
+        a > b -> Ordering::Greater
+        else -> Ordering::Equal
     }
 }
 

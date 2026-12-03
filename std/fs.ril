@@ -283,12 +283,10 @@ pub fn with_memory<
         }
         Ops::read_dir = \p -> {
             let norm = Path::normalize(p)
-            let prefix = if norm == "." || norm == "" {
-                ""
-            } else if norm == "/" {
-                "/"
-            } else {
-                "{norm}/"
+            let prefix = match norm {
+                "." | "" -> ""
+                "/" -> "/"
+                _ -> "{norm}/"
             }
             let mut seen: Set<str> = Set::empty<str>()
             let mut entries: []DirEntry = []

@@ -455,8 +455,8 @@ impl Builder<'_, '_> {
                     shapes.push(InitShape::Range {
                         single_cursor: false,
                         inclusive: *pat_inc,
-                        lo_name: lo.as_ref().map(|n| n.value.clone()),
-                        hi_name: hi.as_ref().map(|n| n.value.clone()),
+                        lo_name: Some(lo.value.clone()),
+                        hi_name: Some(hi.value.clone()),
                         const_hi: None,
                     });
                 }
@@ -553,14 +553,10 @@ impl Builder<'_, '_> {
                         break;
                     };
                     if let Pattern::RangeBind { lo, hi, .. } = &self.ast().pattern(pat_id).value {
-                        if let Some(lo_n) = lo
-                            && let Some(def) = self.global.resolve(lo_n.span)
-                        {
+                        if let Some(def) = self.global.resolve(lo.span) {
                             self.locals.insert(def, lo_reg);
                         }
-                        if let Some(hi_n) = hi
-                            && let Some(def) = self.global.resolve(hi_n.span)
-                        {
+                        if let Some(def) = self.global.resolve(hi.span) {
                             self.locals.insert(def, hi_reg);
                         }
                     }
@@ -735,9 +731,6 @@ impl Builder<'_, '_> {
         let has_named = args.iter().any(|a| a.name.is_some());
         if has_named {
             for arg in args {
-                if self.ast().expr(arg.value).value.is_wildcard() {
-                    continue;
-                }
                 let val = self.expr(arg.value)?;
                 if self.current.is_none() {
                     return Ok(());
@@ -781,9 +774,6 @@ impl Builder<'_, '_> {
         } else {
             for (slot_idx, (arg, slot)) in args.iter().zip(target.slots.iter()).enumerate() {
                 let arg_val = self.ast().expr(arg.value).value.clone();
-                if arg_val.is_wildcard() {
-                    continue;
-                }
                 match slot {
                     super::RecurSlotKind::Range {
                         single_cursor: false,
@@ -795,21 +785,17 @@ impl Builder<'_, '_> {
                             ..
                         } = arg_val
                         {
-                            if !self.ast().expr(start).value.is_wildcard() {
-                                let lo = self.expr(start)?;
-                                if let Some(out) = slot_regs.get_mut(slot_idx)
-                                    && let Some(first) = out.first_mut()
-                                {
-                                    *first = lo;
-                                }
+                            let lo = self.expr(start)?;
+                            if let Some(out) = slot_regs.get_mut(slot_idx)
+                                && let Some(first) = out.first_mut()
+                            {
+                                *first = lo;
                             }
-                            if !self.ast().expr(end).value.is_wildcard() {
-                                let hi = self.expr(end)?;
-                                if let Some(out) = slot_regs.get_mut(slot_idx)
-                                    && let Some(second) = out.get_mut(1)
-                                {
-                                    *second = hi;
-                                }
+                            let hi = self.expr(end)?;
+                            if let Some(out) = slot_regs.get_mut(slot_idx)
+                                && let Some(second) = out.get_mut(1)
+                            {
+                                *second = hi;
                             }
                         }
                     }
@@ -955,14 +941,34 @@ impl Builder<'_, '_> {
 
     pub(super) fn guard_match(
         &mut self,
-        _is_meta: bool,
+        is_meta: bool,
         arms: &[GuardArm],
         helpers: &[StmtId],
-        _span: Span,
+        span: Span,
     ) -> Result<Register> {
         let outer_keys: Vec<_> = self.locals.keys().copied().collect();
         for &helper in helpers {
             self.statement(helper)?;
+        }
+        if is_meta
+            && let Some(&chosen) = self.global.typed.meta_match_decisions.get(&span)
+            && let Some(arm) = arms.get(chosen)
+        {
+            let result = match arm {
+                GuardArm::Else(body) | GuardArm::Cond { body, .. } => self.expr(*body)?,
+                GuardArm::Let {
+                    pattern,
+                    value,
+                    body,
+                    ..
+                } => {
+                    let val = self.expr(*value)?;
+                    self.bind(*pattern, val)?;
+                    self.expr(*body)?
+                }
+            };
+            self.locals.retain(|k, _| outer_keys.contains(k));
+            return Ok(result);
         }
         let saved = self.locals.clone();
         let names: Vec<_> = saved.keys().copied().collect();

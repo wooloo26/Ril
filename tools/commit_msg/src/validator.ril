@@ -13,33 +13,37 @@ pkg fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
             saw_first
         } else {
             let line = lines[i]
-            if strip_comments &&
-                String::starts_with(
-                    line,
-                    "# ------------------------ >8 ------------------------",
-                ) {
-                saw_first
-            } else if strip_comments && String::starts_with(line, "#") {
-                recur((i + 1)..n, saw_first)
-            } else {
-                let cleaned = String::trim_end(line)
-                if !saw_first && len(cleaned) == 0 {
-                    recur((i + 1)..n, false)
-                } else {
-                    if !saw_first {
-                        let raw_bytes = String::encode_utf8(cleaned)
-                        if len(raw_bytes) == 0 {
-                            return Err("Start the commit message with an uppercase ASCII letter.")
+            match {
+                strip_comments &&
+                    String::starts_with(
+                        line,
+                        "# ------------------------ >8 ------------------------",
+                    ) -> saw_first
+                strip_comments && String::starts_with(line, "#") -> recur((i + 1)..n, saw_first)
+                else -> {
+                    let cleaned = String::trim_end(line)
+                    if !saw_first && len(cleaned) == 0 {
+                        recur((i + 1)..n, false)
+                    } else {
+                        if !saw_first {
+                            let raw_bytes = String::encode_utf8(cleaned)
+                            if len(raw_bytes) == 0 {
+                                return Err(
+                                    "Start the commit message with an uppercase ASCII letter.",
+                                )
+                            }
+                            let first = raw_bytes[0]
+                            if first < 65 || first > 90 {
+                                return Err(
+                                    "Start the commit message with an uppercase ASCII letter.",
+                                )
+                            }
                         }
-                        let first = raw_bytes[0]
-                        if first < 65 || first > 90 {
-                            return Err("Start the commit message with an uppercase ASCII letter.")
+                        if String::contains(cleaned, ":") {
+                            return Err("Remove colons (:) from the commit message.")
                         }
+                        recur((i + 1)..n, true)
                     }
-                    if String::contains(cleaned, ":") {
-                        return Err("Remove colons (:) from the commit message.")
-                    }
-                    recur((i + 1)..n, true)
                 }
             }
         }

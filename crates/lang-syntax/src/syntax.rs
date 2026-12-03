@@ -271,13 +271,27 @@ pub struct StateClause {
 pub enum RefinementPred {
     Named(Path),
     Expr(ExprId),
+    Range {
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+        span: Span,
+    },
 }
 
 impl RefinementPred {
     pub fn as_path(&self) -> Option<&Path> {
         match self {
             Self::Named(path) => Some(path),
-            Self::Expr(_) => None,
+            Self::Expr(_) | Self::Range { .. } => None,
+        }
+    }
+
+    pub fn span(&self, ast: &Ast) -> Span {
+        match self {
+            Self::Named(path) => path.span,
+            Self::Expr(expr) => ast.expr(*expr).span,
+            Self::Range { span, .. } => *span,
         }
     }
 }
@@ -493,7 +507,7 @@ pub enum Type {
         rest: bool,
     },
     TypeSet(Vec<TypeId>),
-    Refined(TypeId, Vec<RefinementPred>),
+    Refined(Option<TypeId>, Vec<RefinementPred>),
     Range {
         start: Option<ExprId>,
         end: Option<ExprId>,
@@ -541,19 +555,6 @@ pub enum Member {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Transfer {
     Return,
-}
-
-impl Expr {
-    pub fn is_wildcard(&self) -> bool {
-        matches!(
-            self,
-            Self::Path(path)
-                if matches!(
-                    path.segments.as_slice(),
-                    [seg] if seg.name.value == "_" && seg.arguments.is_empty()
-                )
-        )
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -757,8 +758,8 @@ pub enum Pattern {
         inclusive: bool,
     },
     RangeBind {
-        lo: Option<Name>,
-        hi: Option<Name>,
+        lo: Name,
+        hi: Name,
         inclusive: bool,
     },
     Subset {

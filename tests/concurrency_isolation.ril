@@ -54,7 +54,7 @@ eff Outer { ctl ping() -> () }
 fn ok() @Outer -> () {
     with {
         ctl Yield::emit = \k -> {
-            defer unwind(k)
+            defer Ctl::unwind(k)
             Outer::ping()
         }
         Yield::emit()

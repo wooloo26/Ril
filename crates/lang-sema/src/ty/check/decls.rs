@@ -532,6 +532,7 @@ impl Checker<'_> {
                     env
                 };
                 let expect = if let Some(ty) = ty {
+                    self.reject_colon_refinement_or_range(local, *ty);
                     let resolved = self.type_expr(local, *ty);
                     if !local.shadow {
                         self.check_stable_refinements(&resolved, self.ast(local.file).ty(*ty).span);

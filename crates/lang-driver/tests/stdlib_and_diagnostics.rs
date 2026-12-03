@@ -561,13 +561,13 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
             assert(take_up(mut up_fn) == 11)
             assert(ref_alias(ref b) == 11)
 
-            -- ctl Yield + unwind(k) + defer cleanup
+            -- ctl Yield + Ctl::unwind(k) + defer cleanup
             let mut out: []int = []
             var unwound = false
             with {
                 ctl Yield::emit = \v, k -> {
                     Array::push(mut out, v)
-                    if len(ref out) < 2 { k() } else { unwind(k) }
+                    if len(ref out) < 2 { k() } else { Ctl::unwind(k) }
                 }
                 defer { unwound = true }
                 let _ = Array::map([10, 20, 30], \x -> { Yield::emit(x); x })
@@ -607,7 +607,7 @@ fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
             Code::E0314,
         ),
         (
-            "use std/panic\neff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = Panic::recover(\\-> unwind(k)); () }; Y::step() } }\n",
+            "use std/panic\neff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() } }\n",
             Stage::Access,
             Code::E0608,
         ),

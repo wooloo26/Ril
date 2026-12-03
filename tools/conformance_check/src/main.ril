@@ -163,15 +163,15 @@ fn print_summary(
     let (pass_c, fail_c, skip_c) = recur 0..len(outcomes) as i..n, 0 as p, 0 as f, 0 as s {
         if i < n {
             let o = outcomes[i]
-            if o.status == "pass" {
-                if o.verified_code != "" {
-                    Set::insert(mut verified, o.verified_code)
+            match o.status {
+                "pass" -> {
+                    if o.verified_code != "" {
+                        Set::insert(mut verified, o.verified_code)
+                    }
+                    recur((i + 1)..n, p + 1, f, s)
                 }
-                recur((i + 1)..n, p + 1, f, s)
-            } else if o.status == "fail" {
-                recur((i + 1)..n, p, f + 1, s)
-            } else {
-                recur((i + 1)..n, p, f, s + 1)
+                "fail" -> recur((i + 1)..n, p, f + 1, s)
+                _ -> recur((i + 1)..n, p, f, s + 1)
             }
         } else {
             (p, f, s)
@@ -190,12 +190,10 @@ fn print_summary(
                 if oi < on {
                     let o = outcomes[oi]
                     if o.tier == tier {
-                        if o.status == "pass" {
-                            recur((oi + 1)..on, p + 1, f, s)
-                        } else if o.status == "fail" {
-                            recur((oi + 1)..on, p, f + 1, s)
-                        } else {
-                            recur((oi + 1)..on, p, f, s + 1)
+                        match o.status {
+                            "pass" -> recur((oi + 1)..on, p + 1, f, s)
+                            "fail" -> recur((oi + 1)..on, p, f + 1, s)
+                            _ -> recur((oi + 1)..on, p, f, s + 1)
                         }
                     } else {
                         recur((oi + 1)..on, p, f, s)
@@ -241,13 +239,19 @@ fn diff_outcomes(cut: []Model::Outcome, ref_out: []Model::Outcome) -> new []str 
             let c = cut[i]
             match ref_map?[c.case_id] {
                 Some(r) -> {
-                    if c.status != r.status {
-                        Array::push(
+                    match {
+                        c.status !=
+                            r.status -> Array::push(
                             mut diffs,
                             "{c.case_id}: status mismatch (CUT={c.status}, REF={r.status})",
                         )
-                    } else if c.status == "pass" && c.stdout_text != r.stdout_text {
-                        Array::push(mut diffs, "{c.case_id}: stdout mismatch between CUT and REF")
+                        c.status == "pass" &&
+                            c.stdout_text !=
+                                r.stdout_text -> Array::push(
+                            mut diffs,
+                            "{c.case_id}: stdout mismatch between CUT and REF",
+                        )
+                        else -> ()
                     }
                 }
                 None -> Array::push(mut diffs, "{c.case_id}: missing in REF report")

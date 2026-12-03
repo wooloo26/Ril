@@ -1742,23 +1742,19 @@ impl Checker<'_> {
                             (a_0, b_0)
                         }
                     };
-                    let lo_def = lo.as_ref().and_then(|n| {
-                        self.define_name(n, Ty::Int);
-                        self.resolve(n.span)
-                    });
-                    let hi_def = hi.as_ref().and_then(|n| {
-                        self.define_name(n, Ty::Int);
-                        self.resolve(n.span)
-                    });
+                    self.define_name(lo, Ty::Int);
+                    let lo_def = self.resolve(lo.span);
+                    self.define_name(hi, Ty::Int);
+                    let hi_def = self.resolve(hi.span);
                     range_init_constraints.push((lo_def, hi_def, init_lo.clone(), init_hi.clone()));
                     slots.push(RecurSlot {
                         is_range: Some(RecurRangeSlot {
                             inclusive: *inclusive,
                             single_cursor: false,
                             lo_def,
-                            lo_name: lo.as_ref().map(|n| n.value.clone()),
+                            lo_name: Some(lo.value.clone()),
                             hi_def,
-                            hi_name: hi.as_ref().map(|n| n.value.clone()),
+                            hi_name: Some(hi.value.clone()),
                             init_lo,
                             init_hi,
                         }),
@@ -1947,14 +1943,10 @@ impl Checker<'_> {
                         }
                     }
                     syntax::Pattern::RangeBind { lo, hi, .. } => {
-                        if let Some(n) = lo
-                            && let Some(d) = checker.resolve(n.span)
-                        {
+                        if let Some(d) = checker.resolve(lo.span) {
                             out.push(d);
                         }
-                        if let Some(n) = hi
-                            && let Some(d) = checker.resolve(n.span)
-                        {
+                        if let Some(d) = checker.resolve(hi.span) {
                             out.push(d);
                         }
                     }
@@ -2166,9 +2158,7 @@ impl Checker<'_> {
 
         let Some(frame) = env.recur_frame.clone() else {
             for arg in args {
-                if !self.ast(env.file).expr(arg.value).value.is_wildcard() {
-                    let _ = self.expr(env, arg.value, None);
-                }
+                let _ = self.expr(env, arg.value, None);
             }
             return Ty::Never;
         };
@@ -2183,9 +2173,7 @@ impl Checker<'_> {
                 "recur(...) cannot mix positional and named arguments",
             );
             for arg in args {
-                if !self.ast(env.file).expr(arg.value).value.is_wildcard() {
-                    let _ = self.expr(env, arg.value, None);
-                }
+                let _ = self.expr(env, arg.value, None);
             }
             if let Some(track) = self.recur_sct.get_mut(&frame.loop_span) {
                 track.jump_count += 1;
@@ -2205,21 +2193,14 @@ impl Checker<'_> {
                 ),
             );
             for arg in args {
-                if self.ast(env.file).expr(arg.value).value.is_wildcard() {
-                    continue;
-                }
                 if let Expr::Range {
                     start: Some(s),
                     end: Some(e),
                     ..
                 } = self.ast(env.file).expr(arg.value).value
                 {
-                    if !self.ast(env.file).expr(s).value.is_wildcard() {
-                        self.expect(env, s, &Ty::Int);
-                    }
-                    if !self.ast(env.file).expr(e).value.is_wildcard() {
-                        self.expect(env, e, &Ty::Int);
-                    }
+                    self.expect(env, s, &Ty::Int);
+                    self.expect(env, e, &Ty::Int);
                 } else {
                     let _ = self.expr(env, arg.value, None);
                 }
@@ -2258,9 +2239,6 @@ impl Checker<'_> {
                         format!("duplicate recur argument '{}'", name.value),
                     );
                     let _ = self.expr(env, arg.value, None);
-                    continue;
-                }
-                if self.ast(env.file).expr(arg.value).value.is_wildcard() {
                     continue;
                 }
                 let mut matched = false;
@@ -2328,9 +2306,7 @@ impl Checker<'_> {
             {
                 let arg_span = self.ast(env.file).expr(arg.value).span;
                 let arg_val = self.ast(env.file).expr(arg.value).value.clone();
-                if arg_val.is_wildcard() {
-                    *res_slot = ResolvedSlot::Carry;
-                } else if let Some(rs) = &slot.is_range
+                if let Some(rs) = &slot.is_range
                     && !rs.single_cursor
                 {
                     match arg_val {
@@ -2339,16 +2315,8 @@ impl Checker<'_> {
                             end: Some(e),
                             inclusive: arg_inc,
                         } => {
-                            let lo = if self.ast(env.file).expr(s).value.is_wildcard() {
-                                None
-                            } else {
-                                Some((s, self.ast(env.file).expr(s).span))
-                            };
-                            let hi = if self.ast(env.file).expr(e).value.is_wildcard() {
-                                None
-                            } else {
-                                Some((e, self.ast(env.file).expr(e).span))
-                            };
+                            let lo = Some((s, self.ast(env.file).expr(s).span));
+                            let hi = Some((e, self.ast(env.file).expr(e).span));
                             *res_slot = ResolvedSlot::RangeEndpoints {
                                 lo,
                                 hi,
@@ -2896,7 +2864,7 @@ impl Checker<'_> {
     fn check_guard_match(
         &mut self,
         env: &mut Env,
-        _is_meta: bool,
+        is_meta: bool,
         arms: &[syntax::GuardArm],
         helpers: &[syntax::StmtId],
         expected: Option<&Ty>,
@@ -2907,10 +2875,148 @@ impl Checker<'_> {
         for &helper in helpers {
             self.statement(&mut inner, helper, false);
         }
+        if is_meta {
+            let mut remaining = inner.clone();
+            let mut dependent = false;
+            for (idx, arm) in arms.iter().enumerate() {
+                match arm {
+                    syntax::GuardArm::Else(body) => {
+                        self.meta_match_decisions.insert(span, idx);
+                        let mut arm_env = remaining;
+                        arm_env.checking_fn_tail = check_tail;
+                        let ty = self.expr(&mut arm_env, *body, expected);
+                        env.merge_effects_from(&arm_env);
+                        env.refinements = arm_env.refinements;
+                        return ty;
+                    }
+                    syntax::GuardArm::Cond { condition, body } => {
+                        let mut cond_env = remaining.clone();
+                        cond_env.phase = Phase::MetaValue;
+                        if env.phase == Phase::Runtime {
+                            cond_env.static_boundary =
+                                Some(self.ast(env.file).expr(*condition).span);
+                        }
+                        let cond_ty = self.expr(&mut cond_env, *condition, Some(&Ty::Bool));
+                        let cond_norm = self.normalize(&cond_ty).erased_base();
+                        if !matches!(cond_norm, Ty::Bool | Ty::Unknown | Ty::Never) {
+                            self.error(
+                                Code::E0350,
+                                self.ast(env.file).expr(*condition).span,
+                                "guard match condition must be bool",
+                            );
+                        }
+                        let mut concrete = cond_env.clone();
+                        concrete.require_concrete_types = true;
+                        match self.evaluate_static(&concrete, *condition) {
+                            Ok(Value::Bool(true)) => {
+                                self.meta_match_decisions.insert(span, idx);
+                                let mut arm_env = remaining;
+                                self.relate(&mut arm_env, *condition, true);
+                                arm_env.checking_fn_tail = check_tail;
+                                let ty = self.expr(&mut arm_env, *body, expected);
+                                env.merge_effects_from(&arm_env);
+                                env.refinements = arm_env.refinements;
+                                return ty;
+                            }
+                            Ok(Value::Bool(false)) => {
+                                self.relate(&mut remaining, *condition, false);
+                                continue;
+                            }
+                            Ok(_) => {
+                                return Ty::Unknown;
+                            }
+                            Err(super::eval::Signal::Dependent(_)) => {
+                                dependent = true;
+                                break;
+                            }
+                            Err(failure) => {
+                                let diag =
+                                    failure.diagnostic(self.ast(env.file).expr(*condition).span);
+                                self.diagnostics.push(diag);
+                                return Ty::Unknown;
+                            }
+                        }
+                    }
+                    syntax::GuardArm::Let {
+                        mode,
+                        pattern,
+                        value,
+                        body,
+                    } => {
+                        let mut val_env = remaining.clone();
+                        val_env.phase = Phase::MetaValue;
+                        if env.phase == Phase::Runtime {
+                            val_env.static_boundary = Some(self.ast(env.file).expr(*value).span);
+                        }
+                        let val_ty = self.expr(&mut val_env, *value, None);
+                        let mut concrete = val_env.clone();
+                        concrete.require_concrete_types = true;
+                        match self.evaluate_static(&concrete, *value) {
+                            Ok(val) => {
+                                let mut arm_env = remaining.clone();
+                                let mut bindings = Default::default();
+                                match self.value_pattern(
+                                    &mut arm_env,
+                                    *pattern,
+                                    &val,
+                                    &mut bindings,
+                                ) {
+                                    Ok(true) => {
+                                        self.meta_match_decisions.insert(span, idx);
+                                        self.pattern(&mut arm_env, *pattern, &val_ty);
+                                        let synthetic_cond = Condition::Binding {
+                                            mode: *mode,
+                                            pattern: *pattern,
+                                            value: *value,
+                                        };
+                                        self.assumption(&mut arm_env, &synthetic_cond, true);
+                                        arm_env.checking_fn_tail = check_tail;
+                                        let ty = self.expr(&mut arm_env, *body, expected);
+                                        env.merge_effects_from(&arm_env);
+                                        env.refinements = arm_env.refinements;
+                                        return ty;
+                                    }
+                                    Ok(false) => continue,
+                                    Err(super::eval::Signal::Dependent(_)) => {
+                                        dependent = true;
+                                        break;
+                                    }
+                                    Err(failure) => {
+                                        let diag = failure
+                                            .diagnostic(self.ast(env.file).pattern(*pattern).span);
+                                        self.diagnostics.push(diag);
+                                        return Ty::Unknown;
+                                    }
+                                }
+                            }
+                            Err(super::eval::Signal::Dependent(_)) => {
+                                dependent = true;
+                                break;
+                            }
+                            Err(failure) => {
+                                let diag = failure.diagnostic(self.ast(env.file).expr(*value).span);
+                                self.diagnostics.push(diag);
+                                return Ty::Unknown;
+                            }
+                        }
+                    }
+                }
+            }
+            if !dependent {
+                if !env.shadow {
+                    self.error(
+                        Code::E0351,
+                        span,
+                        "non-exhaustive meta guard match; add an 'else -> ...' arm or cover all reachable cases",
+                    );
+                }
+                return Ty::Unit;
+            }
+        }
         let mut remaining = inner.clone();
         let mut exhausted = false;
         let mut result_ty: Option<Ty> = None;
-        let mut exit_dbm: Option<super::dbm::Dbm> = None;
+        let mut exit_refinements: Option<super::narrowing::Refinements> = None;
         for arm in arms {
             match arm {
                 syntax::GuardArm::Else(body) => {
@@ -2922,9 +3028,9 @@ impl Checker<'_> {
                     );
                     let ty = self.expr(&mut arm_env, *body, expected);
                     if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
-                        exit_dbm = Some(match exit_dbm {
-                            None => arm_env.refinements.dbm.clone(),
-                            Some(cur) => super::dbm::Dbm::join(&cur, &arm_env.refinements.dbm),
+                        exit_refinements = Some(match exit_refinements {
+                            None => arm_env.refinements.clone(),
+                            Some(cur) => self.merge_refinement_states(&cur, &arm_env.refinements),
                         });
                     }
                     result_ty = Some(match result_ty {
@@ -2936,7 +3042,7 @@ impl Checker<'_> {
                     remaining.refinements.dbm.unsat = true;
                 }
                 syntax::GuardArm::Let {
-                    mode: _,
+                    mode,
                     pattern,
                     value,
                     body,
@@ -2946,7 +3052,7 @@ impl Checker<'_> {
                     let mut arm_env = cond_env.clone();
                     self.pattern(&mut arm_env, *pattern, &val_ty);
                     let synthetic_cond = Condition::Binding {
-                        mode: Mode::Plain,
+                        mode: *mode,
                         pattern: *pattern,
                         value: *value,
                     };
@@ -2959,9 +3065,9 @@ impl Checker<'_> {
                     arm_env.checking_fn_tail = check_tail;
                     let ty = self.expr(&mut arm_env, *body, expected);
                     if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
-                        exit_dbm = Some(match exit_dbm {
-                            None => arm_env.refinements.dbm.clone(),
-                            Some(cur) => super::dbm::Dbm::join(&cur, &arm_env.refinements.dbm),
+                        exit_refinements = Some(match exit_refinements {
+                            None => arm_env.refinements.clone(),
+                            Some(cur) => self.merge_refinement_states(&cur, &arm_env.refinements),
                         });
                     }
                     result_ty = Some(match result_ty {
@@ -2999,7 +3105,7 @@ impl Checker<'_> {
                         && resized_colls.is_empty()
                         && !has_open;
                     let mut arm_env = cond_env.clone();
-                    self.relate_proofs(&mut arm_env, *condition, true);
+                    self.relate(&mut arm_env, *condition, true);
                     self.record_drained_containers(
                         &arm_env.refinements.dbm,
                         self.ast(env.file).expr(*body).span,
@@ -3007,9 +3113,9 @@ impl Checker<'_> {
                     arm_env.checking_fn_tail = check_tail;
                     let ty = self.expr(&mut arm_env, *body, expected);
                     if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
-                        exit_dbm = Some(match exit_dbm {
-                            None => arm_env.refinements.dbm.clone(),
-                            Some(cur) => super::dbm::Dbm::join(&cur, &arm_env.refinements.dbm),
+                        exit_refinements = Some(match exit_refinements {
+                            None => arm_env.refinements.clone(),
+                            Some(cur) => self.merge_refinement_states(&cur, &arm_env.refinements),
                         });
                     }
                     result_ty = Some(match result_ty {
@@ -3020,7 +3126,7 @@ impl Checker<'_> {
                     env.merge_effects_from(&arm_env);
                     remaining = cond_env;
                     if cond_is_pure {
-                        self.relate_proofs(&mut remaining, *condition, false);
+                        self.relate(&mut remaining, *condition, false);
                         for &helper in helpers {
                             if let StmtKind::Binding {
                                 storage,
@@ -3051,8 +3157,10 @@ impl Checker<'_> {
                 "non-exhaustive guard match; add an 'else -> ...' arm or cover all reachable cases",
             );
         }
-        if let Some(d) = exit_dbm {
-            env.refinements.dbm = d;
+        if let Some(refs) = exit_refinements {
+            env.refinements = refs;
+        } else if exhausted || remaining.refinements.dbm.unsat {
+            env.refinements.dbm.unsat = true;
         }
         result_ty.unwrap_or(Ty::Unit)
     }

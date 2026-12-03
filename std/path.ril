@@ -42,10 +42,12 @@ pub fn normalize(path: str) -> str {
             }
             if seg == ".." {
                 let slen = len(ref stack)
-                if slen > 0 && stack[slen - 1] != ".." {
-                    let _ = Array::pop(mut stack)
-                } else if !abs && !drive_abs {
-                    Array::push(mut stack, "..")
+                match {
+                    slen > 0 && stack[slen - 1] != ".." -> {
+                        let _ = Array::pop(mut stack)
+                    }
+                    !abs && !drive_abs -> Array::push(mut stack, "..")
+                    else -> ()
                 }
             } else {
                 Array::push(mut stack, seg)
@@ -54,20 +56,15 @@ pub fn normalize(path: str) -> str {
         }
     }
     let joined = String::join(ref stack, "/")
-    if drive != "" {
-        if drive_abs {
-            "{drive}/{joined}"
-        } else if joined == "" {
-            "{drive}."
-        } else {
-            "{drive}{joined}"
+    match {
+        drive != "" -> match {
+            drive_abs -> "{drive}/{joined}"
+            joined == "" -> "{drive}."
+            else -> "{drive}{joined}"
         }
-    } else if abs {
-        "/{joined}"
-    } else if joined == "" {
-        "."
-    } else {
-        joined
+        abs -> "/{joined}"
+        joined == "" -> "."
+        else -> joined
     }
 }
 

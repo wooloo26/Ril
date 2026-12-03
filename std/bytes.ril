@@ -25,12 +25,10 @@ pub fn to_array(data: bytes) -> new []int |> SameLen<data> {
 
 -- Lexicographic ordering on `bytes`.
 pub fn cmp(a: bytes, b: bytes) -> new Ordering {
-    if a < b {
-        Ordering::Less
-    } else if a > b {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match {
+        a < b -> Ordering::Less
+        a > b -> Ordering::Greater
+        else -> Ordering::Equal
     }
 }
 
@@ -163,14 +161,11 @@ fn hex_nibble(n: int) -> int {
 }
 
 fn parse_hex_nibble(b: int) -> new ?int {
-    if b >= 48 && b <= 57 {
-        Some(b - 48)
-    } else if b >= 65 && b <= 70 {
-        Some(b - 55)
-    } else if b >= 97 && b <= 102 {
-        Some(b - 87)
-    } else {
-        None
+    match b {
+        48..=57 -> Some(b - 48)
+        65..=70 -> Some(b - 55)
+        97..=102 -> Some(b - 87)
+        _ -> None
     }
 }
 

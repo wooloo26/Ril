@@ -726,9 +726,11 @@ impl Analyzer<'_> {
                     output.unwrap_or_default()
                 }
             }
-            Expr::GuardMatch { arms, helpers, .. } => {
-                self.check_guard_match_access(ctx, ledger, arms, helpers, span)
-            }
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => self.check_guard_match_access(ctx, ledger, *is_meta, arms, helpers, span),
             Expr::Call { callee, args } => self.call(ctx, ledger, *callee, args, span),
             Expr::Wrap { path, args } => self.wrap(ctx, ledger, path, args, span),
             Expr::Pipeline {
@@ -898,9 +900,6 @@ impl Analyzer<'_> {
         if has_named {
             for arg in args {
                 let arg_span = ast.expr(arg.value).span;
-                if ast.expr(arg.value).value.is_wildcard() {
-                    continue;
-                }
                 let Some(name) = &arg.name else { continue };
                 let mut target_idx = None;
                 for (idx, slot) in slots.iter().enumerate() {
@@ -936,21 +935,14 @@ impl Analyzer<'_> {
         } else {
             for (idx, arg) in args.iter().enumerate() {
                 let arg_span = ast.expr(arg.value).span;
-                if ast.expr(arg.value).value.is_wildcard() {
-                    continue;
-                }
                 if let Expr::Range {
                     start: Some(s),
                     end: Some(e),
                     ..
                 } = ast.expr(arg.value).value
                 {
-                    if !ast.expr(s).value.is_wildcard() {
-                        self.expr(ctx, ledger, s);
-                    }
-                    if !ast.expr(e).value.is_wildcard() {
-                        self.expr(ctx, ledger, e);
-                    }
+                    self.expr(ctx, ledger, s);
+                    self.expr(ctx, ledger, e);
                     if let Some(cell) = assigned.get_mut(idx) {
                         *cell = true;
                     }
@@ -1064,13 +1056,12 @@ impl Analyzer<'_> {
                             else {
                                 return false;
                             };
-                            let same_hi = ast.expr(next_e).value.is_wildcard()
-                                || matches!(
-                                    &ast.expr(next_e).value,
-                                    Expr::Path(p)
-                                        if trav.hi_decl.is_some()
-                                            && self.declaration(p.span) == trav.hi_decl
-                                );
+                            let same_hi = matches!(
+                                &ast.expr(next_e).value,
+                                Expr::Path(p)
+                                    if trav.hi_decl.is_some()
+                                        && self.declaration(p.span) == trav.hi_decl
+                            );
                             same_hi && is_lo_plus_one(next_s)
                         })
                     };
@@ -1411,6 +1402,7 @@ impl Analyzer<'_> {
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
+        is_meta: bool,
         arms: &[lang_syntax::syntax::GuardArm],
         helpers: &[lang_syntax::syntax::StmtId],
         span: Span,
@@ -1419,6 +1411,35 @@ impl Analyzer<'_> {
         inner.scope = span;
         for &helper in helpers {
             self.statement(&mut inner, ledger, helper, false);
+        }
+        if is_meta
+            && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+            && let Some(arm) = arms.get(chosen)
+        {
+            return match arm {
+                lang_syntax::syntax::GuardArm::Else(body)
+                | lang_syntax::syntax::GuardArm::Cond { body, .. } => {
+                    let val = self.expr(&mut inner, ledger, *body);
+                    ctx.return_values = inner.return_values;
+                    val
+                }
+                lang_syntax::syntax::GuardArm::Let {
+                    mode,
+                    pattern,
+                    value,
+                    body,
+                } => {
+                    let cond = lang_syntax::syntax::Condition::Binding {
+                        mode: *mode,
+                        pattern: *pattern,
+                        value: *value,
+                    };
+                    let _ = self.condition(&mut inner, ledger, &cond, true);
+                    let val = self.expr(&mut inner, ledger, *body);
+                    ctx.return_values = inner.return_values;
+                    val
+                }
+            };
         }
         let before = Box::new(ledger.clone());
         let mut fallthrough = Box::new(ledger.clone());

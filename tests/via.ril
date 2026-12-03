@@ -416,8 +416,11 @@ fn invalid() -> () {
 -- @case recursive_store_can_preserve_the_entry_value compile-pass
 pub type Shelf = .{ var ^mut item: Cell }
 pub fn store(mut shelf: Shelf, ^mut value: Cell, n: int) &^mut -> () {
-    if n > 0 { store(mut shelf, ^mut value, n - 1) }
-    else if n == 0 { shelf.item = ^mut value }
+    match {
+        n > 0 -> store(mut shelf, ^mut value, n - 1)
+        n == 0 -> shelf.item = ^mut value
+        else -> ()
+    }
 }
 
 -- @case propagation_can_exit_before_a_storage_update compile-pass

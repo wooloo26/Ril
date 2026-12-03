@@ -180,17 +180,36 @@ impl<'a> LintContext<'a> {
                 continue;
             }
             for node in file.ast.expressions() {
-                if node.span == match_span
-                    && let lang_syntax::syntax::Expr::Match { arms, .. } = &node.value
-                {
-                    for (idx, arm) in arms.iter().enumerate() {
-                        if idx == taken_idx {
-                            continue;
+                if node.span == match_span {
+                    match &node.value {
+                        lang_syntax::syntax::Expr::Match { arms, .. } => {
+                            for (idx, arm) in arms.iter().enumerate() {
+                                if idx == taken_idx {
+                                    continue;
+                                }
+                                let body_span = file.ast.expr(arm.body).span;
+                                if span.start >= body_span.start && span.end <= body_span.end {
+                                    return true;
+                                }
+                            }
                         }
-                        let body_span = file.ast.expr(arm.body).span;
-                        if span.start >= body_span.start && span.end <= body_span.end {
-                            return true;
+                        lang_syntax::syntax::Expr::GuardMatch { arms, .. } => {
+                            for (idx, arm) in arms.iter().enumerate() {
+                                if idx == taken_idx {
+                                    continue;
+                                }
+                                let body = match arm {
+                                    lang_syntax::syntax::GuardArm::Else(b)
+                                    | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                                };
+                                let body_span = file.ast.expr(body).span;
+                                if span.start >= body_span.start && span.end <= body_span.end {
+                                    return true;
+                                }
+                            }
                         }
+                        _ => {}
                     }
                 }
             }

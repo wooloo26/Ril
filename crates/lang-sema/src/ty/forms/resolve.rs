@@ -121,6 +121,7 @@ impl Checker<'_> {
                 let mut map = BTreeMap::new();
                 let nominal = env.nominal_fields == Some(node.span);
                 for field in fields {
+                    self.reject_colon_refinement_or_range(env, field.ty);
                     let member = self.member(env, &field.storage, field.ty);
                     if !field.attrs.is_empty() && !nominal {
                         self.error(
@@ -254,7 +255,24 @@ impl Checker<'_> {
                 }
             }
             Type::Refined(base_id, preds) => {
-                let base_ty = self.type_expr(env, *base_id);
+                let base_ty = if let Some(b) = base_id {
+                    self.type_expr(env, *b)
+                } else if let Some(first) = preds.first() {
+                    match first {
+                        syntax::RefinementPred::Range { .. } => Ty::Int,
+                        syntax::RefinementPred::Named(path) => self.guard_parameter(env, path),
+                        syntax::RefinementPred::Expr(expr) => {
+                            self.error(
+                                Code::E0306,
+                                self.ast(env.file).expr(*expr).span,
+                                "inline refinement '(...)' requires an explicit base type",
+                            );
+                            Ty::Unknown
+                        }
+                    }
+                } else {
+                    Ty::Unknown
+                };
                 let mut refinements = Vec::new();
                 for pred in preds {
                     match pred {
@@ -264,6 +282,30 @@ impl Checker<'_> {
                                     // Kind-level refinement `Type |> Check`
                                     let _ = tf_id;
                                     continue;
+                                }
+                                let def = self.hir.definition(tf_id);
+                                if let Some(stmt) = def.stmt
+                                    && let StmtKind::Type(decl) =
+                                        &self.ast(def.name.span.file).stmt(stmt).value.kind
+                                    && decl.kind == syntax::TypeKind::Alias
+                                    && let TypeDefinition::Data(target_ty) = &decl.definition
+                                {
+                                    let mut alias_env = Env::new(def.name.span.file, def.scope);
+                                    let resolved = self.type_expr(&mut alias_env, *target_ty);
+                                    let norm = self.normalize(&resolved);
+                                    if let Ty::Refined(alias_base, alias_refs) = norm {
+                                        if !matches!(base_ty, Ty::Unknown | Ty::Infer(_))
+                                            && !self.fits(env, &base_ty, &alias_base)
+                                        {
+                                            self.error(
+                                                Code::E0306,
+                                                path.span,
+                                                "refinement alias base type does not match subject type",
+                                            );
+                                        }
+                                        refinements.extend(alias_refs);
+                                        continue;
+                                    }
                                 }
                                 let angle_args = path
                                     .segments
@@ -286,9 +328,30 @@ impl Checker<'_> {
                                 self.error(
                                     Code::E0306,
                                     path.span,
-                                    "refinement predicate must be a boolean type function",
+                                    "refinement predicate must be a boolean type function or range alias",
                                 );
                             }
+                        }
+                        syntax::RefinementPred::Range {
+                            start,
+                            end,
+                            inclusive,
+                            span,
+                        } => {
+                            if !matches!(base_ty, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
+                                self.error(
+                                    Code::E0306,
+                                    *span,
+                                    "range refinement applies only to 'int'",
+                                );
+                            }
+                            let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                            let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                            refinements.push(TypeRefinement::IntRange {
+                                lo,
+                                hi,
+                                inclusive: *inclusive,
+                            });
                         }
                         syntax::RefinementPred::Expr(expr) => {
                             let mut pred_env = env.clone();

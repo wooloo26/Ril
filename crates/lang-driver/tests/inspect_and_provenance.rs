@@ -23,7 +23,7 @@ fn inspect_src(src: &str, unit: Unit, query: &InspectQuery) -> Value {
 fn pure_and_total_functions_including_stdlib_combinators() {
     let src = r#"
 fn clamp(x: int, lo: int, hi: int) -> int {
-    if x < lo { lo } else if x > hi { hi } else { x }
+    match { x < lo -> lo; x > hi -> hi; else -> x }
 }
 
 fn map_plus_one(xs: []int) -> new []int {
@@ -188,7 +188,7 @@ fn run(mut items: []int) -> int {
     with {
         ctl Emit::send = \v, k -> {
             total += v
-            if total < 10 { k() } else { unwind(k); total }
+            if total < 10 { k() } else { Ctl::unwind(k); total }
         }
         let h = pick(ref items) ?? 0
         Array::push(mut items, h)
@@ -337,12 +337,10 @@ fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
         100..=399 -> 1
         400..=599 -> 2
     }
-    let sign = if x < 0 {
-        -1
-    } else if x == 0 {
-        0
-    } else if x > 0 {
-        1
+    let sign = match {
+        x < 0 -> -1
+        x == 0 -> 0
+        x > 0 -> 1
     }
     base + sign
 }
@@ -493,26 +491,22 @@ fn main() -> () {
 #[test]
 fn recur_ljba_sct_and_soundness_regressions() {
     let src = r#"
-fn ping_pong(a0: Nat, b0: Nat) -> int {
+fn ping_pong(a0 |> Nat, b0 |> Nat) -> int {
     recur a0 as a, b0 as b {
-        if a <= 0 || b <= 0 {
-            0
-        } else if a > b {
-            recur(a - 1, b + 100)
-        } else {
-            recur(a + 100, b - 1)
+        match {
+            a <= 0 || b <= 0 -> 0
+            a > b -> recur(a - 1, b + 100)
+            else -> recur(a + 100, b - 1)
         }
     }
 }
 
-fn lex_decrease(a0: Nat, b0: Nat) -> int {
+fn lex_decrease(a0 |> Nat, b0 |> Nat) -> int {
     recur a0 as a, b0 as b {
-        if a <= 0 {
-            0
-        } else if b > 0 {
-            recur(a, b - 1)
-        } else {
-            recur(a - 1, 100)
+        match {
+            a <= 0 -> 0
+            b > 0 -> recur(a, b - 1)
+            else -> recur(a - 1, 100)
         }
     }
 }

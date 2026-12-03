@@ -43,7 +43,7 @@ fn run_fifo(entry: fn() @Sched @io -> ()) @io -> () {
         recur {
             if let Some(item) = Array::pop_front(mut ready) {
                 match item {
-                    TaskItem::Cont(k) -> unwind(k)
+                    TaskItem::Cont(k) -> Ctl::unwind(k)
                     TaskItem::Fresh(_) -> ()
                 }
                 recur()
@@ -96,7 +96,7 @@ fn main() @io -> () {
     with {
         ctl Yield<int>::emit = \v, k -> {
             Array::push(mut out, v)
-            if len(ref out) < 3 { k() } else { unwind(k) }
+            if len(ref out) < 3 { k() } else { Ctl::unwind(k) }
         }
         defer Io::println("cleanup")
         let _ = Array::map([1, 2, 3, 4, 5], \x -> { Yield<int>::emit(x * 2); x })
@@ -276,7 +276,7 @@ type Step {
 fn unwind_step(step: Step) @io -> () {
     match step {
         Step::Done -> ()
-        Step::Paused(k) -> unwind(k)
+        Step::Paused(k) -> Ctl::unwind(k)
     }
 }
 

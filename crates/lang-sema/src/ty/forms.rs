@@ -266,17 +266,24 @@ impl Checker<'_> {
             && decl.kind == syntax::TypeKind::Alias
             && matches!(
                 self.ast(def_file).ty(*ty_id).value,
-                syntax::Type::Range { .. }
+                syntax::Type::Range { .. } | syntax::Type::Refined(..)
             )
         {
+            let target_base = match &self.ast(def_file).ty(*ty_id).value {
+                syntax::Type::Range { .. } => Ty::Int,
+                _ => {
+                    let mut alias_env = Env::new(def_file, def.scope);
+                    self.type_expr(&mut alias_env, *ty_id).erased_base()
+                }
+            };
             if !angle_args.is_empty() {
                 self.error(
                     Code::E0340,
                     span,
-                    "range guard does not accept extra arguments",
+                    "range or refinement alias guard does not accept extra arguments",
                 );
             }
-            self.require(env, span, subject, &Ty::Int);
+            self.require(env, span, subject, &target_base);
             return;
         }
         let (tf_params, tf_body_opt) = match &decl.definition {
@@ -463,9 +470,16 @@ impl Checker<'_> {
             && decl.kind == syntax::TypeKind::Alias
             && matches!(
                 self.ast(def_file).ty(*ty_id).value,
-                syntax::Type::Range { .. }
+                syntax::Type::Range { .. } | syntax::Type::Refined(..)
             )
         {
+            let target_base = match &self.ast(def_file).ty(*ty_id).value {
+                syntax::Type::Range { .. } => Ty::Int,
+                _ => {
+                    let mut alias_env = Env::new(def_file, def.scope);
+                    self.type_expr(&mut alias_env, *ty_id).erased_base()
+                }
+            };
             let angle_args: Vec<GenericArg> = path
                 .segments
                 .last()
@@ -475,17 +489,17 @@ impl Checker<'_> {
                 self.error(
                     Code::E0340,
                     span,
-                    "range predicate in where clause expects 1 integer argument",
+                    "range or refinement alias in where clause expects 1 argument",
                 );
             } else if let Some(GenericArg::Value(expr)) = angle_args.first() {
                 let mut arg_env = env.clone();
                 arg_env.shadow = true;
-                self.expect(&mut arg_env, *expr, &Ty::Int);
+                self.expect(&mut arg_env, *expr, &target_base);
             } else {
                 self.error(
                     Code::E0306,
                     span,
-                    "range predicate argument must be an integer value",
+                    "range or refinement alias argument must be a value",
                 );
             }
             return;
@@ -719,7 +733,10 @@ impl Checker<'_> {
         match &decl.definition {
             TypeDefinition::Data(ty_id)
                 if decl.kind == syntax::TypeKind::Alias
-                    && matches!(self.ast(file).ty(*ty_id).value, syntax::Type::Range { .. }) =>
+                    && matches!(
+                        self.ast(file).ty(*ty_id).value,
+                        syntax::Type::Range { .. } | syntax::Type::Refined(..)
+                    ) =>
             {
                 true
             }
@@ -761,7 +778,10 @@ impl Checker<'_> {
         match &decl.definition {
             TypeDefinition::Data(ty_id)
                 if decl.kind == syntax::TypeKind::Alias
-                    && matches!(self.ast(file).ty(*ty_id).value, syntax::Type::Range { .. }) =>
+                    && matches!(
+                        self.ast(file).ty(*ty_id).value,
+                        syntax::Type::Range { .. } | syntax::Type::Refined(..)
+                    ) =>
             {
                 true
             }
@@ -1124,6 +1144,9 @@ impl Checker<'_> {
         let mut saved_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
         for (idx, param) in signature.params.iter().enumerate() {
             if let Some(ty_id) = param.ty {
+                if param.name.is_some() {
+                    self.reject_colon_refinement_or_range(env, ty_id);
+                }
                 let prev_open = env.allow_open_record;
                 env.allow_open_record = named;
                 let resolved = self.type_expr(env, ty_id);
@@ -1468,12 +1491,16 @@ impl Checker<'_> {
             };
             if let TypeDefinition::Data(ty_id) = &decl.definition
                 && decl.kind == syntax::TypeKind::Alias
-                && matches!(
-                    self.ast(def_file).ty(*ty_id).value,
-                    syntax::Type::Range { .. }
-                )
             {
-                return Some(Ty::Int);
+                match &self.ast(def_file).ty(*ty_id).value {
+                    syntax::Type::Range { .. } => return Some(Ty::Int),
+                    syntax::Type::Refined(..) => {
+                        let mut alias_env = Env::new(def_file, def.scope);
+                        let resolved = self.type_expr(&mut alias_env, *ty_id);
+                        return Some(resolved.erased_base());
+                    }
+                    _ => {}
+                }
             }
             let tf_params = match &decl.definition {
                 TypeDefinition::Function(tf_params, _)
@@ -1910,6 +1937,56 @@ impl Checker<'_> {
                     );
                 }
             }
+            syntax::RefinementPred::Range { span, .. } => {
+                self.error(
+                    Code::E0306,
+                    *span,
+                    "range refinement requires a subject value (write 'x |> lo..hi')",
+                );
+            }
+        }
+    }
+
+    pub(in crate::ty) fn reject_colon_refinement_or_range(
+        &mut self,
+        env: &Env,
+        ty_id: syntax::TypeId,
+    ) {
+        if env.shadow {
+            return;
+        }
+        let node = self.ast(env.file).ty(ty_id);
+        match &node.value {
+            Type::Range { .. } => {
+                self.error(
+                    Code::E0306,
+                    node.span,
+                    "range type belongs after '|>' (e.g. 'x |> 0..n') instead of ':'",
+                );
+            }
+            Type::Named(path) => {
+                if let Some(id) = self.resolve(path.span) {
+                    let def = self.hir.definition(id);
+                    if def.kind == lang_hir::DefinitionKind::Type
+                        && let Some(stmt) = def.stmt
+                        && let StmtKind::Type(decl) =
+                            &self.ast(def.name.span.file).stmt(stmt).value.kind
+                        && decl.kind == syntax::TypeKind::Alias
+                        && let TypeDefinition::Data(target_ty) = &decl.definition
+                        && matches!(
+                            self.ast(def.name.span.file).ty(*target_ty).value,
+                            Type::Range { .. } | Type::Refined(..)
+                        )
+                    {
+                        self.error(
+                            Code::E0306,
+                            node.span,
+                            "range or refinement alias belongs after '|>' (e.g. 'x |> Nat') instead of ':'",
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2002,7 +2079,7 @@ impl Checker<'_> {
                     out.insert(id);
                 }
             }
-            Type::Refined(base, _) | Type::Option(base) | Type::Array(_, base) => {
+            Type::Refined(Some(base), _) | Type::Option(base) | Type::Array(_, base) => {
                 self.collect_determined_indices(file, *base, indices, out);
             }
             Type::Tuple(items) => {

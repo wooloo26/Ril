@@ -1398,19 +1398,29 @@ fn main() -> () {
     assert(tag == "ok" && count == 5 && tok.code == 9 && matched == "ada")
 }
 
--- @case meta_if_and_else_meta_if_skip_untaken_branches run-pass backend=both
+-- @case meta_match_guard_skips_untaken_branches run-pass backend=both
 meta let MODE = 2
 fn pick() -> int {
-    meta if MODE == 1 {
-        "wrong_type_skipped" + 1
-    } else meta if MODE == 2 {
-        42
-    } else {
-        1 + "also_skipped"
+    meta match {
+        MODE == 1 -> "wrong_type_skipped" + 1
+        MODE == 2 -> 42
+        else -> 1 + "also_skipped"
     }
 }
 fn main() -> () {
     assert(pick() == 42)
+}
+
+-- @case guard_match_option_narrowing run-pass backend=both
+fn inc_or_zero(x: ?int) -> int {
+    match {
+        x != None -> x + 1
+        else -> 0
+    }
+}
+fn main() -> () {
+    assert(inc_or_zero(Some(41)) == 42)
+    assert(inc_or_zero(None) == 0)
 }
 
 -- @case zero_cost_nominal_opaque_and_qualified_variants_runtime run-pass backend=both
@@ -1857,7 +1867,7 @@ fn validate_port(raw: int) -> int {
 fn safe_lookup(xs: []int, raw: int) -> int {
     let n = len(xs)
     match raw {
-        i: 0..n -> xs[i]
+        i |> 0..n -> xs[i]
         _ -> -1
     }
 }
@@ -1973,12 +1983,12 @@ fn main() -> () {
 -- @case recur_refinements_runtime run-pass
 type BoxVal = .{ var v: int }
 
-meta fn meta_named_and_wildcard(n: int) -> int {
+meta fn meta_named_partial(n: int) -> int {
     recur 0..n as i, 0 as acc, 10 as bias {
         if i % 2 == 0 {
             recur(i: i + 1, acc: acc + i + bias)
         } else {
-            recur(i + 1, _, _)
+            recur(i: i + 1)
         }
     } else {
         acc
@@ -2050,7 +2060,7 @@ fn moded_slot_runtime() -> int {
 }
 
 fn main() -> () {
-    assert(meta meta_named_and_wildcard(5) == (0 + 10) + (2 + 10) + (4 + 10))
+    assert(meta meta_named_partial(5) == (0 + 10) + (2 + 10) + (4 + 10))
     assert(sum_single_cursor_else([]) == 0)
     assert(sum_single_cursor_else([3, 4, 5]) == 12)
     assert(nested_outer_recur_from_else([[1, 2], [], [3, 4, 5]]) == 15)

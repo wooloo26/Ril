@@ -14,14 +14,17 @@ pub enum Word {
 }
 
 pub const KEYWORDS: &[&str] = &[
-    "as", "ctl", "defer", "eff", "else", "false", "fn", "if", "infer", "let", "match", "meta",
-    "mut", "new", "pkg", "pub", "recur", "ref", "return", "sub", "true", "type", "typeof", "use",
-    "var", "via", "where", "with",
+    "as", "ctl", "defer", "eff", "else", "fn", "if", "infer", "let", "match", "meta", "mut", "new",
+    "pkg", "pub", "recur", "ref", "return", "sub", "type", "typeof", "use", "var", "via", "where",
+    "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f64", "str", "bytes", "never"];
 
 pub fn word_kind(word: &str) -> Option<Word> {
+    if matches!(word, "true" | "false") {
+        return None;
+    }
     if KEYWORDS.contains(&word) {
         return Some(Word::Keyword);
     }
@@ -80,6 +83,7 @@ pub fn word_kind(word: &str) -> Option<Word> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     Word(Word),
+    Bool,
     Int,
     Float,
     TupleIndex,
@@ -349,6 +353,10 @@ impl Lexer<'_> {
                 self.bump();
             }
             let word = self.source.text().get(start..self.pos).unwrap_or_default();
+            if matches!(word, "true" | "false") {
+                self.emit(Kind::Bool, start);
+                return Ok(());
+            }
             let kind = word_kind(word)
                 .ok_or_else(|| self.error(Code::E0102, start, "malformed identifier"))?;
             self.emit(Kind::Word(kind), start);

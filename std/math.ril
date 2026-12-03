@@ -61,12 +61,10 @@ pub fn is_finite(x: f64) -> bool {
 
 -- Total ordering on `f64` with `NaN` sorting after all non-`NaN` values (`NaN == NaN`).
 pub fn cmp(a: f64, b: f64) -> new Ordering {
-    if a < b || (a == a && !(b == b)) {
-        Ordering::Less
-    } else if a > b || (b == b && !(a == a)) {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
+    match {
+        a < b || (a == a && !(b == b)) -> Ordering::Less
+        a > b || (b == b && !(a == a)) -> Ordering::Greater
+        else -> Ordering::Equal
     }
 }
 
@@ -99,11 +97,9 @@ pub fn max(a: f64, b: f64) -> f64 {
 
 -- Restricts `value` to the inclusive range `[low, high]`.
 pub fn clamp(value: f64, low: f64, high: f64) -> f64 {
-    if value < low {
-        low
-    } else if value > high {
-        high
-    } else {
-        value
+    match {
+        value < low -> low
+        value > high -> high
+        else -> value
     }
 }

@@ -234,8 +234,8 @@ impl Checker<'_> {
                                 inclusive: pat_inc,
                             } => {
                                 current.push(SlotState::Range {
-                                    lo_name: lp.as_ref().map(|n| n.value.clone()),
-                                    hi_name: hp.as_ref().map(|n| n.value.clone()),
+                                    lo_name: Some(lp.value.clone()),
+                                    hi_name: Some(hp.value.clone()),
                                     inclusive: *pat_inc,
                                     single_cursor: false,
                                     lo,
@@ -283,14 +283,10 @@ impl Checker<'_> {
                                     ..
                                 },
                             ) => {
-                                if let Some(name) = lo
-                                    && let Some(id) = self.resolve(name.span)
-                                {
+                                if let Some(id) = self.resolve(lo.span) {
                                     slots.locals.insert(id, lo_val.clone());
                                 }
-                                if let Some(name) = hi
-                                    && let Some(id) = self.resolve(name.span)
-                                {
+                                if let Some(id) = self.resolve(hi.span) {
                                     slots.locals.insert(id, hi_val.clone());
                                 }
                             }
@@ -390,7 +386,6 @@ impl Checker<'_> {
                             } else {
                                 for (state, (_, arg_val)) in current.iter_mut().zip(updates) {
                                     match (state, arg_val) {
-                                        (_, super::RecurEvalArg::Carry) => {}
                                         (
                                             SlotState::Value { val, .. },
                                             super::RecurEvalArg::Value(v),
@@ -427,24 +422,14 @@ impl Checker<'_> {
                 let mut next = Vec::with_capacity(args.len());
                 for arg in args {
                     let arg_name = arg.name.as_ref().map(|n| n.value.clone());
-                    let eval_arg = if ast.expr(arg.value).value.is_wildcard() {
-                        super::RecurEvalArg::Carry
-                    } else if let Expr::Range {
+                    let eval_arg = if let Expr::Range {
                         start: Some(start),
                         end: Some(end),
                         ..
                     } = ast.expr(arg.value).value
                     {
-                        let lo = if ast.expr(start).value.is_wildcard() {
-                            None
-                        } else {
-                            Some(self.evaluate(env, slots, start, fuel)?)
-                        };
-                        let hi = if ast.expr(end).value.is_wildcard() {
-                            None
-                        } else {
-                            Some(self.evaluate(env, slots, end, fuel)?)
-                        };
+                        let lo = Some(self.evaluate(env, slots, start, fuel)?);
+                        let hi = Some(self.evaluate(env, slots, end, fuel)?);
                         super::RecurEvalArg::Range(lo, hi)
                     } else {
                         let val = self.evaluate(env, slots, arg.value, fuel)?;

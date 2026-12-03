@@ -136,21 +136,24 @@ pub type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget 
 -- Accepts plain or `ref` access on collections (`E0401` on `ref str` / `ref bytes`).
 pub fn len<T |> LenTarget>(via item: T) -> int
 
--- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
--- suspended frames and running their registered `defer` cleanups in LIFO order.
---
--- ```ril
--- eff Pause { ctl pause() -> () }
--- fn run() -> str {
---     with ctl Pause::pause = \k -> {
---         unwind(k)
---         "aborted"
---     }
---     Pause::pause()
---     "done"
--- }
--- ```
-pub fn unwind<T>(k: T) -> ()
+-- Delimited continuation control helpers for one-shot `ctl(...)` handlers.
+pub sub Ctl {
+    -- Synchronously discards a one-shot `ctl(...)` delimited continuation by unwinding its
+    -- suspended frames and running their registered `defer` cleanups in LIFO order.
+    --
+    -- ```ril
+    -- eff Pause { ctl pause() -> () }
+    -- fn run() -> str {
+    --     with ctl Pause::pause = \k -> {
+    --         Ctl::unwind(k)
+    --         "aborted"
+    --     }
+    --     Pause::pause()
+    --     "done"
+    -- }
+    -- ```
+    pub fn unwind<T>(k: T) -> ()
+}
 
 -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
 -- with `E0831`) and never completes normally.
