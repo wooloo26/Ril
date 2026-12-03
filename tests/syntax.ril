@@ -22,8 +22,11 @@ let before = values?[..2]
 let after = values[2..]
 let all = values[..]
 fn loop_range() -> () {
-    for 1 ..= 3 as i {
-        let _ = i
+    recur 1 ..= 3 as i..=end {
+        if i <= end {
+            let _ = i
+            recur((i + 1) ..= end)
+        }
     }
 }
 
@@ -31,10 +34,10 @@ fn loop_range() -> () {
 let opened = 1 ..= 3
 -- ^ E0120
 
--- @case for_iterable_uses_as_for_binding compile-pass
-fn for_loop(xs: []int) -> () {
-    for xs |> filter as n {
-        assert(n > 0)
+-- @case recur_initializer_uses_as_for_binding compile-pass
+fn recur_loop(xs: []int) -> () {
+    recur xs |> filter as items {
+        assert(len(items) > 0)
     }
 }
 
@@ -75,8 +78,9 @@ let Some(USER_ID) = Some(1)
 let impossible = a = b = c
 -- ^ E0701
 
--- @case fallback_transfer_is_syntactic compile-pass
+-- @case fallback_transfer_rejected_at_parse compile-fail E0120 stage=parse
 fn test(x: ?int) -> int { x ?? return 0 }
+--                             ^ E0120
 
 -- @case argument_modes compile-pass
 fn call() -> () {

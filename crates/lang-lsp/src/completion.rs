@@ -26,8 +26,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("if", "if ${1:cond} {\n    $0\n}"),
     ("else", "else {\n    $0\n}"),
     ("match", "match ${1:value} {\n    ${2:_} -> $0\n}"),
-    ("while", "while ${1:cond} {\n    $0\n}"),
-    ("for", "for ${1:items} as ${2:item} {\n    $0\n}"),
+    ("recur", "recur ${1:0..n} as ${2:i..end} {\n    $0\n}"),
     ("return", "return $0"),
     ("defer", "defer $0"),
     ("use", "use $0"),
@@ -46,8 +45,6 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("linear", "linear type "),
     ("typeof", "typeof "),
     ("as", "as "),
-    ("break", "break"),
-    ("continue", "continue"),
     ("true", "true"),
     ("false", "false"),
 ];

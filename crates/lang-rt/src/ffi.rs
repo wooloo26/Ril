@@ -441,6 +441,25 @@ runtime_functions! {
         };
         rt.gc.alloc(Object::Array(keys))
     }
+    fn lrt_map_entries(rt, target: Value) -> Value {
+        let target = rt.gc.draft_read(target).unwrap_or(target);
+        let pairs: Vec<(Value, Value)> = match rt.gc.object(target) {
+            Some(Object::Map(map)) => map.entries().iter().map(|&(_, k, v)| (k, v)).collect(),
+            _ => return rt.checked(Err("Map::entries requires a map")),
+        };
+        let out = rt.gc.alloc(Object::Array(Vec::with_capacity(pairs.len())));
+        rt.gc.pin(out);
+        rt.gc.pin(target);
+        for (k, v) in pairs {
+            let pair = rt.gc.alloc(Object::Tuple(vec![k, v]));
+            if let Some(Object::Array(items)) = rt.gc.object_mut(out) {
+                items.push(pair);
+            }
+        }
+        rt.gc.unpin(target);
+        rt.gc.unpin(out);
+        out
+    }
     fn lrt_tag(rt, name: Value) -> Value {
         if let Ok(tag) = read_text(rt, name) { rt.gc.alloc(Object::Tag(tag, Vec::new())) }
         else { rt.raise("constructor requires a tag"); Value::UNIT }

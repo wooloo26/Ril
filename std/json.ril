@@ -3,6 +3,7 @@
 use std/array
 use std/core::(Err, None, Ok, Some, len)
 use std/fmt
+use std/map
 use std/numeric
 use std/string
 
@@ -19,16 +20,18 @@ pub type Value {
 
 fn skip_ws(data: bytes, start: int) -> int {
     let n = len(data)
-    var pos = start
-    while pos >= 0 && pos < n {
-        let b = data[pos]
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            pos += 1
+    recur start as pos {
+        if pos >= 0 && pos < n {
+            let b = data[pos]
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                recur(pos + 1)
+            } else {
+                pos
+            }
         } else {
-            break
+            pos
         }
     }
-    pos
 }
 
 fn byte_at(data: bytes, pos: int) -> int {
@@ -65,92 +68,107 @@ fn parse_hex4(data: bytes, pos: int) -> new !<(int, int), str> {
     if pos < 0 || pos + 4 > n {
         return Err("unterminated \\u escape in JSON string")
     }
-    var acc = 0
-    for 0..4 as k {
-        let d = hex_val(data[pos + k])
-        if d < 0 {
-            return Err("invalid hex digit in \\u escape")
+    recur 0..4 as k..end, 0 as acc {
+        if k < end {
+            let d = hex_val(data[pos + k])
+            if d < 0 {
+                Err("invalid hex digit in \\u escape")
+            } else {
+                recur((k + 1)..end, acc * 16 + d)
+            }
+        } else {
+            Ok((acc, pos + 4))
         }
-        acc = acc * 16 + d
     }
-    Ok((acc, pos + 4))
 }
 
 fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
     if byte_at(data, start) != 34 {
         return Err("expected '\"' at byte {start}")
     }
-    var pos = start + 1
     let n = len(data)
     let mut b = String::builder()
-    var seg_start = pos
-    while pos >= 0 && pos < n {
-        let ch = data[pos]
-        if ch == 34 {
-            if pos > seg_start {
-                String::push_str(mut b, slice_str(data, seg_start, pos))
-            }
-            return Ok((String::finish_builder(ref b), pos + 1))
-        }
-        if ch == 92 {
-            if pos > seg_start {
-                String::push_str(mut b, slice_str(data, seg_start, pos))
-            }
-            pos += 1
-            if pos >= n {
-                return Err("unterminated escape in JSON string")
-            }
-            let esc = data[pos]
-            pos += 1
-            if esc == 34 {
-                String::push_str(mut b, "\"")
-            } else if esc == 92 {
-                String::push_str(mut b, "\\")
-            } else if esc == 47 {
-                String::push_str(mut b, "/")
-            } else if esc == 98 {
-                String::push_str(mut b, String::from_scalar(8) ?? "")
-            } else if esc == 102 {
-                String::push_str(mut b, String::from_scalar(12) ?? "")
-            } else if esc == 110 {
-                String::push_str(mut b, "\n")
-            } else if esc == 114 {
-                String::push_str(mut b, "\r")
-            } else if esc == 116 {
-                String::push_str(mut b, "\t")
-            } else if esc == 117 {
-                let (cp, after_hi) = parse_hex4(data, pos)?
-                pos = after_hi
-                if cp >= 0xD800 && cp <= 0xDBFF {
-                    if pos >= 0 && pos + 2 <= n && data[pos] == 92 && data[pos + 1] == 117 {
-                        let (lo, after_lo) = parse_hex4(data, pos + 2)?
-                        pos = after_lo
-                        if lo >= 0xDC00 && lo <= 0xDFFF {
-                            let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-                            String::push_str(mut b, String::from_scalar(full) ?? "")
+    recur (start + 1) as pos, (start + 1) as seg_start {
+        if pos >= 0 && pos < n {
+            let ch = data[pos]
+            if ch == 34 {
+                if pos > seg_start {
+                    String::push_str(mut b, slice_str(data, seg_start, pos))
+                }
+                Ok((String::finish_builder(ref b), pos + 1))
+            } else if ch == 92 {
+                if pos > seg_start {
+                    String::push_str(mut b, slice_str(data, seg_start, pos))
+                }
+                let esc_pos = pos + 1
+                if esc_pos >= n {
+                    return Err("unterminated escape in JSON string")
+                }
+                let esc = data[esc_pos]
+                var next_pos = esc_pos + 1
+                if esc == 34 {
+                    String::push_str(mut b, "\"")
+                } else if esc == 92 {
+                    String::push_str(mut b, "\\")
+                } else if esc == 47 {
+                    String::push_str(mut b, "/")
+                } else if esc == 98 {
+                    String::push_str(mut b, String::from_scalar(8) ?? "")
+                } else if esc == 102 {
+                    String::push_str(mut b, String::from_scalar(12) ?? "")
+                } else if esc == 110 {
+                    String::push_str(mut b, "\n")
+                } else if esc == 114 {
+                    String::push_str(mut b, "\r")
+                } else if esc == 116 {
+                    String::push_str(mut b, "\t")
+                } else if esc == 117 {
+                    let (cp, after_hi) = parse_hex4(data, next_pos)?
+                    next_pos = after_hi
+                    if cp >= 0xD800 && cp <= 0xDBFF {
+                        if next_pos >= 0 && next_pos + 2 <= n && data[next_pos] == 92 &&
+                            data[next_pos + 1] == 117 {
+                            let (lo, after_lo) = parse_hex4(data, next_pos + 2)?
+                            next_pos = after_lo
+                            if lo >= 0xDC00 && lo <= 0xDFFF {
+                                let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+                                String::push_str(mut b, String::from_scalar(full) ?? "")
+                            } else {
+                                return Err("invalid low surrogate in JSON string")
+                            }
                         } else {
-                            return Err("invalid low surrogate in JSON string")
+                            return Err("unpaired high surrogate in JSON string")
                         }
                     } else {
-                        return Err("unpaired high surrogate in JSON string")
+                        match String::from_scalar(cp) {
+                            Some(s) -> String::push_str(mut b, s)
+                            None -> return Err("invalid Unicode scalar in JSON string")
+                        }
                     }
                 } else {
-                    match String::from_scalar(cp) {
-                        Some(s) -> String::push_str(mut b, s)
-                        None -> return Err("invalid Unicode scalar in JSON string")
-                    }
+                    return Err("invalid JSON escape sequence at byte {next_pos}")
                 }
+                recur(next_pos, next_pos)
+            } else if ch < 32 {
+                Err("unescaped control byte in JSON string at byte {pos}")
             } else {
-                return Err("invalid JSON escape sequence at byte {pos}")
+                recur(pos + 1, seg_start)
             }
-            seg_start = pos
-        } else if ch < 32 {
-            return Err("unescaped control byte in JSON string at byte {pos}")
         } else {
-            pos += 1
+            Err("unterminated JSON string")
         }
     }
-    Err("unterminated JSON string")
+}
+
+fn skip_digits(data: bytes, start: int) -> int {
+    let n = len(data)
+    recur start as pos {
+        if pos >= 0 && pos < n && String::is_ascii_digit(data[pos]) {
+            recur(pos + 1)
+        } else {
+            pos
+        }
+    }
 }
 
 fn parse_number(data: bytes, start: int) -> new !<(Value, int), str> {
@@ -160,15 +178,10 @@ fn parse_number(data: bytes, start: int) -> new !<(Value, int), str> {
     if pos >= 0 && pos < n && data[pos] == 45 {
         pos += 1
     }
-    while pos >= 0 && pos < n && String::is_ascii_digit(data[pos]) {
-        pos += 1
-    }
+    pos = skip_digits(data, pos)
     if pos >= 0 && pos < n && data[pos] == 46 {
         is_float = true
-        pos += 1
-        while pos >= 0 && pos < n && String::is_ascii_digit(data[pos]) {
-            pos += 1
-        }
+        pos = skip_digits(data, pos + 1)
     }
     if pos >= 0 && pos < n && (data[pos] == 101 || data[pos] == 69) {
         is_float = true
@@ -176,9 +189,7 @@ fn parse_number(data: bytes, start: int) -> new !<(Value, int), str> {
         if pos >= 0 && pos < n && (data[pos] == 43 || data[pos] == 45) {
             pos += 1
         }
-        while pos >= 0 && pos < n && String::is_ascii_digit(data[pos]) {
-            pos += 1
-        }
+        pos = skip_digits(data, pos)
     }
     let text = slice_str(data, start, pos)
     if is_float {
@@ -200,12 +211,17 @@ fn matches_lit(data: bytes, pos: int, lit: bytes) -> bool {
     if pos < 0 || pos + m > n {
         return false
     }
-    for 0..m as k {
-        if data[pos + k] != lit[k] {
-            return false
+    recur 0..m as k..end {
+        if k < end {
+            if data[pos + k] != lit[k] {
+                false
+            } else {
+                recur((k + 1)..end)
+            }
+        } else {
+            true
         }
     }
-    true
 }
 
 fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
@@ -234,48 +250,48 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
         return Ok((Value::Str(s), next_pos))
     }
     if ch == 91 {
-        var cur = skip_ws(data, pos + 1)
+        let first_cur = skip_ws(data, pos + 1)
         let mut items: []Value = []
-        if byte_at(data, cur) == 93 {
-            return Ok((Value::Array(items), cur + 1))
+        if byte_at(data, first_cur) == 93 {
+            return Ok((Value::Array(items), first_cur + 1))
         }
-        while true {
+        recur first_cur as cur {
             let (v, after_v) = parse_value(data, cur)?
             Array::push(mut items, v)
-            cur = skip_ws(data, after_v)
-            let sep = byte_at(data, cur)
+            let next = skip_ws(data, after_v)
+            let sep = byte_at(data, next)
             if sep == 44 {
-                cur += 1
+                recur(next + 1)
             } else if sep == 93 {
-                return Ok((Value::Array(items), cur + 1))
+                return Ok((Value::Array(items), next + 1))
             } else {
-                return Err("expected ',' or ']' in JSON array at byte {cur}")
+                return Err("expected ',' or ']' in JSON array at byte {next}")
             }
         }
     }
     if ch == 123 {
-        var cur = skip_ws(data, pos + 1)
+        let first_cur = skip_ws(data, pos + 1)
         let mut obj: [str: Value] = [:]
-        if byte_at(data, cur) == 125 {
-            return Ok((Value::Object(obj), cur + 1))
+        if byte_at(data, first_cur) == 125 {
+            return Ok((Value::Object(obj), first_cur + 1))
         }
-        while true {
-            cur = skip_ws(data, cur)
-            let (key, after_k) = parse_string(data, cur)?
-            cur = skip_ws(data, after_k)
-            if byte_at(data, cur) != 58 {
-                return Err("expected ':' after JSON object key at byte {cur}")
+        recur first_cur as cur {
+            let key_pos = skip_ws(data, cur)
+            let (key, after_k) = parse_string(data, key_pos)?
+            let colon_pos = skip_ws(data, after_k)
+            if byte_at(data, colon_pos) != 58 {
+                return Err("expected ':' after JSON object key at byte {colon_pos}")
             }
-            let (val, after_v) = parse_value(data, cur + 1)?
+            let (val, after_v) = parse_value(data, colon_pos + 1)?
             obj[key] = val
-            cur = skip_ws(data, after_v)
-            let sep = byte_at(data, cur)
+            let next = skip_ws(data, after_v)
+            let sep = byte_at(data, next)
             if sep == 44 {
-                cur += 1
+                recur(next + 1)
             } else if sep == 125 {
-                return Ok((Value::Object(obj), cur + 1))
+                return Ok((Value::Object(obj), next + 1))
             } else {
-                return Err("expected ',' or '}}' in JSON object at byte {cur}")
+                return Err("expected ',' or '}}' in JSON object at byte {next}")
             }
         }
     }
@@ -300,22 +316,27 @@ pub fn parse(text: str) -> new !<Value, str> {
 pub fn escape_string(text: str) -> str {
     let mut b = String::builder()
     String::push_str(mut b, "\"")
-    for String::scalars(text) as ch {
-        if ch == 34 {
-            String::push_str(mut b, "\\\"")
-        } else if ch == 92 {
-            String::push_str(mut b, "\\\\")
-        } else if ch == 10 {
-            String::push_str(mut b, "\\n")
-        } else if ch == 13 {
-            String::push_str(mut b, "\\r")
-        } else if ch == 9 {
-            String::push_str(mut b, "\\t")
-        } else if ch < 32 {
-            let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
-            String::push_str(mut b, "\\u{h}")
-        } else {
-            String::push_str(mut b, String::from_scalar(ch) ?? "")
+    let sc = String::scalars(text)
+    recur 0..len(sc) as i..n {
+        if i < n {
+            let ch = sc[i]
+            if ch == 34 {
+                String::push_str(mut b, "\\\"")
+            } else if ch == 92 {
+                String::push_str(mut b, "\\\\")
+            } else if ch == 10 {
+                String::push_str(mut b, "\\n")
+            } else if ch == 13 {
+                String::push_str(mut b, "\\r")
+            } else if ch == 9 {
+                String::push_str(mut b, "\\t")
+            } else if ch < 32 {
+                let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
+                String::push_str(mut b, "\\u{h}")
+            } else {
+                String::push_str(mut b, String::from_scalar(ch) ?? "")
+            }
+            recur((i + 1)..n)
         }
     }
     String::push_str(mut b, "\"")
@@ -344,17 +365,18 @@ fn write_value(mut b: String::Builder, val: Value, pretty: bool, depth: int) -> 
                 return ()
             }
             String::push_str(mut b, "[")
-            var first = true
-            for items as item {
-                if !first {
-                    String::push_str(mut b, ",")
+            recur 0..len(items) as i..n {
+                if i < n {
+                    if i > 0 {
+                        String::push_str(mut b, ",")
+                    }
+                    if pretty {
+                        String::push_str(mut b, "\n")
+                        write_indent(mut b, depth + 1)
+                    }
+                    write_value(mut b, items[i], pretty, depth + 1)
+                    recur((i + 1)..n)
                 }
-                first = false
-                if pretty {
-                    String::push_str(mut b, "\n")
-                    write_indent(mut b, depth + 1)
-                }
-                write_value(mut b, item, pretty, depth + 1)
             }
             if pretty {
                 String::push_str(mut b, "\n")
@@ -368,19 +390,22 @@ fn write_value(mut b: String::Builder, val: Value, pretty: bool, depth: int) -> 
                 return ()
             }
             String::push_str(mut b, "{{")
-            var first = true
-            for obj as (k, v) {
-                if !first {
-                    String::push_str(mut b, ",")
+            let es = Map::entries(obj)
+            recur 0..len(es) as i..n {
+                if i < n {
+                    if i > 0 {
+                        String::push_str(mut b, ",")
+                    }
+                    if pretty {
+                        String::push_str(mut b, "\n")
+                        write_indent(mut b, depth + 1)
+                    }
+                    let (k, v) = es[i]
+                    String::push_str(mut b, escape_string(k))
+                    String::push_str(mut b, if pretty { ": " } else { ":" })
+                    write_value(mut b, v, pretty, depth + 1)
+                    recur((i + 1)..n)
                 }
-                first = false
-                if pretty {
-                    String::push_str(mut b, "\n")
-                    write_indent(mut b, depth + 1)
-                }
-                String::push_str(mut b, escape_string(k))
-                String::push_str(mut b, if pretty { ": " } else { ":" })
-                write_value(mut b, v, pretty, depth + 1)
             }
             if pretty {
                 String::push_str(mut b, "\n")

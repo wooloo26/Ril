@@ -1,18 +1,22 @@
 -- Benchmark: 10,000-entry Map insert and lookup.
 fn main() -> () {
     let mut m: [int: int] = [:]
-    var i = 0
-    while i < 10000 {
-        m[i] = i * 3 + 1
-        i += 1
-    }
-    var total = 0
-    var j = 0
-    while j < 10000 {
-        if let Some(v) = m?[j] {
-            total += v
+    recur 0..10000 as i..end {
+        if i < end {
+            m[i] = i * 3 + 1
+            recur((i + 1)..end)
         }
-        j += 1
+    }
+    let total = recur 0..10000 as j..end, 0 as acc {
+        if j < end {
+            let next = match m?[j] {
+                Some(v) -> acc + v
+                None -> acc
+            }
+            recur((j + 1)..end, next)
+        } else {
+            acc
+        }
     }
     assert(total == 149995000)
 }

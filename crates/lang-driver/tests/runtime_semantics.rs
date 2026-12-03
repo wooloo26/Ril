@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use lang_driver::{CompileOptions, Driver};
+use lang_mir::{Function, Target, Terminator};
 use lang_test::{Unit, VirtualPackage, run_worker};
 
 fn run_aot(source: &str, expected_stdout: &str) -> Result<(), String> {
@@ -191,19 +192,248 @@ eff Stop {
 }
 
 fn main() @io -> () {
-    var acc = 0
-    for 0..100 as i {
-        var cleaned = 0
-        let v = with {
-            ctl Stop::halt = \n -> n
-            defer { cleaned += 1 }
-            Stop::halt(i)
+    let acc = recur 0..100 as i..end, 0 as acc {
+        if i < end {
+            var cleaned = 0
+            let v = with {
+                ctl Stop::halt = \n -> n
+                defer { cleaned += 1 }
+                Stop::halt(i)
+            }
+            assert(cleaned == 1)
+            recur((i + 1)..end, acc + v)
+        } else {
+            acc
         }
-        assert(cleaned == 1)
-        acc += v
     }
     Io::println(String::repr(acc))
 }
 "#;
     run_aot(source, "4950\n")
+}
+
+fn find_mir_fn<'a>(program: &'a lang_mir::Program, name: &str) -> Result<&'a Function, String> {
+    let suffix = format!("::{name}");
+    program
+        .functions
+        .iter()
+        .find(|f| f.name == name || f.name.ends_with(&suffix))
+        .ok_or_else(|| format!("missing MIR function '{name}'"))
+}
+
+fn reachable_runtime_calls(func: &Function) -> Vec<&'static str> {
+    let mut calls = Vec::new();
+    for bid in func.rpo() {
+        if let Some(block) = func.blocks.get(bid.0)
+            && let Some(Terminator::Invoke {
+                target: Target::Runtime(sym),
+                ..
+            }) = &block.terminator
+        {
+            calls.push(*sym);
+        }
+    }
+    calls
+}
+
+fn has_reachable_indirect_call(func: &Function) -> bool {
+    func.rpo().into_iter().any(|bid| {
+        func.blocks.get(bid.0).is_some_and(|block| {
+            matches!(
+                block.terminator,
+                Some(Terminator::Invoke {
+                    target: Target::Indirect { .. },
+                    ..
+                })
+            )
+        })
+    })
+}
+
+fn has_reachable_named_call(
+    program: &lang_mir::Program,
+    func: &Function,
+    callee_suffix: &str,
+) -> bool {
+    func.rpo().into_iter().any(|bid| {
+        func.blocks.get(bid.0).is_some_and(|block| {
+            let Some(Terminator::Invoke { target, .. }) = &block.terminator else {
+                return false;
+            };
+            let callee_id = match target {
+                Target::Function(fid) | Target::FunctionWithEnv { function: fid, .. } => *fid,
+                _ => return false,
+            };
+            program.functions.get(callee_id.0).is_some_and(|callee| {
+                callee.name == callee_suffix || callee.name.ends_with(callee_suffix)
+            })
+        })
+    })
+}
+
+#[test]
+fn abort_only_ctl_with_combinator_specializes_mir_and_unwinds_defer_and_derive_under_gc_stress()
+-> Result<(), String> {
+    let source = r#"
+use std/io
+use std/panic
+
+eff Stop {
+    ctl halt(val: int) -> never
+}
+
+type Cell = .{ val: int }
+
+fn sum_combinators(xs: []int) -> int {
+    var total = 0
+    Range::each(0, 10, \i -> {
+        total += i
+    })
+    Array::each(xs, \x -> {
+        total += x
+    })
+    total
+}
+
+fn find_with_abort_ctl(limit: int, xs: []int, mut log: []str) -> int {
+    with ctl Stop::halt = \v -> v
+    defer Array::push(mut log, "outer")
+    defer Array::push(mut log, "inner")
+    Range::each(0, limit, \i -> {
+        if i == 17 {
+            Stop::halt(i * 10)
+        }
+    })
+    Array::each(xs, \x -> {
+        if x == 42 {
+            Stop::halt(x * 10)
+        }
+    })
+    -1
+}
+
+fn derive_with_specialized_ctl_and_abort(base: Cell) -> new (int, int) {
+    let updated = derive(base, \mut d -> {
+        d.val = with {
+            ctl Stop::halt = \v -> v
+            Range::each(0, 50, \i -> {
+                if i == 17 {
+                    Stop::halt(i * 10)
+                }
+            })
+            -1
+        }
+    })
+    let aborted = Panic::recover(\-> {
+        derive(base, \mut d -> {
+            d.val = 999
+            let hit = with {
+                ctl Stop::halt = \v -> v
+                Range::each(0, 50, \i -> {
+                    if i == 17 {
+                        Stop::halt(i * 10)
+                    }
+                })
+                -1
+            }
+            if hit == 170 {
+                panic("abort draft")
+            }
+        })
+    })
+    match aborted {
+        Ok(_) -> (-1, -1)
+        Err(_) -> (updated.val, base.val)
+    }
+}
+
+fn main() @io -> () {
+    let xs = [10, 20, 42, 5]
+    let sum = sum_combinators(xs)
+    let mut log1: []str = []
+    let r1 = find_with_abort_ctl(100, xs, mut log1)
+    let mut log2: []str = []
+    let r2 = find_with_abort_ctl(10, xs, mut log2)
+    let mut log3: []str = []
+    let r3 = find_with_abort_ctl(5, [1, 2, 3], mut log3)
+    let (derived_val, base_val) = derive_with_specialized_ctl_and_abort(Cell.{ val: 10 })
+    let s1 = String::join(ref log1, ",")
+    let s2 = String::join(ref log2, ",")
+    let s3 = String::join(ref log3, ",")
+    Io::println("{sum}:{r1}:{s1}:{r2}:{s2}:{r3}:{s3}:{derived_val}:{base_val}")
+}
+"#;
+
+    // Part 1: Verify MIR closure devirtualization/inlining and abort-only `with ctl` specialization.
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), source.as_bytes().to_vec());
+    for (label, opt) in [("base", false), ("opt", true)] {
+        let mir = Driver
+            .with_options(CompileOptions {
+                opt_stack_promote: opt,
+                ..CompileOptions::default()
+            })
+            .lower(&pkg)
+            .map_err(|diags| format!("{label} MIR lower failed: {diags:?}"))?;
+
+        let sum_fn = find_mir_fn(&mir, "sum_combinators")?;
+        let sum_rt = reachable_runtime_calls(sum_fn);
+        if sum_rt.contains(&"lrt_closure")
+            || sum_rt.contains(&"lrt_closure_address")
+            || sum_rt.contains(&"lrt_closure_environment")
+            || has_reachable_indirect_call(sum_fn)
+        {
+            return Err(format!(
+                "{label} expected combinator closures devirtualized & eliminated in sum_combinators, got runtime calls: {sum_rt:?}"
+            ));
+        }
+        if has_reachable_named_call(&mir, sum_fn, "::Range::each")
+            || has_reachable_named_call(&mir, sum_fn, "::each")
+        {
+            return Err(format!(
+                "{label} expected Range::each and Array::each inlined in sum_combinators"
+            ));
+        }
+
+        let find_fn = find_mir_fn(&mir, "find_with_abort_ctl")?;
+        let find_rt = reachable_runtime_calls(find_fn);
+        if find_rt.contains(&"lrt_with_ctl_fast")
+            || find_rt.contains(&"lrt_with_ctl")
+            || find_rt.contains(&"lrt_perform_ctl")
+        {
+            return Err(format!(
+                "{label} expected abort-only ctl specialized away in find_with_abort_ctl, got runtime calls: {find_rt:?}"
+            ));
+        }
+        if has_reachable_named_call(&mir, find_fn, "::Range::each")
+            || has_reachable_named_call(&mir, find_fn, "::each")
+        {
+            return Err(format!(
+                "{label} expected Range::each and Array::each inlined in find_with_abort_ctl"
+            ));
+        }
+
+        let derive_fn = find_mir_fn(&mir, "derive_with_specialized_ctl_and_abort")?;
+        let derive_rt = reachable_runtime_calls(derive_fn);
+        if derive_rt.contains(&"lrt_with_ctl_fast")
+            || derive_rt.contains(&"lrt_with_ctl")
+            || derive_rt.contains(&"lrt_perform_ctl")
+        {
+            return Err(format!(
+                "{label} expected local abort-only ctl specialized away in derive_with_specialized_ctl_and_abort, got runtime calls: {derive_rt:?}"
+            ));
+        }
+        if has_reachable_named_call(&mir, derive_fn, "::Range::each") {
+            return Err(format!(
+                "{label} expected Range::each inlined in derive_with_specialized_ctl_and_abort"
+            ));
+        }
+    }
+
+    // Part 2: Execute AOT binary (both `base` and `opt`) under `RIL_GC_STRESS=1` to verify
+    // LIFO `defer` unwinding on specialized direct-jump abort and `derive` `DraftAbort` isolation.
+    run_aot(
+        source,
+        "122:170:inner,outer:420:inner,outer:-1:inner,outer:170:10\n",
+    )
 }

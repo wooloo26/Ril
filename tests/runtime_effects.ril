@@ -4,15 +4,16 @@
 -- @case static_proofs_and_proved_stdlib_runtime run-pass backend=both
 linear type Token(int)
 fn drop_tok(t: Token) -> int { t::_ }
-fn div_shift(a: int, d |> Proof::NonZero, k |> Proof::Nat) -> int { (a / d) << k }
-fn lower_bound(xs: []int, target: int) -> int |> Proof::WithinLen<xs> {
-    var lo = 0
-    var hi = len(xs)
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        if xs[mid] < target { lo = mid + 1 } else { hi = mid }
+fn div_shift(a: int, d |> NonZero, k |> Nat) -> int { (a / d) << k }
+fn lower_bound(xs: []int, target: int) -> int |> WithinLen<xs> {
+    recur 0..len(xs) as lo..hi WithinLen<lo, xs> {
+        if lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if xs[mid] < target { recur((mid + 1)..hi) } else { recur(lo..mid) }
+        } else {
+            lo
+        }
     }
-    lo
 }
 fn main() -> () {
     assert(div_shift(25, 5, 2) == 20)
@@ -37,8 +38,11 @@ fn main() -> () {
     Array::insert(mut toks, 0, Token::(42))
     let tok = Array::remove(mut toks, 0)
     assert(drop_tok(tok) == 42)
-    while let Some(rem) = Array::pop(mut toks) {
-        let _ = drop_tok(rem)
+    recur {
+        if let Some(rem) = Array::pop(mut toks) {
+            let _ = drop_tok(rem)
+            recur()
+        }
     }
 }
 
@@ -541,13 +545,13 @@ fn main() -> () {
 }
 
 -- @case proved_map_invariants_slice_and_unreachable_runtime run-pass backend=both
-proof type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
-proof type WindowLen = \xs: []int, a: int, b: int -> Proof::len(xs) == b - a
-type Port(int) |> Proof::Between<1, 65535>
+type ValidSpan = \s: .{ lo: int, hi: int } -> s.lo <= s.hi
+type WindowLen = \xs: []int, a: int, b: int -> Len<xs> == b - a
+type Port(int) |> Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 
-fn get_key(m: [str: int], k |> Proof::In<m>) -> int { m[k] }
-fn slice_window(xs: []int, a: int, b |> Proof::AtLeast<a>) -> new []int |> WindowLen<a, b> {
+fn get_key(m: [str: int], k |> In<m>) -> int { m[k] }
+fn slice_window(xs: []int, a: int, b |> AtLeast<a>) -> new []int |> WindowLen<a, b> {
     if 0 <= a && b <= len(xs) {
         xs[a..b]
     } else {
@@ -559,9 +563,14 @@ fn main() -> () {
     let mut scores: [str: int] = ["ada": 10]
     scores["grace"] = 20
     scores["ada"] += 5
-    var sum = 0
-    for ref scores as (k, _) {
-        sum += scores[k]
+    let entries = Map::entries(ref scores)
+    let sum = recur 0..len(entries) as i..end, 0 as acc {
+        if i < end {
+            let (_, v) = entries[i]
+            recur((i + 1)..end, acc + v)
+        } else {
+            acc
+        }
     }
     assert(sum == 35 && get_key(clone(ref scores), "ada") == 15)
 
@@ -636,13 +645,13 @@ fn main() -> () {
 }
 
 -- @case effect_op_dbm_static_proof_roundtrip run-pass backend=both
-proof type Below = \x: int, hi: int -> 0 <= x && x < hi
+type Below = \x: int, hi: int -> 0 <= x && x < hi
 eff Rand {
-    fn next_below(hi |> Proof::Positive) -> int |> Below<hi>
-    ctl ask_below(hi |> Proof::Positive) -> int |> Below<hi>
+    fn next_below(hi |> Positive) -> int |> Below<hi>
+    ctl ask_below(hi |> Positive) -> int |> Below<hi>
 }
 
-fn pick_both<T>(xs: []T |> Proof::NonEmpty) @Rand &return(xs) -> new (T, T) {
+fn pick_both<T>(xs: []T |> NonEmpty) @Rand &return(xs) -> new (T, T) {
     let i = Rand::next_below(len(xs))
     let j = Rand::ask_below(len(xs))
     (xs[i], xs[j])

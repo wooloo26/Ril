@@ -30,8 +30,6 @@ impl Checker<'_> {
         let mut env = Env::new(file, def.scope);
         if function.is_meta {
             env.phase = Phase::MetaValue;
-        } else if function.is_proof {
-            env.phase = Phase::Proof;
         }
         if let Some(parameter) = function
             .generics
@@ -133,13 +131,10 @@ impl Checker<'_> {
         let mut local = env.clone();
         local.phase = if fun.is_meta {
             Phase::MetaValue
-        } else if fun.is_proof {
-            Phase::Proof
         } else {
             Phase::Runtime
         };
         if !fun.is_meta
-            && !fun.is_proof
             && (!fun.generics.is_empty() || fun.signature.params.iter().any(|param| param.is_meta))
         {
             local.staging_owner = Some(fun.name.span);
@@ -167,36 +162,6 @@ impl Checker<'_> {
                 || !call.state.is_empty()
             {
                 self.error(Code::E0813, span, "meta fn must be pure");
-            }
-        } else if fun.is_proof {
-            if call.result.contains_type_value() {
-                self.error(Code::E0812, span, "proof fn cannot return a type value");
-            }
-            if call.open_effects
-                || call.direct_open_effects
-                || call.open_state
-                || !call.effects.is_empty()
-                || !call.effect_vars.is_empty()
-                || !call.state.is_empty()
-            {
-                self.error(Code::E0813, span, "proof fn must be pure");
-            }
-            for (syntax_param, param) in fun.signature.params.iter().zip(&call.parameters) {
-                if param.mode != Mode::Plain {
-                    let pspan = syntax_param.name.as_ref().map_or(span, |n| n.span);
-                    self.error(
-                        Code::E0401,
-                        pspan,
-                        "proof fn forbids non-plain parameter modes",
-                    );
-                }
-            }
-            if fun.signature.result_mode != Mode::Plain {
-                self.error(
-                    Code::E0546,
-                    span,
-                    "proof fn forbids return mode annotations",
-                );
             }
         } else if call.result.contains_type_value() {
             self.error(
@@ -328,42 +293,37 @@ impl Checker<'_> {
             }
         }
         for wp in &fun.signature.where_proofs {
-            self.check_where_proof(&mut local, &wp.path);
-            if wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
-                local.exit_where_proofs.push(wp.path.clone());
+            self.check_where_pred(&mut local, &wp.pred);
+            if wp.is_exit {
+                match &wp.pred {
+                    syntax::RefinementPred::Named(path)
+                        if self.hir.resolve_static_proof_guard(path).is_some() =>
+                    {
+                        local.exit_where_proofs.push(wp.pred.clone());
+                    }
+                    syntax::RefinementPred::Expr(_) => {
+                        local.exit_where_proofs.push(wp.pred.clone());
+                    }
+                    _ => {}
+                }
             }
         }
+        self.validate_implicit_indices(local.file, &fun.signature);
         self.collect_export_proofs(local.file, id, fun);
-        if let Some(rank_expr) = fun.rank {
-            let formal_ids: Vec<Option<DefinitionId>> = fun
-                .signature
-                .params
-                .iter()
-                .map(|p| p.name.as_ref().and_then(|n| self.resolve(n.span)))
-                .collect();
-            if self
-                .snapshot_and_verify_rank(&mut local, rank_expr, fun.name.span)
-                .is_some()
-            {
-                local.active_fn_rank = Some((id, local.file, formal_ids, rank_expr));
-            }
-        }
         if let Some(body) = fun.body {
-            let diags_before_body = self.diagnostics.len();
             let prev_captured = std::mem::take(&mut self.captured_locals);
             self.collect_captured_locals(local.file, body);
             local.return_scope = Some(self.ast(local.file).expr(body).span);
-            local.checking_fn_tail =
-                !local.return_proofs.is_empty() || !local.exit_where_proofs.is_empty();
+            let result_has_refinement = matches!(
+                self.normalize(&call.result),
+                Ty::Refined(_, _) | Ty::Literal(_)
+            );
+            local.checking_fn_tail = !local.return_proofs.is_empty()
+                || !local.exit_where_proofs.is_empty()
+                || result_has_refinement;
             self.expect(&mut local, body, &call.result);
             local.checking_fn_tail = false;
             self.captured_locals = prev_captured;
-            if fun.rank.is_some()
-                && local.active_fn_rank.is_some()
-                && self.diagnostics.len() == diags_before_body
-            {
-                self.proved_terminating_fns.insert(id);
-            }
         }
     }
 
@@ -393,17 +353,17 @@ impl Checker<'_> {
                     self.collect_captured_locals(file, *n);
                 }
             }
-            syntax::Expr::While {
-                condition, body, ..
-            } => {
-                let (syntax::Condition::Expr(e) | syntax::Condition::Binding { value: e, .. }) =
-                    condition;
-                self.collect_captured_locals(file, *e);
+            syntax::Expr::RecurLoop { inits, spec, body } => {
+                for init in inits {
+                    self.collect_captured_locals(file, init.value);
+                }
+                self.collect_captured_block(file, &[], &spec.helpers);
                 self.collect_captured_locals(file, *body);
             }
-            syntax::Expr::For { iterable, body, .. } => {
-                self.collect_captured_locals(file, *iterable);
-                self.collect_captured_locals(file, *body);
+            syntax::Expr::RecurJump { args } => {
+                for &arg in args {
+                    self.collect_captured_locals(file, arg);
+                }
             }
             syntax::Expr::Match { value, arms, .. } => {
                 self.collect_captured_locals(file, *value);
@@ -412,6 +372,22 @@ impl Checker<'_> {
                         self.collect_captured_locals(file, g);
                     }
                     self.collect_captured_locals(file, arm.body);
+                }
+            }
+            syntax::Expr::GuardMatch { arms, helpers, .. } => {
+                self.collect_captured_block(file, &[], helpers);
+                for arm in arms {
+                    match arm {
+                        syntax::GuardArm::Else(b) => self.collect_captured_locals(file, *b),
+                        syntax::GuardArm::Let { value, body, .. } => {
+                            self.collect_captured_locals(file, *value);
+                            self.collect_captured_locals(file, *body);
+                        }
+                        syntax::GuardArm::Cond { condition, body } => {
+                            self.collect_captured_locals(file, *condition);
+                            self.collect_captured_locals(file, *body);
+                        }
+                    }
                 }
             }
             syntax::Expr::With {
@@ -548,7 +524,11 @@ impl Checker<'_> {
                     env
                 };
                 let expect = if let Some(ty) = ty {
-                    Some(self.type_expr(local, *ty))
+                    let resolved = self.type_expr(local, *ty);
+                    if !local.shadow {
+                        self.check_stable_refinements(&resolved, self.ast(local.file).ty(*ty).span);
+                    }
+                    Some(resolved)
                 } else if let Some(first_guard) = guards.first()
                     && let Some(tf_id) = self.hir.resolve_static_proof_guard(first_guard)
                 {
@@ -561,8 +541,79 @@ impl Checker<'_> {
                 } else {
                     None
                 };
+                let binding_refinement_target = if fallback.is_some()
+                    && let Some(ref ty) = expect
+                {
+                    let norm_ty = self.normalize(ty);
+                    match &norm_ty {
+                        Ty::Refined(..) | Ty::Literal(_) => Some(norm_ty),
+                        Ty::Adt(adt)
+                            if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque)
+                                && self.has_type_invariants(adt.definition) =>
+                        {
+                            Some(norm_ty)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
                 let inferred = match (value, &expect) {
-                    (Some(expr), Some(ty)) => self.receive(local, *expr, ty),
+                    (Some(expr), Some(ty)) => {
+                        if let Some(ref ref_target) = binding_refinement_target {
+                            let val_ty = self.expr(local, *expr, None);
+                            let val_norm = self.normalize(&val_ty);
+                            let fits_refinement = match ref_target {
+                                Ty::Adt(adt) => {
+                                    self.fits(local, &val_norm, ref_target)
+                                        || self.representation(local, adt).is_some_and(|rep| {
+                                            self.fits(local, &val_norm, &rep.erased_base())
+                                        })
+                                }
+                                _ => self.fits(local, &val_norm, &ref_target.erased_base()),
+                            };
+                            if !fits_refinement {
+                                let expr_span = self.ast(local.file).expr(*expr).span;
+                                self.require(local, expr_span, &val_norm, ref_target);
+                            }
+                            if !local.shadow {
+                                let pat_span = self.ast(local.file).pattern(*pattern).span;
+                                match self.lower_ty_to_decidable_check(local, ref_target, pat_span)
+                                {
+                                    Ok(check) => {
+                                        self.pattern_checks.insert(node.span, check);
+                                    }
+                                    Err(code) => {
+                                        self.error(
+                                            code,
+                                            pat_span,
+                                            if code == Code::E0817 {
+                                                "refinement pattern cannot depend on an erased index; bind a runtime value instead"
+                                            } else {
+                                                "refinement type is not runtime-decidable in a pattern; use an explicit guard or runtime check"
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            ref_target.clone()
+                        } else {
+                            let res = self.receive(local, *expr, ty);
+                            if !local.shadow
+                                && matches!(self.normalize(ty), Ty::Refined(..) | Ty::Literal(_))
+                            {
+                                let expr_span = self.ast(local.file).expr(*expr).span;
+                                self.verify_ty_refinements(
+                                    local,
+                                    *expr,
+                                    ty,
+                                    expr_span,
+                                    "binding value does not satisfy refined type",
+                                );
+                            }
+                            res
+                        }
+                    }
                     (Some(expr), None) => self.expr(local, *expr, None),
                     (None, Some(ty)) => ty.clone(),
                     (None, None) => Ty::Unknown,
@@ -726,6 +777,12 @@ impl Checker<'_> {
                         }
                         let representation = self.type_expr(&mut local, *ty);
                         local.allow_domain = prev_domain;
+                        if !local.shadow {
+                            self.check_stable_refinements(
+                                &representation,
+                                self.ast(local.file).ty(*ty).span,
+                            );
+                        }
                         if matches!(
                             decl.kind,
                             lang_syntax::syntax::TypeKind::Nominal
@@ -781,7 +838,11 @@ impl Checker<'_> {
                                 self.record_adts.insert(id);
                             }
                             self.nominal_layouts.insert(id, representation.clone());
-                            if !decl.guards.is_empty() {
+                            let rep_has_refinement = matches!(
+                                self.normalize(&representation),
+                                Ty::Refined(..) | Ty::Literal(_)
+                            );
+                            if !decl.guards.is_empty() || rep_has_refinement {
                                 if self.contains_live_member_schema_deep(
                                     &local,
                                     &representation,
@@ -844,11 +905,7 @@ impl Checker<'_> {
                         }
                     }
                     TypeDefinition::Function(params, body) => {
-                        local.phase = if decl.is_proof {
-                            Phase::Proof
-                        } else {
-                            Phase::TypeEval
-                        };
+                        local.phase = Phase::TypeEval;
                         local.checking_type_template = true;
                         // Style A well-formedness: if a type function starts with a value
                         // parameter, all value parameters must precede trailing type parameters,
@@ -888,30 +945,30 @@ impl Checker<'_> {
                         self.generic_env(&mut local, params);
                         let ty = self.expr(&mut local, *body, None);
                         let norm = self.normalize(&ty);
-                        if decl.is_proof {
-                            if !matches!(norm, Ty::Bool | Ty::Never | Ty::Unknown | Ty::Infer(_)) {
-                                self.error(
-                                    Code::E0306,
-                                    self.ast(local.file).expr(*body).span,
-                                    "proof type must return `bool`",
-                                );
-                            }
-                        } else if matches!(norm, Ty::Bool) {
-                            self.error(
-                                Code::E0306,
-                                self.ast(local.file).expr(*body).span,
-                                "boolean proof predicates must be declared with `proof type`",
-                            );
-                        } else if !matches!(
+                        if !matches!(
                             norm,
-                            Ty::TypeValue(_) | Ty::Never | Ty::Unknown | Ty::Infer(_)
+                            Ty::TypeValue(_)
+                                | Ty::Bool
+                                | Ty::Int
+                                | Ty::Str
+                                | Ty::Bytes
+                                | Ty::Never
+                                | Ty::Unknown
+                                | Ty::Infer(_)
                         ) {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.file).expr(*body).span,
-                                "type function must return a type value `<T>`",
+                                "type function must return a type value `<T>` or an erased scalar value (`bool`, `int`, `str`, `bytes`)",
                             );
                         }
+                    }
+                    TypeDefinition::BuiltinFunction(params, ret) => {
+                        local.phase = Phase::TypeEval;
+                        local.checking_type_template = true;
+                        self.validate_defaults(&local, params);
+                        self.generic_env(&mut local, params);
+                        let _ = self.type_expr(&mut local, *ret);
                     }
                     TypeDefinition::Opaque => {
                         if decl.kind == lang_syntax::syntax::TypeKind::Nominal
@@ -942,6 +999,7 @@ impl Checker<'_> {
                     _ => false,
                 });
                 defer_env.refinements.call_proofs.clear();
+                defer_env.recur_frame = None;
                 self.expect(&mut defer_env, *expr, &Ty::Unit);
                 env.merge_effects_from(&defer_env);
                 env.active_defers.push(*expr);
@@ -1146,15 +1204,13 @@ impl Checker<'_> {
                 let call = self.declare_function(id);
                 if !callee
                     && (self.is_meta_fn(id)
-                        || self.is_proof_fn(id)
                         || call.parameters.iter().any(|parameter| parameter.is_meta))
                 {
-                    let msg = if self.is_proof_fn(id) {
-                        "proof fn cannot be used as a first-class runtime callable"
-                    } else {
-                        "meta fn requires direct saturated application"
-                    };
-                    self.error(Code::E0810, span, msg);
+                    self.error(
+                        Code::E0810,
+                        span,
+                        "meta fn requires direct saturated application",
+                    );
                 } else if !callee && call.has_open_effect_param() {
                     self.error(
                         Code::E0534,
@@ -1231,13 +1287,12 @@ impl Checker<'_> {
                     )
                 {
                     let call = self.declare_function(id);
-                    if !callee && (self.is_meta_fn(id) || self.is_proof_fn(id)) {
-                        let msg = if self.is_proof_fn(id) {
-                            "proof fn cannot be used as a first-class runtime callable"
-                        } else {
-                            "meta fn requires direct saturated application"
-                        };
-                        self.error(Code::E0810, span, msg);
+                    if !callee && self.is_meta_fn(id) {
+                        self.error(
+                            Code::E0810,
+                            span,
+                            "meta fn requires direct saturated application",
+                        );
                     } else if !callee && call.has_open_effect_param() {
                         self.error(
                             Code::E0534,
@@ -1290,7 +1345,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            syntax::Pattern::Subset { binding, .. } => {
+            syntax::Pattern::Subset { binding, .. }
+            | syntax::Pattern::Typed {
+                pattern: binding, ..
+            } => {
                 self.collect_pattern_defs(env, *binding, out);
             }
             _ => {}
@@ -1310,13 +1368,6 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         def.stmt.is_some_and(|stmt| {
             matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_meta)
-        })
-    }
-
-    pub(in crate::ty) fn is_proof_fn(&self, id: DefinitionId) -> bool {
-        let def = self.hir.definition(id);
-        def.stmt.is_some_and(|stmt| {
-            matches!(&self.ast(def.name.span.file).stmt(stmt).value.kind, StmtKind::Function(fun) if fun.is_proof)
         })
     }
 }

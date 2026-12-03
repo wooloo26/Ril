@@ -303,7 +303,12 @@ fn out_val(o: Out) -> int { match o { Out::Frozen(s) -> s.item.count + 100; Out:
 fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
 fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
 fn extend(mut items: []Action) -> () {
-    for 0..2 as _ { Array::push(mut items, count) }
+    recur 0..2 as i..end {
+        if i < end {
+            Array::push(mut items, count)
+            recur((i + 1)..end)
+        }
+    }
     Array::push(mut items, freeze)
 }
 fn main() -> () {
@@ -377,11 +382,17 @@ fn batch(flag: bool) -> new []!<int, str> {
     if flag { [Ok(2), Err("skip"), Ok(3)] } else { [] }
 }
 fn total(flag: bool) -> int {
-    var sum = 0
-    for batch(flag) as item {
-        match item { Ok(n) -> { sum += n }; Err(_) -> continue }
+    let items = batch(flag)
+    recur 0..len(items) as i..end, 0 as sum {
+        if i < end {
+            match items[i] {
+                Ok(n) -> recur((i + 1)..end, sum + n)
+                Err(_) -> recur((i + 1)..end, sum)
+            }
+        } else {
+            sum
+        }
     }
-    sum
 }
 fn main() -> () {
     assert(total(true) == 5 && total(false) == 0)
@@ -405,14 +416,17 @@ fn main() -> () {
     let mut initial = Cell.{ count: 0 }
     initial.count += 1
     var ^mut previous = initial
-    for 0..4 as i {
-        let mut moved = {
-            let mut fresh = Cell.{ count: i }
-            copy(mut fresh, ref previous)
-            fresh
+    recur 0..4 as i..end {
+        if i < end {
+            let mut moved = {
+                let mut fresh = Cell.{ count: i }
+                copy(mut fresh, ref previous)
+                fresh
+            }
+            previous = ^mut moved
+            previous.count += 1
+            recur((i + 1)..end)
         }
-        previous = ^mut moved
-        previous.count += 1
     }
     assert(previous.count == 5 && initial.count == 1)
 }
@@ -420,9 +434,13 @@ fn main() -> () {
 -- @case loops_can_grow_recursive_immutable_data run-pass backend=both
 type Tree { Leaf(int); Fork(Tree, Tree) }
 fn grow(count: int) -> Tree {
-    var tree = Tree::Leaf(1)
-    for 0..count as _ { tree = Tree::Fork(tree, tree) }
-    tree
+    recur 0..count as i..end, Tree::Leaf(1) as tree {
+        if i < end {
+            recur((i + 1)..end, Tree::Fork(tree, tree))
+        } else {
+            tree
+        }
+    }
 }
 fn main() -> () {
     match grow(80) {
@@ -440,10 +458,13 @@ fn read(count: int) -> int {
     let mut initial = Node::(.{ value: 7, next: Some(^mut tail) })
     initial.value += 1
     var ^mut head = initial
-    for 0..count as i {
-        let mut node = Node::(.{ value: i, next: Some(^mut head) })
-        node.value += 1
-        head = ^mut node
+    recur 0..count as i..end {
+        if i < end {
+            let mut node = Node::(.{ value: i, next: Some(^mut head) })
+            node.value += 1
+            head = ^mut node
+            recur((i + 1)..end)
+        }
     }
     head.value += 1
     let mut spare = Node::(.{ value: 0, next: None })
@@ -462,10 +483,13 @@ fn main() -> () { assert(read(80) == 78) }
 type Link(.{ var value: int, var ^mut next: ?Link })
 fn build(^mut tail: Link, count: int) &^mut &return(^mut tail) -> new Link {
     var ^mut head = tail
-    for 0..count as i {
-        let mut node = Link::(.{ value: i, next: Some(^mut head) })
-        node.value += 1
-        head = ^mut node
+    recur 0..count as i..end {
+        if i < end {
+            let mut node = Link::(.{ value: i, next: Some(^mut head) })
+            node.value += 1
+            head = ^mut node
+            recur((i + 1)..end)
+        }
     }
     head.value += 1
     Link::(.{ value: 0, next: Some(^mut head) })
@@ -851,13 +875,13 @@ fn main() @io -> () {
 -- @expect-stdout 15
 use std/io
 fn sum(limit: int) -> int {
-    var total = 0
-    var i = 1
-    while i <= limit {
-        total += i
-        i += 1
+    recur 1..=limit as i..=end, 0 as total {
+        if i <= end {
+            recur((i + 1)..=end, total + i)
+        } else {
+            total
+        }
     }
-    total
 }
 fn main() @io -> () {
     let choose = sum(5)
@@ -965,16 +989,16 @@ fn main() @io -> () {
 -- @expect-stdout 5
 use std/io
 type Span = .{ low: int, high: int }
-proof type NonEmptySpan = \s: Span -> s.low < s.high
-proof type Below = \x: int, hi: int -> x < hi
+type NonEmptySpan = \s: Span -> s.low < s.high
+type Below = \x: int, hi: int -> x < hi
 
 fn create(low |> Below<high>, high: int) -> new Span |> NonEmptySpan {
     Span.{ low, high }
 }
 
 fn main() @io -> () {
-    let low |> Proof::Nat = 2
-    let high: int |> Proof::Positive = 5
+    let low |> Nat = 2
+    let high: int |> Positive = 5
     let span = create(low, high)
     Io::println("{span.high}")
 }
@@ -1008,15 +1032,6 @@ fn main() -> () {
     assert(missing?[panic("index must be skipped")] == None)
     assert(present?[1] == Some(7))
     assert(present?[3] == None)
-}
-
--- @case result_fallback_calls_a_first_class_function_lazily run-pass backend=both
-fn recover(error: str) -> int { len(error) }
-fn main() -> () {
-    let rejected: !<int, str> = Err("failure")
-    let accepted: !<int, str> = Ok(2)
-    assert((rejected ?? recover) == 7)
-    assert((accepted ?? \_ -> panic("fallback must be skipped")) == 2)
 }
 
 -- @case utf8_and_unicode_scalar_helpers_match_static_and_native run-pass backend=both
@@ -1106,14 +1121,24 @@ fn main() -> () {
 -- @case map_iteration_yields_key_value_pairs run-pass backend=both
 fn main() -> () {
     let table = [(3, "x"): 10, (4, "y"): 20, (3, "x"): 30]
-    var weighted = 0
-    for table as ((i, label), amount) {
-        assert((i == 3 && label == "x") || (i == 4 && label == "y"))
-        weighted += i * amount
+    let entries = Map::entries(table)
+    let weighted = recur 0..len(entries) as idx..end, 0 as acc {
+        if idx < end {
+            let ((i, label), amount) = entries[idx]
+            assert((i == 3 && label == "x") || (i == 4 && label == "y"))
+            recur((idx + 1)..end, acc + i * amount)
+        } else {
+            acc
+        }
     }
     assert(weighted == 170)
-    for [4: 5] as (key, value) {
-        assert(key == 4 && value == 5)
+    let single = Map::entries([4: 5])
+    recur 0..len(single) as idx..end {
+        if idx < end {
+            let (key, value) = single[idx]
+            assert(key == 4 && value == 5)
+            recur((idx + 1)..end)
+        }
     }
 }
 
@@ -1122,11 +1147,18 @@ fn batch(flag: bool) -> new [str: !<int, str>] {
     if flag { ["one": Ok(1), "skip": Err("bad"), "two": Ok(2)] } else { [:] }
 }
 fn total(flag: bool) -> int {
-    var acc = 0
-    for batch(flag) as (_, value) {
-        match value { Ok(n) -> { acc += n }; Err(_) -> continue }
+    let entries = Map::entries(batch(flag))
+    recur 0..len(entries) as i..end, 0 as acc {
+        if i < end {
+            let (_, value) = entries[i]
+            match value {
+                Ok(n) -> recur((i + 1)..end, acc + n)
+                Err(_) -> recur((i + 1)..end, acc)
+            }
+        } else {
+            acc
+        }
     }
-    acc
 }
 fn main() -> () { assert(total(true) == 3 && total(false) == 0) }
 
@@ -1497,18 +1529,46 @@ fn main() -> () {
     assert(Map::contains(ref pool, "a") && !Map::contains(ref pool, "z"))
     assert(Map::keys(ref pool) == ["a", "b"])
 
-    for mut pool as (_, conn) {
-        Net::send(mut conn, 7)
+    let ks = Map::keys(ref pool)
+    recur 0..len(ks) as i..end {
+        if i < end {
+            let k = ks[i]
+            if let Some(conn) = Map::remove(mut pool, k) {
+                let mut c = conn
+                Net::send(mut c, 7)
+                if let Some(old) = Map::replace(mut pool, k, c) {
+                    let _ = Net::close(old)
+                }
+            }
+            recur((i + 1)..end)
+        }
     }
-    var id_sum = 0
-    for ref pool as (_, conn) {
-        id_sum = id_sum + Net::id(ref conn)
+    let ks2 = Map::keys(ref pool)
+    let id_sum = recur 0..len(ks2) as i..end, 0 as acc {
+        if i < end {
+            let k = ks2[i]
+            let next = if let Some(conn) = Map::remove(mut pool, k) {
+                let id = Net::id(ref conn)
+                if let Some(old) = Map::replace(mut pool, k, conn) {
+                    let _ = Net::close(old)
+                }
+                acc + id
+            } else {
+                acc
+            }
+            recur((i + 1)..end, next)
+        } else {
+            acc
+        }
     }
     assert(id_sum == 30)
 
-    var sent_sum = 0
-    while let Some((_, conn)) = Map::pop_entry(mut pool) {
-        sent_sum = sent_sum + Net::close(conn)
+    let sent_sum = recur 0 as acc {
+        if let Some((_, conn)) = Map::pop_entry(mut pool) {
+            recur(acc + Net::close(conn))
+        } else {
+            acc
+        }
     }
     assert(sent_sum == 14 && len(ref pool) == 0)
 
@@ -1773,4 +1833,139 @@ fn main() -> () {
     assert(Map::map_values(m1, \v -> v * 10) == ["a": 10, "b": 20])
     assert(Map::filter(m1, \_, v -> v > 1) == ["b": 2])
     assert(Map::merge(m1, m2) == ["a": 1, "b": 20, "c": 30])
+}
+
+-- @case phase2_guard_match_and_refinement_patterns_runtime run-pass
+type Port(1..=65535)
+
+fn classify(x: int, opt: ?int) -> str {
+    match {
+        x < 0 -> "neg"
+        let Some(v) = opt -> "some:{v}"
+        x == 0 -> "zero"
+        else -> "pos"
+    }
+}
+
+fn validate_port(raw: int) -> int {
+    let p: Port = raw else {
+        return -1
+    }
+    p::_
+}
+
+fn safe_lookup(xs: []int, raw: int) -> int {
+    let n = len(xs)
+    match raw {
+        i: 0..n -> xs[i]
+        _ -> -1
+    }
+}
+
+fn main() -> () {
+    assert(classify(-5, Some(1)) == "neg")
+    assert(classify(1, Some(42)) == "some:42")
+    assert(classify(0, None) == "zero")
+    assert(classify(9, None) == "pos")
+
+    assert(validate_port(80) == 80)
+    assert(validate_port(0) == -1)
+    assert(validate_port(70000) == -1)
+
+    let xs = [10, 20, 30]
+    assert(safe_lookup(xs, 0) == 10)
+    assert(safe_lookup(xs, 2) == 30)
+    assert(safe_lookup(xs, -1) == -1)
+    assert(safe_lookup(xs, 3) == -1)
+}
+
+-- @case phase3_recur_runtime_binary_search_defer_and_combinators run-pass
+meta fn meta_sum(n: int) -> int {
+    recur 0..n as i..end, 0 as acc {
+        if i >= end {
+            acc
+        } else {
+            recur((i + 1)..end, acc + i)
+        }
+    }
+}
+
+fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
+    recur 0..len(xs) as lo..hi {
+        match {
+            lo >= hi -> None
+            xs[mid] == target -> Some(mid)
+            xs[mid] < target -> recur((mid + 1)..hi)
+            else -> recur(lo..mid)
+        where
+            let mid = lo + (hi - lo) / 2
+        }
+    }
+}
+
+fn sum_some(xs: []?int) -> int {
+    recur 0..len(xs) as i..n, 0 as acc {
+        if i >= n {
+            acc
+        } else {
+            let Some(v) = xs[i] else {
+                recur((i + 1)..n, acc)
+            }
+            recur((i + 1)..n, acc + v)
+        }
+    }
+}
+
+fn recur_defer_lifo() -> new []int {
+    let mut log: []int = []
+    recur 0..3 as i..end {
+        if i < end {
+            defer Array::push(mut log, i * 10 + 1)
+            defer Array::push(mut log, i * 10 + 2)
+            Array::push(mut log, i * 10)
+            recur((i + 1)..end)
+        }
+    }
+    log
+}
+
+fn main() -> () {
+    assert(meta meta_sum(5) == 10)
+
+    let sorted = [10, 20, 30, 40, 50]
+    assert(binary_search(sorted, 30) == Some(2))
+    assert(binary_search(sorted, 10) == Some(0))
+    assert(binary_search(sorted, 50) == Some(4))
+    assert(binary_search(sorted, 25) == None)
+
+    assert(sum_some([Some(1), None, Some(2), None, Some(3)]) == 6)
+
+    -- Verify per-iteration LIFO defer ordering on every recur(...) jump:
+    assert(recur_defer_lifo() == [0, 2, 1, 10, 12, 11, 20, 22, 21])
+
+    -- Verify Range::{each, each_inclusive, fold}, Array::{each, each_indexed, build}, Map::each:
+    assert(Range::fold(1, 6, 0, \acc, x -> acc + x) == 15)
+
+    let mut visited: []int = []
+    Range::each(0, 4, \i -> Array::push(mut visited, i))
+    assert(visited == [0, 1, 2, 3])
+
+    let mut inc: []int = []
+    Range::each_inclusive(1, 3, \i -> Array::push(mut inc, i))
+    assert(inc == [1, 2, 3])
+
+    let squares = Array::build(4, \i -> i * i)
+    assert(squares == [0, 1, 4, 9])
+
+    var weighted = 0
+    Array::each_indexed(squares, \i, v -> {
+        weighted += i * v
+    })
+    assert(weighted == 0 * 0 + 1 * 1 + 2 * 4 + 3 * 9)
+
+    var map_sum = 0
+    Map::each(["a": 10, "b": 20], \_, v -> {
+        map_sum += v
+    })
+    assert(map_sum == 30)
 }

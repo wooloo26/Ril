@@ -13,7 +13,7 @@ const MAX_FM_PAIRS: usize = 256;
 
 /// A statically tracked variable or nested field/tuple/inner path.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub(super) struct Place {
+pub struct Place {
     pub(super) root: DefinitionId,
     pub(super) path: Vec<String>,
 }
@@ -1434,6 +1434,35 @@ impl Dbm {
         false
     }
 
+    /// Returns `true` iff `lhs` has a finite upper bound `lhs <= rhs + c` against a loop-invariant atom `rhs`
+    /// (i.e., `Zero`, an `EntryLen`, or a `Val`/`Len` whose root is not in `varying_roots`).
+    pub(super) fn has_upper_bound_atom(
+        &self,
+        lhs: &Atom,
+        varying_roots: &std::collections::HashSet<DefinitionId>,
+    ) -> bool {
+        if self.unsat {
+            return true;
+        }
+        let Some(u) = self.atom_idx(lhs) else {
+            return false;
+        };
+        for (v, atom) in self.atoms.iter().enumerate() {
+            if v == u {
+                continue;
+            }
+            let invariant = match atom {
+                Atom::Zero | Atom::EntryVal(_) | Atom::EntryLen(_) => true,
+                Atom::Val(p) | Atom::Len(p) => !varying_roots.contains(&p.root),
+                _ => false,
+            };
+            if invariant && self.get(u, v).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn entails_ne(&self, lhs: &Atom, rhs: &Atom, offset: i128) -> bool {
         if self.unsat {
             return true;
@@ -1809,243 +1838,6 @@ impl Dbm {
             }
         }
         out
-    }
-
-    /// Cousot-Cousot unclosed DBM widening: drops any edge whose upper bound grew.
-    pub(super) fn widen(prev: &Dbm, next: &Dbm) -> Dbm {
-        if prev.unsat {
-            return next.clone();
-        }
-        if next.unsat {
-            return prev.clone();
-        }
-        let mut out = Dbm::new();
-        out.next_temp = prev.next_temp.max(next.next_temp);
-        let mut common: Vec<(Atom, usize, usize)> = vec![(Atom::Zero, 0, 0)];
-        for (pi, atom) in prev.atoms.iter().enumerate().skip(1) {
-            if let Some(&ni) = next.index.get(atom) {
-                common.push((atom.clone(), pi, ni));
-            }
-        }
-        let n = common.len();
-        out.atoms = common.iter().map(|(at, _, _)| at.clone()).collect();
-        out.index = out
-            .atoms
-            .iter()
-            .enumerate()
-            .map(|(i, at)| (at.clone(), i))
-            .collect();
-        out.out_edges = vec![Vec::new(); n];
-        out.in_edges = vec![Vec::new(); n];
-        // `prev`'s potentials satisfy every kept edge `(i -> j, p_val)` from `prev`!
-        out.pot = common
-            .iter()
-            .map(|&(_, pi, _)| prev.pot.get(pi).copied().unwrap_or(0))
-            .collect();
-        for (i, &(_, pi, ni)) in common.iter().enumerate() {
-            let dp = prev.all_dists_from(pi);
-            let dn = next.all_dists_from(ni);
-            for (j, &(_, pj, nj)) in common.iter().enumerate() {
-                if i != j
-                    && let Some(p_val) = dp.get(pj).copied().flatten()
-                    && let Some(n_val) = dn.get(nj).copied().flatten()
-                    && n_val <= p_val
-                {
-                    out.upsert_edge(i, j, p_val);
-                }
-            }
-        }
-        for &(pu, pv, k) in &prev.non_equal {
-            if let (Some(at_u), Some(at_v)) = (prev.atoms.get(pu), prev.atoms.get(pv))
-                && let (Some(&ou), Some(&ov)) = (out.index.get(at_u), out.index.get(at_v))
-                && let Some(c) = Self::canonical_ne(ou, ov, k)
-                && let (Some(out_u), Some(out_v)) = (out.atoms.get(c.0), out.atoms.get(c.1))
-                && next.entails_ne(out_u, out_v, c.2)
-            {
-                out.non_equal.insert(c);
-            }
-        }
-        for &(pu, pv, pw, k) in &prev.sum_le {
-            if let (Some(at_u), Some(at_v), Some(at_w)) =
-                (prev.atoms.get(pu), prev.atoms.get(pv), prev.atoms.get(pw))
-                && let (Some(&ou), Some(&ov), Some(&ow)) = (
-                    out.index.get(at_u),
-                    out.index.get(at_v),
-                    out.index.get(at_w),
-                )
-                && next.has_sum_le(at_u, at_v, at_w, k)
-            {
-                let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
-                out.sum_le.insert((x, y, ow, k));
-            }
-        }
-        for &(pt, phi, plo, bonus) in &prev.diff_eq {
-            if let (Some(at_t), Some(at_hi), Some(at_lo)) =
-                (prev.atoms.get(pt), prev.atoms.get(phi), prev.atoms.get(plo))
-                && let (Some(&ot), Some(&ohi), Some(&olo)) = (
-                    out.index.get(at_t),
-                    out.index.get(at_hi),
-                    out.index.get(at_lo),
-                )
-                && next.has_diff_eq(at_t, at_hi, at_lo, bonus)
-            {
-                out.diff_eq.insert((ot, ohi, olo, bonus));
-            }
-        }
-        for (c, k) in &prev.contains {
-            if next.entails_contains(c, k) {
-                out.contains.insert((c.clone(), k.clone()));
-            }
-        }
-        for (c, k) in &prev.not_contains {
-            if next.entails_not_contains(c, k) {
-                out.not_contains.insert((c.clone(), k.clone()));
-            }
-        }
-        for (place, &val) in &prev.bool_facts {
-            if next.bool_facts.get(place) == Some(&val) {
-                out.bool_facts.insert(place.clone(), val);
-            }
-        }
-        for (terms, rhs) in &prev.lin_le {
-            let mut mapped_out = Vec::with_capacity(terms.len());
-            let mut mapped_atoms = Vec::with_capacity(terms.len());
-            let mut all_present = true;
-            for &(pu, c) in terms {
-                if let Some(at) = prev.atoms.get(pu)
-                    && let Some(&ou) = out.index.get(at)
-                {
-                    mapped_out.push((ou, c));
-                    mapped_atoms.push((at.clone(), c));
-                } else {
-                    all_present = false;
-                    break;
-                }
-            }
-            if all_present
-                && !mapped_out.is_empty()
-                && next.entails(&ProofPred::lin_le(mapped_atoms, *rhs))
-            {
-                let (canon, crhs) = canonicalize_lin_le(mapped_out, *rhs);
-                if !out.lin_le.contains(&(canon.clone(), crhs)) {
-                    out.lin_le.push((canon, crhs));
-                }
-            }
-        }
-        for &(pu, pv, pw) in &prev.mul_le {
-            if let (Some(at_u), Some(at_v), Some(at_w)) =
-                (prev.atoms.get(pu), prev.atoms.get(pv), prev.atoms.get(pw))
-                && let (Some(&ou), Some(&ov), Some(&ow)) = (
-                    out.index.get(at_u),
-                    out.index.get(at_v),
-                    out.index.get(at_w),
-                )
-                && next.entails_mul_le(at_u, at_v, at_w)
-            {
-                let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
-                out.mul_le.insert((x, y, ow));
-            }
-        }
-        for (at, fp) in &prev.float_facts {
-            if let Some(fnx) = next.float_facts.get(at) {
-                let joined = FloatFacts::join(fp, fnx);
-                if joined != FloatFacts::default() {
-                    out.float_facts.insert(at.clone(), joined);
-                }
-            }
-        }
-        for (e, t) in &prev.all_in_bounds {
-            if next.entails_all_in_bounds(e, t) {
-                out.all_in_bounds.insert((e.clone(), t.clone()));
-            }
-        }
-        for (k, v) in &prev.prod_eq {
-            if next.prod_eq.get(k) == Some(v) {
-                out.prod_eq.insert(k.clone(), v.clone());
-            }
-        }
-        out
-    }
-
-    /// Finalizes a widened DiffGraph by re-asserting `Len >= 0` axioms and propagating disequalities.
-    pub(super) fn closed(&self) -> Dbm {
-        let mut out = self.clone();
-        if out.unsat {
-            return out;
-        }
-        let n = out.n();
-        // Re-assert Len >= 0 axioms in case widening dropped them.
-        for i in 1..n {
-            if matches!(out.atoms.get(i), Some(Atom::Len(_))) {
-                out.add_le_idx(0, i, 0);
-            }
-        }
-        out.propagate_disequalities();
-        out
-    }
-
-    /// Returns true iff every constraint in `other` is entailed by `self` (`self <= other` in lattice).
-    pub(super) fn is_subsumed_by(&self, other: &Dbm) -> bool {
-        if self.unsat {
-            return true;
-        }
-        if other.unsat {
-            return false;
-        }
-        for (i, edges) in other.out_edges.iter().enumerate() {
-            let Some(ai) = other.atoms.get(i) else {
-                continue;
-            };
-            for &(j, bound) in edges {
-                if i == j {
-                    continue;
-                }
-                if let Some(aj) = other.atoms.get(j)
-                    && !self.entails_le(ai, aj, bound)
-                {
-                    return false;
-                }
-            }
-        }
-        for &(u, v, k) in &other.non_equal {
-            if let (Some(au), Some(av)) = (other.atoms.get(u), other.atoms.get(v))
-                && !self.entails_ne(au, av, k)
-            {
-                return false;
-            }
-        }
-        for &(u, v, w, k) in &other.sum_le {
-            if let (Some(au), Some(av), Some(aw)) =
-                (other.atoms.get(u), other.atoms.get(v), other.atoms.get(w))
-                && !self.has_sum_le(au, av, aw, k)
-            {
-                return false;
-            }
-        }
-        for &(t, hi, lo, bonus) in &other.diff_eq {
-            if let (Some(at), Some(ahi), Some(alo)) =
-                (other.atoms.get(t), other.atoms.get(hi), other.atoms.get(lo))
-                && !self.has_diff_eq(at, ahi, alo, bonus)
-            {
-                return false;
-            }
-        }
-        for (c, k) in &other.contains {
-            if !self.entails_contains(c, k) {
-                return false;
-            }
-        }
-        for (c, k) in &other.not_contains {
-            if !self.entails_not_contains(c, k) {
-                return false;
-            }
-        }
-        for (place, &val) in &other.bool_facts {
-            if self.bool_facts.get(place) != Some(&val) {
-                return false;
-            }
-        }
-        true
     }
 
     fn key_const_int(&self, atom: &Atom) -> Option<i128> {
@@ -2453,17 +2245,6 @@ impl Dbm {
             return false;
         };
         self.diff_eq.contains(&(ut, uhi, ulo, bonus))
-    }
-
-    /// If `target == hi - lo + 0` is recorded in `diff_eq`, returns `Some((hi, lo))`.
-    pub(super) fn find_diff_eq_operands(&self, target: &Atom) -> Option<(Atom, Atom)> {
-        let ut = self.atom_idx(target)?;
-        for &(t, uhi, ulo, bonus) in &self.diff_eq {
-            if t == ut && bonus == 0 {
-                return Some((self.atoms.get(uhi)?.clone(), self.atoms.get(ulo)?.clone()));
-            }
-        }
-        None
     }
 
     /// If `a == hi - b + bonus` (or symmetric), returns `Some((hi, bonus))` so `a + b == hi + bonus`.

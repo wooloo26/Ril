@@ -1,8 +1,20 @@
 -- Standard Array module: compiler primitives plus self-hosted Ril combinators.
 
 use std/core
-use std/core::(Err, None, Ok, Orderable, Ordering, Some)
-use std/proof::(AtMost, InBounds, Len, Nat, SameLen, WithinLen)
+use std/core::(
+    AtMost,
+    Err,
+    HasLen,
+    InBounds,
+    Nat,
+    None,
+    Ok,
+    Orderable,
+    Ordering,
+    SameLen,
+    Some,
+    WithinLen,
+)
 
 fn min_int(a: int, b: int) -> |> AtMost<a> |> AtMost<b> {
     if a <= b { a } else { b }
@@ -51,58 +63,67 @@ pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
 }
 
 -- Returns a new array containing `count` copies of `value`.
-pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> Len<count> {
+pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> HasLen<count> {
     let mut out: []T = []
-    for 0..count as _ {
-        push(mut out, value)
+    recur 0..count as i..end
+    where
+        (Core::Len<out> == i)
+        (i <= end)
+        (end == count)
+    {
+        if i < end {
+            push(mut out, value)
+            recur((i + 1)..end)
+        }
     }
     out
 }
 
 -- Removes every element from `xs` in place.
 pub fn clear<T>(mut xs: [via]T) -> () {
-    for 0..Core::len(ref xs) as _ {
-        let _ = pop(mut xs)
+    recur {
+        if let Some(_) = pop(mut xs) {
+            recur()
+        }
     }
 }
 
 -- Reverses the elements of `xs` in place. Supports `[via]T` including linear elements.
 pub fn reverse<T>(mut xs: [via]T) -> () {
     let n = Core::len(ref xs)
-    var i = 0
-    var j = n - 1
-    while i < j {
-        swap(mut xs, i, j)
-        i += 1
-        j -= 1
+    recur 0..n as i..end {
+        let j = end - 1
+        if i < j {
+            swap(mut xs, i, j)
+            recur((i + 1)..j)
+        }
     }
 }
 
 fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
     let n = Core::len(ref xs)
     let mut done: []bool = repeat(false, n)
-    var start = 0
-    var cur = -1
-    while start < n {
-        if cur < 0 {
-            if start < Core::len(ref done) && !done[start] {
-                cur = start
+    recur 0..n as start..end, -1 as cur {
+        if start < end {
+            if cur < 0 {
+                if start < Core::len(ref done) && !done[start] {
+                    recur(start..end, start)
+                } else {
+                    recur((start + 1)..end, cur)
+                }
+            } else if cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) &&
+                !done[cur] {
+                done[cur] = true
+                let next = perm[cur]
+                if next >= 0 && next < n && next < Core::len(ref done) && !done[next] {
+                    swap(mut xs, cur, next)
+                    recur(start..end, next)
+                } else {
+                    recur((start + 1)..end, -1)
+                }
             } else {
-                start += 1
+                recur((start + 1)..end, -1)
             }
-        } else if cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) && !done[cur] {
-            done[cur] = true
-            let next = perm[cur]
-            if next >= 0 && next < n && next < Core::len(ref done) && !done[next] {
-                swap(mut xs, cur, next)
-                cur = next
-            } else {
-                cur = -1
-                start += 1
-            }
-        } else {
-            cur = -1
-            start += 1
         }
     }
 }
@@ -120,37 +141,46 @@ fn merge_order_run<
         return ()
     }
     let mut merged: []int = []
-    var i = left
-    var j = mid
-    for 0..(right - left) as _ {
-        let take_right = if i < mid && j < right {
-            let ia = order[i]
-            let ib = order[j]
-            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
-                let a = xs[ia]
-                let b = xs[ib]
-                meta if <T> == <f64> {
-                    a > b || (b == b && !(a == a))
+    recur 0..(right - left) as step..total, left as i, mid as j
+    where
+        (i >= left)
+        (j >= mid)
+    {
+        if step < total {
+            let take_right = if i < mid && j < right {
+                let ia = order[i]
+                let ib = order[j]
+                if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
+                    let a = xs[ia]
+                    let b = xs[ib]
+                    meta if <T> == <f64> {
+                        a > b || (b == b && !(a == a))
+                    } else {
+                        a > b
+                    }
                 } else {
-                    a > b
+                    false
                 }
             } else {
-                false
+                i >= mid
             }
-        } else {
-            i >= mid
-        }
-        if take_right && j < right {
-            push(mut merged, order[j])
-            j += 1
-        } else if i < mid {
-            push(mut merged, order[i])
-            i += 1
+            if take_right && j < right {
+                push(mut merged, order[j])
+                recur((step + 1)..total, i, j + 1)
+            } else if i < mid {
+                push(mut merged, order[i])
+                recur((step + 1)..total, i + 1, j)
+            } else {
+                recur((step + 1)..total, i, j)
+            }
         }
     }
-    for 0..Core::len(ref merged) as k {
-        if left + k < Core::len(ref order) {
-            order[left + k] = merged[k]
+    recur 0..Core::len(ref merged) as k..m {
+        if k < m {
+            if left + k < Core::len(ref order) {
+                order[left + k] = merged[k]
+            }
+            recur((k + 1)..m)
         }
     }
 }
@@ -169,32 +199,41 @@ fn merge_order_run_by<
         return ()
     }
     let mut merged: []int = []
-    var i = left
-    var j = mid
-    for 0..(right - left) as _ {
-        let take_right = if i < mid && i < Core::len(ref order) && j < right &&
-            j < Core::len(ref order) {
-            let ia = order[i]
-            let ib = order[j]
-            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
-                cmp(xs[ia], xs[ib]) == Ordering::Greater
+    recur 0..(right - left) as step..total, left as i, mid as j
+    where
+        (i >= left)
+        (j >= mid)
+    {
+        if step < total {
+            let take_right = if i < mid && i < Core::len(ref order) && j < right &&
+                j < Core::len(ref order) {
+                let ia = order[i]
+                let ib = order[j]
+                if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
+                    cmp(xs[ia], xs[ib]) == Ordering::Greater
+                } else {
+                    false
+                }
             } else {
-                false
+                i >= mid
             }
-        } else {
-            i >= mid
-        }
-        if take_right && j < right && j < Core::len(ref order) {
-            push(mut merged, order[j])
-            j += 1
-        } else if i < mid && i < Core::len(ref order) {
-            push(mut merged, order[i])
-            i += 1
+            if take_right && j < right && j < Core::len(ref order) {
+                push(mut merged, order[j])
+                recur((step + 1)..total, i, j + 1)
+            } else if i < mid && i < Core::len(ref order) {
+                push(mut merged, order[i])
+                recur((step + 1)..total, i + 1, j)
+            } else {
+                recur((step + 1)..total, i, j)
+            }
         }
     }
-    for 0..Core::len(ref merged) as k {
-        if left + k < Core::len(ref order) {
-            order[left + k] = merged[k]
+    recur 0..Core::len(ref merged) as k..m {
+        if k < m {
+            if left + k < Core::len(ref order) {
+                order[left + k] = merged[k]
+            }
+            recur((k + 1)..m)
         }
     }
 }
@@ -206,22 +245,24 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
         return ()
     }
     let mut order: []int = []
-    for 0..n as i {
-        push(mut order, i)
+    recur 0..n as i..end {
+        if i < end {
+            push(mut order, i)
+            recur((i + 1)..end)
+        }
     }
-    var width = 1
-    var left = 0
-    while width < n {
-        if left >= 0 && left < n {
-            let mid = min_int(left + width, n)
-            let right = min_int(left + width * 2, n)
-            if mid >= 0 && right >= 0 {
-                merge_order_run(ref xs, mut order, left, mid, right)
+    recur 1 as width, 0 as left {
+        if width < n {
+            if left >= 0 && left < n {
+                let mid = min_int(left + width, n)
+                let right = min_int(left + width * 2, n)
+                if mid >= 0 && right >= 0 {
+                    merge_order_run(ref xs, mut order, left, mid, right)
+                }
+                recur(width, left + width * 2)
+            } else {
+                recur(width * 2, 0)
             }
-            left += width * 2
-        } else {
-            left = 0
-            width *= 2
         }
     }
     apply_permutation(mut xs, ref order)
@@ -234,22 +275,24 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
         return ()
     }
     let mut order: []int = []
-    for 0..n as i {
-        push(mut order, i)
+    recur 0..n as i..end {
+        if i < end {
+            push(mut order, i)
+            recur((i + 1)..end)
+        }
     }
-    var width = 1
-    var left = 0
-    while width < n {
-        if left >= 0 && left < n {
-            let mid = min_int(left + width, n)
-            let right = min_int(left + width * 2, n)
-            if mid >= 0 && right >= 0 {
-                merge_order_run_by(ref xs, mut order, left, mid, right, cmp)
+    recur 1 as width, 0 as left {
+        if width < n {
+            if left >= 0 && left < n {
+                let mid = min_int(left + width, n)
+                let right = min_int(left + width * 2, n)
+                if mid >= 0 && right >= 0 {
+                    merge_order_run_by(ref xs, mut order, left, mid, right, cmp)
+                }
+                recur(width, left + width * 2)
+            } else {
+                recur(width * 2, 0)
             }
-            left += width * 2
-        } else {
-            left = 0
-            width *= 2
         }
     }
     apply_permutation(mut xs, ref order)
@@ -257,24 +300,32 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
 
 -- Reports whether `xs` contains an element equal to `target`.
 pub fn contains<T>(via xs: [via]T, via target: T) -> bool {
-    for via xs as x {
-        if x == target {
-            return true
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            if xs[i] == target {
+                true
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
         }
     }
-    false
 }
 
 -- Returns the 0-based index of the first element equal to `target`, or `None`.
 pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
-    var i = 0
-    for via xs as x {
-        if x == target && i < Core::len(xs) {
-            return Some(i)
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            if xs[i] == target {
+                Some(i)
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            None
         }
-        i += 1
     }
-    None
 }
 
 -- Binary searches sorted `xs` using `cmp(elem)` (`Ordering::Less` when `elem < target`).
@@ -282,43 +333,61 @@ pub fn index_of<T>(via xs: [via]T, via target: T) -> new ?int |> InBounds<xs> {
 pub fn binary_search_by<
     T,
 >(xs: []T, via cmp: fn(T) @& -> Ordering) -> new !<int, int> |> InBounds<xs> {
-    var lo = 0
-    var hi = Core::len(xs)
-    while lo < hi {
-        let mid = lo + (hi - lo) / 2
-        match cmp(xs[mid]) {
-            Ordering::Less -> lo = mid + 1
-            Ordering::Greater -> hi = mid
-            Ordering::Equal -> return Ok(mid)
+    recur 0..Core::len(xs) as lo..hi {
+        if lo < hi {
+            let mid = lo + (hi - lo) / 2
+            match cmp(xs[mid]) {
+                Ordering::Less -> recur((mid + 1)..hi)
+                Ordering::Greater -> recur(lo..mid)
+                Ordering::Equal -> Ok(mid)
+            }
+        } else {
+            Err(lo)
         }
     }
-    Err(lo)
 }
 
 -- Returns a new array containing all elements of `a` followed by all elements of `b`.
 pub fn concat<T>(via a: []T, via b: []T) &return(a, b) -> new []T {
     let mut out: []T = []
-    for a as x {
-        push(mut out, x)
+    recur 0..Core::len(a) as i..n {
+        if i < n {
+            push(mut out, a[i])
+            recur((i + 1)..n)
+        }
     }
-    for b as x {
-        push(mut out, x)
+    recur 0..Core::len(b) as i..n {
+        if i < n {
+            push(mut out, b[i])
+            recur((i + 1)..n)
+        }
     }
     out
 }
 
 -- Appends all elements of `src` to the end of `dst` in place.
 pub fn extend<T>(mut dst: []T, via src: []T) -> () {
-    for src as x {
-        push(mut dst, x)
+    recur 0..Core::len(src) as i..n {
+        if i < n {
+            push(mut dst, src[i])
+            recur((i + 1)..n)
+        }
     }
 }
 
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
 pub fn map<T, U>(xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
     let mut out: []U = []
-    for xs as x {
-        push(mut out, f(x))
+    recur 0..Core::len(xs) as i..n
+    where
+        (Core::Len<out> == i)
+        (i <= n)
+        (n == Core::Len<xs>)
+    {
+        if i < n {
+            push(mut out, f(xs[i]))
+            recur((i + 1)..n)
+        }
     }
     out
 }
@@ -326,9 +395,16 @@ pub fn map<T, U>(xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
 -- Applies `f` to each element of `xs` and flattens the resulting arrays in order.
 pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
     let mut out: []U = []
-    for xs as x {
-        for f(x) as y {
-            push(mut out, y)
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            let ys = f(xs[i])
+            recur 0..Core::len(ys) as j..m {
+                if j < m {
+                    push(mut out, ys[j])
+                    recur((j + 1)..m)
+                }
+            }
+            recur((i + 1)..n)
         }
     }
     out
@@ -337,9 +413,12 @@ pub fn flat_map<T, U>(via xs: []T, via f: fn(T) @& -> []U) -> new []U {
 -- Applies `f` to each element of `xs`, keeping only `Some(v)` results in order.
 pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
     let mut out: []U = []
-    for xs as x {
-        if let Some(y) = f(x) {
-            push(mut out, y)
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            if let Some(y) = f(xs[i]) {
+                push(mut out, y)
+            }
+            recur((i + 1)..n)
         }
     }
     out
@@ -349,8 +428,11 @@ pub fn filter_map<T, U>(via xs: []T, via f: fn(T) @& -> ?U) -> new []U {
 pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
     let n = min_int(Core::len(a), Core::len(b))
     let mut out: [](A, B) = []
-    for 0..n as i {
-        push(mut out, (a[i], b[i]))
+    recur 0..n as i..end {
+        if i < end {
+            push(mut out, (a[i], b[i]))
+            recur((i + 1)..end)
+        }
     }
     out
 }
@@ -358,9 +440,13 @@ pub fn zip<A, B>(via a: []A, via b: []B) &return(a, b) -> new [](A, B) {
 -- Returns a new array containing only the elements of `xs` for which `pred` returns `true`.
 pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new []T {
     let mut out: []T = []
-    for xs as x {
-        if pred(x) {
-            push(mut out, x)
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            let x = xs[i]
+            if pred(x) {
+                push(mut out, x)
+            }
+            recur((i + 1)..n)
         }
     }
     out
@@ -368,39 +454,94 @@ pub fn filter<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new []T
 
 -- Reduces `xs` from left to right starting at `init`.
 pub fn fold<T, Acc>(via xs: []T, init: Acc, via f: fn(Acc, T) @& -> Acc) -> Acc {
-    var acc = init
-    for xs as x {
-        acc = f(acc, x)
+    recur 0..Core::len(xs) as i..n, init as acc {
+        if i < n {
+            recur((i + 1)..n, f(acc, xs[i]))
+        } else {
+            acc
+        }
     }
-    acc
 }
 
 -- Reports whether `pred` returns `true` for at least one element of `xs`.
 pub fn any<T>(via xs: []T, via pred: fn(T) @& -> bool) -> bool {
-    for xs as x {
-        if pred(x) {
-            return true
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            if pred(xs[i]) {
+                true
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
         }
     }
-    false
 }
 
 -- Reports whether `pred` returns `true` for every element of `xs`.
 pub fn all<T>(via xs: []T, via pred: fn(T) @& -> bool) -> bool {
-    for xs as x {
-        if !pred(x) {
-            return false
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            if !pred(xs[i]) {
+                false
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            true
         }
     }
-    true
 }
 
 -- Returns the first element of `xs` for which `pred` returns `true`, or `None`.
 pub fn find<T>(via xs: []T, via pred: fn(T) @& -> bool) &return(xs) -> new ?T {
-    for xs as x {
-        if pred(x) {
-            return Some(x)
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            let x = xs[i]
+            if pred(x) {
+                Some(x)
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            None
         }
     }
-    None
+}
+
+-- Calls `f(x)` for each element of `xs` in order.
+pub fn each<T>(via xs: []T, via f: fn(T) @& -> ()) -> () {
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            f(xs[i])
+            recur((i + 1)..n)
+        }
+    }
+}
+
+-- Calls `f(i, xs[i])` for each index `i` in `0..Len<xs>` and element of `xs` in order.
+pub fn each_indexed<T>(xs: []T, via f: fn(0..Core::Len<xs>, T) @& -> ()) -> () {
+    recur 0..Core::len(xs) as i..n {
+        if i < n {
+            f(i, xs[i])
+            recur((i + 1)..n)
+        }
+    }
+}
+
+-- Builds a new array of length `n` by calling `f(i)` for each `i` in `0..n`.
+pub fn build<T>(n: Core::Nat, via f: fn(0..n) @& -> T) -> new [n]T {
+    let mut out: []T = []
+    recur 0..n as i..end
+    where
+        (Core::Len<out> == i)
+        (i <= end)
+        (end == n)
+    {
+        if i < end {
+            push(mut out, f(i))
+            recur((i + 1)..end)
+        }
+    }
+    out
 }

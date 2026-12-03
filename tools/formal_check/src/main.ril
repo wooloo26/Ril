@@ -14,27 +14,30 @@ fn skip_hidden(name: str) -> bool {
 }
 
 fn find_formal_dir(start: str) @io -> str {
-    var cur = match Fs::canonicalize(start) {
+    let initial = match Fs::canonicalize(start) {
         Ok(c) -> c
         Err(_) -> start
     }
-    var depth = 0
-    while depth < 16 {
-        if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
-            return Path::join(cur, "formal")
-        }
-        match Path::parent(cur) {
-            Some(p) -> {
-                if p == cur || p == "" {
-                    break
+    recur 0..16 as depth..limit, initial as cur {
+        if depth < limit {
+            if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
+                Path::join(cur, "formal")
+            } else {
+                match Path::parent(cur) {
+                    Some(p) -> {
+                        if p == cur || p == "" {
+                            Path::join(start, "formal")
+                        } else {
+                            recur((depth + 1)..limit, p)
+                        }
+                    }
+                    None -> Path::join(start, "formal")
                 }
-                cur = p
             }
-            None -> break
+        } else {
+            Path::join(start, "formal")
         }
-        depth += 1
     }
-    Path::join(start, "formal")
 }
 
 fn run_lake(formal_dir: str, args: []str) @io -> new !<str, str> {
@@ -69,16 +72,20 @@ fn run_lake_unchecked(formal_dir: str, args: []str) @io -> new !<(int, str), str
 fn extract_audited_modules(output: str) -> new Set<str> {
     let mut mods: Set<str> = Set::empty<str>()
     let lines = String::lines(output)
-    for lines as line {
-        let trimmed = String::trim(line)
-        if let Some(rest) = String::strip_prefix(trimmed, "Audit module: ") {
-            let name = match String::split_once(rest, " ") {
-                Some((first, _)) -> first
-                None -> rest
+    recur 0..len(lines) as i..n {
+        if i < n {
+            let line = lines[i]
+            let trimmed = String::trim(line)
+            if let Some(rest) = String::strip_prefix(trimmed, "Audit module: ") {
+                let name = match String::split_once(rest, " ") {
+                    Some((first, _)) -> first
+                    None -> rest
+                }
+                if name != "" {
+                    Set::insert(mut mods, name)
+                }
             }
-            if name != "" {
-                Set::insert(mut mods, name)
-            }
+            recur((i + 1)..n)
         }
     }
     mods
@@ -92,21 +99,29 @@ fn verify_imports(output: str, root: str) @io -> new !<(), str> {
     let pkg_dir = Path::join(root, "AccessModel")
     if Fs::is_dir(pkg_dir) {
         let files = Fs::walk(pkg_dir, skip_hidden)?
-        for files as f {
-            if Path::extension(f) == Some("lean") {
-                let rel = Path::relative_to(f, root) ?? f
-                let no_ext = String::strip_suffix(rel, ".lean") ?? rel
-                let mod_name = String::replace(Path::to_posix(no_ext), "/", ".")
-                Set::insert(mut expected, mod_name)
+        recur 0..len(files) as i..n {
+            if i < n {
+                let f = files[i]
+                if Path::extension(f) == Some("lean") {
+                    let rel = Path::relative_to(f, root) ?? f
+                    let no_ext = String::strip_suffix(rel, ".lean") ?? rel
+                    let mod_name = String::replace(Path::to_posix(no_ext), "/", ".")
+                    Set::insert(mut expected, mod_name)
+                }
+                recur((i + 1)..n)
             }
         }
     }
 
     let mut missing: []str = []
     let exp_list = Set::to_array(ref expected)
-    for exp_list as m {
-        if !Set::contains(ref actual, m) {
-            Array::push(mut missing, m)
+    recur 0..len(exp_list) as i..n {
+        if i < n {
+            let m = exp_list[i]
+            if !Set::contains(ref actual, m) {
+                Array::push(mut missing, m)
+            }
+            recur((i + 1)..n)
         }
     }
     if len(ref missing) > 0 {
@@ -264,10 +279,11 @@ fn main() @io -> () {
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
         let mut rest: []str = []
-        var i = 1
-        while i >= 1 && i < len(raw_args) {
-            Array::push(mut rest, raw_args[i])
-            i += 1
+        recur 1..len(raw_args) as i..n {
+            if i < n {
+                Array::push(mut rest, raw_args[i])
+                recur((i + 1)..n)
+            }
         }
         rest
     } else {

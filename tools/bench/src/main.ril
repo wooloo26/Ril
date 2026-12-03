@@ -35,30 +35,34 @@ fn load_baseline(path: str) @io -> new [str: (f64, f64)] {
         Err(_) -> return out
     }
     if let Some(items) = Json::as_array(root) {
-        for items as item {
-            let name = match Json::get(item, "name") {
-                Some(v) -> Json::as_str(v) ?? ""
-                None -> ""
-            }
-            let c_ms = match Json::get(item, "compile_ms") {
-                Some(Json::Value::Float(f)) -> f
-                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-                _ -> 0.0
-            }
-            let r_ms = match Json::get(item, "run_ms") {
-                Some(Json::Value::Float(f)) -> f
-                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-                _ -> 0.0
-            }
-            if name != "" {
-                out[name] = (c_ms, r_ms)
+        recur 0..len(items) as idx..n {
+            if idx < n {
+                let item = items[idx]
+                let name = match Json::get(item, "name") {
+                    Some(v) -> Json::as_str(v) ?? ""
+                    None -> ""
+                }
+                let c_ms = match Json::get(item, "compile_ms") {
+                    Some(Json::Value::Float(f)) -> f
+                    Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+                    _ -> 0.0
+                }
+                let r_ms = match Json::get(item, "run_ms") {
+                    Some(Json::Value::Float(f)) -> f
+                    Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+                    _ -> 0.0
+                }
+                if name != "" {
+                    out[name] = (c_ms, r_ms)
+                }
+                recur((idx + 1)..n)
             }
         }
     }
     out
 }
 
-fn fmt_fixed_safe(v: f64, decimals |> Proof::Between<0, 12>) -> str {
+fn fmt_fixed_safe(v: f64, decimals |> Between<0, 12>) -> str {
     if Math::is_finite(v) {
         Fmt::fixed(v, decimals)
     } else {
@@ -86,9 +90,13 @@ fn run_one(
     let exe = Path::join(tmp_root, "{name}.bin")
 
     let mut args: []str = ["build"]
-    for build_flags as flag {
-        if flag != "" {
-            Array::push(mut args, flag)
+    recur 0..len(build_flags) as i..n {
+        if i < n {
+            let flag = build_flags[i]
+            if flag != "" {
+                Array::push(mut args, flag)
+            }
+            recur((i + 1)..n)
         }
     }
     Array::push(mut args, bench_file)
@@ -97,10 +105,11 @@ fn run_one(
 
     let frozen_args: []str = {
         let mut a: []str = []
-        var i = 0
-        while i >= 0 && i < len(ref args) {
-            Array::push(mut a, args[i])
-            i += 1
+        recur 0..len(ref args) as i..n {
+            if i < n {
+                Array::push(mut a, args[i])
+                recur((i + 1)..n)
+            }
         }
         a
     }
@@ -113,19 +122,20 @@ fn run_one(
         return Err("failed to compile {bench_file}: {err_text}")
     }
 
-    var total_run_ns = 0
-    var r = 0
     let iter_count = if runs < 1 { 1 } else { runs }
-    while r < iter_count {
-        let rt0 = Time::now_ns()
-        let run_out = Process::exec(exe, [])?
-        let rt1 = Time::now_ns()
-        if !Process::ok(ref run_out) {
-            let err_text = Process::stderr_text(ref run_out)
-            return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
+    let total_run_ns = recur 0..iter_count as r..n, 0 as total {
+        if r < n {
+            let rt0 = Time::now_ns()
+            let run_out = Process::exec(exe, [])?
+            let rt1 = Time::now_ns()
+            if !Process::ok(ref run_out) {
+                let err_text = Process::stderr_text(ref run_out)
+                return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
+            }
+            recur((r + 1)..n, total + (rt1 - rt0))
+        } else {
+            total
         }
-        total_run_ns += rt1 - rt0
-        r += 1
     }
 
     let compile_ms = ns_to_ms(t1 - t0)
@@ -137,15 +147,19 @@ fn run_one(
 fn results_to_json(results: []BenchResult) -> str {
     let items: []Json::Value = {
         let mut arr: []Json::Value = []
-        for results as r {
-            let obj: [str: Json::Value] = {
-                let mut m: [str: Json::Value] = [:]
-                m["name"] = Json::Value::Str(r.name)
-                m["compile_ms"] = Json::Value::Float(r.compile_ms)
-                m["run_ms"] = Json::Value::Float(r.run_ms)
-                m
+        recur 0..len(results) as i..n {
+            if i < n {
+                let r = results[i]
+                let obj: [str: Json::Value] = {
+                    let mut m: [str: Json::Value] = [:]
+                    m["name"] = Json::Value::Str(r.name)
+                    m["compile_ms"] = Json::Value::Float(r.compile_ms)
+                    m["run_ms"] = Json::Value::Float(r.run_ms)
+                    m
+                }
+                Array::push(mut arr, Json::Value::Object(obj))
+                recur((i + 1)..n)
             }
-            Array::push(mut arr, Json::Value::Object(obj))
         }
         arr
     }
@@ -156,10 +170,11 @@ fn main() @io -> () {
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
         let mut rest: []str = []
-        var i = 1
-        while i >= 1 && i < len(raw_args) {
-            Array::push(mut rest, raw_args[i])
-            i += 1
+        recur 1..len(raw_args) as i..n {
+            if i < n {
+                Array::push(mut rest, raw_args[i])
+                recur((i + 1)..n)
+            }
         }
         rest
     } else {
@@ -217,10 +232,14 @@ fn main() @io -> () {
     }
     let bench_files: []str = {
         let mut xs: []str = []
-        for entries as entry {
-            let full = Path::join(bench_dir, entry.name)
-            if Path::extension(full) == Some("ril") {
-                Array::push(mut xs, full)
+        recur 0..len(entries) as i..n {
+            if i < n {
+                let entry = entries[i]
+                let full = Path::join(bench_dir, entry.name)
+                if Path::extension(full) == Some("ril") {
+                    Array::push(mut xs, full)
+                }
+                recur((i + 1)..n)
             }
         }
         xs
@@ -239,23 +258,27 @@ fn main() @io -> () {
     Io::println("=== Benchmark Suite ({compiler_bin}) ===")
     let results: []BenchResult = {
         let mut out: []BenchResult = []
-        for bench_files as bf {
-            match run_one(compiler_bin, build_flags, bf, tmp_root, runs) {
-                Ok(res) -> {
-                    let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
-                    let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)
-                    let name_col = Fmt::pad_right(res.name, 28)
-                    let delta = match baseline?[res.name] {
-                        Some((_, base_run)) -> format_delta(res.run_ms, base_run)
-                        None -> ""
+        recur 0..len(bench_files) as i..n {
+            if i < n {
+                let bf = bench_files[i]
+                match run_one(compiler_bin, build_flags, bf, tmp_root, runs) {
+                    Ok(res) -> {
+                        let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
+                        let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)
+                        let name_col = Fmt::pad_right(res.name, 28)
+                        let delta = match baseline?[res.name] {
+                            Some((_, base_run)) -> format_delta(res.run_ms, base_run)
+                            None -> ""
+                        }
+                        Io::println("{name_col} compile={c_txt}ms  run={r_txt}ms{delta}")
+                        Array::push(mut out, res)
                     }
-                    Io::println("{name_col} compile={c_txt}ms  run={r_txt}ms{delta}")
-                    Array::push(mut out, res)
+                    Err(e) -> {
+                        Io::eprintln("bench: {e}")
+                        Process::exit(1)
+                    }
                 }
-                Err(e) -> {
-                    Io::eprintln("bench: {e}")
-                    Process::exit(1)
-                }
+                recur((i + 1)..n)
             }
         }
         out

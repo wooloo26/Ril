@@ -82,8 +82,12 @@ pub fn write_text(path: str, text: str) @io -> new !<(), str> {
 pub fn read_dir(path: str) @io -> new !<[]DirEntry, str> {
     let raw = read_dir_raw(path)?
     let mut out: []DirEntry = []
-    for raw as (name, tag) {
-        Array::push(mut out, DirEntry.{ name, kind: decode_kind(tag) })
+    recur 0..Core::len(raw) as i..n {
+        if i < n {
+            let (name, tag) = raw[i]
+            Array::push(mut out, DirEntry.{ name, kind: decode_kind(tag) })
+            recur((i + 1)..n)
+        }
     }
     Ok(out)
 }
@@ -138,13 +142,17 @@ pub fn copy_file(src: str, dst: str) @io -> new !<(), str> {
 pub fn copy_dir_all(src: str, dst: str) @io -> new !<(), str> {
     create_dir_all(dst)?
     let entries = read_dir(src)?
-    for entries as entry {
-        let from = Path::join(src, entry.name)
-        let to = Path::join(dst, entry.name)
-        match entry.kind {
-            FileKind::Dir -> copy_dir_all(from, to)?
-            FileKind::File -> copy_file(from, to)?
-            _ -> ()
+    recur 0..Core::len(entries) as i..n {
+        if i < n {
+            let entry = entries[i]
+            let from = Path::join(src, entry.name)
+            let to = Path::join(dst, entry.name)
+            match entry.kind {
+                FileKind::Dir -> copy_dir_all(from, to)?
+                FileKind::File -> copy_file(from, to)?
+                _ -> ()
+            }
+            recur((i + 1)..n)
         }
     }
     Ok()
@@ -156,16 +164,20 @@ fn walk_into(
     mut out: []str,
 ) @io -> new !<(), str> {
     let entries = read_dir(dir)?
-    for entries as entry {
-        let full = Path::join(dir, entry.name)
-        match entry.kind {
-            FileKind::Dir -> {
-                if !should_skip_dir(entry.name) {
-                    walk_into(full, should_skip_dir, mut out)?
+    recur 0..Core::len(entries) as i..n {
+        if i < n {
+            let entry = entries[i]
+            let full = Path::join(dir, entry.name)
+            match entry.kind {
+                FileKind::Dir -> {
+                    if !should_skip_dir(entry.name) {
+                        walk_into(full, should_skip_dir, mut out)?
+                    }
                 }
+                FileKind::File -> Array::push(mut out, full)
+                _ -> ()
             }
-            FileKind::File -> Array::push(mut out, full)
-            _ -> ()
+            recur((i + 1)..n)
         }
     }
     Ok()
@@ -248,8 +260,13 @@ pub fn with_memory<
     action: fn() @Ops @E & -> T,
 ) @E -> new (T, [str: bytes]) {
     let mut base: [str: bytes] = [:]
-    for initial as (k, v) {
-        Map::insert(mut base, Path::normalize(k), v)
+    let init_entries = Map::entries(initial)
+    recur 0..Core::len(init_entries) as i..n {
+        if i < n {
+            let (k, v) = init_entries[i]
+            Map::insert(mut base, Path::normalize(k), v)
+            recur((i + 1)..n)
+        }
     }
     let ^mut store = base
     let res = with {
@@ -275,35 +292,40 @@ pub fn with_memory<
             }
             let mut seen: Set<str> = Set::empty<str>()
             let mut entries: []DirEntry = []
-            for ref store as (k, _) {
-                let rel = if prefix == "" {
-                    Some(k)
-                } else {
-                    String::strip_prefix(k, prefix)
-                }
-                if let Some(rest) = rel {
-                    if rest != "" {
-                        match String::split_once(rest, "/") {
-                            Some((dir_name, _)) -> {
-                                if !Set::contains(ref seen, dir_name) {
-                                    Set::insert(mut seen, dir_name)
-                                    Array::push(
-                                        mut entries,
-                                        DirEntry.{ name: dir_name, kind: FileKind::Dir },
-                                    )
+            let ks = Map::keys(ref store)
+            recur 0..Core::len(ks) as i..n {
+                if i < n {
+                    let k = ks[i]
+                    let rel = if prefix == "" {
+                        Some(k)
+                    } else {
+                        String::strip_prefix(k, prefix)
+                    }
+                    if let Some(rest) = rel {
+                        if rest != "" {
+                            match String::split_once(rest, "/") {
+                                Some((dir_name, _)) -> {
+                                    if !Set::contains(ref seen, dir_name) {
+                                        Set::insert(mut seen, dir_name)
+                                        Array::push(
+                                            mut entries,
+                                            DirEntry.{ name: dir_name, kind: FileKind::Dir },
+                                        )
+                                    }
                                 }
-                            }
-                            None -> {
-                                if !Set::contains(ref seen, rest) {
-                                    Set::insert(mut seen, rest)
-                                    Array::push(
-                                        mut entries,
-                                        DirEntry.{ name: rest, kind: FileKind::File },
-                                    )
+                                None -> {
+                                    if !Set::contains(ref seen, rest) {
+                                        Set::insert(mut seen, rest)
+                                        Array::push(
+                                            mut entries,
+                                            DirEntry.{ name: rest, kind: FileKind::File },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    recur((i + 1)..n)
                 }
             }
             Ok(entries)
@@ -322,11 +344,16 @@ pub fn with_memory<
                     )
                 None -> {
                     let prefix = if norm == "/" { "/" } else { "{norm}/" }
-                    var has_child = false
-                    for ref store as (k, _) {
-                        if String::starts_with(k, prefix) {
-                            has_child = true
-                            break
+                    let ks = Map::keys(ref store)
+                    let has_child = recur 0..Core::len(ks) as i..n {
+                        if i < n {
+                            if String::starts_with(ks[i], prefix) {
+                                true
+                            } else {
+                                recur((i + 1)..n)
+                            }
+                        } else {
+                            false
                         }
                     }
                     if has_child {
@@ -347,8 +374,13 @@ pub fn with_memory<
         action()
     }
     let mut final_files: [str: bytes] = [:]
-    for ref store as (k, v) {
-        Map::insert(mut final_files, k, v)
+    let final_entries = Map::entries(ref store)
+    recur 0..Core::len(final_entries) as i..n {
+        if i < n {
+            let (k, v) = final_entries[i]
+            Map::insert(mut final_files, k, v)
+            recur((i + 1)..n)
+        }
     }
     (res, final_files)
 }

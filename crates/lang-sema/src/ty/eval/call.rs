@@ -161,22 +161,6 @@ impl Checker<'_> {
                     span,
                     "runtime primitive in static evaluation",
                 )),
-                DefinitionKind::Primitive(PrimitivePhase::Both) if env.phase == Phase::Proof => {
-                    Err(Signal::Error(
-                        Code::E0810,
-                        span,
-                        "runtime primitive cannot be called in proof context",
-                    ))
-                }
-                DefinitionKind::Primitive(PrimitivePhase::Proof)
-                    if !matches!(env.phase, Phase::Proof | Phase::TypeEval) =>
-                {
-                    Err(Signal::Error(
-                        Code::E0810,
-                        span,
-                        "proof primitive in meta evaluation",
-                    ))
-                }
                 DefinitionKind::Primitive(_) if name == "derive" => {
                     self.eval_derive(env, slots, args, span, fuel)
                 }
@@ -348,6 +332,24 @@ impl Checker<'_> {
                         return Err(defect(span, "static Map::keys requires a map"));
                     };
                     Ok(Value::Array(entries.into_iter().map(|(k, _)| k).collect()))
+                }
+                DefinitionKind::Primitive(_)
+                    if name == "entries" && self.hir.primitive_module(id) == Some("Map") =>
+                {
+                    let [map] = args else {
+                        return Err(nonstatic(span));
+                    };
+                    fuel.step(span)?;
+                    let map_val = self.evaluate(env, slots, map.value, fuel)?;
+                    let Value::Map(entries) = map_val else {
+                        return Err(defect(span, "static Map::entries requires a map"));
+                    };
+                    Ok(Value::Array(
+                        entries
+                            .into_iter()
+                            .map(|(k, v)| Value::Tuple(vec![k, v]))
+                            .collect(),
+                    ))
                 }
                 DefinitionKind::Primitive(_) if name == "repr" => {
                     let [argument] = args else {
@@ -552,7 +554,6 @@ impl Checker<'_> {
         };
         local.phase = match env.phase {
             Phase::TypeEval => Phase::TypeEval,
-            Phase::Proof => Phase::Proof,
             _ => Phase::MetaValue,
         };
         local.generics.clone_from(&env.generics);
@@ -561,17 +562,7 @@ impl Checker<'_> {
         let StmtKind::Function(fun) = &ast.stmt(stmt).value.kind else {
             return Err(nonstatic(span));
         };
-        if fun.is_proof && !matches!(env.phase, Phase::Proof | Phase::TypeEval) {
-            return Err(Signal::Error(
-                Code::E0810,
-                span,
-                "proof fn in meta evaluation",
-            ));
-        }
-        if !fun.is_meta
-            && !fun.is_proof
-            && (env.phase == Phase::Proof || !self.hir.is_stdlib_file(def.name.span.file))
-        {
+        if !fun.is_meta && !self.hir.is_stdlib_file(def.name.span.file) {
             return Err(Signal::Error(
                 Code::E0810,
                 span,

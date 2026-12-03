@@ -48,20 +48,24 @@ use std/io
 type Point = .{ var x: int, var y: int }
 type Pair = .{ a: Point, b: Point }
 fn main() @io -> () {
-    var total = 0
-    for 0..50 as i {
-        let mut p = Point.{ x: i, y: i + 1 }
-        if i % 2 == 0 {
-            p.x += p.y
+    let total = recur 0..50 as i..end, 0 as total {
+        if i < end {
+            let mut p = Point.{ x: i, y: i + 1 }
+            if i % 2 == 0 {
+                p.x += p.y
+            } else {
+                p.y += p.x
+            }
+            let seg = Pair.{ a: Point.{ x: p.x, y: p.y }, b: Point.{ x: 3, y: 4 } }
+            let arr = [seg.a.x, seg.b.y]
+            let tag = Some((arr[0], arr[1]))
+            let next = match tag {
+                Some((u, v)) -> total + u + v + len(arr)
+                None -> total
+            }
+            recur((i + 1)..end, next)
         } else {
-            p.y += p.x
-        }
-        let seg = Pair.{ a: Point.{ x: p.x, y: p.y }, b: Point.{ x: 3, y: 4 } }
-        let arr = [seg.a.x, seg.b.y]
-        let tag = Some((arr[0], arr[1]))
-        match tag {
-            Some((u, v)) -> { total += u + v + len(arr) }
-            None -> {}
+            total
         }
     }
     Io::println(String::repr(total))
@@ -113,23 +117,27 @@ fn bump(mut n: Node) -> int {
 }
 fn main() @io -> () {
     -- Loop-carried alias must NOT merge distinct iterations' allocations.
-    var prev = Node.{ label: "init", value: 0 }
-    var sum = 0
-    for 1..5 as i {
-        let cur = Node.{ label: "step_{i}", value: i }
-        sum += prev.value * 10 + cur.value
-        prev = cur
+    let (prev, sum) = recur 1..5 as i..end, Node.{ label: "init", value: 0 } as prev, 0 as sum {
+        if i < end {
+            let cur = Node.{ label: "step_{i}", value: i }
+            recur((i + 1)..end, cur, sum + prev.value * 10 + cur.value)
+        } else {
+            (prev, sum)
+        }
     }
 
     -- Promoted mutable record holding heap strings updated conditionally across allocations.
     let mut box = Node.{ label: "a{0}", value: 1 }
-    for 0..8 as i {
-        let transient = "iter_{i}"
-        if i == 2 {
-            box.label = transient
+    recur 0..8 as i..end {
+        if i < end {
+            let transient = "iter_{i}"
+            if i == 2 {
+                box.label = transient
+            }
+            let _ = "pressure_{i}"
+            box.value += 1
+            recur((i + 1)..end)
         }
-        let _ = "pressure_{i}"
-        box.value += 1
     }
 
     -- Escaping to function call and array keeps heap identity.

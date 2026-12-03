@@ -30,7 +30,7 @@ fn map_plus_one(xs: []int) -> new []int {
     Array::map(xs, \x -> x + 1)
 }
 
-fn safe_div(a: int, b |> Proof::NonZero) -> int {
+fn safe_div(a: int, b |> NonZero) -> int {
     a / b
 }
 
@@ -63,7 +63,7 @@ fn main() -> () {
     assert_eq!(safe_div["pure"], true);
     assert_eq!(safe_div["total"], true);
 
-    // Array::map uses `for`, so its own loop is terminating and panic-free;
+    // Array::map uses `recur`, so its own loop is terminating and panic-free;
     // with a pure total callback, `map_plus_one` has no panic and no divergence.
     let map_plus_one = find("map_plus_one");
     assert_eq!(map_plus_one["pure"], true);
@@ -330,7 +330,7 @@ fn dbm_unsat_preserves_total_behavior_and_is_allowed_in_defer() {
     pkg.insert(
         pkg.entry.clone(),
         br#"
-type HttpClass(int) |> Proof::Between<100, 599>
+type HttpClass(int) |> Between<100, 599>
 
 fn total_with_dbm_exhaustiveness(x: int, c: HttpClass) -> int {
     let base = match c::_ {
@@ -369,4 +369,123 @@ fn main() -> () {
     assert!(sym.get("may_panic").is_none());
     assert!(sym.get("may_abort").is_none());
     assert!(sym.get("may_diverge").is_none());
+}
+
+#[test]
+fn recur_gc_safe_sct_clears_diverge_for_ranges_and_acyclic_adts_and_preserves_cyclic_diverge() {
+    let src = r#"
+type IntList {
+    Nil
+    Cons(int, IntList)
+}
+
+type MutNode(.{ val: int, var next: ?MutNode })
+
+fn sum_range(n: int) -> int {
+    recur 0..n as i..end, 0 as acc {
+        if i < end {
+            recur((i + 1)..end, acc + i)
+        } else {
+            acc
+        }
+    }
+}
+
+fn sum_list(xs: IntList) -> int {
+    recur xs as cur, 0 as acc {
+        match cur {
+            IntList::Nil -> acc
+            IntList::Cons(h, t) -> recur(t, acc + h)
+        }
+    }
+}
+
+fn walk_cyclic(node: MutNode) -> int {
+    recur node as cur, 0 as acc {
+        match cur {
+            MutNode::(.{ val, next: None }) -> acc + val
+            MutNode::(.{ val, next: Some(nxt) }) -> recur(nxt, acc + val)
+        }
+    }
+}
+
+fn unbounded_count(n: int) -> int {
+    recur n as k {
+        if k != 0 {
+            recur(k + 1)
+        } else {
+            0
+        }
+    }
+}
+
+fn main() -> () {
+    let _ = sum_range(10)
+    let _ = sum_list(IntList::Cons(1, IntList::Cons(2, IntList::Nil)))
+    let _ = walk_cyclic(MutNode::(.{ val: 1, next: None }))
+    let _ = unbounded_count(0)
+}
+"#;
+    let out = inspect_src(src, Unit::Bin, &InspectQuery::default());
+    assert_eq!(out["ok"], true, "unexpected diagnostics: {out}");
+
+    let syms = out["symbols"].as_array().expect("symbols");
+    let find = |name: &str| {
+        syms.iter()
+            .find(|s| s["sym"] == name)
+            .expect("missing inspected symbol")
+    };
+
+    // 1. Bounded range `recur` clears `may_diverge` and never emits `stack_overflow`.
+    let sum_range = find("sum_range");
+    assert_eq!(sum_range["pure"], true);
+    assert_eq!(sum_range["total"], true);
+    assert!(
+        sum_range.get("may_diverge").is_none(),
+        "range recur must not report may_diverge: {sum_range}"
+    );
+    assert!(
+        sum_range.get("may_abort").is_none(),
+        "range recur must not report stack_overflow/may_abort: {sum_range}"
+    );
+    assert!(sum_range.get("may_panic").is_none());
+
+    // 2. Inductively acyclic immutable ADT `recur` clears `may_diverge` and never emits `stack_overflow`.
+    let sum_list = find("sum_list");
+    assert_eq!(sum_list["pure"], true);
+    assert_eq!(sum_list["total"], true);
+    assert!(
+        sum_list.get("may_diverge").is_none(),
+        "acyclic ADT recur must not report may_diverge: {sum_list}"
+    );
+    assert!(
+        sum_list.get("may_abort").is_none(),
+        "acyclic ADT recur must not report stack_overflow/may_abort: {sum_list}"
+    );
+    assert!(sum_list.get("may_panic").is_none());
+
+    // 3. Mutable recursive ADT (`var next`) may form GC cycles: must preserve `may_diverge`,
+    //    while still emitting zero `stack_overflow` (`recur` runs in constant stack space).
+    let walk_cyclic = find("walk_cyclic");
+    assert!(walk_cyclic.get("total").is_none());
+    assert_eq!(
+        walk_cyclic["may_diverge"][0]["cause"], "loop",
+        "mutable recursive ADT recur must keep may_diverge (loop): {walk_cyclic}"
+    );
+    assert!(
+        walk_cyclic.get("may_abort").is_none(),
+        "cyclic recur must still never emit stack_overflow: {walk_cyclic}"
+    );
+
+    // 4. Non-decreasing integer `recur` also preserves `may_diverge` without `stack_overflow`.
+    let unbounded = find("unbounded_count");
+    assert!(unbounded.get("total").is_none());
+    assert_eq!(
+        unbounded["may_diverge"][0]["cause"], "loop",
+        "non-decreasing int recur must keep may_diverge (loop): {unbounded}"
+    );
+    assert!(
+        unbounded.get("may_abort").is_none(),
+        "non-decreasing int recur must still never emit stack_overflow: {unbounded}"
+    );
 }

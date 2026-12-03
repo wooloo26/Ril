@@ -1,7 +1,7 @@
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        Argument, Condition, Expr, ExprId, Literal, LiteralKind, MatchArm, Member, Mode,
+        Argument, Condition, Expr, ExprId, Literal, LiteralKind, MatchArm, Member, Mode, RecurInit,
         StringPart, Transfer, ValueField,
     },
 };
@@ -12,7 +12,8 @@ use super::{Angle, Layout, Parser, Result, decl::Context};
 #[derive(Clone, Copy, Default)]
 pub(super) struct ExprContext {
     pub angle: bool,
-    pub for_iterable: bool,
+    pub stop_at_as: bool,
+    pub allow_range: bool,
     pub slice: bool,
 }
 
@@ -75,8 +76,7 @@ impl Parser<'_> {
         loop {
             self.layout();
             self.continue_lines(|tok| matches!(tok, "." | "?." | "|>" | "as" | "??"));
-            if context.angle && self.text().starts_with('>')
-                || context.for_iterable && self.is("as")
+            if context.angle && self.text().starts_with('>') || context.stop_at_as && self.is("as")
             {
                 break;
             }
@@ -102,7 +102,7 @@ impl Parser<'_> {
             let node = match op.value.as_str() {
                 "as" => Expr::Cast {
                     value: left,
-                    target: self.ty()?,
+                    target: self.type_prefix(false)?,
                 },
                 "|>" => {
                     let (mode, mode_span) = self.mode_spanned(ARGUMENT);
@@ -119,11 +119,11 @@ impl Parser<'_> {
                     }
                 }
                 ".." | "..=" => {
-                    if !context.for_iterable && !context.slice {
+                    if !context.allow_range && !context.slice {
                         return Err(self.error(
                             Code::E0120,
                             token.span,
-                            "range syntax '..' / '..=' is only valid in 'for' loops, slices, and match patterns",
+                            "range syntax '..' / '..=' is only valid in 'recur' loops, slices, and match patterns",
                         ));
                     }
                     let end = if context.slice && self.is("]") {
@@ -146,6 +146,15 @@ impl Parser<'_> {
                         },
                         context,
                     )?;
+                    if op.value == "??"
+                        && matches!(self.ast.expr(right).value, Expr::Transfer { .. })
+                    {
+                        return Err(self.error(
+                            Code::E0120,
+                            self.ast.expr(right).span,
+                            "control transfer is not allowed in '??' fallback; use 'let ... else { ... }'",
+                        ));
+                    }
                     Expr::Binary { op, left, right }
                 }
             };
@@ -355,55 +364,69 @@ impl Parser<'_> {
                 self.match_expr(true)?
             }
             "if" => self.if_expr(false, context)?,
-            "while" => {
+            "recur" => {
                 self.bump();
-                let condition = self.condition()?;
-                let spec = self.loop_spec()?;
-                Expr::While {
-                    condition,
-                    spec,
-                    body: self.block()?,
-                }
-            }
-            "for" => {
-                self.bump();
-                let mode = self.mode(&[Mode::Mut, Mode::Ref, Mode::Shared, Mode::Via]);
-                let iterable = self.expression(
-                    PIPE,
-                    ExprContext {
-                        for_iterable: true,
-                        ..context
-                    },
-                )?;
-                self.require("as")?;
-                let pattern = self.pattern(true)?;
-                let spec = self.loop_spec()?;
-                Expr::For {
-                    mode,
-                    iterable,
-                    pattern,
-                    spec,
-                    body: self.block()?,
+                if self.tight("(") {
+                    self.open("(", ")", Layout::List)?;
+                    let args = self.list(")", |p| {
+                        p.expression(
+                            1,
+                            ExprContext {
+                                allow_range: true,
+                                ..ExprContext::default()
+                            },
+                        )
+                    })?;
+                    Expr::RecurJump { args }
+                } else {
+                    self.skip_lines();
+                    let mut inits = Vec::new();
+                    if !self.is("{") && !self.is("where") {
+                        loop {
+                            let value = self.expression(
+                                1,
+                                ExprContext {
+                                    stop_at_as: true,
+                                    allow_range: true,
+                                    ..ExprContext::default()
+                                },
+                            )?;
+                            self.require("as")?;
+                            self.skip_lines();
+                            let pattern = self.pattern_with(false, true)?;
+                            inits.push(RecurInit { value, pattern });
+                            if !self.eat(",") {
+                                break;
+                            }
+                            self.skip_lines();
+                            if self.is("{") || self.is("where") {
+                                break;
+                            }
+                        }
+                    }
+                    let spec = self.loop_spec()?;
+                    Expr::RecurLoop {
+                        inits,
+                        spec,
+                        body: self.block()?,
+                    }
                 }
             }
             "match" => self.match_expr(false)?,
             "with" => self.with_expr()?,
-            "return" | "break" | "continue" => {
-                let kind = match self.text() {
-                    "return" => Transfer::Return,
-                    "break" => Transfer::Break,
-                    _ => Transfer::Continue,
-                };
+            "return" => {
                 self.bump();
-                let value = if kind == Transfer::Return
-                    && !matches!(self.current().kind, Kind::Newline | Kind::Eof)
+                let value = if !matches!(self.current().kind, Kind::Newline | Kind::Eof)
                     && !matches!(self.text(), ";" | "," | ")" | "]" | "}")
                 {
                     Some(self.expression(1, context)?)
                 } else {
                     None
                 };
-                Expr::Transfer { kind, value }
+                Expr::Transfer {
+                    kind: Transfer::Return,
+                    value,
+                }
             }
             "(" => {
                 self.open("(", ")", Layout::List)?;
@@ -513,6 +536,10 @@ impl Parser<'_> {
 
     fn match_expr(&mut self, is_meta: bool) -> Result<Expr> {
         self.bump();
+        self.skip_lines();
+        if self.is("{") {
+            return self.guard_match_expr(is_meta);
+        }
         let mode = self.mode(&[Mode::Ref, Mode::Mut, Mode::Shared, Mode::Via]);
         let value = self.expr()?;
         self.skip_lines();
@@ -544,6 +571,65 @@ impl Parser<'_> {
             mode,
             value,
             arms,
+        })
+    }
+
+    fn guard_match_expr(&mut self, is_meta: bool) -> Result<Expr> {
+        self.open("{", "}", Layout::Block)?;
+        self.separators();
+        let mut arms = Vec::new();
+        while !self.is("}") && !self.is("where") {
+            let arm = if self.eat("else") {
+                self.continue_lines(|tok| tok == "->");
+                self.require("->")?;
+                self.skip_lines();
+                crate::syntax::GuardArm::Else(self.expr()?)
+            } else if self.eat("let") {
+                let mode = self.mode(&[Mode::Mut, Mode::Ref, Mode::Shared, Mode::Via]);
+                let pattern = self.pattern_typed(false)?;
+                self.require("=")?;
+                self.skip_lines();
+                let value = self.expr()?;
+                self.continue_lines(|tok| tok == "->");
+                self.require("->")?;
+                self.skip_lines();
+                let body = self.expr()?;
+                crate::syntax::GuardArm::Let {
+                    mode,
+                    pattern,
+                    value,
+                    body,
+                }
+            } else {
+                let condition = self.expr()?;
+                self.continue_lines(|tok| tok == "->");
+                self.require("->")?;
+                self.skip_lines();
+                let body = self.expr()?;
+                crate::syntax::GuardArm::Cond { condition, body }
+            };
+            arms.push(arm);
+            if !self.separators() {
+                break;
+            }
+        }
+        let helpers = if self.eat("where") {
+            if self.is("{") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'where' clauses do not use '{ ... }'",
+                ));
+            }
+            self.sequence(Some("}"), Context::GuardWhere)?
+        } else {
+            Vec::new()
+        };
+        self.close("}")?;
+        Ok(Expr::GuardMatch {
+            is_meta,
+            arms,
+            helpers,
         })
     }
 
@@ -586,7 +672,7 @@ impl Parser<'_> {
         self.skip_lines();
         if self.eat("let") {
             let mode = self.mode(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
-            let pattern = self.pattern(false)?;
+            let pattern = self.pattern_typed(false)?;
             self.require("=")?;
             self.skip_lines();
             Ok(Condition::Binding {

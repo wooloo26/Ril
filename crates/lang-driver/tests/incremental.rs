@@ -186,7 +186,7 @@ fn incremental_invalidates_only_affected_stages_on_option_and_budget_changes() {
     meta_pkg.budget = Some(5);
     meta_pkg.insert(
         meta_pkg.entry.clone(),
-        b"meta fn spin(n: int) -> int { var i = 0; while i < n { i += 1 }; i }\nmeta let TOTAL = spin(20)\n"
+        b"meta fn spin(n: int) -> int { recur 0..n as i..end { if i < end { recur((i + 1)..end) } else { i } } }\nmeta let TOTAL = spin(20)\n"
             .to_vec(),
     );
     let tight = base.check(&meta_pkg, Stage::Type);

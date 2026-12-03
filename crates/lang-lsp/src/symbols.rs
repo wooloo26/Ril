@@ -30,13 +30,7 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
             StmtKind::Function(fun) => {
                 let sel = span_to_file_range(file.source(), fun.name.span)
                     .unwrap_or_else(|| full_range.clone());
-                let detail = if fun.is_meta {
-                    "meta fn"
-                } else if fun.is_proof {
-                    "proof fn"
-                } else {
-                    "fn"
-                };
+                let detail = if fun.is_meta { "meta fn" } else { "fn" };
                 out.push(json!({
                     "name": fun.name.value,
                     "detail": detail,

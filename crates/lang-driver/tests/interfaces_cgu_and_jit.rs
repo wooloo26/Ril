@@ -304,7 +304,7 @@ fn rili_static_proof_variance_and_signature_where_roundtrip() -> Result<(), Stri
     // Baseline with parameter proof, return proof, and SignatureWhere followed by another pub fn.
     let base = build_iface(
         r#"
-pub fn f(x |> Proof::Positive) -> int |> Proof::Nat
+pub fn f(x |> Positive) -> int |> Nat
 where
     type LocalTag = int
 {
@@ -319,7 +319,7 @@ pub fn after_where() -> int { 1 }
     // Weakening param proof (`Positive` -> `Nat`) and strengthening return proof (`Nat` -> `Positive`) is compatible.
     let compat = build_iface(
         r#"
-pub fn f(x |> Proof::Nat) -> int |> Proof::Positive
+pub fn f(x |> Nat) -> int |> Positive
 where
     type LocalTag = int
 {
@@ -336,10 +336,10 @@ pub fn after_where() -> int { 1 }
         base.compare(&compat)
     );
 
-    // Strengthening param proof (`Positive` -> `Proof::AtLeast<2>`) breaks compatibility (`E0552`).
+    // Strengthening param proof (`Positive` -> `AtLeast<2>`) breaks compatibility (`E0552`).
     let stronger_param = build_iface(
         r#"
-pub fn f(x |> Proof::AtLeast<2>) -> int |> Proof::Nat
+pub fn f(x |> AtLeast<2>) -> int |> Nat
 where
     type LocalTag = int
 {
@@ -360,7 +360,7 @@ pub fn after_where() -> int { 1 }
     // Dropping return proof (`Nat` -> none) breaks compatibility (`E0552`).
     let weaker_ret = build_iface(
         r#"
-pub fn f(x |> Proof::Positive) -> int
+pub fn f(x |> Positive) -> int
 where
     type LocalTag = int
 {
@@ -405,18 +405,18 @@ fn type_invariants_check_rili_equivalence_and_opaque_invariants_stay_sealed() ->
 
     let base = build_iface(
         r#"
-pub type Port(int) |> Proof::Positive
-pub opaque type Token(int) |> Proof::Between<1, 100>
+pub type Port(int) |> Positive
+pub opaque type Token(int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
 
-    // Logically equivalent non-opaque invariant (`Positive` <-> `Proof::AtLeast<1>`) AND changing opaque's
+    // Logically equivalent non-opaque invariant (`Positive` <-> `AtLeast<1>`) AND changing opaque's
     // internal invariant must stay compatible, and opaque change alone must not churn `abi_hash`!
     let equiv = build_iface(
         r#"
-pub type Port(int) |> Proof::AtLeast<1>
-pub opaque type Token(int) |> Proof::Between<1, 999>
+pub type Port(int) |> AtLeast<1>
+pub opaque type Token(int) |> Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -428,8 +428,8 @@ pub fn make_token() -> Token { Token::(42) }
 
     let opaque_only_change = build_iface(
         r#"
-pub type Port(int) |> Proof::Positive
-pub opaque type Token(int) |> Proof::Between<1, 999>
+pub type Port(int) |> Positive
+pub opaque type Token(int) |> Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -438,11 +438,11 @@ pub fn make_token() -> Token { Token::(42) }
         "changing an opaque type's internal invariant must not churn abi_hash"
     );
 
-    // Strengthening a non-opaque type invariant (`Positive` -> `Proof::AtLeast<2>`) breaks callers constructing `Port::(1)` (`E0552`).
+    // Strengthening a non-opaque type invariant (`Positive` -> `AtLeast<2>`) breaks callers constructing `Port::(1)` (`E0552`).
     let stronger = build_iface(
         r#"
-pub type Port(int) |> Proof::AtLeast<2>
-pub opaque type Token(int) |> Proof::Between<1, 100>
+pub type Port(int) |> AtLeast<2>
+pub opaque type Token(int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -456,8 +456,8 @@ pub fn make_token() -> Token { Token::(42) }
     // Weakening a non-opaque type invariant (`Positive` -> `Nat`) breaks callers unwrapping `p::_` (`E0552`).
     let weaker = build_iface(
         r#"
-pub type Port(int) |> Proof::Nat
-pub opaque type Token(int) |> Proof::Between<1, 100>
+pub type Port(int) |> Nat
+pub opaque type Token(int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -492,6 +492,90 @@ pub fn make_token() -> Token { Token::(42) }
             .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
         "expected E0323 for invalid imported type invariant construction, got {:?}",
         checked_bad.result.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn first_class_range_refinement_rili_roundtrip_and_compatibility() -> Result<(), String> {
+    let build_iface = |src: &str| -> Result<Interface, String> {
+        Driver
+            .interface(&lib_package(src))
+            .map_err(|d| format!("interface failed: {d:?}"))
+    };
+
+    let v1 = build_iface(
+        r#"
+pub type Port(1..=65535)
+pub fn accept(x: 1..=10) -> 1..=10 { x }
+"#,
+    )?;
+    // Widening a parameter range (`1..=10` -> `0..=20`) is compatible (contravariant);
+    // narrowing a return range (`1..=10` -> `1..=5`) is compatible (covariant).
+    let compat = build_iface(
+        r#"
+pub type Port(1..=65535)
+pub fn accept(x: 0..=20) -> 1..=5 {
+    if x >= 1 && x <= 5 { x } else { 1 }
+}
+"#,
+    )?;
+    let diags = v1.compare(&compat);
+    assert!(
+        diags.is_empty(),
+        "expected range param widening & return narrowing to be compatible, got {diags:?}"
+    );
+
+    // Narrowing a parameter range (`1..=10` -> `2..=10`) breaks callers (`E0552`).
+    let narrowed_param = build_iface(
+        r#"
+pub type Port(1..=65535)
+pub fn accept(x: 2..=10) -> 1..=10 { x }
+"#,
+    )?;
+    assert!(
+        v1.compare(&narrowed_param)
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0552)),
+        "expected E0552 when narrowing parameter range"
+    );
+
+    // Widening a return range (`1..=10` -> `0..=20`) breaks callers (`E0552`).
+    let widened_ret = build_iface(
+        r#"
+pub type Port(1..=65535)
+pub fn accept(x: 1..=10) -> 0..=20 { x }
+"#,
+    )?;
+    assert!(
+        v1.compare(&widened_ret)
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0552)),
+        "expected E0552 when widening return range"
+    );
+
+    // Separate compilation enforces range bounds across `.rili`.
+    let bin = v1.encode().map_err(|e| e.to_string())?;
+    let mut consumer_ok = bin_package("use dep/lib\nfn main() -> () { let _ = Lib::accept(5) }\n");
+    consumer_ok.insert("dep/lib.rili".into(), bin.clone());
+    let ok = Driver.check(&consumer_ok, Stage::Access);
+    assert!(
+        ok.result.diagnostics.is_empty(),
+        "{:?}",
+        ok.result.diagnostics
+    );
+
+    let mut consumer_bad =
+        bin_package("use dep/lib\nfn main() -> () { let _ = Lib::accept(99) }\n");
+    consumer_bad.insert("dep/lib.rili".into(), bin);
+    let bad = Driver.check(&consumer_bad, Stage::Access);
+    assert!(
+        bad.result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
+        "expected E0323 for out-of-range arg across .rili, got {:?}",
+        bad.result.diagnostics
     );
     Ok(())
 }

@@ -95,6 +95,7 @@ fn check_impl(
                 imported_must_consume: HashSet::new(),
                 imported_must_consume_params: HashMap::new(),
                 narrow_drops: Vec::new(),
+                pattern_checks: HashMap::new(),
                 static_values: HashMap::new(),
                 meta_calls: HashMap::new(),
                 static_folds: HashMap::new(),
@@ -222,6 +223,7 @@ fn check_impl(
         receptions,
         record_adts,
         narrow_drops,
+        pattern_checks,
         exported_param_proofs,
         exported_return_proofs,
         exported_type_invariants,
@@ -239,6 +241,7 @@ fn check_impl(
         imported_must_consume_params: HashMap::new(),
         sum_must_consume,
         narrow_drops,
+        pattern_checks,
         static_values,
         meta_calls,
         static_folds,
@@ -288,7 +291,6 @@ pub(super) enum Phase {
     Runtime,
     MetaValue,
     TypeEval,
-    Proof,
 }
 
 #[derive(Clone)]
@@ -315,6 +317,36 @@ pub(super) struct CtlResumeProof {
 }
 
 #[derive(Clone)]
+pub(super) struct RecurRangeSlot {
+    pub(super) inclusive: bool,
+    pub(super) lo_def: Option<DefinitionId>,
+    pub(super) hi_def: Option<DefinitionId>,
+    pub(super) init_lo: super::dbm::Atom,
+    pub(super) init_hi: super::dbm::Atom,
+}
+
+#[derive(Clone)]
+pub(super) struct RecurSlot {
+    pub(super) is_range: Option<RecurRangeSlot>,
+    pub(super) ty: Ty,
+    pub(super) simple_def: Option<DefinitionId>,
+    pub(super) acyclic_structural: bool,
+}
+
+#[derive(Clone)]
+pub(super) struct RecurFrame {
+    pub(super) slots: Vec<RecurSlot>,
+    pub(super) invariants: Vec<syntax::WhereProof>,
+    pub(super) loop_span: Span,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct RecurTerminationTrack {
+    pub(super) jump_count: usize,
+    pub(super) all_strict_decrease: bool,
+}
+
+#[derive(Clone)]
 pub(super) struct Env {
     pub(super) file: FileId,
     pub(super) scope: ScopeId,
@@ -329,7 +361,7 @@ pub(super) struct Env {
     pub(super) inferred_return: Option<usize>,
     pub(super) return_scope: Option<Span>,
     pub(super) return_proofs: Vec<syntax::Path>,
-    pub(super) exit_where_proofs: Vec<syntax::Path>,
+    pub(super) exit_where_proofs: Vec<syntax::RefinementPred>,
     pub(super) pending_closure_param_proofs: Vec<PendingClosureParamProof>,
     pub(super) pending_handler_proofs: Option<PendingHandlerProofs>,
     pub(super) active_handler_return_proofs: Option<CtlResumeProof>,
@@ -354,12 +386,9 @@ pub(super) struct Env {
     pub(super) staging_gates: Vec<super::staging::StaticGate>,
     pub(super) require_concrete_types: bool,
     pub(super) static_boundary: Option<Span>,
-    pub(super) active_fn_rank: Option<(
-        DefinitionId,
-        FileId,
-        Vec<Option<DefinitionId>>,
-        syntax::ExprId,
-    )>,
+    pub(super) recur_frame: Option<RecurFrame>,
+    /// Maps a local destructured from a plain immutable parent (`sub -> parent`) for GC-safe structural SCT.
+    pub(super) structural_parents: HashMap<DefinitionId, DefinitionId>,
 }
 
 impl Env {
@@ -425,7 +454,8 @@ impl Env {
             staging_gates: Vec::new(),
             require_concrete_types: false,
             static_boundary: None,
-            active_fn_rank: None,
+            recur_frame: None,
+            structural_parents: HashMap::new(),
         }
     }
 
@@ -466,6 +496,7 @@ pub(super) struct Checker<'a> {
     pub(super) proved_ops: HashSet<Span>,
     pub(super) proved_terminating_loops: HashSet<Span>,
     pub(super) proved_terminating_fns: HashSet<DefinitionId>,
+    pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
     pub(super) lowered_proof_preds:
         HashMap<DefinitionId, Result<super::proofs::LoweredTypeFn, super::proofs::LowerError>>,
     pub(super) exported_param_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
@@ -488,6 +519,7 @@ pub(super) struct Checker<'a> {
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
     pub(super) narrow_errors: HashMap<Span, (Code, Span)>,
     pub(super) narrow_drops: Vec<super::NarrowDrop>,
+    pub(super) pattern_checks: HashMap<Span, super::DecidableCheck>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
     constants: HashSet<DefinitionId>,
     active_metadata: HashSet<Span>,
@@ -536,6 +568,7 @@ impl<'a> Checker<'a> {
             proved_ops: HashSet::new(),
             proved_terminating_loops: HashSet::new(),
             proved_terminating_fns: HashSet::new(),
+            recur_sct: HashMap::new(),
             lowered_proof_preds: HashMap::new(),
             exported_param_proofs: BTreeMap::new(),
             exported_return_proofs: BTreeMap::new(),
@@ -557,6 +590,7 @@ impl<'a> Checker<'a> {
             receptions: HashMap::new(),
             narrow_errors: HashMap::new(),
             narrow_drops: Vec::new(),
+            pattern_checks: HashMap::new(),
             pending_clone_checks: Vec::new(),
             constants: HashSet::new(),
             active_metadata: HashSet::new(),
@@ -850,6 +884,8 @@ impl<'a> Checker<'a> {
     pub(super) fn is_shared_object_ty(&mut self, env: &Env, ty: &Ty) -> Option<bool> {
         let target = self.normalize(ty);
         match &target {
+            Ty::Literal(_) => Some(false),
+            Ty::Refined(base, _) => self.is_shared_object_ty(env, base),
             Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
             Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
             Ty::Unit
@@ -868,6 +904,8 @@ impl<'a> Checker<'a> {
                 super::AdtKind::Nominal | super::AdtKind::Opaque => {
                     let underlying = self.unwrap_wrapper(env, &target);
                     match &underlying {
+                        Ty::Literal(_) => Some(false),
+                        Ty::Refined(base, _) => self.is_shared_object_ty(env, base),
                         Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
                         Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
                         Ty::Adt(inner)
@@ -943,10 +981,15 @@ impl<'a> Checker<'a> {
         let Some(stmt) = def.stmt else {
             return false;
         };
-        matches!(
+        let has_guards = matches!(
             &self.ast(def.name.span.file).stmt(stmt).value.kind,
             syntax::StmtKind::Type(decl) if !decl.guards.is_empty()
-        )
+        );
+        has_guards
+            || self
+                .nominal_layouts
+                .get(&def_id)
+                .is_some_and(|rep| matches!(self.normalize(rep), Ty::Refined(..) | Ty::Literal(_)))
     }
 
     pub(super) fn contains_live_member_schema_deep(
@@ -996,6 +1039,209 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// GC-cycle-safe structural Inductive Acyclicity check (RFC §4.2):
+    /// returns `true` iff `ty` has a mutation-free spine (`!var`, plain immutable members),
+    /// strict positivity (no callables on the spine), and no sealed opaque boundary.
+    pub(super) fn is_inductively_acyclic(&mut self, env: &Env, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.is_inductively_acyclic_inner(env, ty, &mut seen)
+    }
+
+    fn is_inductively_acyclic_inner(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        seen: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        let norm = self.normalize(ty);
+        match norm {
+            Ty::Bool
+            | Ty::Int
+            | Ty::F64
+            | Ty::Str
+            | Ty::Bytes
+            | Ty::Unit
+            | Ty::Never
+            | Ty::Literal(_) => true,
+            Ty::Refined(base, _) => self.is_inductively_acyclic_inner(env, &base, seen),
+            Ty::Tuple(items) => items.iter().all(|m| {
+                !m.mode.variable
+                    && m.mode.mode == Mode::Plain
+                    && self.is_inductively_acyclic_inner(env, &m.ty, seen)
+            }),
+            Ty::Array(item) => {
+                !item.mode.variable
+                    && item.mode.mode == Mode::Plain
+                    && self.is_inductively_acyclic_inner(env, &item.ty, seen)
+            }
+            Ty::Map(k, v) => {
+                !v.mode.variable
+                    && v.mode.mode == Mode::Plain
+                    && self.is_inductively_acyclic_inner(env, &k, seen)
+                    && self.is_inductively_acyclic_inner(env, &v.ty, seen)
+            }
+            Ty::Record(fields, open) => {
+                !open
+                    && fields.values().all(|m| {
+                        !m.mode.variable
+                            && m.mode.mode == Mode::Plain
+                            && self.is_inductively_acyclic_inner(env, &m.ty, seen)
+                    })
+            }
+            Ty::Adt(adt) => {
+                if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
+                    && !adt.is_transparent_in(self.hir, env.effective_scope())
+                {
+                    return false;
+                }
+                if !seen.insert(adt.definition) {
+                    // Already checking this ADT on the current positive spine.
+                    return true;
+                }
+                let args_ok = adt.arguments.iter().all(|arg| match arg {
+                    GenericValue::Type(t) => self.is_inductively_acyclic_inner(env, t, seen),
+                    _ => true,
+                });
+                let body_ok = args_ok
+                    && match adt.kind {
+                        AdtKind::Nominal | AdtKind::Opaque => self
+                            .representation(env, &adt)
+                            .is_some_and(|rep| self.is_inductively_acyclic_inner(env, &rep, seen)),
+                        AdtKind::Sum | AdtKind::OpaqueSum => {
+                            let variants = self.sum_variants(&adt);
+                            variants.values().flatten().all(|payload| {
+                                self.is_inductively_acyclic_inner(env, payload, seen)
+                            })
+                        }
+                    };
+                seen.remove(&adt.definition);
+                body_ok
+            }
+            Ty::Callable(_)
+            | Ty::Draft(_)
+            | Ty::Param(_)
+            | Ty::Domain(_)
+            | Ty::Infer(_)
+            | Ty::Projection(..)
+            | Ty::TypeValue(_)
+            | Ty::Unknown => false,
+        }
+    }
+
+    pub(super) fn record_structural_subterms(
+        &self,
+        env: &mut Env,
+        pattern: syntax::PatternId,
+        scrutinee: syntax::ExprId,
+    ) {
+        let ast = self.ast(env.file);
+        let parent_def = match &ast.expr(scrutinee).value {
+            syntax::Expr::Path(p) => self.resolve(p.span),
+            _ => None,
+        };
+        let Some(parent) = parent_def else {
+            return;
+        };
+        if self.live.contains(&parent) {
+            return;
+        }
+        self.collect_strict_subterm_bindings(env, pattern, parent, false);
+    }
+
+    fn collect_strict_subterm_bindings(
+        &self,
+        env: &mut Env,
+        pattern: syntax::PatternId,
+        parent: DefinitionId,
+        inside_deconstruct: bool,
+    ) {
+        let ast = self.ast(env.file);
+        match &ast.pattern(pattern).value {
+            syntax::Pattern::Binding(st, name) if inside_deconstruct => {
+                if !st.variable
+                    && st.mode == Mode::Plain
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    env.structural_parents.insert(id, parent);
+                }
+            }
+            syntax::Pattern::Rest(Some(name)) if inside_deconstruct => {
+                if let Some(id) = self.resolve(name.span) {
+                    env.structural_parents.insert(id, parent);
+                }
+            }
+            syntax::Pattern::Constructor(_, Some(args)) | syntax::Pattern::Wrap(_, args) => {
+                for &a in args {
+                    self.collect_strict_subterm_bindings(env, a, parent, true);
+                }
+            }
+            syntax::Pattern::Tuple(items)
+            | syntax::Pattern::Slice {
+                elements: items, ..
+            } => {
+                for &i in items {
+                    self.collect_strict_subterm_bindings(env, i, parent, true);
+                }
+            }
+            syntax::Pattern::Record { fields, .. } => {
+                for f in fields {
+                    if let Some(p) = f.pattern {
+                        self.collect_strict_subterm_bindings(env, p, parent, true);
+                    } else if !f.storage.variable
+                        && f.storage.mode == Mode::Plain
+                        && let Some(id) = self.resolve(f.name.span)
+                    {
+                        env.structural_parents.insert(id, parent);
+                    }
+                }
+            }
+            syntax::Pattern::Subset { binding, .. }
+            | syntax::Pattern::Typed {
+                pattern: binding, ..
+            } => {
+                self.collect_strict_subterm_bindings(env, *binding, parent, inside_deconstruct);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn is_structural_subterm_of(
+        &self,
+        env: &Env,
+        expr: syntax::ExprId,
+        ancestor: DefinitionId,
+    ) -> bool {
+        let ast = self.ast(env.file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Path(p) => {
+                let Some(mut cur) = self.resolve(p.span) else {
+                    return false;
+                };
+                let mut steps = 0usize;
+                while let Some(&parent) = env.structural_parents.get(&cur) {
+                    if parent == ancestor {
+                        return true;
+                    }
+                    cur = parent;
+                    steps += 1;
+                    if steps > 32 {
+                        break;
+                    }
+                }
+                false
+            }
+            syntax::Expr::Member { base, .. } | syntax::Expr::Raw(base) => {
+                if let syntax::Expr::Path(p) = &ast.expr(*base).value
+                    && self.resolve(p.span) == Some(ancestor)
+                {
+                    return true;
+                }
+                self.is_structural_subterm_of(env, *base, ancestor)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn fits(&mut self, env: &Env, actual: &Ty, expected: &Ty) -> bool {
         let actual = self.normalize(actual);
         let expected = self.normalize(expected);
@@ -1008,6 +1254,12 @@ impl<'a> Checker<'a> {
         match (&actual, &expected) {
             (Ty::Infer(var), _) => self.bind_variable(*var, &expected),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &actual),
+            (Ty::Literal(a), Ty::Literal(b)) => a == b,
+            (Ty::Literal(a), _) => self.fits(env, &Ty::literal_base(a), &expected),
+            (_, Ty::Literal(b)) => self.fits(env, &actual, &Ty::literal_base(b)),
+            (Ty::Refined(a_base, _), Ty::Refined(b_base, _)) => self.fits(env, a_base, b_base),
+            (Ty::Refined(a_base, _), _) => self.fits(env, a_base, &expected),
+            (_, Ty::Refined(b_base, _)) => self.fits(env, &actual, b_base),
             (Ty::Param(id), _) => env
                 .generics
                 .get(id)
@@ -1111,6 +1363,10 @@ impl<'a> Checker<'a> {
         match (&a, &b) {
             (Ty::Infer(var), _) => self.bind_variable(*var, &b),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &a),
+            (Ty::Literal(x), Ty::Literal(y)) => x == y,
+            (Ty::Refined(xb, xr), Ty::Refined(yb, yr)) => self.equiv(env, xb, yb) && xr == yr,
+            (Ty::Literal(_), _) | (_, Ty::Literal(_)) => false,
+            (Ty::Refined(..), _) | (_, Ty::Refined(..)) => false,
             (Ty::Param(id), _) => env
                 .generics
                 .get(id)
@@ -1617,6 +1873,7 @@ pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
         Ty::Projection(ty, key) => Ty::Projection(wrap(ty, f), *key),
         Ty::TypeValue(Some(ty)) => Ty::TypeValue(Some(wrap(ty, f))),
         Ty::Domain(items) => Ty::Domain(items.iter().map(|ty| transform(ty, f)).collect()),
+        Ty::Refined(base, refs) => Ty::Refined(wrap(base, f), refs.clone()),
         Ty::Callable(call) => Ty::Callable(Arc::new(Callable {
             result: transform(&call.result, f),
             parameters: call

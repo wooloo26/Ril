@@ -1,6 +1,6 @@
 # Canonical Diagnostic Backfill Conformance Cases
 
-Compiler-independent negative cases covering canonical diagnostic codes from the [Diagnostic Error Codes Summary](../../doc/SPEC.md#diagnostic-error-codes-summary) that are not covered by legacy `tests/*.ril` suites.
+Compiler-independent negative cases covering canonical diagnostic codes from the [Diagnostic Error Codes Summary](../../doc/SPEC.md#diagnostic-error-codes-summary) that are not covered by `tests/*.ril` suites.
 
 ## `e0311-impossible-narrowing`
 
@@ -69,18 +69,6 @@ pub fn f(x: Option<int, str>) -> () {
 pub fn f() -> () {
     let _ = "abc"[0]
     -- ^ E0352
-}
-```
-
-## `e0355-non-iterable-for-target`
-
-```ril
--- @case e0355-non-iterable-for-target compile-fail E0355 tier=T1 unit=lib
-pub fn f() -> () {
-    for "abc" as c {
-    -- ^ E0355
-        let _ = c
-    }
 }
 ```
 

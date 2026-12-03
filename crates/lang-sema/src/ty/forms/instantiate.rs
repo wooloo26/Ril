@@ -229,6 +229,37 @@ impl Checker<'_> {
     pub(in crate::ty) fn type_argument(&mut self, env: &mut Env, arg: &GenericArg) -> Ty {
         if let GenericArg::Type(ty) = arg {
             self.type_expr(env, *ty)
+        } else if let GenericArg::Value(expr) = arg {
+            let expr_node = self.ast(env.file).expr(*expr);
+            let span = expr_node.span;
+            match &expr_node.value {
+                syntax::Expr::Literal(lit) => match super::super::literal(lit) {
+                    Ok(
+                        val @ (Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Bytes(_)),
+                    ) => {
+                        return Ty::Literal(val);
+                    }
+                    Ok(Value::F64(_)) => {
+                        self.error(
+                            Code::E0318,
+                            span,
+                            "f64 literal types are not allowed; use f64 with a refinement such as `f64 |> IsFinite`",
+                        );
+                        return Ty::Unknown;
+                    }
+                    _ => {}
+                },
+                syntax::Expr::Unary { op, value } if op.value == "-" => {
+                    if let syntax::Expr::Literal(lit) = &self.ast(env.file).expr(*value).value
+                        && let Ok(Value::Int(n)) = super::super::literal(lit)
+                    {
+                        return Ty::Literal(Value::Int(-n));
+                    }
+                }
+                _ => {}
+            }
+            self.error(Code::E0306, span, "type parameter requires type syntax");
+            Ty::Unknown
         } else {
             let span = match arg {
                 GenericArg::Value(expr) => self.ast(env.file).expr(*expr).span,
@@ -617,6 +648,57 @@ impl Checker<'_> {
             );
             return;
         };
+        if let TypeDefinition::Data(ty_id) = &declaration.definition
+            && declaration.kind == syntax::TypeKind::Alias
+            && let Type::Range {
+                start,
+                end,
+                inclusive,
+            } = &self.ast(file).ty(*ty_id).value
+        {
+            let call_span = env.error_span.unwrap_or(span);
+            if let GenericValue::Data(Value::Int(val)) = input {
+                let eval_bound = |e: syntax::ExprId| -> Option<num_bigint::BigInt> {
+                    match &self.ast(file).expr(e).value {
+                        syntax::Expr::Literal(lit) => match super::super::literal(lit).ok()? {
+                            Value::Int(n) => Some(n),
+                            _ => None,
+                        },
+                        syntax::Expr::Unary { op, value } if op.value == "-" => {
+                            if let syntax::Expr::Literal(lit) = &self.ast(file).expr(*value).value
+                                && let Ok(Value::Int(n)) = super::super::literal(lit)
+                            {
+                                Some(-n)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= &lo);
+                let hi_ok = end
+                    .and_then(eval_bound)
+                    .is_none_or(|hi| if *inclusive { val <= &hi } else { val < &hi });
+                if !(lo_ok && hi_ok) {
+                    self.error(
+                        Code::E0323,
+                        call_span,
+                        format!(
+                            "static value {} does not satisfy range check '{}'",
+                            val, declaration.name.value
+                        ),
+                    );
+                }
+            } else {
+                self.error(
+                    Code::E0306,
+                    call_span,
+                    "range static check requires an integer value",
+                );
+            }
+            return;
+        }
         let TypeDefinition::Function(parameters, body) = &declaration.definition else {
             self.error(
                 Code::E0306,

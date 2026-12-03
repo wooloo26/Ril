@@ -19,6 +19,11 @@ use super::{
 type Values = HashMap<DefinitionId, Value>;
 pub(in crate::ty) type Eval<T = Value> = Result<T, Signal>;
 
+pub(in crate::ty) enum RecurEvalArg {
+    Value(Value),
+    Range(Value, Value),
+}
+
 pub(in crate::ty) enum Signal {
     Dependent(Span),
     Error(Code, Span, &'static str),
@@ -28,8 +33,7 @@ pub(in crate::ty) enum Signal {
         message: String,
     },
     Return(Value),
-    Break,
-    Continue,
+    Recur(Vec<RecurEvalArg>),
 }
 
 #[derive(Default)]

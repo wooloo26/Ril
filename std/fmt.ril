@@ -1,10 +1,9 @@
 -- Standard Fmt module: pure-Ril padding, radix formatting, and fixed-decimal float formatting.
 
 use std/array
-use std/core::len
+use std/core::(Between, Finite, Nat, len)
 use std/math
 use std/numeric
-use std/proof::(Between, Finite, Nat)
 use std/string
 
 -- Left-pads `text` with `pad` (single scalar or string) until `len(text) >= width`.
@@ -43,13 +42,14 @@ pub fn int_radix(value: int, radix |> Between<2, 36>) -> str {
         return "0"
     }
     let neg = value < 0
-    var n = Numeric::abs(value)
     let mut digits: []int = []
-    while n > 0 {
-        let rem = n % radix
-        let ch = if rem < 10 { 48 + rem } else { 87 + rem }
-        Array::push(mut digits, ch)
-        n = n / radix
+    recur Numeric::abs(value) as n {
+        if n > 0 {
+            let rem = n % radix
+            let ch = if rem < 10 { 48 + rem } else { 87 + rem }
+            Array::push(mut digits, ch)
+            recur(n / radix)
+        }
     }
     Array::reverse(mut digits)
     let body = String::from_scalars(ref digits) ?? "0"

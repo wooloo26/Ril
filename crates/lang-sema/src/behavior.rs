@@ -1357,9 +1357,10 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *no_expr, all_fns);
                 }
             }
-            Expr::While {
-                condition, body, ..
-            } => {
+            Expr::RecurLoop { inits, spec, body } => {
+                for init in inits {
+                    self.walk_expr(ctx, init.value, all_fns);
+                }
                 if !self.program.proved_terminating_loops.contains(&span) {
                     self.seed_in_ctx(
                         ctx,
@@ -1373,18 +1374,16 @@ impl<'a> Collector<'a> {
                         },
                     );
                 }
-                self.walk_condition(ctx, condition, all_fns);
+                self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
                 let prev_loop = ctx.in_loop;
                 ctx.in_loop = true;
                 self.walk_expr(ctx, *body, all_fns);
                 ctx.in_loop = prev_loop;
             }
-            Expr::For { iterable, body, .. } => {
-                self.walk_expr(ctx, *iterable, all_fns);
-                let prev_loop = ctx.in_loop;
-                ctx.in_loop = true;
-                self.walk_expr(ctx, *body, all_fns);
-                ctx.in_loop = prev_loop;
+            Expr::RecurJump { args } => {
+                for &arg in args {
+                    self.walk_expr(ctx, arg, all_fns);
+                }
             }
             Expr::Match {
                 is_meta,
@@ -1405,6 +1404,24 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, guard, all_fns);
                     }
                     self.walk_expr(ctx, arm.body, all_fns);
+                }
+            }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                self.walk_block(ctx, &[], helpers, span, all_fns);
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(body) => {
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                            self.walk_expr(ctx, *value, all_fns);
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.walk_expr(ctx, *condition, all_fns);
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                    }
                 }
             }
             Expr::Closure { params, body, .. } => {
@@ -1608,6 +1625,7 @@ impl<'a> Collector<'a> {
                     | Intrinsic::ArrayInsert
                     | Intrinsic::MapReplace
                     | Intrinsic::MapKeys
+                    | Intrinsic::MapEntries
                     | Intrinsic::StringFromScalars
                     | Intrinsic::BytesFromArray
                         if ctx.in_loop =>

@@ -28,10 +28,11 @@ fn test_cycles_clone_and_equality() @io -> () {
 fn test_map_gc_stress() @io -> () {
     Io::println("[map-gc-stress]")
     let mut m: [int: str] = [:]
-    var i = 0
-    while i < 500 {
-        m[i] = "v-{i}-αβγ"
-        i += 1
+    recur 0..500 as i..end {
+        if i < end {
+            m[i] = "v-{i}-αβγ"
+            recur((i + 1)..end)
+        }
     }
     assert(len(ref m) == 500)
     match m?[499] {

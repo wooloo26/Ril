@@ -181,6 +181,7 @@ impl Checker<'_> {
             _ => false,
         });
         local.refinements.call_proofs.clear();
+        local.recur_frame = None;
         if params.iter().any(|param| param.mode == Mode::Via) {
             local.mode_scope = Some(true);
         }
@@ -556,36 +557,17 @@ impl Checker<'_> {
             match def.kind {
                 DefinitionKind::Primitive(phase) => {
                     if !env.shadow {
-                        if phase == PrimitivePhase::Runtime && env.phase != Phase::Runtime {
-                            self.error(
-                                Code::E0810,
-                                callee.span,
-                                "runtime primitive called in static or proof computation",
-                            );
-                        } else if phase == PrimitivePhase::Both && env.phase == Phase::Proof {
-                            let hint = match self.hir.intrinsic(id) {
-                                Some(lang_hir::Intrinsic::Len) => {
-                                    "; use 'Proof::len' in proof context"
-                                }
-                                Some(lang_hir::Intrinsic::MapContains) => {
-                                    "; use 'Proof::has' in proof context"
-                                }
-                                _ => "",
-                            };
-                            self.error(
-                                Code::E0810,
-                                callee.span,
-                                format!(
-                                    "runtime primitive cannot be called in proof context{hint}"
-                                ),
-                            );
-                        } else if phase == PrimitivePhase::Proof
-                            && !matches!(env.phase, Phase::Proof | Phase::TypeEval)
+                        if (phase == PrimitivePhase::Runtime && env.phase != Phase::Runtime)
+                            || (phase == PrimitivePhase::Both && env.phase == Phase::TypeEval)
                         {
                             self.error(
                                 Code::E0810,
                                 callee.span,
-                                "proof fn cannot be called outside proof context",
+                                if env.phase == Phase::TypeEval {
+                                    "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function (e.g. 'Len<...>', 'Has<...>')"
+                                } else {
+                                    "runtime primitive called in static computation"
+                                },
                             );
                         } else if phase == PrimitivePhase::Static && env.phase == Phase::Runtime {
                             let insert_span = Span::new(span.file, span.start, span.start);
@@ -653,17 +635,6 @@ impl Checker<'_> {
                 }
                 DefinitionKind::Function => {
                     let is_stdlib = self.hir.is_stdlib_file(def.name.span.file);
-                    let is_proof = self.is_proof_fn(id);
-                    if !env.shadow
-                        && is_proof
-                        && !matches!(env.phase, Phase::Proof | Phase::TypeEval)
-                    {
-                        self.error(
-                            Code::E0810,
-                            callee.span,
-                            "proof fn cannot be called outside proof context",
-                        );
-                    }
                     if !env.shadow && self.is_meta_fn(id) && env.phase == Phase::Runtime {
                         let insert_span = Span::new(span.file, span.start, span.start);
                         let fix = lang_source::fix::Fix {
@@ -687,33 +658,17 @@ impl Checker<'_> {
                     }
                     if !env.shadow
                         && !self.is_meta_fn(id)
-                        && !is_proof
-                        && (env.phase == Phase::Proof
+                        && ((env.phase == Phase::TypeEval)
                             || (!is_stdlib && env.phase != Phase::Runtime))
                     {
-                        let hint = if env.phase == Phase::Proof {
-                            match (
-                                self.hir.primitive_module(id),
-                                self.hir.definition(id).name.value.as_str(),
-                            ) {
-                                (Some("Set"), "contains") => "; use 'Proof::has' in proof context",
-                                (Some("Math"), "is_finite") => {
-                                    "; use 'Proof::is_finite' in proof context"
-                                }
-                                (Some("Math"), "is_nan") => {
-                                    "; use 'Proof::is_non_nan' in proof context"
-                                }
-                                _ => "",
-                            }
-                        } else {
-                            ""
-                        };
                         self.error(
                             Code::E0810,
                             callee.span,
-                            format!(
-                                "ordinary runtime fn called in static or proof computation{hint}"
-                            ),
+                            if env.phase == Phase::TypeEval {
+                                "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function"
+                            } else {
+                                "ordinary runtime fn called in static computation"
+                            },
                         );
                     }
                     let args = path
@@ -867,6 +822,20 @@ impl Checker<'_> {
                     self.require(env, arg_span, &inner, &param_ty);
                 } else {
                     self.require(env, arg_span, &normalized, &param_ty);
+                    if matches!(effective_mode, Mode::Mut | Mode::Shared)
+                        && !env.shadow
+                        && self.violates_mutable_refinement_invariance(env, &normalized, &param_ty)
+                    {
+                        self.error(
+                            Code::E0306,
+                            arg_span,
+                            format!(
+                                "mutable argument type '{}' must match parameter type '{}' invariantly",
+                                normalized.display(self.hir),
+                                self.normalize(&param_ty).display(self.hir)
+                            ),
+                        );
+                    }
                 }
             } else if parameter.is_meta {
                 let mut arg_env = env.clone();
@@ -921,6 +890,22 @@ impl Checker<'_> {
                 }
                 self.expect(env, arg.value, &param_ty);
                 env.pending_closure_param_proofs.clear();
+                if matches!(effective_mode, Mode::Mut | Mode::Shared)
+                    && !env.shadow
+                    && let Some(actual_ty) = self.types.get(&arg_span).cloned()
+                    && self.violates_mutable_refinement_invariance(env, &actual_ty, &param_ty)
+                {
+                    let norm_actual = self.normalize(&actual_ty);
+                    self.error(
+                        Code::E0306,
+                        arg_span,
+                        format!(
+                            "mutable argument type '{}' must match parameter type '{}' invariantly",
+                            norm_actual.display(self.hir),
+                            self.normalize(&param_ty).display(self.hir)
+                        ),
+                    );
+                }
             }
             if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
                 && let Some(arg_ty) = self.types.get(&arg_span).cloned()
@@ -1136,20 +1121,6 @@ impl Checker<'_> {
                 }
             } else {
                 self.check_call_param_proofs(env, id, &arg_by_formal, span);
-                if let Some((active_fn, rank_file, ref formal_ids, rank_expr)) = env.active_fn_rank
-                    && active_fn == id
-                {
-                    let formal_ids = formal_ids.clone();
-                    self.verify_recursive_rank_call(
-                        env,
-                        id,
-                        rank_file,
-                        &formal_ids,
-                        rank_expr,
-                        &arg_by_formal,
-                        span,
-                    );
-                }
             }
         } else if !env.shadow && !call.preconditions.is_empty() {
             self.verify_callable_preconditions(env, &call, &arg_by_formal, span);

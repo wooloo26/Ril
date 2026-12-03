@@ -13,7 +13,6 @@ impl Analyzer<'_> {
             Type::TypeOf(expr) => {
                 let mut shadow = ctx.clone();
                 shadow.shadow = true;
-                shadow.loop_owner = None;
                 let mut slots = ledger.clone();
                 slots.clear_result_obligations();
                 let result = self.expr(&mut shadow, &mut slots, *expr);
@@ -516,7 +515,6 @@ impl Analyzer<'_> {
                 }
                 let start_returns = local_ctx.return_values.len();
                 let block_prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
-                let prior_iter = ledger.iteration.len();
                 let block_holds = ledger.holds.len();
                 let block_defers = local_ctx.defers.len();
                 let mut result = Datum::default();
@@ -586,7 +584,6 @@ impl Analyzer<'_> {
                     self.error(Code::E0604, span, "resource or draft escapes its block");
                 }
                 ledger.slots.retain(|id, _| block_prior.contains(id));
-                ledger.iteration.truncate(prior_iter);
                 ledger.holds.truncate(block_holds);
                 ctx.return_values
                     .extend(local_ctx.return_values.into_iter().skip(start_returns));

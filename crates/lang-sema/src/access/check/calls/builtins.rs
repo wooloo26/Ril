@@ -200,17 +200,46 @@ impl Analyzer<'_> {
             "keys" => {
                 let mut out = Datum::source(span, Access::Mut, true);
                 if let Some(map_datum) = first {
-                    let mut key_datum = map_datum
-                        .members
-                        .get(&Coordinate::MapKey)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            let mut snap = ledger.snapshot(map_datum);
-                            snap.freeze();
-                            snap
-                        });
+                    let mut key_datum =
+                        ledger.project_schema(map_datum, Coordinate::MapKey, Mode::Plain);
+                    key_datum.freeze();
                     key_datum.clear_linear();
                     out.members.insert(Coordinate::Dynamic, key_datum);
+                }
+                return out;
+            }
+            "entries" => {
+                let mut out = Datum::source(span, Access::Mut, true);
+                if let Some(map_datum) = first {
+                    let mut key_datum =
+                        ledger.project_schema(map_datum, Coordinate::MapKey, Mode::Plain);
+                    key_datum.freeze();
+                    key_datum.clear_linear();
+                    if let Some(keys) = &map_datum.map_keys {
+                        out.array_len = Some(keys.len());
+                        for (idx, coord) in keys.iter().enumerate() {
+                            let mut entry_val =
+                                ledger.project_schema(map_datum, coord.clone(), Mode::Plain);
+                            entry_val.freeze();
+                            let mut pair = Datum::source(span, Access::Mut, true);
+                            pair.members
+                                .insert(Coordinate::Index("0".into()), key_datum.clone());
+                            pair.members
+                                .insert(Coordinate::Index("1".into()), entry_val);
+                            out.members.insert(Coordinate::Index(idx.to_string()), pair);
+                        }
+                    } else {
+                        let mut val_datum =
+                            ledger.project_schema(map_datum, Coordinate::Dynamic, Mode::Plain);
+                        val_datum.freeze();
+                        let mut pair = Datum::source(span, Access::Mut, true);
+                        pair.members
+                            .insert(Coordinate::Index("0".into()), key_datum);
+                        pair.members
+                            .insert(Coordinate::Index("1".into()), val_datum);
+                        out.members.insert(Coordinate::Dynamic, pair);
+                    }
+                    out.results.extend(map_datum.results.clone());
                 }
                 return out;
             }

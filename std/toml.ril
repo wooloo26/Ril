@@ -38,59 +38,70 @@ fn slice_str(data: bytes, start: int, end: int) -> str {
 }
 
 fn skip_inline_ws(data: bytes, start: int) -> int {
-    var pos = start
     let n = len(data)
-    while pos >= 0 && pos < n {
-        let b = data[pos]
-        if b == 32 || b == 9 {
-            pos += 1
+    recur start as pos {
+        if pos >= 0 && pos < n {
+            let b = data[pos]
+            if b == 32 || b == 9 {
+                recur(pos + 1)
+            } else {
+                pos
+            }
         } else {
-            break
+            pos
         }
     }
-    pos
+}
+
+fn skip_to_newline(data: bytes, start: int) -> int {
+    let n = len(data)
+    recur start as pos {
+        if pos >= 0 && pos < n && data[pos] != 10 {
+            recur(pos + 1)
+        } else {
+            pos
+        }
+    }
 }
 
 fn skip_ws_and_comments(data: bytes, start: int) -> int {
-    var pos = start
     let n = len(data)
-    while pos >= 0 && pos < n {
-        let b = data[pos]
-        if b == 32 || b == 9 || b == 10 || b == 13 {
-            pos += 1
-        } else if b == 35 {
-            while pos >= 0 && pos < n && data[pos] != 10 {
-                pos += 1
+    recur start as pos {
+        if pos >= 0 && pos < n {
+            let b = data[pos]
+            if b == 32 || b == 9 || b == 10 || b == 13 {
+                recur(pos + 1)
+            } else if b == 35 {
+                recur(skip_to_newline(data, pos))
+            } else {
+                pos
             }
         } else {
-            break
+            pos
         }
     }
-    pos
 }
 
 fn skip_rest_of_line(data: bytes, start: int) -> new !<int, str> {
-    var pos = skip_inline_ws(data, start)
+    let pos = skip_inline_ws(data, start)
     let n = len(data)
     if pos < 0 || pos >= n {
         return Ok(n)
     }
     let b = data[pos]
     if b == 35 {
-        while pos >= 0 && pos < n && data[pos] != 10 {
-            pos += 1
+        let nl = skip_to_newline(data, pos)
+        if nl >= 0 && nl < n && data[nl] == 10 {
+            return Ok(nl + 1)
         }
-        if pos >= 0 && pos < n && data[pos] == 10 {
-            pos += 1
-        }
-        return Ok(pos)
+        return Ok(nl)
     }
     if b == 13 {
-        pos += 1
-        if pos >= 0 && pos < n && data[pos] == 10 {
-            pos += 1
+        let next = pos + 1
+        if next >= 0 && next < n && data[next] == 10 {
+            return Ok(next + 1)
         }
-        return Ok(pos)
+        return Ok(next)
     }
     if b == 10 {
         return Ok(pos + 1)
@@ -106,91 +117,101 @@ fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
     let n = len(data)
     if byte_at(data, start) == 34 && byte_at(data, start + 1) == 34 &&
         byte_at(data, start + 2) == 34 {
-        var cur = start + 3
-        if byte_at(data, cur) == 13 && byte_at(data, cur + 1) == 10 {
-            cur += 2
-        } else if byte_at(data, cur) == 10 {
-            cur += 1
-        }
-        let body_start = cur
-        while cur >= 0 && cur + 2 < n {
-            if data[cur] == 34 && data[cur + 1] == 34 && data[cur + 2] == 34 {
-                return Ok((slice_str(data, body_start, cur), cur + 3))
-            }
-            cur += 1
-        }
-        return Err("unterminated multiline TOML basic string")
-    }
-    var cur = start + 1
-    let mut b = String::builder()
-    var seg = cur
-    while cur >= 0 && cur < n {
-        let ch = data[cur]
-        if ch == 34 {
-            String::push_str(mut b, slice_str(data, seg, cur))
-            return Ok((String::finish_builder(mut b), cur + 1))
-        }
-        if ch == 92 {
-            String::push_str(mut b, slice_str(data, seg, cur))
-            cur += 1
-            if cur >= n {
-                return Err("unterminated escape in TOML string")
-            }
-            let esc = data[cur]
-            cur += 1
-            if esc == 34 {
-                String::push_str(mut b, "\"")
-            } else if esc == 92 {
-                String::push_str(mut b, "\\")
-            } else if esc == 110 {
-                String::push_str(mut b, "\n")
-            } else if esc == 114 {
-                String::push_str(mut b, "\r")
-            } else if esc == 116 {
-                String::push_str(mut b, "\t")
-            } else {
-                return Err("unsupported escape in TOML string at byte {cur}")
-            }
-            seg = cur
-        } else if ch == 10 {
-            return Err("unterminated TOML string at newline")
+        let body_start = if byte_at(data, start + 3) == 13 && byte_at(data, start + 4) == 10 {
+            start + 5
+        } else if byte_at(data, start + 3) == 10 {
+            start + 4
         } else {
-            cur += 1
+            start + 3
+        }
+        return recur body_start as cur {
+            if cur >= 0 && cur + 2 < n {
+                if data[cur] == 34 && data[cur + 1] == 34 && data[cur + 2] == 34 {
+                    Ok((slice_str(data, body_start, cur), cur + 3))
+                } else {
+                    recur(cur + 1)
+                }
+            } else {
+                Err("unterminated multiline TOML basic string")
+            }
         }
     }
-    Err("unterminated TOML basic string")
+    let mut b = String::builder()
+    recur (start + 1) as cur, (start + 1) as seg {
+        if cur >= 0 && cur < n {
+            let ch = data[cur]
+            if ch == 34 {
+                String::push_str(mut b, slice_str(data, seg, cur))
+                Ok((String::finish_builder(mut b), cur + 1))
+            } else if ch == 92 {
+                String::push_str(mut b, slice_str(data, seg, cur))
+                let esc_pos = cur + 1
+                if esc_pos >= n {
+                    return Err("unterminated escape in TOML string")
+                }
+                let esc = data[esc_pos]
+                let next_cur = esc_pos + 1
+                if esc == 34 {
+                    String::push_str(mut b, "\"")
+                } else if esc == 92 {
+                    String::push_str(mut b, "\\")
+                } else if esc == 110 {
+                    String::push_str(mut b, "\n")
+                } else if esc == 114 {
+                    String::push_str(mut b, "\r")
+                } else if esc == 116 {
+                    String::push_str(mut b, "\t")
+                } else {
+                    return Err("unsupported escape in TOML string at byte {next_cur}")
+                }
+                recur(next_cur, next_cur)
+            } else if ch == 10 {
+                Err("unterminated TOML string at newline")
+            } else {
+                recur(cur + 1, seg)
+            }
+        } else {
+            Err("unterminated TOML basic string")
+        }
+    }
 }
 
 fn parse_literal_string(data: bytes, start: int) -> new !<(str, int), str> {
     let n = len(data)
     if byte_at(data, start) == 39 && byte_at(data, start + 1) == 39 &&
         byte_at(data, start + 2) == 39 {
-        var cur = start + 3
-        if byte_at(data, cur) == 13 && byte_at(data, cur + 1) == 10 {
-            cur += 2
-        } else if byte_at(data, cur) == 10 {
-            cur += 1
+        let body_start = if byte_at(data, start + 3) == 13 && byte_at(data, start + 4) == 10 {
+            start + 5
+        } else if byte_at(data, start + 3) == 10 {
+            start + 4
+        } else {
+            start + 3
         }
-        let body_start = cur
-        while cur >= 0 && cur + 2 < n {
-            if data[cur] == 39 && data[cur + 1] == 39 && data[cur + 2] == 39 {
-                return Ok((slice_str(data, body_start, cur), cur + 3))
+        return recur body_start as cur {
+            if cur >= 0 && cur + 2 < n {
+                if data[cur] == 39 && data[cur + 1] == 39 && data[cur + 2] == 39 {
+                    Ok((slice_str(data, body_start, cur), cur + 3))
+                } else {
+                    recur(cur + 1)
+                }
+            } else {
+                Err("unterminated multiline TOML literal string")
             }
-            cur += 1
         }
-        return Err("unterminated multiline TOML literal string")
     }
-    var cur = start + 1
-    while cur >= 0 && cur < n {
-        if data[cur] == 39 {
-            return Ok((slice_str(data, start + 1, cur), cur + 1))
+    recur (start + 1) as cur {
+        if cur >= 0 && cur < n {
+            if data[cur] == 39 {
+                Ok((slice_str(data, start + 1, cur), cur + 1))
+            } else if data[cur] == 10 {
+                Err("unterminated TOML literal string at newline")
+            } else {
+                recur(cur + 1)
+            }
+        } else {
+            Err("unterminated TOML literal string")
         }
-        if data[cur] == 10 {
-            return Err("unterminated TOML literal string at newline")
-        }
-        cur += 1
     }
-    Err("unterminated TOML literal string")
 }
 
 fn parse_key_part(data: bytes, start: int) -> new !<(str, int), str> {
@@ -202,53 +223,59 @@ fn parse_key_part(data: bytes, start: int) -> new !<(str, int), str> {
     if ch == 39 {
         return parse_literal_string(data, pos)
     }
-    var cur = pos
     let n = len(data)
-    while cur >= 0 && cur < n && is_bare_key_byte(data[cur]) {
-        cur += 1
+    let end = recur pos as cur {
+        if cur >= 0 && cur < n && is_bare_key_byte(data[cur]) {
+            recur(cur + 1)
+        } else {
+            cur
+        }
     }
-    if cur == pos {
+    if end == pos {
         return Err("expected TOML key at byte {pos}")
     }
-    Ok((slice_str(data, pos, cur), cur))
+    Ok((slice_str(data, pos, end), end))
 }
 
 fn parse_dotted_key(data: bytes, start: int) -> new !<([]str, int), str> {
     let mut parts: []str = []
     let (first, after_first) = parse_key_part(data, start)?
     Array::push(mut parts, first)
-    var cur = after_first
-    while true {
-        cur = skip_inline_ws(data, cur)
-        if byte_at(data, cur) == 46 {
-            let (next, after_next) = parse_key_part(data, cur + 1)?
+    let end_pos = recur after_first as cur {
+        let next_pos = skip_inline_ws(data, cur)
+        if byte_at(data, next_pos) == 46 {
+            let (next, after_next) = parse_key_part(data, next_pos + 1)?
             Array::push(mut parts, next)
-            cur = after_next
+            recur(after_next)
         } else {
-            break
+            next_pos
         }
     }
-    Ok((parts, cur))
+    Ok((parts, end_pos))
 }
 
 fn path_key(path: []str, count: int) -> str {
     let mut b = String::builder()
-    var i = 0
     let n = len(path)
-    while i >= 0 && i < count && i < n {
-        if i > 0 {
-            String::push_str(mut b, "\0")
+    recur 0 as i {
+        if i >= 0 && i < count && i < n {
+            if i > 0 {
+                String::push_str(mut b, "\0")
+            }
+            String::push_str(mut b, path[i])
+            recur(i + 1)
         }
-        String::push_str(mut b, path[i])
-        i += 1
     }
     String::finish_builder(mut b)
 }
 
 fn drain_table(mut cur: [str: Value]) -> new [str: Value] {
     let mut s: [str: Value] = [:]
-    while let Some((ck, cv)) = Map::pop_entry(mut cur) {
-        s[ck] = cv
+    recur {
+        if let Some((ck, cv)) = Map::pop_entry(mut cur) {
+            s[ck] = cv
+            recur()
+        }
     }
     s
 }
@@ -256,23 +283,30 @@ fn drain_table(mut cur: [str: Value]) -> new [str: Value] {
 fn build_arr_for_key(entries: []Entry, ak: str) -> new []Value {
     let mut tables: []Value = []
     let mut cur: [str: Value] = [:]
-    var active = false
-    for entries as entry {
-        match entry {
-            Entry::ArrTableNew(path) -> {
-                if path_key(path, len(path)) == ak {
-                    if active {
-                        Array::push(mut tables, Value::Table(drain_table(mut cur)))
+    let active = recur 0..len(entries) as i..n, false as active {
+        if i < n {
+            let next_active = match entries[i] {
+                Entry::ArrTableNew(path) -> {
+                    if path_key(path, len(path)) == ak {
+                        if active {
+                            Array::push(mut tables, Value::Table(drain_table(mut cur)))
+                        }
+                        true
+                    } else {
+                        active
                     }
-                    active = true
                 }
-            }
-            Entry::ArrTableSet(arr_path, key_path, val) -> {
-                if active && path_key(arr_path, len(arr_path)) == ak && len(key_path) >= 1 {
-                    cur[key_path[0]] = val
+                Entry::ArrTableSet(arr_path, key_path, val) -> {
+                    if active && path_key(arr_path, len(arr_path)) == ak && len(key_path) >= 1 {
+                        cur[key_path[0]] = val
+                    }
+                    active
                 }
+                _ -> active
             }
-            _ -> ()
+            recur((i + 1)..n, next_active)
+        } else {
+            active
         }
     }
     if active {
@@ -283,11 +317,14 @@ fn build_arr_for_key(entries: []Entry, ak: str) -> new []Value {
 
 fn build_d4_leaf(entries: []Entry, k0: str, k1: str, k2: str) &return(entries) -> new [str: Value] {
     let mut leaf: [str: Value] = [:]
-    for entries as entry {
-        if let Entry::Set(path, val) = entry {
-            if len(path) >= 4 && path[0] == k0 && path[1] == k1 && path[2] == k2 {
-                leaf[path[3]] = val
+    recur 0..len(entries) as i..n {
+        if i < n {
+            if let Entry::Set(path, val) = entries[i] {
+                if len(path) >= 4 && path[0] == k0 && path[1] == k1 && path[2] == k2 {
+                    leaf[path[3]] = val
+                }
             }
+            recur((i + 1)..n)
         }
     }
     leaf
@@ -297,25 +334,29 @@ fn build_d3_leaf(entries: []Entry, k0: str, k1: str) &return(entries) -> new [st
     let mut leaf: [str: Value] = [:]
     let mut d4_keys: []str = []
     let mut d4_seen: [str: bool] = [:]
-    for entries as entry {
-        if let Entry::Set(path, val) = entry {
-            let pn = len(path)
-            if pn == 3 && path[0] == k0 && path[1] == k1 {
-                leaf[path[2]] = val
-            } else if pn >= 4 && path[0] == k0 && path[1] == k1 {
-                let k2 = path[2]
-                if d4_seen?[k2] == None {
-                    d4_seen[k2] = true
-                    Array::push(mut d4_keys, k2)
+    recur 0..len(entries) as i..n {
+        if i < n {
+            if let Entry::Set(path, val) = entries[i] {
+                let pn = len(path)
+                if pn == 3 && path[0] == k0 && path[1] == k1 {
+                    leaf[path[2]] = val
+                } else if pn >= 4 && path[0] == k0 && path[1] == k1 {
+                    let k2 = path[2]
+                    if d4_seen?[k2] == None {
+                        d4_seen[k2] = true
+                        Array::push(mut d4_keys, k2)
+                    }
                 }
             }
+            recur((i + 1)..n)
         }
     }
-    var i = 0
-    while i >= 0 && i < len(ref d4_keys) {
-        let k2 = d4_keys[i]
-        leaf[k2] = Value::Table(build_d4_leaf(entries, k0, k1, k2))
-        i += 1
+    recur 0..len(ref d4_keys) as i..n {
+        if i < n {
+            let k2 = d4_keys[i]
+            leaf[k2] = Value::Table(build_d4_leaf(entries, k0, k1, k2))
+            recur((i + 1)..n)
+        }
     }
     leaf
 }
@@ -326,44 +367,49 @@ fn build_d2_table(entries: []Entry, k0: str) &return(entries) -> new [str: Value
     let mut d3_seen: [str: bool] = [:]
     let mut arr_keys: []str = []
     let mut arr_seen: [str: bool] = [:]
-    for entries as entry {
-        match entry {
-            Entry::Set(path, val) -> {
-                let pn = len(path)
-                if pn == 2 && path[0] == k0 {
-                    sub_t[path[1]] = val
-                } else if pn >= 3 && path[0] == k0 {
-                    let k1 = path[1]
-                    if d3_seen?[k1] == None {
-                        d3_seen[k1] = true
-                        Array::push(mut d3_keys, k1)
+    recur 0..len(entries) as i..n {
+        if i < n {
+            match entries[i] {
+                Entry::Set(path, val) -> {
+                    let pn = len(path)
+                    if pn == 2 && path[0] == k0 {
+                        sub_t[path[1]] = val
+                    } else if pn >= 3 && path[0] == k0 {
+                        let k1 = path[1]
+                        if d3_seen?[k1] == None {
+                            d3_seen[k1] = true
+                            Array::push(mut d3_keys, k1)
+                        }
                     }
                 }
-            }
-            Entry::ArrTableNew(path) -> {
-                if len(path) >= 2 && path[0] == k0 {
-                    let k1 = path[1]
-                    if arr_seen?[k1] == None {
-                        arr_seen[k1] = true
-                        Array::push(mut arr_keys, k1)
+                Entry::ArrTableNew(path) -> {
+                    if len(path) >= 2 && path[0] == k0 {
+                        let k1 = path[1]
+                        if arr_seen?[k1] == None {
+                            arr_seen[k1] = true
+                            Array::push(mut arr_keys, k1)
+                        }
                     }
                 }
+                Entry::ArrTableSet(_, _, _) -> ()
             }
-            Entry::ArrTableSet(_, _, _) -> ()
+            recur((i + 1)..n)
         }
     }
-    var di = 0
-    while di >= 0 && di < len(ref d3_keys) {
-        let k1 = d3_keys[di]
-        sub_t[k1] = Value::Table(build_d3_leaf(entries, k0, k1))
-        di += 1
+    recur 0..len(ref d3_keys) as di..dn {
+        if di < dn {
+            let k1 = d3_keys[di]
+            sub_t[k1] = Value::Table(build_d3_leaf(entries, k0, k1))
+            recur((di + 1)..dn)
+        }
     }
-    var ai = 0
-    while ai >= 0 && ai < len(ref arr_keys) {
-        let k1 = arr_keys[ai]
-        let ak = "{k0}\0{k1}"
-        sub_t[k1] = Value::Array(build_arr_for_key(entries, ak))
-        ai += 1
+    recur 0..len(ref arr_keys) as ai..an {
+        if ai < an {
+            let k1 = arr_keys[ai]
+            let ak = "{k0}\0{k1}"
+            sub_t[k1] = Value::Array(build_arr_for_key(entries, ak))
+            recur((ai + 1)..an)
+        }
     }
     sub_t
 }
@@ -375,51 +421,56 @@ fn insert_d1(entries: []Entry) &return(entries) -> new [str: Value] {
     let mut arr_d1_keys: []str = []
     let mut arr_d1_seen: [str: bool] = [:]
 
-    for entries as entry {
-        match entry {
-            Entry::Set(path, val) -> {
-                let pn = len(path)
-                if pn == 1 {
-                    root[path[0]] = val
-                } else if pn >= 2 {
-                    let k0 = path[0]
-                    if d2_seen?[k0] == None {
-                        d2_seen[k0] = true
-                        Array::push(mut d2_keys, k0)
+    recur 0..len(entries) as i..n {
+        if i < n {
+            match entries[i] {
+                Entry::Set(path, val) -> {
+                    let pn = len(path)
+                    if pn == 1 {
+                        root[path[0]] = val
+                    } else if pn >= 2 {
+                        let k0 = path[0]
+                        if d2_seen?[k0] == None {
+                            d2_seen[k0] = true
+                            Array::push(mut d2_keys, k0)
+                        }
                     }
                 }
-            }
-            Entry::ArrTableNew(path) -> {
-                let pn = len(path)
-                if pn == 1 {
-                    let k0 = path[0]
-                    if arr_d1_seen?[k0] == None {
-                        arr_d1_seen[k0] = true
-                        Array::push(mut arr_d1_keys, k0)
-                    }
-                } else if pn >= 2 {
-                    let k0 = path[0]
-                    if d2_seen?[k0] == None {
-                        d2_seen[k0] = true
-                        Array::push(mut d2_keys, k0)
+                Entry::ArrTableNew(path) -> {
+                    let pn = len(path)
+                    if pn == 1 {
+                        let k0 = path[0]
+                        if arr_d1_seen?[k0] == None {
+                            arr_d1_seen[k0] = true
+                            Array::push(mut arr_d1_keys, k0)
+                        }
+                    } else if pn >= 2 {
+                        let k0 = path[0]
+                        if d2_seen?[k0] == None {
+                            d2_seen[k0] = true
+                            Array::push(mut d2_keys, k0)
+                        }
                     }
                 }
+                Entry::ArrTableSet(_, _, _) -> ()
             }
-            Entry::ArrTableSet(_, _, _) -> ()
+            recur((i + 1)..n)
         }
     }
 
-    var di = 0
-    while di >= 0 && di < len(ref d2_keys) {
-        let k0 = d2_keys[di]
-        root[k0] = Value::Table(build_d2_table(entries, k0))
-        di += 1
+    recur 0..len(ref d2_keys) as di..dn {
+        if di < dn {
+            let k0 = d2_keys[di]
+            root[k0] = Value::Table(build_d2_table(entries, k0))
+            recur((di + 1)..dn)
+        }
     }
-    var ai = 0
-    while ai >= 0 && ai < len(ref arr_d1_keys) {
-        let k0 = arr_d1_keys[ai]
-        root[k0] = Value::Array(build_arr_for_key(entries, k0))
-        ai += 1
+    recur 0..len(ref arr_d1_keys) as ai..an {
+        if ai < an {
+            let k0 = arr_d1_keys[ai]
+            root[k0] = Value::Array(build_arr_for_key(entries, k0))
+            recur((ai + 1)..an)
+        }
     }
     root
 }
@@ -436,127 +487,127 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
         return Ok((Value::Str(s), after))
     }
     if ch == 91 {
-        var cur = pos + 1
         let mut items: []Value = []
-        while true {
-            cur = skip_ws_and_comments(data, cur)
-            if byte_at(data, cur) == 93 {
-                return Ok((Value::Array(items), cur + 1))
+        recur (pos + 1) as cur {
+            let next = skip_ws_and_comments(data, cur)
+            if byte_at(data, next) == 93 {
+                return Ok((Value::Array(items), next + 1))
             }
-            let (item, after_item) = parse_value(data, cur)?
+            let (item, after_item) = parse_value(data, next)?
             Array::push(mut items, item)
-            cur = skip_ws_and_comments(data, after_item)
-            let sep = byte_at(data, cur)
+            let sep_pos = skip_ws_and_comments(data, after_item)
+            let sep = byte_at(data, sep_pos)
             if sep == 44 {
-                cur += 1
+                recur(sep_pos + 1)
             } else if sep == 93 {
-                return Ok((Value::Array(items), cur + 1))
+                return Ok((Value::Array(items), sep_pos + 1))
             } else {
-                return Err("expected ',' or ']' in TOML array at byte {cur}")
+                return Err("expected ',' or ']' in TOML array at byte {sep_pos}")
             }
         }
     }
     if ch == 123 {
-        var cur = skip_inline_ws(data, pos + 1)
+        let first_cur = skip_inline_ws(data, pos + 1)
         let mut obj: [str: Value] = [:]
-        if byte_at(data, cur) == 125 {
-            return Ok((Value::Table(obj), cur + 1))
+        if byte_at(data, first_cur) == 125 {
+            return Ok((Value::Table(obj), first_cur + 1))
         }
-        while true {
+        recur first_cur as cur {
             let (key, after_k) = parse_key_part(data, cur)?
-            cur = skip_inline_ws(data, after_k)
-            if byte_at(data, cur) != 61 {
-                return Err("expected '=' in TOML inline table at byte {cur}")
+            let eq_pos = skip_inline_ws(data, after_k)
+            if byte_at(data, eq_pos) != 61 {
+                return Err("expected '=' in TOML inline table at byte {eq_pos}")
             }
-            let (val, after_v) = parse_value(data, cur + 1)?
+            let (val, after_v) = parse_value(data, eq_pos + 1)?
             obj[key] = val
-            cur = skip_inline_ws(data, after_v)
-            let sep = byte_at(data, cur)
+            let sep_pos = skip_inline_ws(data, after_v)
+            let sep = byte_at(data, sep_pos)
             if sep == 44 {
-                cur = skip_inline_ws(data, cur + 1)
+                recur(skip_inline_ws(data, sep_pos + 1))
             } else if sep == 125 {
-                return Ok((Value::Table(obj), cur + 1))
+                return Ok((Value::Table(obj), sep_pos + 1))
             } else {
-                return Err("expected ',' or '}}' in TOML inline table at byte {cur}")
+                return Err("expected ',' or '}}' in TOML inline table at byte {sep_pos}")
             }
         }
     }
-    var cur = pos
     let n = len(data)
-    while cur >= 0 && cur < n {
-        let b = data[cur]
-        if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 93 || b == 125 || b == 35 {
-            break
+    let end = recur pos as cur {
+        if cur >= 0 && cur < n {
+            let b = data[cur]
+            if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 93 || b == 125 ||
+                b == 35 {
+                cur
+            } else {
+                recur(cur + 1)
+            }
+        } else {
+            cur
         }
-        cur += 1
     }
-    let raw = slice_str(data, pos, cur)
+    let raw = slice_str(data, pos, end)
     if raw == "true" {
-        return Ok((Value::Bool(true), cur))
+        return Ok((Value::Bool(true), end))
     }
     if raw == "false" {
-        return Ok((Value::Bool(false), cur))
+        return Ok((Value::Bool(false), end))
     }
     let cleaned = String::replace(raw, "_", "")
     if let Some(iv) = Numeric::parse_int(cleaned) {
-        return Ok((Value::Int(iv), cur))
+        return Ok((Value::Int(iv), end))
     }
     if let Some(fv) = Numeric::parse_f64(cleaned) {
-        return Ok((Value::Float(fv), cur))
+        return Ok((Value::Float(fv), end))
     }
     Err("invalid TOML value '{raw}' at byte {pos}")
 }
 
 fn parse_entries(data: bytes) -> new !<[]Entry, str> {
-    var pos = 0
-    var current_table: []str = []
-    var in_array_table = false
     let frozen: []Entry = {
         let mut entries: []Entry = []
-        while true {
-            pos = skip_ws_and_comments(data, pos)
-            let ch = byte_at(data, pos)
-            if ch == -1 {
-                break
-            }
-            if ch == 91 {
-                pos += 1
-                if byte_at(data, pos) == 91 {
-                    let (header, after_h) = parse_dotted_key(data, pos + 1)?
-                    pos = skip_inline_ws(data, after_h)
-                    if byte_at(data, pos) != 93 || byte_at(data, pos + 1) != 93 {
-                        return Err("expected ']]' closing TOML array-of-tables header")
+        let init_table: []str = []
+        recur 0 as pos, init_table as current_table, false as in_array_table {
+            let p = skip_ws_and_comments(data, pos)
+            let ch = byte_at(data, p)
+            if ch != -1 {
+                if ch == 91 {
+                    let hstart = p + 1
+                    if byte_at(data, hstart) == 91 {
+                        let (header, after_h) = parse_dotted_key(data, hstart + 1)?
+                        let close_pos = skip_inline_ws(data, after_h)
+                        if byte_at(data, close_pos) != 93 || byte_at(data, close_pos + 1) != 93 {
+                            return Err("expected ']]' closing TOML array-of-tables header")
+                        }
+                        let next_pos = skip_rest_of_line(data, close_pos + 2)?
+                        Array::push(mut entries, Entry::ArrTableNew(header))
+                        recur(next_pos, header, true)
+                    } else {
+                        let (header, after_h) = parse_dotted_key(data, hstart)?
+                        let close_pos = skip_inline_ws(data, after_h)
+                        if byte_at(data, close_pos) != 93 {
+                            return Err("expected ']' closing TOML table header")
+                        }
+                        let next_pos = skip_rest_of_line(data, close_pos + 1)?
+                        recur(next_pos, header, false)
                     }
-                    pos = skip_rest_of_line(data, pos + 2)?
-                    Array::push(mut entries, Entry::ArrTableNew(header))
-                    current_table = header
-                    in_array_table = true
                 } else {
-                    let (header, after_h) = parse_dotted_key(data, pos)?
-                    pos = skip_inline_ws(data, after_h)
-                    if byte_at(data, pos) != 93 {
-                        return Err("expected ']' closing TOML table header")
+                    let (key_parts, after_k) = parse_dotted_key(data, p)?
+                    let eq_pos = skip_inline_ws(data, after_k)
+                    if byte_at(data, eq_pos) != 61 {
+                        return Err("expected '=' after TOML key at byte {eq_pos}")
                     }
-                    pos = skip_rest_of_line(data, pos + 1)?
-                    current_table = header
-                    in_array_table = false
+                    let (val, after_v) = parse_value(data, eq_pos + 1)?
+                    let next_pos = skip_rest_of_line(data, after_v)?
+                    if in_array_table {
+                        Array::push(mut entries, Entry::ArrTableSet(current_table, key_parts, val))
+                    } else if len(current_table) == 0 {
+                        Array::push(mut entries, Entry::Set(key_parts, val))
+                    } else {
+                        let full = Array::concat(current_table, key_parts)
+                        Array::push(mut entries, Entry::Set(full, val))
+                    }
+                    recur(next_pos, current_table, in_array_table)
                 }
-                continue
-            }
-            let (key_parts, after_k) = parse_dotted_key(data, pos)?
-            pos = skip_inline_ws(data, after_k)
-            if byte_at(data, pos) != 61 {
-                return Err("expected '=' after TOML key at byte {pos}")
-            }
-            let (val, after_v) = parse_value(data, pos + 1)?
-            pos = skip_rest_of_line(data, after_v)?
-            if in_array_table {
-                Array::push(mut entries, Entry::ArrTableSet(current_table, key_parts, val))
-            } else if len(current_table) == 0 {
-                Array::push(mut entries, Entry::Set(key_parts, val))
-            } else {
-                let full = Array::concat(current_table, key_parts)
-                Array::push(mut entries, Entry::Set(full, val))
             }
         }
         entries
@@ -608,10 +659,13 @@ pub fn get_str_array(tbl: [str: Value], key: str) -> new ?[]str {
         Some(Value::Array(items)) -> {
             let frozen: []str = {
                 let mut out: []str = []
-                for items as item {
-                    match item {
-                        Value::Str(s) -> Array::push(mut out, s)
-                        _ -> return None
+                recur 0..len(items) as i..n {
+                    if i < n {
+                        match items[i] {
+                            Value::Str(s) -> Array::push(mut out, s)
+                            _ -> return None
+                        }
+                        recur((i + 1)..n)
                     }
                 }
                 out
@@ -628,10 +682,13 @@ pub fn get_table_array(tbl: [str: Value], key: str) &return(tbl) -> new ?[][str:
         Some(Value::Array(items)) -> {
             let frozen: [][str: Value] = {
                 let mut out: [][str: Value] = []
-                for items as item {
-                    match item {
-                        Value::Table(t) -> Array::push(mut out, t)
-                        _ -> return None
+                recur 0..len(items) as i..n {
+                    if i < n {
+                        match items[i] {
+                            Value::Table(t) -> Array::push(mut out, t)
+                            _ -> return None
+                        }
+                        recur((i + 1)..n)
                     }
                 }
                 out

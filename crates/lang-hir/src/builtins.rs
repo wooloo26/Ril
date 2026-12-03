@@ -75,6 +75,12 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Meta", "Slot", Slot, None),
         ptype("Meta", "Field", Field, None),
         ptype("Core", "Set", Set, None),
+        ptype("Core", "Len", Len, None),
+        ptype("Core", "Pre", Pre, None),
+        ptype("Core", "Has", Has, None),
+        ptype("Core", "IsNonNaN", IsNonNaN, None),
+        ptype("Core", "IsFinite", IsFinite, None),
+        ptype("Core", "AllInBounds", AllInBounds, None),
     ]
 };
 
@@ -84,7 +90,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
 /// be added, edited, or moved without touching compiler code.
 pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
     use Intrinsic::*;
-    use PrimitivePhase::{Both, Proof, Runtime, Static};
+    use PrimitivePhase::{Both, Runtime, Static};
     &[
         // Core & Prelude
         prim("Core", "len", Both, Some("lrt_len"), Some(Len)),
@@ -119,13 +125,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             None,
             Some(PlatformTargetArch),
         ),
-        // Proof
-        prim("Proof", "len", Proof, None, Some(ProofLen)),
-        prim("Proof", "has", Proof, None, Some(HasKey)),
-        prim("Proof", "pre", Proof, None, Some(Pre)),
-        prim("Proof", "is_non_nan", Proof, None, Some(FloatIsNonNaN)),
-        prim("Proof", "is_finite", Proof, None, Some(FloatIsFinite)),
-        prim("Proof", "all_in_bounds", Proof, None, Some(AllInBounds)),
         prim("Core", "panic", Both, Some("lrt_panic"), Some(Panic)),
         // Io / File / Env / Fs / Process
         prim("Io", "print", Runtime, Some("lrt_print"), Some(Print)),
@@ -408,6 +407,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(MapContains),
         ),
         prim("Map", "keys", Both, Some("lrt_map_keys"), Some(MapKeys)),
+        prim(
+            "Map",
+            "entries",
+            Both,
+            Some("lrt_map_entries"),
+            Some(MapEntries),
+        ),
         // String
         prim("String", "repr", Both, None, Some(StringRepr)),
         prim(
@@ -517,12 +523,6 @@ const STD_SOURCES: &[(&str, &str, &str, &str)] = &[
         "std/meta",
         "std/meta.ril",
         include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/meta.ril")),
-    ),
-    (
-        "Proof",
-        "std/proof",
-        "std/proof.ril",
-        include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../std/proof.ril")),
     ),
     (
         "Prelude",
@@ -887,7 +887,6 @@ pub(super) fn bodyless(
         return Err(missing_body(function.name.span));
     };
     if function.is_meta == expected.is_meta
-        && function.is_proof == expected.is_proof
         && signature(file, function.name.span, declaration, &function.generics)
             == signature(
                 registered,

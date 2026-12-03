@@ -10,10 +10,11 @@ fn main() -> () {
             Array::push(mut out, v)
             k()
         }
-        var i = 0
-        while i < 200 {
-            Yield::emit(i * 2)
-            i += 1
+        recur 0..200 as i..end {
+            if i < end {
+                Yield::emit(i * 2)
+                recur((i + 1)..end)
+            }
         }
     }
     assert(len(ref out) == 200 && out[199] == 398)

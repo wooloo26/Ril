@@ -457,7 +457,12 @@ pub fn appender(^mut actions: []Leaf) &capture &^mut &return(^mut actions) -> ne
 }
 pub fn invoke(mut action: Writer) -> () { action() }
 pub fn repeat(mut action: Writer, times: int) -> () {
-    for 0..times as _ { action() }
+    recur 0..times as i..end {
+        if i < end {
+            action()
+            recur((i + 1)..end)
+        }
+    }
 }
 pub fn maybe_invoke(mut action: Writer, condition: bool) -> () {
     if condition { action() }
@@ -847,11 +852,21 @@ pub fn append_branch(mut items: []Action, flag: bool) -> () {
     Array::push(mut items, count)
 }
 pub fn append_fixed(mut items: []Action) -> () {
-    for 0..2 as _ { Array::push(mut items, count) }
+    recur 0..2 as i..end {
+        if i < end {
+            Array::push(mut items, count)
+            recur((i + 1)..end)
+        }
+    }
     Array::push(mut items, freeze)
 }
 pub fn append_variable(mut items: []Action, times: int) -> () {
-    for 0..times as _ { Array::push(mut items, count) }
+    recur 0..times as i..end {
+        if i < end {
+            Array::push(mut items, count)
+            recur((i + 1)..end)
+        }
+    }
     Array::push(mut items, freeze)
 }
 pub fn extender(^mut items: []Action) &capture &^mut &return(^mut items) -> new Extend {
@@ -1564,8 +1579,8 @@ pub fn dispatch(action: fn(via Cell, via Cell) -> (), flag: bool) -> int {
 fn forward(action: fn(via Cell, via Cell) -> (), via left: Cell, via right: Cell) -> () {
     action(left, right)
 }
-pub fn relay(action: fn(via Cell, via Cell) -> (), via left: Cell, via right: Cell, recur: bool) -> () {
-    if recur { relay(action, left, right, false) }
+pub fn relay(action: fn(via Cell, via Cell) -> (), via left: Cell, via right: Cell, again: bool) -> () {
+    if again { relay(action, left, right, false) }
     else { forward(action, left, right) }
 }
 pub type Node(.{ action: fn(via Cell, via Cell) -> (), next: ?Node })
@@ -1825,8 +1840,8 @@ pub fn varying_batch(flag: bool) -> new []!<int, str> {
 pub fn lookup_table() -> new [str: !<int, str>] { ["first": get(1), "second": get(2)] }
 pub type Key = .{ id: int }
 pub fn first_key(table: [Key: int]) &return(table) -> new ?Key {
-    for table as (key, _) { return Some(key) }
-    None
+    let ks = Map::keys(table)
+    if len(ks) > 0 { Some(ks[0]) } else { None }
 }
 pub fn snapshot_batch() -> []!<int, str> {
     let snapshot = [get(1), get(2)]
@@ -1871,33 +1886,33 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
             ("assert(Fallible::packet()::_.payload == Ok(1))", true),
             ("let _ = Fallible::batch()", false),
             (
-                "for Fallible::batch() as item { match item { Ok(_) -> (); Err(_) -> () } }",
+                "let xs = Fallible::batch(); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
                 true,
             ),
             (
-                "for Fallible::snapshot_batch() as item { match item { Ok(_) -> (); Err(_) -> () } }",
+                "let xs = Fallible::snapshot_batch(); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
                 true,
             ),
             (
-                "for Fallible::batch() as item { match item { Ok(_) -> (); Err(_) -> () }; break }",
+                "let xs = Fallible::batch(); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () } } }",
                 false,
             ),
             ("let _ = Fallible::varying_batch(flag)", false),
             (
-                "for Fallible::varying_batch(flag) as item { match item { Ok(_) -> (); Err(_) -> () } }",
+                "let xs = Fallible::varying_batch(flag); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
                 true,
             ),
             (
-                "for Fallible::varying_batch(flag) as item { match item { Ok(_) -> (); Err(_) -> () }; break }",
+                "let xs = Fallible::varying_batch(flag); recur 0..len(xs) as i..end { if i < end { match xs[i] { Ok(_) -> (); Err(_) -> () } } }",
                 false,
             ),
             ("let _ = Fallible::lookup_table()", false),
             (
-                "for Fallible::lookup_table() as (_, item) { match item { Ok(_) -> (); Err(_) -> () } }",
+                "let es = Map::entries(Fallible::lookup_table()); recur 0..len(es) as i..end { if i < end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () }; recur((i + 1)..end) } }",
                 true,
             ),
             (
-                "for Fallible::lookup_table() as (_, item) { match item { Ok(_) -> (); Err(_) -> () }; break }",
+                "let es = Map::entries(Fallible::lookup_table()); recur 0..len(es) as i..end { if i < end { let (_, item) = es[i]; match item { Ok(_) -> (); Err(_) -> () } } }",
                 false,
             ),
             (
@@ -1954,10 +1969,13 @@ pub type Shelf = .{ var mut head: Node }
 pub type Pair = .{ var ^mut left: Node, var ^mut right: Node }
 pub fn build(^mut tail: Node, count: int) &^mut &return(^mut tail) -> new Node {
     var ^mut head = tail
-    for 0..count as i {
-        let mut node = Node::(.{ value: i, next: Some(^mut head) })
-        node.value += 1
-        head = ^mut node
+    recur 0..count as i..end {
+        if i < end {
+            let mut node = Node::(.{ value: i, next: Some(^mut head) })
+            node.value += 1
+            head = ^mut node
+            recur((i + 1)..end)
+        }
     }
     head.value += 1
     Node::(.{ value: 0, next: Some(^mut head) })

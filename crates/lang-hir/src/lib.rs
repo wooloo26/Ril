@@ -43,7 +43,6 @@ pub enum PrimitivePhase {
     Static,
     Runtime,
     Both,
-    Proof,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -114,6 +113,7 @@ pub enum Intrinsic {
     MapPopEntry,
     MapContains,
     MapKeys,
+    MapEntries,
     StringRepr,
     StringConcatMany,
     StringAt,
@@ -209,6 +209,7 @@ impl Intrinsic {
                 | MapPopEntry
                 | MapContains
                 | MapKeys
+                | MapEntries
                 | StringAt
                 | StringConcatMany
                 | StringScalars
@@ -244,6 +245,12 @@ pub enum StdType {
     Field,
     PanicReport,
     PanicError,
+    Len,
+    Pre,
+    Has,
+    IsNonNaN,
+    IsFinite,
+    AllInBounds,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -396,11 +403,23 @@ pub struct Program {
     std_type_ids: HashMap<DefinitionId, StdType>,
     stdlib_files: BTreeSet<FileId>,
     embedded_stdlib_files: BTreeSet<FileId>,
+    erased_indices: BTreeSet<DefinitionId>,
+    signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
     pub entry: FileId,
     prelude: ScopeId,
 }
 
 impl Program {
+    pub fn is_erased_index(&self, id: DefinitionId) -> bool {
+        self.erased_indices.contains(&id)
+    }
+
+    pub fn signature_implicit_indices(&self, arrow_span: Span) -> &[DefinitionId] {
+        self.signature_implicit_indices
+            .get(&arrow_span)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub fn resolutions(&self) -> impl Iterator<Item = (&Span, &Resolution)> {
         self.resolutions.iter()
     }
@@ -538,7 +557,18 @@ impl Program {
     }
 
     pub fn intrinsic(&self, id: DefinitionId) -> Option<Intrinsic> {
-        self.primitive_spec(id)?.intrinsic
+        if let Some(spec) = self.primitive_spec(id) {
+            return spec.intrinsic;
+        }
+        match self.std_type(id)? {
+            StdType::Len => Some(Intrinsic::ProofLen),
+            StdType::Pre => Some(Intrinsic::Pre),
+            StdType::Has => Some(Intrinsic::HasKey),
+            StdType::IsNonNaN => Some(Intrinsic::FloatIsNonNaN),
+            StdType::IsFinite => Some(Intrinsic::FloatIsFinite),
+            StdType::AllInBounds => Some(Intrinsic::AllInBounds),
+            _ => None,
+        }
     }
     pub fn operation_effect(&self, operation: DefinitionId) -> Option<DefinitionId> {
         let scope = self.definition(operation).scope;
@@ -904,10 +934,19 @@ impl Program {
         if def.kind == DefinitionKind::Type
             && let Some(stmt) = def.stmt
             && let StmtKind::Type(decl) = &self.file(def.name.span.file).ast.stmt(stmt).value.kind
-            && matches!(
+            && (matches!(
                 decl.definition,
                 lang_syntax::syntax::TypeDefinition::Function(_, _)
-            )
+                    | lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, _)
+            ) || matches!(
+                decl.definition,
+                lang_syntax::syntax::TypeDefinition::Data(ty_id)
+                    if decl.kind == lang_syntax::syntax::TypeKind::Alias
+                        && matches!(
+                            self.file(def.name.span.file).ast.ty(ty_id).value,
+                            lang_syntax::syntax::Type::Range { .. }
+                        )
+            ))
         {
             Some(id)
         } else {
@@ -929,11 +968,15 @@ impl Program {
                 && p.guards
                     .iter()
                     .any(|g| self.resolve_static_proof_guard(g).is_some())
-        }) || fun
-            .signature
-            .where_proofs
-            .iter()
-            .any(|wp| !wp.is_exit && self.resolve_static_proof_guard(&wp.path).is_some())
+        }) || fun.signature.where_proofs.iter().any(|wp| {
+            !wp.is_exit
+                && match &wp.pred {
+                    lang_syntax::syntax::RefinementPred::Named(p) => {
+                        self.resolve_static_proof_guard(p).is_some()
+                    }
+                    lang_syntax::syntax::RefinementPred::Expr(_) => true,
+                }
+        })
     }
 
     fn namespace(&self, target: Target) -> Option<ScopeId> {

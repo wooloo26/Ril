@@ -307,16 +307,6 @@ impl<'a> Analyzer<'a> {
                 "collection mutation overlaps a scoped element view",
             );
         }
-        if ledger.iteration.iter().any(|iterable| {
-            value.origins().any(|written| {
-                iterable.origins().any(|iterator| {
-                    written.overlaps(iterator)
-                        && written.region.selection.len() <= iterator.region.selection.len()
-                })
-            })
-        }) {
-            self.error(Code::E0526, span, "collection is already being iterated");
-        }
         for conflict in ledger.hold_conflicts(value, Mode::Mut) {
             self.check_conflict(
                 ctx,
@@ -599,7 +589,9 @@ impl<'a> Analyzer<'a> {
         let mut active: Vec<std::sync::Arc<crate::ty::Adt>> = Vec::new();
         loop {
             match cur.as_ref() {
-                Ty::Draft(inner) => cur = std::borrow::Cow::Owned((**inner).clone()),
+                Ty::Draft(inner) | Ty::Refined(inner, _) => {
+                    cur = std::borrow::Cow::Owned((**inner).clone());
+                }
                 Ty::Adt(adt) if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) => {
                     if active
                         .iter()

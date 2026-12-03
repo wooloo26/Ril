@@ -96,61 +96,61 @@ fn escape_node(esc: int) -> new Node {
 }
 
 fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
-    var pos = start + 1
-    var neg = false
     let n = len(pat)
-    if pos >= 0 && pos < n && pat[pos] == 94 {
-        neg = true
-        pos += 1
-    }
+    let neg = start + 1 >= 0 && start + 1 < n && pat[start + 1] == 94
+    let init_pos = if neg { start + 2 } else { start + 1 }
     let mut ranges: []CharRange = []
-    while pos >= 0 && pos < n {
-        let ch = pat[pos]
-        if ch == 93 && len(ref ranges) > 0 {
-            return Ok((Node::Cls(neg, ranges), pos + 1))
-        }
-        pos += 1
-        var lo = ch
-        if ch == 92 {
-            if pos >= n {
-                return Err("unterminated escape in regex character class")
+    recur init_pos as pos {
+        if pos >= 0 && pos < n {
+            let ch = pat[pos]
+            if ch == 93 && len(ref ranges) > 0 {
+                return Ok((Node::Cls(neg, ranges), pos + 1))
             }
-            let esc = pat[pos]
-            pos += 1
-            if esc == 115 {
-                Array::push(mut ranges, CharRange.{ lo: 9, hi: 13 })
-                Array::push(mut ranges, CharRange.{ lo: 32, hi: 32 })
-                continue
-            } else if esc == 100 {
-                Array::push(mut ranges, CharRange.{ lo: 48, hi: 57 })
-                continue
-            } else if esc == 110 {
-                lo = 10
-            } else if esc == 114 {
-                lo = 13
-            } else if esc == 116 {
-                lo = 9
+            var cur = pos + 1
+            var lo = ch
+            if ch == 92 {
+                if cur >= n {
+                    return Err("unterminated escape in regex character class")
+                }
+                let esc = pat[cur]
+                cur += 1
+                if esc == 115 {
+                    Array::push(mut ranges, CharRange.{ lo: 9, hi: 13 })
+                    Array::push(mut ranges, CharRange.{ lo: 32, hi: 32 })
+                    recur(cur)
+                } else if esc == 100 {
+                    Array::push(mut ranges, CharRange.{ lo: 48, hi: 57 })
+                    recur(cur)
+                } else if esc == 110 {
+                    lo = 10
+                } else if esc == 114 {
+                    lo = 13
+                } else if esc == 116 {
+                    lo = 9
+                } else {
+                    lo = esc
+                }
+            }
+            if cur >= 0 && cur + 1 < n && pat[cur] == 45 && pat[cur + 1] != 93 {
+                cur += 1
+                var hi = pat[cur]
+                cur += 1
+                if hi == 92 && cur >= 0 && cur < n {
+                    hi = pat[cur]
+                    cur += 1
+                }
+                if lo > hi {
+                    return Err("invalid regex character range")
+                }
+                Array::push(mut ranges, CharRange.{ lo, hi })
             } else {
-                lo = esc
+                Array::push(mut ranges, CharRange.{ lo, hi: lo })
             }
-        }
-        if pos >= 0 && pos + 1 < n && pat[pos] == 45 && pat[pos + 1] != 93 {
-            pos += 1
-            var hi = pat[pos]
-            pos += 1
-            if hi == 92 && pos >= 0 && pos < n {
-                hi = pat[pos]
-                pos += 1
-            }
-            if lo > hi {
-                return Err("invalid regex character range")
-            }
-            Array::push(mut ranges, CharRange.{ lo, hi })
+            recur(cur)
         } else {
-            Array::push(mut ranges, CharRange.{ lo, hi: lo })
+            Err("unterminated regex character class")
         }
     }
-    Err("unterminated regex character class")
 }
 
 fn push_node(mut nodes: []Node, node: Node) -> int {
@@ -185,90 +185,95 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     let mut seq_stack: [][]int = []
     var cur_alts: []int = []
     var cur_seq: []int = []
-    var pos = 0
     let n = len(pat)
 
-    while pos >= 0 && pos < n {
-        let ch = pat[pos]
-        if ch == 40 {
-            Array::push(mut alt_stack, cur_alts)
-            Array::push(mut seq_stack, cur_seq)
-            cur_alts = []
-            cur_seq = []
-            pos += 1
-            if pos >= 0 && pos + 1 < n && pat[pos] == 63 && pat[pos + 1] == 58 {
-                pos += 2
-            }
-        } else if ch == 124 {
-            let seq_id = finish_seq(mut nodes, cur_seq)
-            cur_alts = Array::concat(cur_alts, [seq_id])
-            cur_seq = []
-            pos += 1
-        } else if ch == 41 {
-            let seq_id = finish_seq(mut nodes, cur_seq)
-            let group_alts = Array::concat(cur_alts, [seq_id])
-            let group_id = finish_alts(mut nodes, group_alts)
-            match (Array::pop(mut alt_stack), Array::pop(mut seq_stack)) {
-                (Some(parent_alts), Some(parent_seq)) -> {
-                    cur_alts = parent_alts
-                    cur_seq = Array::concat(parent_seq, [group_id])
+    recur 0 as pos {
+        if pos >= 0 && pos < n {
+            let ch = pat[pos]
+            if ch == 40 {
+                Array::push(mut alt_stack, cur_alts)
+                Array::push(mut seq_stack, cur_seq)
+                cur_alts = []
+                cur_seq = []
+                let next_pos = pos + 1
+                if next_pos >= 0 && next_pos + 1 < n && pat[next_pos] == 63 &&
+                    pat[next_pos + 1] == 58 {
+                    recur(next_pos + 2)
+                } else {
+                    recur(next_pos)
                 }
-                _ -> return Err("unexpected ')' in regex at byte {pos}")
-            }
-            pos += 1
-        } else if ch == 42 || ch == 43 || ch == 63 {
-            let slen = len(cur_seq)
-            if slen == 0 {
-                return Err("nothing to repeat in regex at byte {pos}")
-            }
-            let target = cur_seq[slen - 1]
-            let wrapped = if ch == 42 {
-                push_node(mut nodes, Node::Star(target))
-            } else if ch == 43 {
-                push_node(mut nodes, Node::Plus(target))
-            } else {
-                push_node(mut nodes, Node::Quest(target))
-            }
-            cur_seq =
-                {
-                    let mut next_seq: []int = []
-                    var k = 0
-                    while k >= 0 && k < slen - 1 {
-                        Array::push(mut next_seq, cur_seq[k])
-                        k += 1
+            } else if ch == 124 {
+                let seq_id = finish_seq(mut nodes, cur_seq)
+                cur_alts = Array::concat(cur_alts, [seq_id])
+                cur_seq = []
+                recur(pos + 1)
+            } else if ch == 41 {
+                let seq_id = finish_seq(mut nodes, cur_seq)
+                let group_alts = Array::concat(cur_alts, [seq_id])
+                let group_id = finish_alts(mut nodes, group_alts)
+                match (Array::pop(mut alt_stack), Array::pop(mut seq_stack)) {
+                    (Some(parent_alts), Some(parent_seq)) -> {
+                        cur_alts = parent_alts
+                        cur_seq = Array::concat(parent_seq, [group_id])
                     }
-                    Array::push(mut next_seq, wrapped)
-                    next_seq
+                    _ -> return Err("unexpected ')' in regex at byte {pos}")
                 }
-            pos += 1
-        } else if ch == 91 {
-            let (cls_node, next_pos) = parse_class(pat, pos)?
-            let id = push_node(mut nodes, cls_node)
-            cur_seq = Array::concat(cur_seq, [id])
-            pos = next_pos
-        } else if ch == 46 {
-            let id = push_node(mut nodes, Node::Dot)
-            cur_seq = Array::concat(cur_seq, [id])
-            pos += 1
-        } else if ch == 94 {
-            let id = push_node(mut nodes, Node::Start)
-            cur_seq = Array::concat(cur_seq, [id])
-            pos += 1
-        } else if ch == 36 {
-            let id = push_node(mut nodes, Node::End)
-            cur_seq = Array::concat(cur_seq, [id])
-            pos += 1
-        } else if ch == 92 {
-            if pos + 1 >= n {
-                return Err("trailing '\\' in regex")
+                recur(pos + 1)
+            } else if ch == 42 || ch == 43 || ch == 63 {
+                let slen = len(cur_seq)
+                if slen == 0 {
+                    return Err("nothing to repeat in regex at byte {pos}")
+                }
+                let target = cur_seq[slen - 1]
+                let wrapped = if ch == 42 {
+                    push_node(mut nodes, Node::Star(target))
+                } else if ch == 43 {
+                    push_node(mut nodes, Node::Plus(target))
+                } else {
+                    push_node(mut nodes, Node::Quest(target))
+                }
+                cur_seq =
+                    {
+                        let mut next_seq: []int = []
+                        recur 0..(slen - 1) as k..end_k {
+                            if k < end_k {
+                                Array::push(mut next_seq, cur_seq[k])
+                                recur((k + 1)..end_k)
+                            }
+                        }
+                        Array::push(mut next_seq, wrapped)
+                        next_seq
+                    }
+                recur(pos + 1)
+            } else if ch == 91 {
+                let (cls_node, next_pos) = parse_class(pat, pos)?
+                let id = push_node(mut nodes, cls_node)
+                cur_seq = Array::concat(cur_seq, [id])
+                recur(next_pos)
+            } else if ch == 46 {
+                let id = push_node(mut nodes, Node::Dot)
+                cur_seq = Array::concat(cur_seq, [id])
+                recur(pos + 1)
+            } else if ch == 94 {
+                let id = push_node(mut nodes, Node::Start)
+                cur_seq = Array::concat(cur_seq, [id])
+                recur(pos + 1)
+            } else if ch == 36 {
+                let id = push_node(mut nodes, Node::End)
+                cur_seq = Array::concat(cur_seq, [id])
+                recur(pos + 1)
+            } else if ch == 92 {
+                if pos + 1 >= n {
+                    return Err("trailing '\\' in regex")
+                }
+                let id = push_node(mut nodes, escape_node(pat[pos + 1]))
+                cur_seq = Array::concat(cur_seq, [id])
+                recur(pos + 2)
+            } else {
+                let id = push_node(mut nodes, Node::Lit(ch))
+                cur_seq = Array::concat(cur_seq, [id])
+                recur(pos + 1)
             }
-            let id = push_node(mut nodes, escape_node(pat[pos + 1]))
-            cur_seq = Array::concat(cur_seq, [id])
-            pos += 2
-        } else {
-            let id = push_node(mut nodes, Node::Lit(ch))
-            cur_seq = Array::concat(cur_seq, [id])
-            pos += 1
         }
     }
 
@@ -286,102 +291,112 @@ fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
     let mut work: []EmitOp = [EmitOp::Visit(root)]
     let node_count = len(nodes)
 
-    while let Some(op) = Array::pop(mut work) {
-        match op {
-            EmitOp::Visit(id) -> {
-                if id >= 0 && id < node_count {
-                    match nodes[id] {
-                        Node::Empty -> ()
-                        Node::Lit(b) -> Array::push(mut out, Inst::Byte(b))
-                        Node::Dot -> Array::push(mut out, Inst::Any)
-                        Node::Cls(neg, ranges) -> Array::push(mut out, Inst::Class(neg, ranges))
-                        Node::Start -> Array::push(mut out, Inst::AnchorStart)
-                        Node::End -> Array::push(mut out, Inst::AnchorEnd)
-                        Node::Seq(items) -> {
-                            var i = len(items) - 1
-                            while i >= 0 && i < len(items) {
-                                Array::push(mut work, EmitOp::Visit(items[i]))
-                                i -= 1
+    recur {
+        if let Some(op) = Array::pop(mut work) {
+            match op {
+                EmitOp::Visit(id) -> {
+                    if id >= 0 && id < node_count {
+                        match nodes[id] {
+                            Node::Empty -> ()
+                            Node::Lit(b) -> Array::push(mut out, Inst::Byte(b))
+                            Node::Dot -> Array::push(mut out, Inst::Any)
+                            Node::Cls(neg, ranges) -> Array::push(mut out, Inst::Class(neg, ranges))
+                            Node::Start -> Array::push(mut out, Inst::AnchorStart)
+                            Node::End -> Array::push(mut out, Inst::AnchorEnd)
+                            Node::Seq(items) -> {
+                                recur (len(items) - 1) as i {
+                                    if i >= 0 && i < len(items) {
+                                        Array::push(mut work, EmitOp::Visit(items[i]))
+                                        recur(i - 1)
+                                    }
+                                }
                             }
-                        }
-                        Node::Alts(items) -> {
-                            let m = len(items)
-                            if m == 1 {
-                                Array::push(mut work, EmitOp::Visit(items[0]))
-                            } else if m > 1 {
-                                Array::push(mut work, EmitOp::AltBranch(id, 0))
+                            Node::Alts(items) -> {
+                                let m = len(items)
+                                if m == 1 {
+                                    Array::push(mut work, EmitOp::Visit(items[0]))
+                                } else if m > 1 {
+                                    Array::push(mut work, EmitOp::AltBranch(id, 0))
+                                }
                             }
-                        }
-                        Node::Star(inner) -> {
-                            let split_idx = len(ref out)
-                            Array::push(mut out, Inst::Split(split_idx + 1, 0))
-                            Array::push(mut work, EmitOp::EmitStarBack(split_idx, split_idx + 1))
-                            Array::push(mut work, EmitOp::Visit(inner))
-                        }
-                        Node::Plus(inner) -> {
-                            let body_start = len(ref out)
-                            Array::push(mut work, EmitOp::EmitPlusBack(body_start))
-                            Array::push(mut work, EmitOp::Visit(inner))
-                        }
-                        Node::Quest(inner) -> {
-                            let split_idx = len(ref out)
-                            Array::push(mut out, Inst::Split(split_idx + 1, 0))
-                            Array::push(mut work, EmitOp::PatchSplitSecond(split_idx))
-                            Array::push(mut work, EmitOp::Visit(inner))
-                        }
-                    }
-                }
-            }
-            EmitOp::AltBranch(alt_id, idx) -> {
-                if alt_id >= 0 && alt_id < node_count {
-                    if let Node::Alts(items) = nodes[alt_id] {
-                        let m = len(items)
-                        if idx >= 0 && idx < m {
-                            if idx + 1 == m {
-                                Array::push(mut work, EmitOp::Visit(items[idx]))
-                            } else {
+                            Node::Star(inner) -> {
                                 let split_idx = len(ref out)
                                 Array::push(mut out, Inst::Split(split_idx + 1, 0))
-                                Array::push(mut work, EmitOp::AltNext(alt_id, idx + 1, split_idx))
-                                Array::push(mut work, EmitOp::Visit(items[idx]))
+                                Array::push(
+                                    mut work,
+                                    EmitOp::EmitStarBack(split_idx, split_idx + 1),
+                                )
+                                Array::push(mut work, EmitOp::Visit(inner))
+                            }
+                            Node::Plus(inner) -> {
+                                let body_start = len(ref out)
+                                Array::push(mut work, EmitOp::EmitPlusBack(body_start))
+                                Array::push(mut work, EmitOp::Visit(inner))
+                            }
+                            Node::Quest(inner) -> {
+                                let split_idx = len(ref out)
+                                Array::push(mut out, Inst::Split(split_idx + 1, 0))
+                                Array::push(mut work, EmitOp::PatchSplitSecond(split_idx))
+                                Array::push(mut work, EmitOp::Visit(inner))
                             }
                         }
                     }
                 }
-            }
-            EmitOp::AltNext(alt_id, next_idx, split_idx) -> {
-                let jmp_idx = len(ref out)
-                Array::push(mut out, Inst::Jmp(0))
-                let right_start = len(ref out)
-                if split_idx >= 0 && split_idx < len(ref out) {
-                    out[split_idx] = Inst::Split(split_idx + 1, right_start)
+                EmitOp::AltBranch(alt_id, idx) -> {
+                    if alt_id >= 0 && alt_id < node_count {
+                        if let Node::Alts(items) = nodes[alt_id] {
+                            let m = len(items)
+                            if idx >= 0 && idx < m {
+                                if idx + 1 == m {
+                                    Array::push(mut work, EmitOp::Visit(items[idx]))
+                                } else {
+                                    let split_idx = len(ref out)
+                                    Array::push(mut out, Inst::Split(split_idx + 1, 0))
+                                    Array::push(
+                                        mut work,
+                                        EmitOp::AltNext(alt_id, idx + 1, split_idx),
+                                    )
+                                    Array::push(mut work, EmitOp::Visit(items[idx]))
+                                }
+                            }
+                        }
+                    }
                 }
-                Array::push(mut work, EmitOp::PatchJmp(jmp_idx))
-                Array::push(mut work, EmitOp::AltBranch(alt_id, next_idx))
-            }
-            EmitOp::PatchSplitSecond(split_idx) -> {
-                let end_idx = len(ref out)
-                if split_idx >= 0 && split_idx < len(ref out) {
-                    out[split_idx] = Inst::Split(split_idx + 1, end_idx)
+                EmitOp::AltNext(alt_id, next_idx, split_idx) -> {
+                    let jmp_idx = len(ref out)
+                    Array::push(mut out, Inst::Jmp(0))
+                    let right_start = len(ref out)
+                    if split_idx >= 0 && split_idx < len(ref out) {
+                        out[split_idx] = Inst::Split(split_idx + 1, right_start)
+                    }
+                    Array::push(mut work, EmitOp::PatchJmp(jmp_idx))
+                    Array::push(mut work, EmitOp::AltBranch(alt_id, next_idx))
+                }
+                EmitOp::PatchSplitSecond(split_idx) -> {
+                    let end_idx = len(ref out)
+                    if split_idx >= 0 && split_idx < len(ref out) {
+                        out[split_idx] = Inst::Split(split_idx + 1, end_idx)
+                    }
+                }
+                EmitOp::PatchJmp(jmp_idx) -> {
+                    let end_idx = len(ref out)
+                    if jmp_idx >= 0 && jmp_idx < len(ref out) {
+                        out[jmp_idx] = Inst::Jmp(end_idx)
+                    }
+                }
+                EmitOp::EmitStarBack(split_idx, body_start) -> {
+                    Array::push(mut out, Inst::Jmp(split_idx))
+                    let end_idx = len(ref out)
+                    if split_idx >= 0 && split_idx < len(ref out) {
+                        out[split_idx] = Inst::Split(body_start, end_idx)
+                    }
+                }
+                EmitOp::EmitPlusBack(body_start) -> {
+                    let end_idx = len(ref out) + 1
+                    Array::push(mut out, Inst::Split(body_start, end_idx))
                 }
             }
-            EmitOp::PatchJmp(jmp_idx) -> {
-                let end_idx = len(ref out)
-                if jmp_idx >= 0 && jmp_idx < len(ref out) {
-                    out[jmp_idx] = Inst::Jmp(end_idx)
-                }
-            }
-            EmitOp::EmitStarBack(split_idx, body_start) -> {
-                Array::push(mut out, Inst::Jmp(split_idx))
-                let end_idx = len(ref out)
-                if split_idx >= 0 && split_idx < len(ref out) {
-                    out[split_idx] = Inst::Split(body_start, end_idx)
-                }
-            }
-            EmitOp::EmitPlusBack(body_start) -> {
-                let end_idx = len(ref out) + 1
-                Array::push(mut out, Inst::Split(body_start, end_idx))
-            }
+            recur()
         }
     }
 
@@ -408,58 +423,117 @@ fn add_state(
 ) -> () {
     let mut stack: []int = [start_pc]
     let n_insts = len(insts)
-    while let Some(pc) = Array::pop(mut stack) {
-        if pc < 0 || pc >= n_insts || pc >= len(ref visited) {
-            continue
-        }
-        if visited[pc] == gen {
-            continue
-        }
-        visited[pc] = gen
-        match insts[pc] {
-            Inst::Jmp(target) -> Array::push(mut stack, target)
-            Inst::Split(a, b) -> {
-                Array::push(mut stack, b)
-                Array::push(mut stack, a)
+    recur {
+        if let Some(pc) = Array::pop(mut stack) {
+            if pc < 0 || pc >= n_insts || pc >= len(ref visited) {
+                recur()
             }
-            Inst::AnchorStart -> {
-                if pos == 0 {
-                    Array::push(mut stack, pc + 1)
+            if visited[pc] == gen {
+                recur()
+            }
+            visited[pc] = gen
+            match insts[pc] {
+                Inst::Jmp(target) -> Array::push(mut stack, target)
+                Inst::Split(a, b) -> {
+                    Array::push(mut stack, b)
+                    Array::push(mut stack, a)
                 }
-            }
-            Inst::AnchorEnd -> {
-                if pos == text_len {
-                    Array::push(mut stack, pc + 1)
+                Inst::AnchorStart -> {
+                    if pos == 0 {
+                        Array::push(mut stack, pc + 1)
+                    }
                 }
+                Inst::AnchorEnd -> {
+                    if pos == text_len {
+                        Array::push(mut stack, pc + 1)
+                    }
+                }
+                _ -> Array::push(mut list, pc)
             }
-            _ -> Array::push(mut list, pc)
+            recur()
         }
     }
 }
 
 fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> bool {
     let c = if ignore_case { lower_ascii(b) } else { b }
-    var hit = false
-    for ranges as r {
-        let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
-        let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
-        if c >= lo && c <= hi {
-            hit = true
-            break
+    let hit = recur 0..len(ranges) as i..n {
+        if i < n {
+            let r = ranges[i]
+            let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
+            let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
+            if c >= lo && c <= hi {
+                true
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
         }
     }
     if neg { !hit } else { hit }
 }
 
 fn has_match(insts: []Inst, states: []int) -> bool {
-    for states as pc {
-        if pc >= 0 && pc < len(insts) {
-            if let Inst::Match = insts[pc] {
-                return true
+    recur 0..len(states) as i..n {
+        if i < n {
+            let pc = states[i]
+            if pc >= 0 && pc < len(insts) {
+                if let Inst::Match = insts[pc] {
+                    return true
+                }
             }
+            recur((i + 1)..n)
+        } else {
+            false
         }
     }
-    false
+}
+
+fn step_states(
+    insts: []Inst,
+    cur: []int,
+    b: int,
+    pos: int,
+    n: int,
+    ic: bool,
+    mut visited: []int,
+    gen: int,
+) -> new []int {
+    let n_insts = len(insts)
+    let mut nxt: []int = []
+    recur 0..len(cur) as ci..cn {
+        if ci < cn {
+            let pc = cur[ci]
+            if pc >= 0 && pc < n_insts {
+                match insts[pc] {
+                    Inst::Byte(expected) -> {
+                        let ok = if ic {
+                            lower_ascii(b) == lower_ascii(expected)
+                        } else {
+                            b == expected
+                        }
+                        if ok {
+                            add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
+                        }
+                    }
+                    Inst::Any -> {
+                        if b != 10 {
+                            add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
+                        }
+                    }
+                    Inst::Class(neg, ranges) -> {
+                        if matches_class(b, neg, ranges, ic) {
+                            add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
+                        }
+                    }
+                    _ -> ()
+                }
+            }
+            recur((ci + 1)..cn)
+        }
+    }
+    nxt
 }
 
 -- Reports whether `re` matches anywhere inside `text` (`O(len(text) * len(re))`).
@@ -472,59 +546,36 @@ pub fn is_match(re: Regex, text: str) -> bool {
     let n_insts = len(insts)
     let mut visited = Array::repeat(0, n_insts)
     var gen = 1
-    var start_pos = 0
-    while start_pos >= 0 && start_pos <= n {
-        var cur: []int = {
-            let mut init: []int = []
-            add_state(insts, 0, start_pos, n, mut init, mut visited, gen)
-            init
-        }
-        gen += 1
-        if has_match(insts, cur) {
-            return true
-        }
-        var pos = start_pos
-        while pos >= 0 && pos < n && len(cur) > 0 {
-            let b = data[pos]
-            let next: []int = {
-                let mut nxt: []int = []
-                for cur as pc {
-                    if pc >= 0 && pc < n_insts {
-                        match insts[pc] {
-                            Inst::Byte(expected) -> {
-                                let ok = if ic {
-                                    lower_ascii(b) == lower_ascii(expected)
-                                } else {
-                                    b == expected
-                                }
-                                if ok {
-                                    add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                                }
-                            }
-                            Inst::Any -> {
-                                if b != 10 {
-                                    add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                                }
-                            }
-                            Inst::Class(neg, ranges) -> {
-                                if matches_class(b, neg, ranges, ic) {
-                                    add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                                }
-                            }
-                            _ -> ()
-                        }
-                    }
-                }
-                nxt
+    recur 0..=n as start_pos..=end_n {
+        if start_pos <= end_n {
+            let init_cur: []int = {
+                let mut init: []int = []
+                add_state(insts, 0, start_pos, n, mut init, mut visited, gen)
+                init
             }
             gen += 1
-            cur = next
-            if has_match(insts, cur) {
+            if has_match(insts, init_cur) {
                 return true
             }
-            pos += 1
+            let matched = recur start_pos as pos, init_cur as cur {
+                if pos >= 0 && pos < n && len(cur) > 0 {
+                    let next = step_states(insts, cur, data[pos], pos, n, ic, mut visited, gen)
+                    gen += 1
+                    if has_match(insts, next) {
+                        true
+                    } else {
+                        recur(pos + 1, next)
+                    }
+                } else {
+                    false
+                }
+            }
+            if matched {
+                return true
+            }
+            recur((start_pos + 1)..=end_n)
+        } else {
+            false
         }
-        start_pos += 1
     }
-    false
 }

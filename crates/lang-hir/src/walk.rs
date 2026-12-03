@@ -43,10 +43,12 @@ pub(super) fn check(program: &mut Program, errors: &mut Vec<Diagnostic>) {
             signature: None,
             exposure: Visibility::Private,
             funcs: 0,
-            loops: 0,
+            recurs: 0,
             in_barrier: 0,
             fn_top_block: false,
             field_default: false,
+            implicit_index_owner: None,
+            in_type_expr: false,
         };
         for &item in &ast.items {
             walk.statement(item);
@@ -81,10 +83,12 @@ struct Walk<'a> {
     signature: Option<SignatureBarrier>,
     exposure: Visibility,
     funcs: usize,
-    loops: usize,
+    recurs: usize,
     in_barrier: usize,
     fn_top_block: bool,
     field_default: bool,
+    implicit_index_owner: Option<Span>,
+    in_type_expr: bool,
 }
 
 impl Walk<'_> {
@@ -279,6 +283,10 @@ impl Walk<'_> {
                         self.generics(params);
                         self.expr(*expr);
                     }
+                    TypeDefinition::BuiltinFunction(params, ret) => {
+                        self.generics(params);
+                        self.ty(*ret);
+                    }
                     TypeDefinition::Opaque => {}
                 }
                 self.frames.pop();
@@ -346,13 +354,13 @@ impl Walk<'_> {
             }
             StmtKind::Defer(expr) => {
                 let prev_funcs = std::mem::take(&mut self.funcs);
-                let prev_loops = std::mem::take(&mut self.loops);
+                let prev_recurs = std::mem::take(&mut self.recurs);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.in_barrier += 1;
                 self.expr(*expr);
                 self.in_barrier -= 1;
                 self.fn_top_block = prev_top;
-                self.loops = prev_loops;
+                self.recurs = prev_recurs;
                 self.funcs = prev_funcs;
             }
             StmtKind::With(handler) => {
@@ -373,7 +381,7 @@ impl Walk<'_> {
     }
 
     fn function(&mut self, function: &Function) {
-        let previous_loops = std::mem::take(&mut self.loops);
+        let previous_recurs = std::mem::take(&mut self.recurs);
         let previous_barrier = self.signature.take();
         let mut below = HashSet::new();
         if let Some(body) = function.body
@@ -415,9 +423,6 @@ impl Walk<'_> {
             }
         }
         self.signature(&function.signature);
-        if let Some(rank) = function.rank {
-            self.expr(rank);
-        }
         self.signature = previous_barrier;
         self.exposure = Visibility::Private;
         if let Some(body) = function.body {
@@ -429,10 +434,19 @@ impl Walk<'_> {
         }
         self.frames.pop();
         self.funcs -= 1;
-        self.loops = previous_loops;
+        self.recurs = previous_recurs;
+    }
+
+    fn refinement_pred(&mut self, pred: &lang_syntax::syntax::RefinementPred) {
+        match pred {
+            lang_syntax::syntax::RefinementPred::Named(path) => self.path(path),
+            lang_syntax::syntax::RefinementPred::Expr(expr) => self.expr(*expr),
+        }
     }
 
     fn signature(&mut self, signature: &Signature) {
+        let prev_owner = self.implicit_index_owner.replace(signature.arrow_span);
+        let prev_in_ty = std::mem::replace(&mut self.in_type_expr, true);
         for parameter in &signature.params {
             self.parameter(parameter);
         }
@@ -444,11 +458,13 @@ impl Walk<'_> {
             self.path(guard);
         }
         for wp in &signature.where_proofs {
-            self.path(&wp.path);
+            self.refinement_pred(&wp.pred);
         }
         for source in &signature.result_sources {
             self.resolve_name(source);
         }
+        self.in_type_expr = prev_in_ty;
+        self.implicit_index_owner = prev_owner;
     }
 
     fn parameter(&mut self, parameter: &Parameter) {
@@ -459,7 +475,9 @@ impl Walk<'_> {
             self.path(guard);
         }
         if let Some(value) = parameter.default {
+            let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
             self.expr(value);
+            self.in_type_expr = prev_in_ty;
         }
     }
 
@@ -637,7 +655,7 @@ impl Walk<'_> {
             }
         }
         let saved_funcs = self.funcs;
-        let saved_loops = self.loops;
+        let saved_recurs = self.recurs;
         let saved_barrier = self.in_barrier;
         let mut entered_nested_ctl = false;
         for &item in statements {
@@ -650,7 +668,7 @@ impl Walk<'_> {
             {
                 self.statement(item);
                 self.funcs = 0;
-                self.loops = 0;
+                self.recurs = 0;
                 self.in_barrier += 1;
                 entered_nested_ctl = true;
             } else {
@@ -658,7 +676,7 @@ impl Walk<'_> {
             }
         }
         self.funcs = saved_funcs;
-        self.loops = saved_loops;
+        self.recurs = saved_recurs;
         self.in_barrier = saved_barrier;
         self.frames.pop();
     }
@@ -684,11 +702,11 @@ impl Walk<'_> {
                 }
                 if has_ctl {
                     let prev_funcs = std::mem::take(&mut self.funcs);
-                    let prev_loops = std::mem::take(&mut self.loops);
+                    let prev_recurs = std::mem::take(&mut self.recurs);
                     self.in_barrier += 1;
                     self.block(statements, helpers);
                     self.in_barrier -= 1;
-                    self.loops = prev_loops;
+                    self.recurs = prev_recurs;
                     self.funcs = prev_funcs;
                 } else {
                     self.block(statements, helpers);
@@ -713,18 +731,9 @@ impl Walk<'_> {
                 }
                 self.expr(*value);
             }
-            Expr::Binary { op, left, right } => {
+            Expr::Binary { left, right, .. } => {
                 self.expr(*left);
-                if op.value == "??" && matches!(self.ast.expr(*right).value, Expr::Transfer { .. })
-                {
-                    self.report(
-                        Code::E0710,
-                        self.ast.expr(*right).span,
-                        "control transfer is prohibited in fallback operands",
-                    );
-                } else {
-                    self.expr(*right);
-                }
+                self.expr(*right);
             }
             Expr::Cast { value, target } => {
                 self.expr(*value);
@@ -798,13 +807,13 @@ impl Walk<'_> {
             Expr::Quote(ty) => self.ty(*ty),
             Expr::Meta(inner) => {
                 let prev_funcs = std::mem::take(&mut self.funcs);
-                let prev_loops = std::mem::take(&mut self.loops);
+                let prev_recurs = std::mem::take(&mut self.recurs);
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.in_barrier += 1;
                 self.expr(*inner);
                 self.in_barrier -= 1;
                 self.fn_top_block = prev_top;
-                self.loops = prev_loops;
+                self.recurs = prev_recurs;
                 self.funcs = prev_funcs;
             }
             Expr::If {
@@ -815,51 +824,40 @@ impl Walk<'_> {
                     self.expr(*no);
                 }
             }
-            Expr::While {
-                condition,
-                spec,
-                body,
-            } => {
+            Expr::RecurLoop { inits, spec, body } => {
+                for init in inits {
+                    self.expr(init.value);
+                }
                 self.frames.push(Frame::default());
+                for init in inits {
+                    self.bind_pattern(init.pattern, false);
+                }
                 self.hoist(&spec.helpers);
                 for &helper in &spec.helpers {
                     self.statement(helper);
                 }
                 for inv in &spec.invariants {
-                    self.path(&inv.path);
+                    self.refinement_pred(&inv.pred);
                 }
-                if let Some(rank) = spec.rank {
-                    self.expr(rank);
-                }
-                self.loops += 1;
-                self.condition(condition, *body);
-                self.loops -= 1;
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.recurs += 1;
+                self.expr(*body);
+                self.recurs -= 1;
+                self.fn_top_block = prev_top;
+                self.check_recur_tail(*body, true);
                 self.frames.pop();
             }
-            Expr::For {
-                iterable,
-                pattern,
-                spec,
-                body,
-                ..
-            } => {
-                self.expr(*iterable);
-                self.frames.push(Frame::default());
-                self.bind_pattern(*pattern, false);
-                self.hoist(&spec.helpers);
-                for &helper in &spec.helpers {
-                    self.statement(helper);
+            Expr::RecurJump { args } => {
+                if self.recurs == 0 {
+                    self.report(
+                        Code::E0707,
+                        node.span,
+                        "recur(...) has no enclosing recur loop",
+                    );
                 }
-                for inv in &spec.invariants {
-                    self.path(&inv.path);
+                for &arg in args {
+                    self.expr(arg);
                 }
-                if let Some(rank) = spec.rank {
-                    self.expr(rank);
-                }
-                self.loops += 1;
-                self.expr(*body);
-                self.loops -= 1;
-                self.frames.pop();
             }
             Expr::Match { arms, value, .. } => {
                 self.expr(*value);
@@ -873,12 +871,41 @@ impl Walk<'_> {
                     self.frames.pop();
                 }
             }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                self.frames.push(Frame::default());
+                self.hoist(helpers);
+                for &helper in helpers {
+                    self.statement(helper);
+                }
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(body) => self.expr(*body),
+                        lang_syntax::syntax::GuardArm::Let {
+                            pattern,
+                            value,
+                            body,
+                            ..
+                        } => {
+                            self.expr(*value);
+                            self.frames.push(Frame::default());
+                            self.bind_pattern(*pattern, false);
+                            self.expr(*body);
+                            self.frames.pop();
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.expr(*condition);
+                            self.expr(*body);
+                        }
+                    }
+                }
+                self.frames.pop();
+            }
             Expr::Closure {
                 params,
                 obligations,
                 body,
             } => {
-                let loops = std::mem::take(&mut self.loops);
+                let recurs = std::mem::take(&mut self.recurs);
                 self.funcs += 1;
                 self.frames.push(Frame::default());
                 for parameter in params {
@@ -893,17 +920,18 @@ impl Walk<'_> {
                 self.expr(*body);
                 self.frames.pop();
                 self.funcs -= 1;
-                self.loops = loops;
+                self.recurs = recurs;
             }
             Expr::Accessor(path) => {
                 for (_, member) in path {
                     self.member(member);
                 }
             }
-            Expr::Transfer { kind, value } => {
-                if (*kind == Transfer::Return && self.funcs == 0)
-                    || (*kind != Transfer::Return && self.loops == 0)
-                {
+            Expr::Transfer {
+                kind: Transfer::Return,
+                value,
+            } => {
+                if self.funcs == 0 {
                     self.report(Code::E0707, node.span, "control transfer has no target");
                 }
                 if let Some(value) = value {
@@ -911,6 +939,228 @@ impl Walk<'_> {
                 }
             }
             Expr::Literal(_) | Expr::Unit | Expr::Hole => {}
+        }
+    }
+
+    fn check_recur_tail_block(&mut self, statements: &[StmtId], helpers: &[StmtId], in_tail: bool) {
+        let mut ctl_active = false;
+        let last_idx = statements.len().saturating_sub(1);
+        for (idx, &stmt_id) in statements.iter().enumerate() {
+            let is_last = idx == last_idx;
+            let tail_here = in_tail && !ctl_active;
+            match &self.ast.stmt(stmt_id).value.kind {
+                StmtKind::With(handler) => {
+                    self.check_recur_tail(handler.value, false);
+                    if handler.is_ctl {
+                        ctl_active = true;
+                    }
+                }
+                StmtKind::Defer(expr) => {
+                    // `defer` is already a barrier (`recurs == 0` emitted E0707), don't double-report.
+                    let _ = expr;
+                }
+                StmtKind::Binding {
+                    value, fallback, ..
+                } => {
+                    if let Some(v) = value {
+                        self.check_recur_tail(*v, false);
+                    }
+                    if let Some(fb) = fallback {
+                        self.check_recur_tail(*fb, tail_here);
+                    }
+                }
+                StmtKind::Expr(expr) => {
+                    if is_last {
+                        self.check_recur_tail(*expr, tail_here);
+                    } else if tail_here
+                        && let Expr::If {
+                            condition,
+                            yes,
+                            no: None,
+                            ..
+                        } = &self.ast.expr(*expr).value
+                    {
+                        match condition {
+                            Condition::Expr(c) | Condition::Binding { value: c, .. } => {
+                                self.check_recur_tail(*c, false);
+                            }
+                        }
+                        self.check_recur_tail(*yes, true);
+                    } else {
+                        self.check_recur_tail(*expr, false);
+                    }
+                }
+                StmtKind::Function(_)
+                | StmtKind::Type(_)
+                | StmtKind::Effect { .. }
+                | StmtKind::Sub { .. }
+                | StmtKind::Import(_)
+                | StmtKind::Error => {}
+            }
+        }
+        for &helper in helpers {
+            if let StmtKind::Binding {
+                value, fallback, ..
+            } = &self.ast.stmt(helper).value.kind
+            {
+                if let Some(v) = value {
+                    self.check_recur_tail(*v, false);
+                }
+                if let Some(fb) = fallback {
+                    self.check_recur_tail(*fb, false);
+                }
+            }
+        }
+    }
+
+    fn check_recur_tail(&mut self, id: ExprId, in_tail: bool) {
+        let node = self.ast.expr(id);
+        match &node.value {
+            Expr::RecurJump { args } => {
+                if !in_tail {
+                    self.report(
+                        Code::E0707,
+                        node.span,
+                        "recur(...) is only allowed in tail position of its enclosing recur loop",
+                    );
+                }
+                for &arg in args {
+                    self.check_recur_tail(arg, false);
+                }
+            }
+            Expr::RecurLoop { inits, .. } => {
+                for init in inits {
+                    self.check_recur_tail(init.value, false);
+                }
+                // Inner `RecurLoop` validates its own body.
+            }
+            Expr::Block {
+                statements,
+                helpers,
+            } => self.check_recur_tail_block(statements, helpers, in_tail),
+            Expr::With {
+                handlers,
+                statements,
+                helpers,
+            } => {
+                let has_ctl = handlers.iter().any(|h| h.is_ctl);
+                for h in handlers {
+                    self.check_recur_tail(h.value, false);
+                }
+                if !has_ctl {
+                    self.check_recur_tail_block(statements, helpers, in_tail);
+                }
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                match condition {
+                    Condition::Expr(c) | Condition::Binding { value: c, .. } => {
+                        self.check_recur_tail(*c, false);
+                    }
+                }
+                self.check_recur_tail(*yes, in_tail);
+                if let Some(no) = no {
+                    self.check_recur_tail(*no, in_tail);
+                }
+            }
+            Expr::Match { value, arms, .. } => {
+                self.check_recur_tail(*value, false);
+                for arm in arms {
+                    if let Some(g) = arm.guard {
+                        self.check_recur_tail(g, false);
+                    }
+                    self.check_recur_tail(arm.body, in_tail);
+                }
+            }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                self.check_recur_tail_block(&[], helpers, false);
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(body) => {
+                            self.check_recur_tail(*body, in_tail);
+                        }
+                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                            self.check_recur_tail(*value, false);
+                            self.check_recur_tail(*body, in_tail);
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.check_recur_tail(*condition, false);
+                            self.check_recur_tail(*body, in_tail);
+                        }
+                    }
+                }
+            }
+            Expr::Unary { value, .. }
+            | Expr::Raw(value)
+            | Expr::Cast { value, .. }
+            | Expr::Member { base: value, .. } => self.check_recur_tail(*value, false),
+            Expr::Binary { left, right, .. } => {
+                self.check_recur_tail(*left, false);
+                self.check_recur_tail(*right, false);
+            }
+            Expr::Pipeline { value, target, .. } => {
+                self.check_recur_tail(*value, false);
+                self.check_recur_tail(*target, false);
+            }
+            Expr::Index { base, index, .. } => {
+                self.check_recur_tail(*base, false);
+                self.check_recur_tail(*index, false);
+            }
+            Expr::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.check_recur_tail(*s, false);
+                }
+                if let Some(e) = end {
+                    self.check_recur_tail(*e, false);
+                }
+            }
+            Expr::Call { callee, args } => {
+                self.check_recur_tail(*callee, false);
+                for arg in args {
+                    self.check_recur_tail(arg.value, false);
+                }
+            }
+            Expr::Wrap { args, .. } => {
+                for arg in args {
+                    self.check_recur_tail(arg.value, false);
+                }
+            }
+            Expr::Record { fields, .. } => {
+                for f in fields {
+                    if let Some(v) = f.value {
+                        self.check_recur_tail(v, false);
+                    }
+                }
+            }
+            Expr::Array(items) | Expr::Tuple(items) => {
+                for &e in items {
+                    self.check_recur_tail(e, false);
+                }
+            }
+            Expr::Map(entries) => {
+                for &(k, v) in entries {
+                    self.check_recur_tail(k, false);
+                    self.check_recur_tail(v, false);
+                }
+            }
+            Expr::Interpolated(parts) => {
+                for p in parts {
+                    if let StringPart::Interpolation(e) = p {
+                        self.check_recur_tail(*e, false);
+                    }
+                }
+            }
+            Expr::Transfer { value: Some(v), .. } => self.check_recur_tail(*v, false),
+            Expr::Closure { .. }
+            | Expr::Meta(_)
+            | Expr::Path(_)
+            | Expr::Quote(_)
+            | Expr::Accessor(_)
+            | Expr::Transfer { value: None, .. }
+            | Expr::Literal(_)
+            | Expr::Unit
+            | Expr::Hole => {}
         }
     }
 
@@ -1047,10 +1297,43 @@ impl Walk<'_> {
                     self.ty(m);
                 }
             }
+            Type::Refined(base, preds) => {
+                self.ty(*base);
+                for pred in preds {
+                    self.refinement_pred(pred);
+                }
+            }
+            Type::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.expr(*s);
+                }
+                if let Some(e) = end {
+                    self.expr(*e);
+                }
+            }
+            Type::SizedArray { storage, len, elem } => {
+                self.storage(storage);
+                match len {
+                    lang_syntax::syntax::ArrayLen::Expr(e) => self.expr(*e),
+                    lang_syntax::syntax::ArrayLen::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.expr(*s);
+                        }
+                        if let Some(e) = end {
+                            self.expr(*e);
+                        }
+                    }
+                    lang_syntax::syntax::ArrayLen::PatternBinding(_)
+                    | lang_syntax::syntax::ArrayLen::PatternWildcard => {}
+                }
+                self.ty(*elem);
+            }
+            Type::StaticExpr(expr) => self.expr(*expr),
             Type::Unit
             | Type::TupleAny
             | Type::PatternWildcard
             | Type::PatternLiteral(_)
+            | Type::Literal(_)
             | Type::CallablePattern { .. } => {}
         }
     }
@@ -1171,6 +1454,41 @@ impl Walk<'_> {
                 self.ty_pattern_storage(mode, alias, seen);
                 self.ty_pattern(*id, alias, seen);
             }
+            Type::SizedArray { storage, len, elem } => {
+                self.ty_pattern_storage(storage, alias, seen);
+                match len {
+                    lang_syntax::syntax::ArrayLen::PatternBinding(name) => {
+                        self.bind_type_pattern_name(name, alias, seen);
+                    }
+                    lang_syntax::syntax::ArrayLen::Expr(e) => self.expr(*e),
+                    lang_syntax::syntax::ArrayLen::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.expr(*s);
+                        }
+                        if let Some(e) = end {
+                            self.expr(*e);
+                        }
+                    }
+                    lang_syntax::syntax::ArrayLen::PatternWildcard => {}
+                }
+                self.ty_pattern(*elem, alias, seen);
+            }
+            Type::Refined(base, preds) => {
+                self.ty_pattern(*base, alias, seen);
+                for pred in preds {
+                    self.refinement_pred(pred);
+                }
+            }
+            Type::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.expr(*s);
+                }
+                if let Some(e) = end {
+                    self.expr(*e);
+                }
+            }
+            Type::StaticExpr(expr) => self.expr(*expr),
+            Type::Literal(_) => {}
             Type::Map(key, mode, value) => {
                 self.ty_pattern(*key, alias, seen);
                 self.ty_pattern_storage(mode, alias, seen);
@@ -1284,9 +1602,21 @@ impl Walk<'_> {
                 self.ty(*ty);
                 self.bind_pattern_in(*binding, alias, seen);
             }
+            Pattern::Typed { pattern, ty } => {
+                self.ty(*ty);
+                self.bind_pattern_in(*pattern, alias, seen);
+            }
             Pattern::Type(ty) => self.ty_pattern(*ty, alias, seen),
             Pattern::TypeBinding(name) => {
                 self.declare(name, DefinitionKind::Generic, None, false);
+            }
+            Pattern::RangeBind { lo, hi, .. } => {
+                if let Some(name) = lo {
+                    self.bind_pattern_name(name, alias, seen);
+                }
+                if let Some(name) = hi {
+                    self.bind_pattern_name(name, alias, seen);
+                }
             }
             Pattern::Wildcard
             | Pattern::Unit
@@ -1367,7 +1697,12 @@ impl Walk<'_> {
                     }
                 }
             }
-            Pattern::Subset { binding, .. } => self.reserve_pattern_in(*binding, seen),
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => {
+                self.reserve_pattern_in(*binding, seen);
+            }
             _ => {}
         }
     }
@@ -1642,6 +1977,27 @@ impl Walk<'_> {
             Err(_) => {}
         }
         if let Ok(target) = self.program.lookup_prelude(self.scope, name) {
+            self.record(name, target);
+            return Some(target);
+        }
+        if let Some(owner) = self.implicit_index_owner
+            && self.in_type_expr
+            && uninitialized.is_none()
+            && !self
+                .signature
+                .as_ref()
+                .is_some_and(|b| b.names.contains(&name.value))
+            && name.value.starts_with(|c: char| c.is_ascii_lowercase())
+            && !lang_syntax::lexer::PRIMITIVES.contains(&name.value.as_str())
+        {
+            let id = self.declare(name, DefinitionKind::Generic, None, false);
+            self.program.erased_indices.insert(id);
+            self.program
+                .signature_implicit_indices
+                .entry(owner)
+                .or_default()
+                .push(id);
+            let target = Target::Def(id);
             self.record(name, target);
             return Some(target);
         }

@@ -86,17 +86,20 @@ pub fn aliased_loop_pop() -> int {
     let mut base = [10, 20, 30]
     let ^mut a = base
     let ^mut b = ^mut a
-    var acc = 0
     if len(ref a) >= 2 {
-        var i = 0
-        while i < 2 {
-            acc += a[1]
-            -- ^ E0362
-            let _ = Array::pop(mut b)
-            i += 1
+        recur 0..2 as i..end, 0 as acc {
+            if i < end {
+                let v = a[1]
+                -- ^ E0362
+                let _ = Array::pop(mut b)
+                recur((i + 1)..end, acc + v)
+            } else {
+                acc
+            }
         }
+    } else {
+        0
     }
-    acc
 }
 ```
 
@@ -106,17 +109,20 @@ pub fn aliased_loop_pop() -> int {
 -- @case proof-defer-invalidates-bounds compile-fail E0362 tier=T4 unit=lib
 pub fn defer_clears_array() -> int {
     let mut xs = [10, 20]
-    var acc = 0
     if len(ref xs) >= 1 {
-        var i = 0
-        while i < 2 {
-            defer Array::clear(mut xs)
-            acc += xs[0]
-            -- ^ E0362
-            i += 1
+        recur 0..2 as i..end, 0 as acc {
+            if i < end {
+                defer Array::clear(mut xs)
+                let v = xs[0]
+                -- ^ E0362
+                recur((i + 1)..end, acc + v)
+            } else {
+                acc
+            }
         }
+    } else {
+        0
     }
-    acc
 }
 ```
 
@@ -124,13 +130,12 @@ pub fn defer_clears_array() -> int {
 
 ```ril
 -- @case proof-f64-finite-is-not-unit-interval compile-fail E0323 tier=T3 unit=lib
-use std/proof
 
-fn need_unit(x: f64 |> Proof::UnitInterval) -> f64 {
+fn need_unit(x: f64 |> UnitInterval) -> f64 {
     x
 }
 
-pub fn reject_arbitrary_finite(x: f64 |> Proof::Finite) -> f64 {
+pub fn reject_arbitrary_finite(x: f64 |> Finite) -> f64 {
     need_unit(x)
     -- ^ E0323
 }

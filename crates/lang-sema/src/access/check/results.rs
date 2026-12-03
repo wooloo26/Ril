@@ -268,60 +268,6 @@ impl BoundaryResults<'_> {
     }
 }
 
-pub(super) struct CollectionTraversal {
-    covered: Option<ResultOccurrence>,
-    samples: Inspections,
-}
-
-impl CollectionTraversal {
-    pub(super) fn enter(
-        program: &TypedProgram,
-        scope: lang_hir::ScopeId,
-        ledger: &mut Ledger,
-        element: &Ty,
-        collection: &Datum,
-        child: &mut Datum,
-        binder: Span,
-    ) -> Option<Self> {
-        let collections = collection.collection_results();
-        if !collections.iter().any(|item| ledger.result_pending(item)) {
-            return None;
-        }
-        *child = receive_results(
-            program,
-            scope,
-            ledger,
-            element,
-            std::mem::take(child),
-            binder,
-        );
-        let samples = child.results();
-        ledger.register_result_samples(&samples, &collections);
-        let covered = collection.guaranteed_collection_result(&ledger.choices);
-        Some(Self { covered, samples })
-    }
-
-    pub(super) fn finish(
-        &self,
-        exit: &mut Option<Ledger>,
-        breaks: &mut [Ledger],
-        continues: &mut [Ledger],
-    ) {
-        if let Some(exit) = exit
-            && let Some(collection) = &self.covered
-            && !self.samples.is_empty()
-            && continues
-                .iter()
-                .all(|path| path.covers_result_samples(&self.samples))
-        {
-            exit.mark_inspected([collection.clone()]);
-        }
-        for path in breaks.iter_mut().chain(continues) {
-            path.forget_result_samples(&self.samples);
-        }
-    }
-}
-
 pub(super) struct PatternTests {
     pub matched: Option<Inspections>,
     pub missed: Option<Inspections>,
@@ -588,9 +534,10 @@ impl Analyzer<'_> {
                 PatternTests::test(Some(false), Inspections::new()),
                 |tests, &id| tests.or(|| self.pattern_tests(ctx, ledger, id, value)),
             ),
-            Pattern::Subset { binding, .. } => {
-                uncertain().and(|| self.pattern_tests(ctx, ledger, *binding, value))
-            }
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => uncertain().and(|| self.pattern_tests(ctx, ledger, *binding, value)),
             _ => uncertain(),
         }
     }

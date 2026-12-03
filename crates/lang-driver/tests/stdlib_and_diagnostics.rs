@@ -310,7 +310,7 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
             Map::clear(mut m)
             assert(len(ref m) == 0)
 
-            -- Set::{empty, from_array, insert, remove, contains, clear, to_array}, clone, ==, for
+            -- Set::{empty, from_array, insert, remove, contains, clear, to_array}, clone, ==, recur
             let mut s: Set<int> = Set::empty()
             Set::insert(mut s, 10)
             Set::insert(mut s, 20)
@@ -322,9 +322,13 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
             assert(s == s2)
             let s3 = clone(ref s)
             assert(s3 == s2)
-            var sum = 0
-            for s2 as item {
-                sum += item
+            let s2_items = Set::to_array(s2)
+            let sum = recur 0..len(s2_items) as i..end, 0 as acc {
+                if i < end {
+                    recur((i + 1)..end, acc + s2_items[i])
+                } else {
+                    acc
+                }
             }
             assert(sum == 30)
             assert(Set::remove(mut s, 10) && !Set::remove(mut s, 10))
@@ -415,14 +419,12 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
         fn narrow_and(x: ?int) -> bool { x != None && x > 5 }
         fn narrow_or(x: ?int) -> bool { x == None || x > 5 }
 
-        fn break_from_let_else(xs: []?int) -> int {
-            var i = 0
-            while true {
-                let Some(Some(v)) = xs?[i] else { break }
-                i += 1
+        fn exit_from_let_else(xs: []?int) -> int {
+            recur 0 as i {
+                let Some(Some(v)) = xs?[i] else { return i }
                 let _ = v
+                recur(i + 1)
             }
-            i
         }
 
         fn main() @io -> () {
@@ -445,10 +447,10 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
             let got_c: ??int = m?["c"]
             assert(got_a == Some(None) && got_b == Some(Some(7)) && got_c == None)
 
-            -- Narrowing across && and || + break inside let..else
+            -- Narrowing across && and || + return inside let..else
             assert(narrow_and(Some(10)) && !narrow_and(None))
             assert(narrow_or(None) && narrow_or(Some(10)) && !narrow_or(Some(1)))
-            assert(break_from_let_else([Some(1), Some(2), None]) == 2)
+            assert(exit_from_let_else([Some(1), Some(2), None]) == 2)
 
             Io::println("wave-c-ok")
         }
@@ -458,10 +460,6 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
     for (src, code) in [
         ("fn main() -> () { let _ = \"abc\"[0] }\n", Code::E0352),
         ("fn main() -> () { let _ = bytes\"abc\"[5] }\n", Code::E0362),
-        (
-            "fn main() -> () { for \"abc\" as c { let _ = c } }\n",
-            Code::E0355,
-        ),
         (
             "fn main() -> () { let r = .{ a: 1 }; let i = 0; let _ = r[i] }\n",
             Code::E0324,
@@ -497,10 +495,10 @@ fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<()
             Code::E0349,
         ),
         (
-            "fn main() -> () { let xs = [Some(1)]; for xs as Some(v) { let _ = v } }\n",
+            "fn main() -> () { recur Some(1) as Some(v) { let _ = v } }\n",
             Code::E0345,
         ),
-        ("fn main() -> () { while false { 42 } }\n", Code::E0301),
+        ("fn main() -> () { recur { 42 } }\n", Code::E0301),
         (
             "fn f(x: ?int) -> () { if x == None { if x != None { () } } }\nfn main() -> () {}\n",
             Code::E0311,
@@ -710,10 +708,13 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
             assert(meta Meta::default_value(<Config>, "host") == Some("localhost"))
             assert(meta Meta::default_value(<Config>, "port") == None)
 
-            -- for xs as mut x
+            -- mut element update in recur
             let mut boxes: [mut].{ var n: int } = [.{ var n: 1 }, .{ var n: 2 }]
-            for mut boxes as mut item {
-                item.n += 10
+            recur 0..len(ref boxes) as i..end {
+                if i < end {
+                    boxes[i].n += 10
+                    recur((i + 1)..end)
+                }
             }
             assert(boxes[0].n == 11 && boxes[1].n == 12)
 
@@ -904,9 +905,13 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
                 let _ = Set::remove(mut s, 2)
                 s
             }
-            var sum = 0
-            for s_snap as x {
-                sum += x
+            let s_items = Set::to_array(s_snap)
+            let sum = recur 0..len(s_items) as i..end, 0 as acc {
+                if i < end {
+                    recur((i + 1)..end, acc + s_items[i])
+                } else {
+                    acc
+                }
             }
             let mut xs = [5, 2, 4, 1, 3]
             Array::sort(mut xs)
@@ -930,7 +935,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             assert(rec.label == "def" && rec.count == 2)
             assert(read_secret(make_secret("ok")) == "ok")
 
-            -- Self-hosted Set + derive + inspect + len + for
+            -- Self-hosted Set + derive + inspect + len + recur
             let s0 = Set::from_array([10, 20])
             let s1 = derive(s0, \mut d -> {
                 Set::insert(mut d, 30)
@@ -1171,11 +1176,13 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
                 meta Meta::compile_error("unreachable str branch")
             } else {
                 meta {
-                    var sum = 0
-                    for 1..=4 as i {
-                        sum += i
+                    recur 1..=4 as i..=end, 0 as sum {
+                        if i <= end {
+                            recur((i + 1)..=end, sum + i)
+                        } else {
+                            sum
+                        }
                     }
-                    sum
                 }
             }
         }
@@ -1350,7 +1357,7 @@ fn opaque_pkg_transparency_sealing_invariants_and_formatter() -> Result<(), Stri
         br#"
 pkg type InternalTag = str
 pub opaque(pkg) type Token(.{ id: int, tag: InternalTag })
-pub opaque(pkg) type Port(int) |> Proof::Between<1, 65535>
+pub opaque(pkg) type Port(int) |> Between<1, 65535>
 pub opaque(pkg) type Mode {
     Fast
     Slow(int)
@@ -1377,11 +1384,11 @@ pub fn read_token(t: Token) -> int {
     t.id
 }
 
-pub fn make_port(n: int |> Proof::Between<1, 65535>) -> Port {
+pub fn make_port(n: int |> Between<1, 65535>) -> Port {
     Port::(n)
 }
 
-pub fn port_gt_zero(p: Port) -> |> Proof::Positive {
+pub fn port_gt_zero(p: Port) -> |> Positive {
     p::_
 }
 
@@ -1442,7 +1449,7 @@ fn main() -> () {
     let mut bad_inv = VirtualPackage::new(Unit::Bin);
     bad_inv.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub opaque(pkg) type Port(int) |> Proof::Between<1, 65535>\n".to_vec(),
+        b"pub opaque(pkg) type Port(int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_inv.insert(
         bad_inv.entry.clone(),
@@ -1462,7 +1469,7 @@ fn main() -> () {
     let mut bad_coerce = VirtualPackage::new(Unit::Bin);
     bad_coerce.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub opaque(pkg) type Port(int) |> Proof::Between<1, 65535>\n".to_vec(),
+        b"pub opaque(pkg) type Port(int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_coerce.insert(
         bad_coerce.entry.clone(),

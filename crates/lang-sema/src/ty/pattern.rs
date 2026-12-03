@@ -74,6 +74,13 @@ impl Checker<'_> {
                 let ty = self.literal_type(syntax, node.span);
                 self.require(env, node.span, &ty, &normalized);
             }
+            Pattern::RangeBind { .. } => {
+                self.error(
+                    Code::E0301,
+                    node.span,
+                    "range destructuring pattern 'lo..hi' is only valid in a 'recur' header",
+                );
+            }
             Pattern::Range {
                 low,
                 high,
@@ -308,6 +315,17 @@ impl Checker<'_> {
                 let subset = self.type_expr(env, *ty);
                 self.check_subset_pattern(env, node.span, &subset, &normalized, Some(*binding));
             }
+            Pattern::Typed { pattern, ty } => {
+                let target_ty = self.type_expr(env, *ty);
+                self.check_typed_refinement_pattern(
+                    env,
+                    node.span,
+                    *pattern,
+                    *ty,
+                    &target_ty,
+                    &normalized,
+                );
+            }
             Pattern::Type(ty) => {
                 self.check_type_pattern_syntax(env, *ty);
                 if let Ty::TypeValue(Some(inner)) = &normalized {
@@ -352,7 +370,10 @@ impl Checker<'_> {
                     )
                 })
                 .collect(),
-            Pattern::Subset { binding, .. } => self.pattern_names(env, *binding),
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => self.pattern_names(env, *binding),
             _ => HashSet::new(),
         }
     }
@@ -408,7 +429,10 @@ impl Checker<'_> {
                     }
                 }
             }
-            Pattern::Subset { binding, .. } => {
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => {
                 self.collect_pattern_binding_modes(env, *binding, out);
             }
             _ => {}
@@ -715,6 +739,7 @@ impl Checker<'_> {
             }
             self.pattern(&mut local, arm.pattern, input);
             self.seed_pattern_proofs(&mut local, arm.pattern, value);
+            self.record_structural_subterms(&mut local, arm.pattern, value);
             if is_meta || env.phase != super::check::Phase::Runtime {
                 self.refine_type_arm(&mut local, arm.pattern, input, &covered);
             }
@@ -1523,6 +1548,14 @@ impl Checker<'_> {
                         && self.match_type_pattern_inner(env, *item, &target.ty, strict_eval)?)
                 }
             }
+            (pat_kind, Ty::Refined(base, _))
+                if !matches!(
+                    pat_kind,
+                    Type::Refined(..) | Type::SizedArray { .. } | Type::Range { .. }
+                ) =>
+            {
+                self.match_type_pattern_inner(env, pattern, base, strict_eval)
+            }
             (Type::Map(key, storage, val), Ty::Map(tk, tv)) => {
                 if self.is_bare_wildcard_slot(env, storage, *val) {
                     self.match_type_pattern_inner(env, *key, tk, strict_eval)
@@ -2070,6 +2103,14 @@ impl Checker<'_> {
                 }
                 Ok(true)
             }
+            (Pattern::Typed { pattern, ty }, value) => {
+                let target = self.type_expr(&mut env.clone(), *ty);
+                if self.eval_value_matches_ty(env, value, &target) {
+                    self.value_pattern_at(env, *pattern, value, bindings, place)
+                } else {
+                    Ok(false)
+                }
+            }
             (Pattern::Subset { ty, binding }, Value::Tag(tag, _)) => {
                 let matched = if let Some(tags) = self.subset_tags.get(&node.span) {
                     tags.contains(tag)
@@ -2136,6 +2177,149 @@ impl Checker<'_> {
                 self.match_type_pattern_eval(env, *pattern, ty)
             }
             _ => Ok(false),
+        }
+    }
+
+    pub(super) fn check_typed_refinement_pattern(
+        &mut self,
+        env: &mut Env,
+        pat_span: Span,
+        inner_pat: PatternId,
+        ty_id: lang_syntax::syntax::TypeId,
+        target_ty: &Ty,
+        scrutinee_ty: &Ty,
+    ) {
+        let ty_span = self.ast(env.file).ty(ty_id).span;
+        // 1. Forbid erased 0-quantity indices in runtime refinement patterns (`E0817`).
+        if env.phase == crate::ty::check::Phase::Runtime && !env.shadow {
+            for (ref_span, def_id) in self.hir.references_within(ty_span) {
+                if self.hir.is_erased_index(def_id) {
+                    let name = self.hir.definition(def_id).name.value.clone();
+                    self.error(
+                        Code::E0817,
+                        ref_span,
+                        format!(
+                            "erased index '{name}' cannot be used in a runtime refinement pattern; bind a runtime value (e.g. 'len(xs)') first"
+                        ),
+                    );
+                }
+            }
+        }
+        let target_norm = self.normalize(target_ty);
+        let scrut_norm = self.normalize(scrutinee_ty);
+        // 2. Check base type compatibility (including nominal invariant wrapper `Port(1..=65535)` over `int`).
+        let mut is_nominal_wrap = false;
+        if let Ty::Adt(adt) = &target_norm
+            && matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque)
+            && adt.is_transparent_in(self.hir, env.effective_scope())
+            && let Some(rep) = self.representation(env, adt)
+            && self.fits(env, &scrut_norm.erased_base(), &rep.erased_base())
+            && !self.fits(env, &scrut_norm.erased_base(), &target_norm.erased_base())
+        {
+            is_nominal_wrap = true;
+        }
+        if !is_nominal_wrap
+            && !self.fits(env, &scrut_norm.erased_base(), &target_norm.erased_base())
+        {
+            self.error(
+                Code::E0301,
+                pat_span,
+                format!(
+                    "refinement pattern type {} does not match scrutinee type {}",
+                    target_norm.display(self.hir),
+                    scrut_norm.display(self.hir)
+                ),
+            );
+        }
+        // 3. Lower decidable runtime check (`E0364` if non-decidable).
+        if !env.shadow {
+            match self.lower_ty_to_decidable_check(env, &target_norm, ty_span) {
+                Ok(check) => {
+                    self.pattern_checks.insert(pat_span, check);
+                }
+                Err(code) => {
+                    self.error(
+                        code,
+                        ty_span,
+                        "refinement pattern predicate is not O(1) runtime-decidable",
+                    );
+                }
+            }
+        }
+        // 4. Bind inner pattern with target refined type and seed its refinements into DBM!
+        self.pattern(env, inner_pat, &target_norm);
+        if let Pattern::Binding(_, name) = &self.ast(env.file).pattern(inner_pat).value
+            && let Some(def_id) = self.resolve(name.span)
+        {
+            let place = super::dbm::Place::local(def_id);
+            self.seed_ty_refinements(env, &place, &target_norm);
+        }
+    }
+
+    fn eval_value_matches_ty(&mut self, _env: &Env, value: &Value, target: &Ty) -> bool {
+        use num_traits::ToPrimitive;
+        let norm = self.normalize(target);
+        match &norm {
+            Ty::Literal(expected) => value == expected,
+            Ty::Refined(base, refs) => {
+                if !self.eval_value_matches_ty(_env, value, base) {
+                    return false;
+                }
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let Value::Int(n) = value else { return false };
+                            let Some(v) = n.to_i128() else { return false };
+                            if let Some(super::BoundExpr::Const(l)) = lo
+                                && v < *l
+                            {
+                                return false;
+                            }
+                            if let Some(super::BoundExpr::Const(h)) = hi {
+                                if *inclusive {
+                                    if v > *h {
+                                        return false;
+                                    }
+                                } else if v >= *h {
+                                    return false;
+                                }
+                            }
+                        }
+                        super::TypeRefinement::ValueUnion(members) => {
+                            let matched = members.iter().any(|m| match m {
+                                super::ValueUnionMember::Literal(lit) => value == lit,
+                                super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                    let Value::Int(n) = value else { return false };
+                                    let Some(v) = n.to_i128() else { return false };
+                                    let lo_ok = match lo {
+                                        Some(super::BoundExpr::Const(l)) => v >= *l,
+                                        None => true,
+                                        _ => false,
+                                    };
+                                    let hi_ok = match hi {
+                                        Some(super::BoundExpr::Const(h)) => {
+                                            if *inclusive {
+                                                v <= *h
+                                            } else {
+                                                v < *h
+                                            }
+                                        }
+                                        None => true,
+                                        _ => false,
+                                    };
+                                    lo_ok && hi_ok
+                                }
+                            });
+                            if !matched {
+                                return false;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                true
+            }
+            _ => true,
         }
     }
 }

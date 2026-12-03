@@ -119,9 +119,7 @@ impl Interface {
             }
             shape.preconditions.clear();
             shape.postconditions.clear();
-            let shape = Ty::Callable(std::sync::Arc::new(shape))
-                .qualified_display(&program.hir)
-                .to_string();
+            let shape = Ty::Callable(std::sync::Arc::new(shape)).erased_base_display(&program.hir);
             functions.insert(
                 key,
                 Export {
@@ -249,7 +247,8 @@ impl Interface {
                                         }
                                     }
                                     TypeDefinition::Opaque => "sealed".into(),
-                                    TypeDefinition::Function(..) => "sealed".into(),
+                                    TypeDefinition::Function(..)
+                                    | TypeDefinition::BuiltinFunction(..) => "sealed".into(),
                                 };
                                 if is_must_consume {
                                     format!("{base} must_consume")
@@ -263,6 +262,10 @@ impl Interface {
                                     TypeDefinition::Function(_, body) => format!(
                                         "type function {}",
                                         fingerprint(program, ast.expr(*body).span)
+                                    ),
+                                    TypeDefinition::BuiltinFunction(_, ret) => format!(
+                                        "builtin type function {}",
+                                        type_shape(program, ast, *ret)
                                     ),
                                     TypeDefinition::Sum(variants) => {
                                         let mut shape: Vec<_> = variants
@@ -395,6 +398,7 @@ impl Interface {
                     TypeDefinition::Data(ty) => type_shape(program, ast, *ty),
                     TypeDefinition::Opaque => "foreign".into(),
                     TypeDefinition::Function(_, body) => fingerprint(program, ast.expr(*body).span),
+                    TypeDefinition::BuiltinFunction(_, ret) => type_shape(program, ast, *ret),
                     TypeDefinition::Sum(variants) => format!("sum:{}", variants.len()),
                 };
                 opaque_layouts.insert(program.hir.export_name(id), layout);
@@ -608,7 +612,7 @@ fn declaration_source(file: &lang_hir::File) -> String {
     fn omit_bodies(ast: &Ast, items: &[StmtId], replacements: &mut Vec<(Span, &'static str)>) {
         for &item in items {
             match &ast.stmt(item).value.kind {
-                StmtKind::Function(function) if !function.is_meta && !function.is_proof => {
+                StmtKind::Function(function) if !function.is_meta => {
                     omit_bodies(ast, &function.helpers, replacements);
                     if let Some(body) = function.body {
                         let repl = if function.helpers.is_empty() {

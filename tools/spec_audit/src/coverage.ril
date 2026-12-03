@@ -24,25 +24,31 @@ fn scan_files(
     mut unknown_list: []str,
     mut errors: []str,
 ) @io -> int {
-    var count = 0
-    for paths as path {
-        count += 1
-        match Fs::read_text(path) {
-            Ok(text) -> {
-                let found = Spec::scan_codes(text)
-                for found as code {
-                    if Set::contains(ref spec_set, code) {
-                        Set::insert(mut covered, code)
-                    } else if !Set::contains(ref unknown_seen, code) {
-                        Set::insert(mut unknown_seen, code)
-                        Array::push(mut unknown_list, "{code} (referenced in {path})")
+    recur 0..len(paths) as pi..pn {
+        if pi < pn {
+            let path = paths[pi]
+            match Fs::read_text(path) {
+                Ok(text) -> {
+                    let found = Spec::scan_codes(text)
+                    recur 0..len(found) as fi..found_n {
+                        if fi < found_n {
+                            let code = found[fi]
+                            if Set::contains(ref spec_set, code) {
+                                Set::insert(mut covered, code)
+                            } else if !Set::contains(ref unknown_seen, code) {
+                                Set::insert(mut unknown_seen, code)
+                                Array::push(mut unknown_list, "{code} (referenced in {path})")
+                            }
+                            recur((fi + 1)..found_n)
+                        }
                     }
                 }
+                Err(err) -> Array::push(mut errors, "could not read {path}: {err}")
             }
-            Err(err) -> Array::push(mut errors, "could not read {path}: {err}")
+            recur((pi + 1)..pn)
         }
     }
-    count
+    len(paths)
 }
 
 pub fn analyze_traceability(
@@ -60,17 +66,25 @@ pub fn analyze_traceability(
     let mut errors: []str = []
 
     -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.
-    for rust_codes as rc {
-        if !Set::contains(ref spec_set, rc) {
-            Array::push(mut errors, "codes.rs defines {rc} which is missing from doc/SPEC.md")
+    recur 0..len(rust_codes) as i..n {
+        if i < n {
+            let rc = rust_codes[i]
+            if !Set::contains(ref spec_set, rc) {
+                Array::push(mut errors, "codes.rs defines {rc} which is missing from doc/SPEC.md")
+            }
+            recur((i + 1)..n)
         }
     }
-    for spec_codes as sc {
-        if !Set::contains(ref rust_set, sc) {
-            Array::push(
-                mut errors,
-                "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
-            )
+    recur 0..len(spec_codes) as i..n {
+        if i < n {
+            let sc = spec_codes[i]
+            if !Set::contains(ref rust_set, sc) {
+                Array::push(
+                    mut errors,
+                    "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
+                )
+            }
+            recur((i + 1)..n)
         }
     }
 
@@ -100,12 +114,17 @@ pub fn analyze_traceability(
     )
 
     let mut uncovered_codes: []str = []
-    var covered_code_count = 0
-    for spec_codes as code {
-        if Set::contains(ref covered, code) {
-            covered_code_count += 1
+    let covered_code_count = recur 0..len(spec_codes) as i..n, 0 as count {
+        if i < n {
+            let code = spec_codes[i]
+            if Set::contains(ref covered, code) {
+                recur((i + 1)..n, count + 1)
+            } else {
+                Array::push(mut uncovered_codes, code)
+                recur((i + 1)..n, count)
+            }
         } else {
-            Array::push(mut uncovered_codes, code)
+            count
         }
     }
 

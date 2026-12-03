@@ -52,6 +52,8 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         std_type_ids: HashMap::new(),
         stdlib_files: BTreeSet::new(),
         embedded_stdlib_files: BTreeSet::new(),
+        erased_indices: BTreeSet::new(),
+        signature_implicit_indices: HashMap::new(),
         entry,
         prelude: ScopeId(0),
     };
@@ -241,6 +243,15 @@ impl Program {
                             Code::E0902,
                             decl.name.span,
                             "opaque type requires a representation",
+                        ));
+                    }
+                    if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _))
+                        && contract.is_none()
+                    {
+                        errors.push(Diagnostic::error(
+                            Code::E0902,
+                            decl.name.span,
+                            "type function requires a body",
                         ));
                     }
                     if let TypeDefinition::Sum(variants) = decl.definition {
@@ -449,7 +460,6 @@ impl Program {
                     _ => false,
                 };
                 !fun.is_meta
-                    && !fun.is_proof
                     && fun.generics.is_empty()
                     && signature.params.is_empty()
                     && result_ok

@@ -98,9 +98,6 @@ impl Analyzer<'_> {
                 }
             }
             self.link_invocation(ctx, &value);
-            if ctx.reachable && !ctx.shadow {
-                self.check_handler_iteration(ledger, &value, rhs.span, None);
-            }
             let capture_mode = value
                 .members
                 .values()

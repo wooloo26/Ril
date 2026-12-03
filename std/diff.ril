@@ -18,59 +18,61 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
     let stride = m + 1
     let mut dp = Array::repeat(0, (n + 1) * stride)
 
-    var i = n - 1
-    while i >= 0 && i < n {
-        var j = m - 1
-        while j >= 0 && j < m {
-            let idx = i * stride + j
-            let down = (i + 1) * stride + j
-            let right_i = i * stride + (j + 1)
-            let diag = (i + 1) * stride + (j + 1)
-            if idx >= 0 && idx < len(ref dp) && diag >= 0 && diag < len(ref dp) && down >= 0 &&
-                down < len(ref dp) &&
-                right_i >= 0 &&
-                right_i < len(ref dp) {
-                if left[i] == right[j] {
-                    dp[idx] = dp[diag] + 1
-                } else if dp[down] >= dp[right_i] {
-                    dp[idx] = dp[down]
-                } else {
-                    dp[idx] = dp[right_i]
+    recur (n - 1) as i {
+        if i >= 0 && i < n {
+            recur (m - 1) as j {
+                if j >= 0 && j < m {
+                    let idx = i * stride + j
+                    let down = (i + 1) * stride + j
+                    let right_i = i * stride + (j + 1)
+                    let diag = (i + 1) * stride + (j + 1)
+                    if idx >= 0 && idx < len(ref dp) && diag >= 0 && diag < len(ref dp) &&
+                        down >= 0 &&
+                        down < len(ref dp) &&
+                        right_i >= 0 &&
+                        right_i < len(ref dp) {
+                        if left[i] == right[j] {
+                            dp[idx] = dp[diag] + 1
+                        } else if dp[down] >= dp[right_i] {
+                            dp[idx] = dp[down]
+                        } else {
+                            dp[idx] = dp[right_i]
+                        }
+                    }
+                    recur(j - 1)
                 }
             }
-            j -= 1
+            recur(i - 1)
         }
-        i -= 1
     }
 
     let mut ops: []LineOp = []
-    var a = 0
-    var b = 0
-    while a >= 0 && b >= 0 && (a < n || b < m) {
-        if a < n && b < m && left[a] == right[b] {
-            Array::push(mut ops, LineOp::Equal(left[a]))
-            a += 1
-            b += 1
-        } else if b < m {
-            let down = (a + 1) * stride + b
-            let right_i = a * stride + (b + 1)
-            let take_insert = if a >= n {
-                true
-            } else if down >= 0 && down < len(ref dp) && right_i >= 0 && right_i < len(ref dp) {
-                dp[right_i] >= dp[down]
-            } else {
-                true
-            }
-            if take_insert {
-                Array::push(mut ops, LineOp::Insert(right[b]))
-                b += 1
+    recur 0 as a, 0 as b {
+        if a >= 0 && b >= 0 && (a < n || b < m) {
+            if a < n && b < m && left[a] == right[b] {
+                Array::push(mut ops, LineOp::Equal(left[a]))
+                recur(a + 1, b + 1)
+            } else if b < m {
+                let down = (a + 1) * stride + b
+                let right_i = a * stride + (b + 1)
+                let take_insert = if a >= n {
+                    true
+                } else if down >= 0 && down < len(ref dp) && right_i >= 0 && right_i < len(ref dp) {
+                    dp[right_i] >= dp[down]
+                } else {
+                    true
+                }
+                if take_insert {
+                    Array::push(mut ops, LineOp::Insert(right[b]))
+                    recur(a, b + 1)
+                } else if a < n {
+                    Array::push(mut ops, LineOp::Delete(left[a]))
+                    recur(a + 1, b)
+                }
             } else if a < n {
                 Array::push(mut ops, LineOp::Delete(left[a]))
-                a += 1
+                recur(a + 1, b)
             }
-        } else if a < n {
-            Array::push(mut ops, LineOp::Delete(left[a]))
-            a += 1
         }
     }
     ops
@@ -87,11 +89,14 @@ pub fn unified(
     let mut b = String::builder()
     String::push_line(mut b, "--- {label_a}")
     String::push_line(mut b, "+++ {label_b}")
-    for ops as op {
-        match op {
-            LineOp::Equal(line) -> String::push_line(mut b, " {line}")
-            LineOp::Delete(line) -> String::push_line(mut b, "-{line}")
-            LineOp::Insert(line) -> String::push_line(mut b, "+{line}")
+    recur 0..len(ops) as i..n {
+        if i < n {
+            match ops[i] {
+                LineOp::Equal(line) -> String::push_line(mut b, " {line}")
+                LineOp::Delete(line) -> String::push_line(mut b, "-{line}")
+                LineOp::Insert(line) -> String::push_line(mut b, "+{line}")
+            }
+            recur((i + 1)..n)
         }
     }
     String::finish_builder(ref b)

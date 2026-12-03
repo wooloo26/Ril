@@ -742,6 +742,22 @@ fn check_pattern_binders(
                 }
             }
         }
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => {
+            check_pattern_binders(
+                ctx,
+                hir,
+                file_id,
+                ast,
+                *binding,
+                check_unused,
+                outer_is_live,
+                referenced_defs,
+                outer_live,
+            );
+        }
         _ => {}
     }
 }
@@ -892,42 +908,46 @@ fn walk_expr(
                 walk_expr(ctx, hir, file_id, ast, src, *n, referenced_defs, outer_live);
             }
         }
-        Expr::While {
-            condition, body, ..
-        } => {
+        Expr::RecurLoop { inits, spec, body } => {
+            for init in inits {
+                walk_expr(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    src,
+                    init.value,
+                    referenced_defs,
+                    outer_live,
+                );
+            }
             let mut body_live = outer_live.clone();
-            match condition {
-                lang_syntax::syntax::Condition::Expr(c) => {
-                    walk_expr(ctx, hir, file_id, ast, src, *c, referenced_defs, outer_live);
-                }
-                lang_syntax::syntax::Condition::Binding {
-                    mode,
-                    pattern,
-                    value,
-                } => {
-                    walk_expr(
-                        ctx,
-                        hir,
-                        file_id,
-                        ast,
-                        src,
-                        *value,
-                        referenced_defs,
-                        outer_live,
-                    );
-                    let is_live = matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
-                    check_pattern_binders(
-                        ctx,
-                        hir,
-                        file_id,
-                        ast,
-                        *pattern,
-                        !is_live,
-                        is_live,
-                        referenced_defs,
-                        &mut body_live,
-                    );
-                }
+            for init in inits {
+                check_pattern_binders(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    init.pattern,
+                    true,
+                    false,
+                    referenced_defs,
+                    &mut body_live,
+                );
+            }
+            for &h in &spec.helpers {
+                walk_stmt(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    src,
+                    h,
+                    false,
+                    false,
+                    referenced_defs,
+                    &mut body_live,
+                );
             }
             walk_expr(
                 ctx,
@@ -940,46 +960,19 @@ fn walk_expr(
                 &body_live,
             );
         }
-        Expr::For {
-            mode,
-            iterable,
-            pattern,
-            body,
-            ..
-        } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *iterable,
-                referenced_defs,
-                outer_live,
-            );
-            let mut body_live = outer_live.clone();
-            let is_live = matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
-            check_pattern_binders(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                *pattern,
-                !is_live,
-                is_live,
-                referenced_defs,
-                &mut body_live,
-            );
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *body,
-                referenced_defs,
-                &body_live,
-            );
+        Expr::RecurJump { args } => {
+            for &arg in args {
+                walk_expr(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    src,
+                    arg,
+                    referenced_defs,
+                    outer_live,
+                );
+            }
         }
         Expr::Match { value, arms, .. } => {
             walk_expr(
@@ -1018,6 +1011,100 @@ fn walk_expr(
                     referenced_defs,
                     &arm_live,
                 );
+            }
+        }
+        Expr::GuardMatch { arms, helpers, .. } => {
+            let mut local_live = outer_live.clone();
+            for &h in helpers {
+                walk_stmt(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    src,
+                    h,
+                    false,
+                    false,
+                    referenced_defs,
+                    &mut local_live,
+                );
+            }
+            for arm in arms {
+                match arm {
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        walk_expr(
+                            ctx,
+                            hir,
+                            file_id,
+                            ast,
+                            src,
+                            *condition,
+                            referenced_defs,
+                            &local_live,
+                        );
+                        walk_expr(
+                            ctx,
+                            hir,
+                            file_id,
+                            ast,
+                            src,
+                            *body,
+                            referenced_defs,
+                            &local_live,
+                        );
+                    }
+                    lang_syntax::syntax::GuardArm::Let {
+                        pattern,
+                        value,
+                        body,
+                        ..
+                    } => {
+                        walk_expr(
+                            ctx,
+                            hir,
+                            file_id,
+                            ast,
+                            src,
+                            *value,
+                            referenced_defs,
+                            &local_live,
+                        );
+                        let mut arm_live = local_live.clone();
+                        check_pattern_binders(
+                            ctx,
+                            hir,
+                            file_id,
+                            ast,
+                            *pattern,
+                            true,
+                            false,
+                            referenced_defs,
+                            &mut arm_live,
+                        );
+                        walk_expr(
+                            ctx,
+                            hir,
+                            file_id,
+                            ast,
+                            src,
+                            *body,
+                            referenced_defs,
+                            &arm_live,
+                        );
+                    }
+                    lang_syntax::syntax::GuardArm::Else(body) => {
+                        walk_expr(
+                            ctx,
+                            hir,
+                            file_id,
+                            ast,
+                            src,
+                            *body,
+                            referenced_defs,
+                            &local_live,
+                        );
+                    }
+                }
             }
         }
         Expr::Closure { params, body, .. } => {

@@ -12,10 +12,11 @@ fn large_indexmap_and_utf8_str_metadata_under_gc_stress() -> Result<(), String> 
         fn main() @io -> () {
             let frozen: [int: int] = {
                 let mut m: [int: int] = [:]
-                var i = 0
-                while i < 1000 {
-                    m[i] = i * 3 + 1
-                    i += 1
+                recur 0..1000 as i..end {
+                    if i < end {
+                        m[i] = i * 3 + 1
+                        recur((i + 1)..end)
+                    }
                 }
                 assert(len(ref m) == 1000)
                 assert(m?[0] == Some(1) && m?[500] == Some(1501) && m?[999] == Some(2998))
@@ -24,9 +25,14 @@ fn large_indexmap_and_utf8_str_metadata_under_gc_stress() -> Result<(), String> 
                 assert(len(ref m) == 1000 && m?[500] == Some(9999))
                 m
             }
-            var sum = 0
-            for frozen as (k, v) {
-                sum += k + v
+            let entries = Map::entries(frozen)
+            let sum = recur 0..len(entries) as i..end, 0 as acc {
+                if i < end {
+                    let (k, v) = entries[i]
+                    recur((i + 1)..end, acc + k + v)
+                } else {
+                    acc
+                }
             }
             assert(sum > 0)
 
@@ -73,18 +79,19 @@ fn ctl_stack_pool_reuses_stacks_across_many_prompts_under_gc_stress() -> Result<
 
         fn main() @io -> () {
             let mut out: []int = []
-            var i = 0
-            while i < 120 {
-                let v = with {
-                    ctl Yield::emit = \n, k -> {
-                        Array::push(mut out, n)
-                        k()
+            recur 0..120 as i..end {
+                if i < end {
+                    let v = with {
+                        ctl Yield::emit = \n, k -> {
+                            Array::push(mut out, n)
+                            k()
+                        }
+                        Yield::emit(i * 2)
+                        i * 2
                     }
-                    Yield::emit(i * 2)
-                    i * 2
+                    assert(v == i * 2)
+                    recur((i + 1)..end)
                 }
-                assert(v == i * 2)
-                i += 1
             }
             assert(len(ref out) == 120 && out[0] == 0 && out[119] == 238)
             Io::println("r4-ctl-pool-ok")

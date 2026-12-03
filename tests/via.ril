@@ -598,8 +598,8 @@ fn run() -> int {
 }
 
 -- @case higher_order_argument_demands_survive_recursion_and_named_values compile-fail E0520
-fn apply(via action: fn(via Cell) @& -> int, via cell: Cell, recur: bool) -> int {
-    if recur { apply(action, cell, false) } else { action(cell) }
+fn apply(via action: fn(via Cell) @& -> int, via cell: Cell, again: bool) -> int {
+    if again { apply(action, cell, false) } else { action(cell) }
 }
 fn change(via cell: Cell) -> int { cell.count += 1; cell.count }
 fn invalid() -> int {

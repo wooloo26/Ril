@@ -213,11 +213,6 @@ impl Analyzer<'_> {
                     (op.value.as_str(), literal),
                     ("&&", Some(false)) | ("||", Some(true))
                 );
-                let fallible =
-                    op.value == "??" && self.ty(ast.expr(*left).span).is_result(&self.program.hir);
-                if fallible {
-                    ledger.inspect_root(&lhs);
-                }
                 let optional_rhs = op.value == "??"
                     || !both && matches!((op.value.as_str(), literal), ("&&" | "||", None));
                 let rhs = if skip {
@@ -230,11 +225,7 @@ impl Analyzer<'_> {
                     skipped.take_choice(span, 0);
                     ledger.take_choice(span, 1);
                     let mut rhs_ctx = ctx.clone();
-                    let result = if fallible {
-                        self.fallback_handler(&mut rhs_ctx, ledger, *right, span)
-                    } else {
-                        self.expr(&mut rhs_ctx, ledger, *right)
-                    };
+                    let result = self.expr(&mut rhs_ctx, ledger, *right);
                     ctx.return_values = rhs_ctx.return_values;
                     let mut taken = ledger.clone();
                     taken.no_continuation |= self.ty(ast.expr(*right).span) == &Ty::Never;
@@ -430,7 +421,35 @@ impl Analyzer<'_> {
                         "cannot index or slice a container of must-consume values; use destructive extraction",
                     );
                 }
-                self.project_index(ctx, ledger, &value, (ty, *index, span))
+                let mut projected = self.project_index(ctx, ledger, &value, (ty, *index, span));
+                if ctx.reachable
+                    && let Some(trav) = &ctx.recur_traversal
+                    && let Expr::Path(base_path) = &ast.expr(*base).value
+                    && self.declaration(base_path.span) == Some(trav.coll_decl)
+                    && let Expr::Path(index_path) = &ast.expr(*index).value
+                    && self.declaration(index_path.span) == Some(trav.lo_decl)
+                {
+                    projected.clear_all_results();
+                    projected = results::receive_results(
+                        self.program,
+                        self.hir_scope(ctx),
+                        ledger,
+                        self.ty(span),
+                        projected,
+                        span,
+                    );
+                    let samples = projected.results();
+                    if !samples.is_empty() {
+                        ledger.register_result_samples(&samples, &trav.collections);
+                        if let Some(owner) = ctx.recur_owner {
+                            self.recur_traversal_samples
+                                .entry(owner)
+                                .or_default()
+                                .extend(samples);
+                        }
+                    }
+                }
+                projected
             }
             Expr::Block {
                 statements,
@@ -449,7 +468,6 @@ impl Analyzer<'_> {
                 }
                 let start_returns = local_ctx.return_values.len();
                 let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
-                let prior_iter = ledger.iteration.len();
                 let prior_holds = ledger.holds.len();
                 let prior_defers = local_ctx.defers.len();
                 let mut result = Datum::default();
@@ -512,7 +530,6 @@ impl Analyzer<'_> {
                     self.error(Code::E0604, span, "resource or draft escapes its block");
                 }
                 ledger.slots.retain(|id, _| prior.contains(id));
-                ledger.iteration.truncate(prior_iter);
                 ledger.holds.truncate(prior_holds);
                 ctx.return_values
                     .extend(local_ctx.return_values.into_iter().skip(start_returns));
@@ -536,7 +553,6 @@ impl Analyzer<'_> {
                 }
                 let start_returns = local_ctx.return_values.len();
                 let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
-                let prior_iter = ledger.iteration.len();
                 let prior_holds = ledger.holds.len();
                 let prior_defers = local_ctx.defers.len();
                 let has_ctl = handlers.iter().any(|h| h.is_ctl);
@@ -642,7 +658,6 @@ impl Analyzer<'_> {
                     self.error(Code::E0604, span, "resource or draft escapes its block");
                 }
                 ledger.slots.retain(|id, _| prior.contains(id));
-                ledger.iteration.truncate(prior_iter);
                 ledger.holds.truncate(prior_holds);
                 ctx.return_values
                     .extend(local_ctx.return_values.into_iter().skip(start_returns));
@@ -653,298 +668,95 @@ impl Analyzer<'_> {
                 condition,
                 yes,
                 no,
-            } => {
-                if *is_meta && let Some(&taken) = self.program.meta_if_decisions.get(&span) {
-                    if let Condition::Expr(test) = condition {
-                        let mut meta_ctx = Context::new(ast.expr(*test).span);
-                        meta_ctx.file = ctx.file;
-                        meta_ctx.hir_scope = ctx.hir_scope;
-                        meta_ctx.runtime = false;
-                        let mut meta_ledger = Ledger::default();
-                        let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *test);
-                    }
-                    return if taken {
-                        let mut yes_ctx = ctx.clone();
-                        yes_ctx.scope = ast.expr(*yes).span;
-                        if let Condition::Binding {
-                            pattern,
-                            value,
-                            mode,
-                        } = condition
-                        {
-                            let mut meta_ctx = Context::new(ast.expr(*value).span);
-                            meta_ctx.file = ctx.file;
-                            meta_ctx.hir_scope = ctx.hir_scope;
-                            meta_ctx.runtime = false;
-                            let mut meta_ledger = Ledger::default();
-                            let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *value);
-                            let snap = self.snapshot_value(ast.expr(*value).span);
-                            let _ = self.bind_on_match(
-                                &yes_ctx,
-                                ledger,
-                                *pattern,
-                                &Storage {
-                                    mode: *mode,
-                                    ..Storage::default()
-                                },
-                                &snap,
-                                BindingSite::ScopedPattern,
-                            );
-                        }
-                        let val = self.expr(&mut yes_ctx, ledger, *yes);
-                        let count = ctx.return_values.len();
-                        ctx.return_values
-                            .extend(yes_ctx.return_values.into_iter().skip(count));
-                        val
-                    } else if let Some(no_expr) = no {
-                        self.expr(ctx, ledger, *no_expr)
+            } => self.check_if_access(ctx, ledger, *is_meta, condition, *yes, *no, span),
+            Expr::RecurLoop { inits, body, .. } => {
+                self.check_recur_loop(ctx, ledger, inits, *body, span)
+            }
+            Expr::RecurJump { args } => {
+                let mut next_datums = Vec::with_capacity(args.len());
+                for &arg in args {
+                    if let Expr::Range {
+                        start: Some(s),
+                        end: Some(e),
+                        ..
+                    } = ast.expr(arg).value
+                    {
+                        self.expr(ctx, ledger, s);
+                        self.expr(ctx, ledger, e);
+                        next_datums.push(Datum::default());
                     } else {
-                        Datum::default()
-                    };
-                }
-                let before = ledger.clone();
-                let literal = match condition {
-                    Condition::Expr(test) => self.literal_bool(ctx, *test),
-                    _ => None,
-                };
-                let mut then_ledger = before.clone();
-                then_ledger.take_choice(span, 0);
-                let mut yes_ctx = ctx.clone();
-                yes_ctx.scope = ast.expr(*yes).span;
-                yes_ctx.reachable &= literal != Some(false);
-                let takes_yes = self.condition(&mut yes_ctx, &mut then_ledger, condition, true);
-                let yes_value = if takes_yes {
-                    self.expr(&mut yes_ctx, &mut then_ledger, *yes)
-                } else {
-                    Datum::default()
-                };
-                let mut else_ledger = before.clone();
-                else_ledger.take_choice(span, 1);
-                let mut no_ctx = ctx.clone();
-                no_ctx.reachable &= literal != Some(true);
-                let takes_no = self.condition(&mut no_ctx, &mut else_ledger, condition, false);
-                let no_value = no
-                    .filter(|_| takes_no)
-                    .map(|expr| self.expr(&mut no_ctx, &mut else_ledger, expr))
-                    .unwrap_or_default();
-                let count = ctx.return_values.len();
-                ctx.return_values
-                    .extend(yes_ctx.return_values.into_iter().skip(count));
-                ctx.return_values
-                    .extend(no_ctx.return_values.into_iter().skip(count));
-                let can_yes = literal != Some(false) && self.ty(ast.expr(*yes).span) != &Ty::Never;
-                let can_no = literal != Some(true)
-                    && no.is_none_or(|no| self.ty(ast.expr(no).span) != &Ty::Never);
-                let mut alternatives = Vec::new();
-                let can_yes_continue = can_yes && takes_yes && !then_ledger.no_continuation;
-                let can_no_continue = can_no && takes_no && !else_ledger.no_continuation;
-                if can_yes_continue {
-                    alternatives.push(then_ledger);
-                }
-                if can_no_continue {
-                    alternatives.push(else_ledger);
-                }
-                ledger.merge(&before, &alternatives);
-                match (can_yes_continue, can_no_continue) {
-                    (true, true) => yes_value.joined(no_value),
-                    (true, false) => yes_value,
-                    (false, true) => no_value,
-                    _ => Datum::default(),
-                }
-            }
-            Expr::While {
-                condition, body, ..
-            } => {
-                let literal = match condition {
-                    Condition::Expr(test) => self.literal_bool(ctx, *test),
-                    Condition::Binding { .. } => None,
-                };
-                self.check_loop(
-                    ctx,
-                    ledger,
-                    LoopSyntax {
-                        owner: span,
-                        repeated: span,
-                        body: *body,
-                        extent: LoopExtent::Repeat,
-                        exact_elements: false,
-                    },
-                    |this, local, inside, _| {
-                        if let Condition::Binding { value, .. } = condition {
-                            let drained_collection = this.pop_drain_target(local, *value);
-                            let mut failed = inside.clone();
-                            let mut failed_ctx = local.clone();
-                            let exits =
-                                this.condition(&mut failed_ctx, &mut failed, condition, false)
-                                    && failed_ctx.reachable;
-                            if exits
-                                && let Some(decl) = drained_collection
-                                && let Some(slot) = failed.slots.get(&decl).cloned()
-                            {
-                                failed.consume_datum_linear(&slot.value);
-                            }
-                            local.reachable &= this.condition(local, inside, condition, true);
-                            (exits.then_some(failed), None)
-                        } else {
-                            this.condition(local, inside, condition, true);
-                            let exit =
-                                (literal != Some(true) && local.reachable).then(|| inside.clone());
-                            local.reachable &= literal != Some(false);
-                            (exit, None)
+                        let mut d = self.expr(ctx, ledger, arg);
+                        if d.all_linear().is_empty()
+                            && d.roots.iter().all(|r| r.new || r.mode == Access::Immutable)
+                        {
+                            d.freeze();
                         }
-                    },
-                );
-                Datum::default()
-            }
-            Expr::For {
-                iterable,
-                pattern,
-                body,
-                mode,
-                ..
-            } => {
-                self.check_via_pattern(ctx, *pattern, *mode);
-                let value = self.expr(ctx, ledger, *iterable);
-                let storage = Storage {
-                    mode: *mode,
-                    ..Storage::default()
-                };
-                let iterable_type = self.ty(ast.expr(*iterable).span);
-                let iter_elem_ty = match iterable_type {
-                    Ty::Array(item) => Some(&item.ty),
-                    Ty::Map(_, item) => Some(&item.ty),
-                    _ => None,
-                };
-                let iter_elem_linear =
-                    iter_elem_ty.is_some_and(|ty| self.program.is_must_consume(ty));
-                let iter_elem_ctl = iter_elem_ty.is_some_and(|ty| self.program.is_ctl_ty(ty));
-                let iter_linear_borrow =
-                    iter_elem_linear && !iter_elem_ctl && matches!(mode, Mode::Ref | Mode::Mut);
-                if iter_elem_linear && !iter_linear_borrow {
-                    self.error(
-                        Code::E0548,
-                        span,
-                        if iter_elem_ctl {
-                            "cannot iterate a container of ctl continuations; drain with Array::pop/pop_front or Map::pop_entry/remove"
-                        } else {
-                            "cannot iterate a container of must-consume values by value; use 'for ref' / 'for mut' or drain with Array::pop/pop_front or Map::pop_entry/remove"
-                        },
-                    );
+                        next_datums.push(d);
+                    }
                 }
-                if iter_linear_borrow && *mode == Mode::Mut && !value.writers() {
-                    self.error(
-                        Code::E0520,
-                        span,
-                        "for mut over a linear collection requires writable access",
-                    );
-                }
-                let schema = if iter_linear_borrow {
-                    *mode
-                } else {
-                    self.schema_mode(iterable_type, &Coordinate::Dynamic).0
-                };
-                let traverse = |this: &mut Self,
-                                ctx: &mut Context,
-                                ledger: &mut Ledger,
-                                value: Datum| {
-                    let length = value
-                        .array_len
-                        .or_else(|| value.map_keys.as_ref().map(Vec::len));
-                    let extent = length
-                        .map_or_else(|| this.iterable_extent(ctx, *iterable), LoopExtent::Exact);
-                    this.check_loop(
-                        ctx,
-                        ledger,
-                        LoopSyntax {
-                            owner: span,
-                            repeated: ast.pattern(*pattern).span.join(ast.expr(*body).span),
-                            body: *body,
-                            extent,
-                            exact_elements: length.is_some(),
-                        },
-                        |this, local, inside, index| {
-                            let exit = (extent != LoopExtent::Exact(1)).then(|| inside.clone());
-                            local.reachable &= extent != LoopExtent::Exact(0);
-                            inside.iteration.push(value.clone());
-                            let coordinate = match (&value.map_keys, index) {
-                                (Some(keys), Some(index)) => {
-                                    keys.get(index).cloned().unwrap_or(Coordinate::Dynamic)
-                                }
-                                (None, Some(index)) => Coordinate::Index(index.to_string()),
-                                (_, None) => Coordinate::Dynamic,
-                            };
-                            let mut child = inside.project_schema(&value, coordinate, schema);
-                            if iter_linear_borrow {
-                                for root in &mut child.roots {
-                                    root.call_scoped_access = true;
-                                    root.mode = Access::from_mode(*mode);
-                                }
-                            }
-                            let pattern_span = ast.pattern(*pattern).span;
-                            if let Ty::Map(key_ty, value_ty) = iterable_type {
-                                let key = if this.program.is_value(key_ty) {
-                                    Datum::default()
-                                } else {
-                                    inside.project_schema(&value, Coordinate::MapKey, Mode::Plain)
+                if ctx.reachable {
+                    let target_depth = ctx.recur_defer_depth.unwrap_or(ctx.defers.len());
+                    self.run_defers(ctx, ledger, target_depth);
+                    for (arg, d) in args.iter().zip(next_datums.iter()) {
+                        self.check_live(
+                            ctx,
+                            ledger,
+                            d,
+                            ast.expr(*arg).span,
+                            "recur argument was consumed by defer",
+                        );
+                    }
+                    if let Some(owner) = ctx.recur_owner {
+                        if let Some(trav) = &ctx.recur_traversal {
+                            let valid_step = args.get(trav.slot_index).is_some_and(|&arg| {
+                                let Expr::Range {
+                                    start: Some(next_s),
+                                    end: Some(next_e),
+                                    inclusive: false,
+                                } = ast.expr(arg).value
+                                else {
+                                    return false;
                                 };
-                                let mut pair = Datum::source(pattern_span, Access::Mut, true);
-                                pair.members.insert(Coordinate::Index("0".into()), key);
-                                pair.members.insert(
-                                    Coordinate::Index("1".into()),
-                                    if this.program.is_value(&value_ty.ty)
-                                        && !this.program.is_must_consume(&value_ty.ty)
-                                    {
-                                        Datum::default()
-                                    } else {
-                                        child
-                                    },
+                                let same_hi = matches!(
+                                    &ast.expr(next_e).value,
+                                    Expr::Path(p) if self.declaration(p.span) == Some(trav.hi_decl)
                                 );
-                                child = pair;
+                                let is_lo_plus_one = match &ast.expr(next_s).value {
+                                    Expr::Binary { left, op, right } if op.value == "+" => {
+                                        let is_lo = |e: ExprId| {
+                                            matches!(
+                                                &ast.expr(e).value,
+                                                Expr::Path(p)
+                                                    if self.declaration(p.span) == Some(trav.lo_decl)
+                                            )
+                                        };
+                                        let is_one = |e: ExprId| {
+                                            matches!(
+                                                &ast.expr(e).value,
+                                                Expr::Literal(lit)
+                                                    if lit.kind == LiteralKind::Int
+                                                        && lit.text == "1"
+                                            )
+                                        };
+                                        (is_lo(*left) && is_one(*right))
+                                            || (is_one(*left) && is_lo(*right))
+                                    }
+                                    _ => false,
+                                };
+                                same_hi && is_lo_plus_one
+                            });
+                            if !valid_step {
+                                self.recur_traversal_invalid.insert(owner);
                             }
-                            let traversal = if (matches!(iterable_type, Ty::Array(_) | Ty::Map(..))
-                                || iterable_type.is_set(&self.program.hir))
-                                && local.reachable
-                            {
-                                results::CollectionTraversal::enter(
-                                    this.program,
-                                    this.hir_scope(local),
-                                    inside,
-                                    this.ty(pattern_span),
-                                    &value,
-                                    &mut child,
-                                    pattern_span,
-                                )
-                            } else {
-                                None
-                            };
-                            this.pattern_tests(local, inside, *pattern, &child)
-                                .inspect(inside, true);
-                            this.bind(
-                                local,
-                                inside,
-                                *pattern,
-                                &storage,
-                                child,
-                                BindingSite::ScopedPattern,
-                            );
-                            (exit, traversal)
-                        },
-                    );
-                };
-                let paths = ledger.iterable_result_paths(&value);
-                if paths.is_empty() {
-                    traverse(self, ctx, ledger, value);
-                } else {
-                    let before = ledger.clone();
-                    let alternatives: Vec<_> = paths
-                        .into_iter()
-                        .map(|(mut path, selected)| {
-                            traverse(self, ctx, &mut path, selected);
-                            path
-                        })
-                        .collect();
-                    ledger.merge(&before, &alternatives);
+                        }
+                        self.recur_jumps
+                            .entry(owner)
+                            .or_default()
+                            .push((ledger.clone(), next_datums));
+                    }
                 }
+                ctx.reachable = false;
+                ledger.no_continuation = true;
                 Datum::default()
             }
             Expr::Match {
@@ -1000,6 +812,9 @@ impl Analyzer<'_> {
                     output.unwrap_or_default()
                 }
             }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                self.check_guard_match_access(ctx, ledger, arms, helpers, span)
+            }
             Expr::Call { callee, args } => self.call(ctx, ledger, *callee, args, span),
             Expr::Wrap { path, args } => self.wrap(ctx, ledger, path, args, span),
             Expr::Pipeline {
@@ -1036,58 +851,28 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            Expr::Transfer { kind, value } => {
-                let mut value = if *kind == Transfer::Return {
-                    let prior_slots = ctx.caller_slots.clone();
-                    value
-                        .map(|expr| {
-                            self.eval_exit_expr(ctx, ledger, expr, &prior_slots, 0, 0, true)
-                        })
-                        .unwrap_or_default()
-                } else {
-                    value
-                        .map(|value| self.expr(ctx, ledger, value))
-                        .unwrap_or_default()
-                };
+            Expr::Transfer {
+                kind: Transfer::Return,
+                value,
+            } => {
+                let prior_slots = ctx.caller_slots.clone();
+                let mut value = value
+                    .map(|expr| self.eval_exit_expr(ctx, ledger, expr, &prior_slots, 0, 0, true))
+                    .unwrap_or_default();
                 if ctx.reachable {
-                    match kind {
-                        Transfer::Return => {
-                            let prior_slots = ctx.caller_slots.clone();
-                            self.run_defers(ctx, ledger, 0);
-                            self.check_live(
-                                ctx,
-                                ledger,
-                                &value,
-                                span,
-                                "returned value was consumed by defer",
-                            );
-                            ledger.holds.clear();
-                            self.try_promote_exit_new(
-                                ctx,
-                                ledger,
-                                &mut value,
-                                &prior_slots,
-                                0,
-                                true,
-                            );
-                            self.returned(ctx, ledger, value, span);
-                            self.check_results(ledger, &BTreeSet::new());
-                            self.check_linear(ledger, &BTreeSet::new());
-                        }
-                        Transfer::Break | Transfer::Continue => {
-                            let target_depth = ctx.loop_defer_depth.unwrap_or(ctx.defers.len());
-                            self.run_defers(ctx, ledger, target_depth);
-                            if let Some(owner) = ctx.loop_owner {
-                                let exits = self.loop_transfers.entry(owner).or_default();
-                                let paths = if *kind == Transfer::Break {
-                                    &mut exits.breaks
-                                } else {
-                                    &mut exits.continues
-                                };
-                                paths.push(ledger.clone());
-                            }
-                        }
-                    }
+                    self.run_defers(ctx, ledger, 0);
+                    self.check_live(
+                        ctx,
+                        ledger,
+                        &value,
+                        span,
+                        "returned value was consumed by defer",
+                    );
+                    ledger.holds.clear();
+                    self.try_promote_exit_new(ctx, ledger, &mut value, &prior_slots, 0, true);
+                    self.returned(ctx, ledger, value, span);
+                    self.check_results(ledger, &BTreeSet::new());
+                    self.check_linear(ledger, &BTreeSet::new());
                 }
                 ledger.no_continuation = true;
                 Datum::default()
@@ -1296,5 +1081,241 @@ impl Analyzer<'_> {
         } else {
             Datum::default()
         }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_if_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        is_meta: bool,
+        condition: &Condition,
+        yes: ExprId,
+        no: Option<ExprId>,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        if is_meta && let Some(&taken) = self.program.meta_if_decisions.get(&span) {
+            if let Condition::Expr(test) = condition {
+                let mut meta_ctx = Box::new(Context::new(ast.expr(*test).span));
+                meta_ctx.file = ctx.file;
+                meta_ctx.hir_scope = ctx.hir_scope;
+                meta_ctx.runtime = false;
+                let mut meta_ledger = Box::new(Ledger::default());
+                let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *test);
+            }
+            return if taken {
+                let mut yes_ctx = Box::new(ctx.clone());
+                yes_ctx.scope = ast.expr(yes).span;
+                if let Condition::Binding {
+                    pattern,
+                    value,
+                    mode,
+                } = condition
+                {
+                    let mut meta_ctx = Box::new(Context::new(ast.expr(*value).span));
+                    meta_ctx.file = ctx.file;
+                    meta_ctx.hir_scope = ctx.hir_scope;
+                    meta_ctx.runtime = false;
+                    let mut meta_ledger = Box::new(Ledger::default());
+                    let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *value);
+                    let snap = self.snapshot_value(ast.expr(*value).span);
+                    let _ = self.bind_on_match(
+                        &yes_ctx,
+                        ledger,
+                        *pattern,
+                        &Storage {
+                            mode: *mode,
+                            ..Storage::default()
+                        },
+                        &snap,
+                        BindingSite::ScopedPattern,
+                    );
+                }
+                let val = self.expr(&mut yes_ctx, ledger, yes);
+                let count = ctx.return_values.len();
+                ctx.return_values
+                    .extend(yes_ctx.return_values.into_iter().skip(count));
+                val
+            } else if let Some(no_expr) = no {
+                self.expr(ctx, ledger, no_expr)
+            } else {
+                Datum::default()
+            };
+        }
+        let before = Box::new(ledger.clone());
+        let literal = match condition {
+            Condition::Expr(test) => self.literal_bool(ctx, *test),
+            _ => None,
+        };
+        let mut then_ledger = Box::new((*before).clone());
+        then_ledger.take_choice(span, 0);
+        let mut yes_ctx = Box::new(ctx.clone());
+        yes_ctx.scope = ast.expr(yes).span;
+        yes_ctx.reachable &= literal != Some(false);
+        let takes_yes = self.condition(&mut yes_ctx, &mut then_ledger, condition, true);
+        if takes_yes
+            && let Condition::Binding { pattern, value, .. } = condition
+            && let Pattern::Constructor(path, _) = &ast.pattern(*pattern).value
+            && path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.name.value == "None")
+            && let Some(decl) = self.pop_drain_target(&yes_ctx, *value)
+            && let Some(slot) = then_ledger.slots.get(&decl).cloned()
+        {
+            then_ledger.consume_datum_linear(&slot.value);
+        }
+        let yes_value = if takes_yes {
+            self.expr(&mut yes_ctx, &mut then_ledger, yes)
+        } else {
+            Datum::default()
+        };
+        let mut else_ledger = Box::new((*before).clone());
+        else_ledger.take_choice(span, 1);
+        let mut no_ctx = Box::new(ctx.clone());
+        no_ctx.reachable &= literal != Some(true);
+        let takes_no = self.condition(&mut no_ctx, &mut else_ledger, condition, false);
+        if takes_no
+            && let Condition::Binding { pattern, value, .. } = condition
+            && let Pattern::Constructor(path, _) = &ast.pattern(*pattern).value
+            && path
+                .segments
+                .last()
+                .is_some_and(|seg| seg.name.value == "Some")
+            && let Some(decl) = self.pop_drain_target(&no_ctx, *value)
+            && let Some(slot) = else_ledger.slots.get(&decl).cloned()
+        {
+            else_ledger.consume_datum_linear(&slot.value);
+        }
+        let no_value = no
+            .filter(|_| takes_no)
+            .map(|expr| self.expr(&mut no_ctx, &mut else_ledger, expr))
+            .unwrap_or_default();
+        let count = ctx.return_values.len();
+        ctx.return_values
+            .extend(yes_ctx.return_values.into_iter().skip(count));
+        ctx.return_values
+            .extend(no_ctx.return_values.into_iter().skip(count));
+        let can_yes = literal != Some(false) && self.ty(ast.expr(yes).span) != &Ty::Never;
+        let can_no =
+            literal != Some(true) && no.is_none_or(|no| self.ty(ast.expr(no).span) != &Ty::Never);
+        let mut alternatives = Vec::new();
+        let can_yes_continue = can_yes && takes_yes && !then_ledger.no_continuation;
+        let can_no_continue = can_no && takes_no && !else_ledger.no_continuation;
+        if can_yes_continue
+            && let Some(owner) = ctx.recur_owner
+            && let Some(trav) = &ctx.recur_traversal
+            && trav.guard_if_span == span
+        {
+            self.recur_traversal_invalid.insert(owner);
+        }
+        if can_yes_continue {
+            alternatives.push(*then_ledger);
+        }
+        if can_no_continue {
+            alternatives.push(*else_ledger);
+        }
+        ledger.merge(&before, &alternatives);
+        match (can_yes_continue, can_no_continue) {
+            (true, true) => yes_value.joined(no_value),
+            (true, false) => yes_value,
+            (false, true) => no_value,
+            _ => Datum::default(),
+        }
+    }
+
+    #[inline(never)]
+    fn check_guard_match_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        arms: &[lang_syntax::syntax::GuardArm],
+        helpers: &[lang_syntax::syntax::StmtId],
+        span: Span,
+    ) -> Datum {
+        let mut inner = Box::new(ctx.clone());
+        inner.scope = span;
+        for &helper in helpers {
+            self.statement(&mut inner, ledger, helper, false);
+        }
+        let before = Box::new(ledger.clone());
+        let mut fallthrough = Box::new(ledger.clone());
+        let mut alternatives = Vec::new();
+        let mut output: Option<Datum> = None;
+        for (idx, arm) in arms.iter().enumerate() {
+            if fallthrough.no_continuation {
+                break;
+            }
+            match arm {
+                lang_syntax::syntax::GuardArm::Else(body) => {
+                    let mut arm_ctx = Box::new((*inner).clone());
+                    let mut arm_ledger = Box::new((*fallthrough).clone());
+                    arm_ledger.take_choice(span, idx);
+                    let val = self.expr(&mut arm_ctx, &mut arm_ledger, *body);
+                    ctx.return_values = arm_ctx.return_values;
+                    if !arm_ledger.no_continuation {
+                        output = Some(match output {
+                            Some(prev) => val.joined(prev),
+                            None => val,
+                        });
+                        alternatives.push(*arm_ledger);
+                    }
+                    fallthrough.no_continuation = true;
+                }
+                lang_syntax::syntax::GuardArm::Let {
+                    mode,
+                    pattern,
+                    value,
+                    body,
+                } => {
+                    let cond = lang_syntax::syntax::Condition::Binding {
+                        mode: *mode,
+                        pattern: *pattern,
+                        value: *value,
+                    };
+                    let mut arm_ctx = Box::new((*inner).clone());
+                    let mut arm_ledger = Box::new((*fallthrough).clone());
+                    arm_ledger.take_choice(span, idx);
+                    let matched = self.condition(&mut arm_ctx, &mut arm_ledger, &cond, true);
+                    if matched && arm_ctx.reachable {
+                        let val = self.expr(&mut arm_ctx, &mut arm_ledger, *body);
+                        ctx.return_values = arm_ctx.return_values;
+                        if !arm_ledger.no_continuation {
+                            output = Some(match output {
+                                Some(prev) => val.joined(prev),
+                                None => val,
+                            });
+                            alternatives.push(*arm_ledger);
+                        }
+                    }
+                    let mut next_ctx = Box::new((*inner).clone());
+                    let _ = self.condition(&mut next_ctx, &mut fallthrough, &cond, false);
+                }
+                lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                    let cond = lang_syntax::syntax::Condition::Expr(*condition);
+                    let mut arm_ctx = Box::new((*inner).clone());
+                    let mut arm_ledger = Box::new((*fallthrough).clone());
+                    arm_ledger.take_choice(span, idx);
+                    let matched = self.condition(&mut arm_ctx, &mut arm_ledger, &cond, true);
+                    if matched && arm_ctx.reachable {
+                        let val = self.expr(&mut arm_ctx, &mut arm_ledger, *body);
+                        ctx.return_values = arm_ctx.return_values;
+                        if !arm_ledger.no_continuation {
+                            output = Some(match output {
+                                Some(prev) => val.joined(prev),
+                                None => val,
+                            });
+                            alternatives.push(*arm_ledger);
+                        }
+                    }
+                    let mut next_ctx = Box::new((*inner).clone());
+                    let _ = self.condition(&mut next_ctx, &mut fallthrough, &cond, false);
+                }
+            }
+        }
+        ledger.merge(&before, &alternatives);
+        output.unwrap_or_default()
     }
 }

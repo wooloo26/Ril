@@ -1,20 +1,22 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
-use std/core::(None, len)
+use std/core::(HasLen, None, SameLen, len)
 pub use std/core::Set
 use std/map
-use std/proof::(Len, SameLen)
 
 -- Creates a new empty `Set<T>`.
-pub fn empty<T>() -> new Set<T> |> Len<0> {
+pub fn empty<T>() -> new Set<T> |> HasLen<0> {
     Set::([:])
 }
 
--- Builds a new `Set<T>` from `items`, deduplicating while preserving first-seen order.
+-- Builds a new `Set<T>` from `items`, deduplicating and preserving first-seen order.
 pub fn from_array<T>(via items: []T) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for items as item {
-        m[item] = ()
+    recur 0..len(items) as i..n {
+        if i < n {
+            m[items[i]] = ()
+            recur((i + 1)..n)
+        }
     }
     Set::(m)
 }
@@ -47,11 +49,19 @@ pub fn to_array<T>(via set: Set<T>) &return(set) -> new []T |> SameLen<set> {
 -- Returns a new `Set<T>` containing all elements present in either `a` or `b`.
 pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for a::_ as (k, _) {
-        m[k] = ()
+    let ka = Map::keys(a::_)
+    recur 0..len(ka) as i..n {
+        if i < n {
+            m[ka[i]] = ()
+            recur((i + 1)..n)
+        }
     }
-    for b::_ as (k, _) {
-        m[k] = ()
+    let kb = Map::keys(b::_)
+    recur 0..len(kb) as i..n {
+        if i < n {
+            m[kb[i]] = ()
+            recur((i + 1)..n)
+        }
     }
     Set::(m)
 }
@@ -59,9 +69,14 @@ pub fn union<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements present in both `a` and `b`.
 pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for a::_ as (k, _) {
-        if b::_?[k] != None {
-            m[k] = ()
+    let ka = Map::keys(a::_)
+    recur 0..len(ka) as i..n {
+        if i < n {
+            let k = ka[i]
+            if b::_?[k] != None {
+                m[k] = ()
+            }
+            recur((i + 1)..n)
         }
     }
     Set::(m)
@@ -70,9 +85,14 @@ pub fn intersection<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing all elements in `a` that are not in `b`.
 pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for a::_ as (k, _) {
-        if b::_?[k] == None {
-            m[k] = ()
+    let ka = Map::keys(a::_)
+    recur 0..len(ka) as i..n {
+        if i < n {
+            let k = ka[i]
+            if b::_?[k] == None {
+                m[k] = ()
+            }
+            recur((i + 1)..n)
         }
     }
     Set::(m)
@@ -81,14 +101,24 @@ pub fn difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
 -- Returns a new `Set<T>` containing elements present in exactly one of `a` or `b`.
 pub fn symmetric_difference<T>(via a: Set<T>, via b: Set<T>) -> new Set<T> {
     let mut m: [T: ()] = [:]
-    for a::_ as (k, _) {
-        if b::_?[k] == None {
-            m[k] = ()
+    let ka = Map::keys(a::_)
+    recur 0..len(ka) as i..n {
+        if i < n {
+            let k = ka[i]
+            if b::_?[k] == None {
+                m[k] = ()
+            }
+            recur((i + 1)..n)
         }
     }
-    for b::_ as (k, _) {
-        if a::_?[k] == None {
-            m[k] = ()
+    let kb = Map::keys(b::_)
+    recur 0..len(kb) as i..n {
+        if i < n {
+            let k = kb[i]
+            if a::_?[k] == None {
+                m[k] = ()
+            }
+            recur((i + 1)..n)
         }
     }
     Set::(m)
@@ -99,28 +129,47 @@ pub fn is_subset<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) > len(b) {
         return false
     }
-    for a::_ as (k, _) {
-        if b::_?[k] == None {
-            return false
+    let ka = Map::keys(a::_)
+    recur 0..len(ka) as i..n {
+        if i < n {
+            if b::_?[ka[i]] == None {
+                false
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            true
         }
     }
-    true
 }
 
 -- Reports whether `a` and `b` share no elements.
 pub fn is_disjoint<T>(via a: Set<T>, via b: Set<T>) -> bool {
     if len(a) <= len(b) {
-        for a::_ as (k, _) {
-            if b::_?[k] != None {
-                return false
+        let ka = Map::keys(a::_)
+        recur 0..len(ka) as i..n {
+            if i < n {
+                if b::_?[ka[i]] != None {
+                    false
+                } else {
+                    recur((i + 1)..n)
+                }
+            } else {
+                true
             }
         }
     } else {
-        for b::_ as (k, _) {
-            if a::_?[k] != None {
-                return false
+        let kb = Map::keys(b::_)
+        recur 0..len(kb) as i..n {
+            if i < n {
+                if a::_?[kb[i]] != None {
+                    false
+                } else {
+                    recur((i + 1)..n)
+                }
+            } else {
+                true
             }
         }
     }
-    true
 }

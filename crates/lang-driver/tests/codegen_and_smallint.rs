@@ -12,13 +12,13 @@ fn clif_uses_intrusive_root_frame_and_inline_smallint_constants() -> Result<(), 
         pkg.entry.clone(),
         br#"
         fn sum_loop(n: int) -> int {
-            var acc = 0
-            var i = 0
-            while i < n {
-                acc = acc + i * 2 - 1
-                i = i + 1
+            recur 0..n as i..end, 0 as acc {
+                if i < end {
+                    recur((i + 1)..end, acc + i * 2 - 1)
+                } else {
+                    acc
+                }
             }
-            acc
         }
         fn main() -> () {
             assert(sum_loop(100) == 9800)

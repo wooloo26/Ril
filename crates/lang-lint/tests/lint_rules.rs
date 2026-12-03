@@ -150,39 +150,36 @@ fn proof_placement_signature_mode_checks_param_and_lightweight_exit() -> Result<
         "pub type Span = .{ lo: int, hi: int }\n",
         "pub fn bad_where_param(x: int) -> int\n",
         "where\n",
-        "    Proof::Positive<x>\n",
+        "    Positive<x>\n",
         "{\n",
         "    100 / x\n",
         "}\n",
-        "pub fn bad_single_where_exit(mut xs: []int, v: int) -> ()\n",
+        "pub fn ok_where_exit(mut xs: []int, v: int) -> ()\n",
         "where\n",
-        "    -> Proof::NonEmpty<xs>\n",
+        "    -> NonEmpty<xs>\n",
         "{\n",
-        "    Array::push(mut xs, v)\n",
-        "}\n",
-        "pub fn ok_inline_exit(mut xs: []int, v: int) -> () Proof::NonEmpty<xs> {\n",
         "    Array::push(mut xs, v)\n",
         "}\n",
         "pub fn ok_multi_where_exit(mut xs: []int, mut ys: []int, v: int) -> ()\n",
         "where\n",
-        "    -> Proof::NonEmpty<xs>\n",
-        "    -> Proof::NonEmpty<ys>\n",
+        "    -> NonEmpty<xs>\n",
+        "    -> NonEmpty<ys>\n",
         "{\n",
         "    Array::push(mut xs, v)\n",
         "    Array::push(mut ys, v)\n",
         "}\n",
         "pub fn ok_member_where(s: Span) -> int\n",
         "where\n",
-        "    Proof::Positive<s.lo>\n",
+        "    Positive<s.lo>\n",
         "{\n",
         "    100 / s.lo\n",
         "}\n",
-        "pub fn ok_env_where(xs: []int |> Proof::NonEmpty) -> int {\n",
+        "pub fn ok_env_where(xs: []int |> NonEmpty) -> int {\n",
         "    read_first()\n",
         "where\n",
         "    fn read_first() &up(xs) -> int\n",
         "    where\n",
-        "        Proof::NonEmpty<xs>\n",
+        "        NonEmpty<xs>\n",
         "    {\n",
         "        xs[0]\n",
         "    }\n",
@@ -196,8 +193,8 @@ fn proof_placement_signature_mode_checks_param_and_lightweight_exit() -> Result<
         .collect();
     assert_eq!(
         hits.len(),
-        2,
-        "expected bad_where_param and bad_single_where_exit to trigger proof_placement: {hits:?}"
+        1,
+        "expected bad_where_param to trigger proof_placement: {hits:?}"
     );
     Ok(())
 }
@@ -205,24 +202,21 @@ fn proof_placement_signature_mode_checks_param_and_lightweight_exit() -> Result<
 #[test]
 fn proof_placement_where_multi_and_any_modes() -> Result<(), String> {
     let src = concat!(
-        "pub fn single_param_ok(x |> Proof::Positive) -> int {\n",
+        "pub fn single_param_ok(x |> Positive) -> int {\n",
         "    100 / x\n",
         "}\n",
-        "pub fn multi_param_inline(m: [str: int], k |> Proof::In<m>) -> int {\n",
+        "pub fn multi_param_inline(m: [str: int], k |> In<m>) -> int {\n",
         "    m[k]\n",
         "}\n",
         "pub fn multi_param_where(m: [str: int], k: str) -> int\n",
         "where\n",
-        "    Proof::In<k, m>\n",
+        "    In<k, m>\n",
         "{\n",
         "    m[k]\n",
         "}\n",
-        "pub fn exit_inline(mut m: [str: int], k: str) -> () Proof::In<k, m> {\n",
-        "    m[k] = 1\n",
-        "}\n",
         "pub fn exit_where(mut m: [str: int], k: str) -> ()\n",
         "where\n",
-        "    -> Proof::In<k, m>\n",
+        "    -> In<k, m>\n",
         "{\n",
         "    m[k] = 1\n",
         "}\n",
@@ -237,8 +231,8 @@ fn proof_placement_where_multi_and_any_modes() -> Result<(), String> {
         .collect();
     assert_eq!(
         hits.len(),
-        2,
-        "where_multi should flag multi_param_inline and exit_inline only: {hits:?}"
+        1,
+        "where_multi should flag multi_param_inline only: {hits:?}"
     );
 
     let mut any_cfg = LintConfig::default();
@@ -341,9 +335,9 @@ fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Res
 #[test]
 fn redundant_proof_base_type_covers_let_generics_and_type_fn() -> Result<(), String> {
     let src = concat!(
-        "pub proof type PositivePair = \\n: int |> Proof::Positive -> n > 0\n",
-        "pub fn demo<cap: int |> Proof::Positive>() -> int {\n",
-        "    let x: int |> Proof::Nat = cap\n",
+        "pub type PositivePair = \\n: int |> Positive -> n > 0\n",
+        "pub fn demo<cap: int |> Positive>() -> int {\n",
+        "    let x: int |> Nat = cap\n",
         "    x\n",
         "}\n",
     );

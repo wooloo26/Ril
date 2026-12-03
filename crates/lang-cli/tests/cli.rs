@@ -16,11 +16,14 @@ fn cli_opt_stack_promote_matches_jit_and_aot_and_emits_promoted_ir() {
 use std/io
 type Point = .{ var x: int, var y: int }
 fn main() @io -> () {
-    var total = 0
-    for 0..40 as i {
-        let mut p = Point.{ x: i, y: i + 1 }
-        p.x += p.y
-        total += p.x
+    let total = recur 0..40 as i..end, 0 as acc {
+        if i < end {
+            let mut p = Point.{ x: i, y: i + 1 }
+            p.x += p.y
+            recur((i + 1)..end, acc + p.x)
+        } else {
+            acc
+        }
     }
     Io::println(String::repr(total))
 }

@@ -107,6 +107,7 @@ impl Checker<'_> {
                     Or(Vec::new())
                 }
             }
+            Pattern::Typed { .. } => Or(Vec::new()),
             Pattern::Record { fields, .. } => {
                 if let Ty::Record(known, _) = input {
                     let fields = known

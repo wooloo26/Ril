@@ -47,6 +47,98 @@ pub fn check_partial(hir: Program, budget: Option<u64>) -> (TypedProgram, Vec<Di
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BoundExpr {
+    Const(i128),
+    Place(dbm::Place, i128),
+    Len(dbm::Place, i128),
+    EntryVal(dbm::Place, i128),
+    EntryLen(dbm::Place, i128),
+    Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ValueUnionMember {
+    Literal(Value),
+    IntRange {
+        lo: Option<BoundExpr>,
+        hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BoolSingletonPred {
+    Has {
+        container: dbm::Place,
+        key: lang_syntax::syntax::ExprId,
+    },
+    IsFinite(dbm::Place),
+    IsNonNaN(dbm::Place),
+    Named {
+        tf_id: DefinitionId,
+        value_args: Vec<Option<lang_syntax::syntax::ExprId>>,
+    },
+    Expr(lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypeRefinement {
+    IntRange {
+        lo: Option<BoundExpr>,
+        hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+    ArrayLen {
+        lo: Option<BoundExpr>,
+        hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+    ValueUnion(Vec<ValueUnionMember>),
+    SingletonExpr(BoundExpr),
+    BoolSingleton {
+        file: lang_source::span::FileId,
+        pred: BoolSingletonPred,
+    },
+    NamedGuard {
+        tf_id: DefinitionId,
+        file: lang_source::span::FileId,
+        value_args: Vec<Option<lang_syntax::syntax::ExprId>>,
+        span: Span,
+    },
+    ExprGuard {
+        file: lang_source::span::FileId,
+        expr: lang_syntax::syntax::ExprId,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum CheckOperand {
+    Const(i128),
+    Local(DefinitionId, i128),
+    LenLocal(DefinitionId, i128),
+    Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug)]
+pub enum DecidableCheck {
+    True,
+    False,
+    IntGe(CheckOperand),
+    IntLe(CheckOperand),
+    IntLt(CheckOperand),
+    IntGt(CheckOperand),
+    EqLit(Value),
+    LenEq(CheckOperand),
+    LenGe(CheckOperand),
+    LenLe(CheckOperand),
+    LenLt(CheckOperand),
+    Not(Box<DecidableCheck>),
+    And(Vec<DecidableCheck>),
+    Or(Vec<DecidableCheck>),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Ty {
     Unit,
     Bool,
@@ -68,9 +160,134 @@ pub enum Ty {
     TypeValue(Option<Box<Ty>>),
     Domain(Vec<Ty>),
     Draft(Box<Ty>),
+    Literal(Value),
+    Refined(Box<Ty>, Vec<TypeRefinement>),
 }
 
 impl Ty {
+    pub fn literal_base(value: &Value) -> Self {
+        match value {
+            Value::Bool(_) => Self::Bool,
+            Value::Int(_) => Self::Int,
+            Value::Str(_) => Self::Str,
+            Value::Bytes(_) => Self::Bytes,
+            Value::F64(_) => Self::F64,
+            Value::Unit => Self::Unit,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn base_ty(&self) -> &Self {
+        match self {
+            Self::Refined(base, _) => base.base_ty(),
+            _ => self,
+        }
+    }
+
+    pub fn refinements(&self) -> &[TypeRefinement] {
+        match self {
+            Self::Refined(_, refs) => refs.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn with_refinement(base: Self, pred: TypeRefinement) -> Self {
+        match base {
+            Self::Refined(inner, mut refs) => {
+                refs.push(pred);
+                Self::Refined(inner, refs)
+            }
+            other => Self::Refined(Box::new(other), vec![pred]),
+        }
+    }
+
+    pub fn with_refinements(base: Self, extra: Vec<TypeRefinement>) -> Self {
+        if extra.is_empty() {
+            return base;
+        }
+        match base {
+            Self::Refined(inner, mut refs) => {
+                refs.extend(extra);
+                Self::Refined(inner, refs)
+            }
+            other => Self::Refined(Box::new(other), extra),
+        }
+    }
+
+    /// Recursively strips all first-class refinements, ranges, sized lengths, and value singletons,
+    /// producing the runtime/ABI-erased base type used for MIR, codegen, and `.rili` `Export.shape`.
+    pub fn erased_base(&self) -> Self {
+        match self {
+            Self::Literal(v) => Self::literal_base(v),
+            Self::Refined(base, _) => base.erased_base(),
+            Self::Array(m) => Self::Array(Box::new(Member {
+                ty: m.ty.erased_base(),
+                mode: m.mode,
+            })),
+            Self::Map(k, v) => Self::Map(
+                Box::new(k.erased_base()),
+                Box::new(Member {
+                    ty: v.ty.erased_base(),
+                    mode: v.mode,
+                }),
+            ),
+            Self::Tuple(items) => Self::Tuple(
+                items
+                    .iter()
+                    .map(|m| Member {
+                        ty: m.ty.erased_base(),
+                        mode: m.mode,
+                    })
+                    .collect(),
+            ),
+            Self::Record(fields, open) => Self::Record(
+                fields
+                    .iter()
+                    .map(|(k, m)| {
+                        (
+                            k.clone(),
+                            Member {
+                                ty: m.ty.erased_base(),
+                                mode: m.mode,
+                            },
+                        )
+                    })
+                    .collect(),
+                *open,
+            ),
+            Self::Adt(adt) => Self::Adt(Arc::new(Adt {
+                arguments: adt
+                    .arguments
+                    .iter()
+                    .map(|arg| match arg {
+                        GenericValue::Type(t) => GenericValue::Type(t.erased_base()),
+                        other => other.clone(),
+                    })
+                    .collect(),
+                ..(**adt).clone()
+            })),
+            Self::Callable(sig) => {
+                let mut erased = (**sig).clone();
+                for p in &mut erased.parameters {
+                    p.ty = p.ty.erased_base();
+                }
+                erased.result = erased.result.erased_base();
+                Self::Callable(Arc::new(erased))
+            }
+            Self::Draft(inner) => Self::Draft(Box::new(inner.erased_base())),
+            Self::TypeValue(inner) => {
+                Self::TypeValue(inner.as_ref().map(|t| Box::new(t.erased_base())))
+            }
+            Self::Domain(items) => Self::Domain(items.iter().map(Self::erased_base).collect()),
+            Self::Projection(inner, id) => Self::Projection(Box::new(inner.erased_base()), *id),
+            other => other.clone(),
+        }
+    }
+
+    pub fn erased_base_display(&self, hir: &Program) -> String {
+        self.erased_base().qualified_display(hir).to_string()
+    }
+
     pub(crate) fn make_domain(hir: &Program, members: Vec<Ty>) -> Self {
         let mut flat = Vec::new();
         fn push_flat(out: &mut Vec<Ty>, ty: Ty) {
@@ -107,6 +324,7 @@ impl Ty {
     pub(super) fn has_via_members(&self) -> bool {
         let has_via = |item: &Member| item.mode.mode == Mode::Via || item.ty.has_via_members();
         match self {
+            Self::Refined(base, _) => base.has_via_members(),
             Self::Array(member) | Self::Map(_, member) => has_via(member),
             Self::Tuple(members) => members.iter().any(has_via),
             Self::Record(fields, _) => fields.values().any(has_via),
@@ -121,6 +339,7 @@ impl Ty {
                 || item.ty.contains_live_member_schema()
         };
         match self {
+            Self::Refined(base, _) => base.contains_live_member_schema(),
             Self::Array(member) | Self::Map(_, member) => is_live(member),
             Self::Tuple(members) => members.iter().any(is_live),
             Self::Record(fields, _) => fields.values().any(is_live),
@@ -135,6 +354,7 @@ impl Ty {
                 || item.ty.contains_shared_member_schema()
         };
         match self {
+            Self::Refined(base, _) => base.contains_shared_member_schema(),
             Self::Array(member) | Self::Map(_, member) => is_s(member),
             Self::Tuple(members) => members.iter().any(is_s),
             Self::Record(fields, _) => fields.values().any(is_s),
@@ -145,6 +365,7 @@ impl Ty {
     pub fn contains_type_value(&self) -> bool {
         match self {
             Self::TypeValue(_) => true,
+            Self::Refined(base, _) => base.contains_type_value(),
             Self::Array(item) => item.ty.contains_type_value(),
             Self::Map(key, item) => key.contains_type_value() || item.ty.contains_type_value(),
             Self::Tuple(items) => items.iter().any(|m| m.ty.contains_type_value()),
@@ -162,14 +383,25 @@ impl Ty {
         }
     }
 
-    pub const fn is_primitive_value(&self) -> bool {
-        matches!(
-            self,
-            Self::Unit | Self::Bool | Self::Int | Self::F64 | Self::Str | Self::Bytes | Self::Never
-        )
+    pub fn is_primitive_value(&self) -> bool {
+        match self {
+            Self::Refined(base, _) => base.is_primitive_value(),
+            Self::Literal(_) => true,
+            Self::Unit
+            | Self::Bool
+            | Self::Int
+            | Self::F64
+            | Self::Str
+            | Self::Bytes
+            | Self::Never => true,
+            _ => false,
+        }
     }
 
     pub fn as_option(&self, hir: &Program) -> Option<&Ty> {
+        if let Self::Refined(base, _) = self {
+            return base.as_option(hir);
+        }
         if let Self::Adt(adt) = self
             && hir.std_type(adt.definition) == Some(lang_hir::StdType::Option)
             && let [GenericValue::Type(inner)] = adt.arguments.as_slice()
@@ -185,6 +417,9 @@ impl Ty {
     }
 
     pub fn as_result(&self, hir: &Program) -> Option<(&Ty, &Ty)> {
+        if let Self::Refined(base, _) = self {
+            return base.as_result(hir);
+        }
         if let Self::Adt(adt) = self
             && hir.std_type(adt.definition) == Some(lang_hir::StdType::Result)
             && let [GenericValue::Type(ok), GenericValue::Type(err)] = adt.arguments.as_slice()
@@ -200,6 +435,9 @@ impl Ty {
     }
 
     pub fn as_set(&self, hir: &Program) -> Option<&Ty> {
+        if let Self::Refined(base, _) = self {
+            return base.as_set(hir);
+        }
         if let Self::Adt(adt) = self
             && hir.std_type(adt.definition) == Some(lang_hir::StdType::Set)
             && let [GenericValue::Type(elem)] = adt.arguments.as_slice()
@@ -512,6 +750,7 @@ impl Ty {
             Ty::Record(fields, _) => fields.values().any(|m| m.ty.any_nested_callable(pred)),
             Ty::Array(m) => m.ty.any_nested_callable(pred),
             Ty::Map(k, v) => k.any_nested_callable(pred) || v.ty.any_nested_callable(pred),
+            Ty::Refined(base, _) => base.any_nested_callable(pred),
             Ty::Draft(inner) => inner.any_nested_callable(pred),
             Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
                 GenericValue::Type(t) => t.any_nested_callable(pred),
@@ -558,6 +797,7 @@ pub struct TypedProgram {
     pub imported_must_consume_params: HashMap<DefinitionId, Vec<usize>>,
     pub sum_must_consume: HashSet<DefinitionId>,
     pub narrow_drops: Vec<NarrowDrop>,
+    pub pattern_checks: HashMap<Span, DecidableCheck>,
     pub static_values: HashMap<Span, Value>,
     meta_calls: HashMap<Span, staging::MetaCall>,
     static_folds: HashMap<Span, staging::StaticFold>,
@@ -600,10 +840,15 @@ impl TypedProgram {
             return false;
         };
         let ast = &self.hir.file(def.name.span.file).ast;
-        matches!(
+        let has_guards = matches!(
             &ast.stmt(stmt).value.kind,
             lang_syntax::syntax::StmtKind::Type(decl) if !decl.guards.is_empty()
-        )
+        );
+        has_guards
+            || self
+                .nominal_layouts
+                .get(&def_id)
+                .is_some_and(|rep| matches!(rep, Ty::Refined(..) | Ty::Literal(_)))
     }
 
     pub fn inspection_scope(&self, span: Span) -> Option<ScopeId> {
@@ -841,6 +1086,7 @@ impl TypedProgram {
                 active.pop();
                 result
             }
+            Ty::Refined(base, _) => self.is_must_consume_inner(base, active),
             Ty::Array(item) => self.is_must_consume_inner(&item.ty, active),
             Ty::Map(key, item) => {
                 self.is_must_consume_inner(key, active)
@@ -1110,6 +1356,103 @@ impl fmt::Display for Display<'_> {
                 Ok(())
             }
             Ty::Draft(ty) => write!(f, "Derived<{}>", show(ty)),
+            Ty::Literal(v) => write!(f, "{}", render(v)),
+            Ty::Refined(base, refs) => {
+                let fmt_bound = |b: &BoundExpr| -> String {
+                    match b {
+                        BoundExpr::Const(c) => c.to_string(),
+                        BoundExpr::Place(p, off) => {
+                            let mut s = self.hir.definition(p.root).name.value.clone();
+                            for seg in &p.path {
+                                s.push('.');
+                                s.push_str(seg);
+                            }
+                            if *off > 0 {
+                                format!("{s} + {off}")
+                            } else if *off < 0 {
+                                format!("{s} - {}", off.unsigned_abs())
+                            } else {
+                                s
+                            }
+                        }
+                        BoundExpr::Len(p, off) => {
+                            let name = &self.hir.definition(p.root).name.value;
+                            if *off > 0 {
+                                format!("Len<{name}> + {off}")
+                            } else if *off < 0 {
+                                format!("Len<{name}> - {}", off.unsigned_abs())
+                            } else {
+                                format!("Len<{name}>")
+                            }
+                        }
+                        BoundExpr::EntryVal(p, _) => {
+                            format!("Pre<{}>", self.hir.definition(p.root).name.value)
+                        }
+                        BoundExpr::EntryLen(p, _) => {
+                            format!("Len<Pre<{}>>", self.hir.definition(p.root).name.value)
+                        }
+                        BoundExpr::Expr(..) => "...".to_owned(),
+                    }
+                };
+                if let [TypeRefinement::IntRange { lo, hi, inclusive }] = refs.as_slice() {
+                    if let Some(l) = lo {
+                        write!(f, "{}", fmt_bound(l))?;
+                    }
+                    f.write_str(if *inclusive { "..=" } else { ".." })?;
+                    if let Some(h) = hi {
+                        write!(f, "{}", fmt_bound(h))?;
+                    }
+                    return Ok(());
+                }
+                if let [TypeRefinement::ValueUnion(members)] = refs.as_slice() {
+                    for (idx, m) in members.iter().enumerate() {
+                        if idx > 0 {
+                            f.write_str(" | ")?;
+                        }
+                        match m {
+                            ValueUnionMember::Literal(v) => write!(f, "{}", render(v))?,
+                            ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                if let Some(l) = lo {
+                                    write!(f, "{}", fmt_bound(l))?;
+                                }
+                                f.write_str(if *inclusive { "..=" } else { ".." })?;
+                                if let Some(h) = hi {
+                                    write!(f, "{}", fmt_bound(h))?;
+                                }
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                if let [TypeRefinement::ArrayLen { lo, hi, inclusive }] = refs.as_slice()
+                    && let Ty::Array(member) = base.as_ref()
+                {
+                    f.write_str("[")?;
+                    let mode_s = mode_name(member.mode);
+                    if !mode_s.is_empty() {
+                        write!(f, "{mode_s}; ")?;
+                    }
+                    if lo == hi
+                        && *inclusive
+                        && let Some(exact) = lo
+                    {
+                        write!(f, "{}", fmt_bound(exact))?;
+                    } else {
+                        if let Some(l) = lo {
+                            write!(f, "{}", fmt_bound(l))?;
+                        }
+                        f.write_str(if *inclusive { "..=" } else { ".." })?;
+                        if let Some(h) = hi {
+                            write!(f, "{}", fmt_bound(h))?;
+                        }
+                    }
+                    return write!(f, "]{}", show(&member.ty));
+                }
+                if let [TypeRefinement::SingletonExpr(b)] = refs.as_slice() {
+                    return write!(f, "{}", fmt_bound(b));
+                }
+                write!(f, "{}", show(base))
+            }
         }
     }
 }

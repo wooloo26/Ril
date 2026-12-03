@@ -34,19 +34,23 @@ pub fn normalize(path: str) -> str {
     let drive_abs = drive != "" && String::starts_with(body, "/")
     let parts = String::split(body, "/")
     let mut stack: []str = []
-    for parts as seg {
-        if seg == "" || seg == "." {
-            continue
-        }
-        if seg == ".." {
-            let slen = len(ref stack)
-            if slen > 0 && stack[slen - 1] != ".." {
-                let _ = Array::pop(mut stack)
-            } else if !abs && !drive_abs {
-                Array::push(mut stack, "..")
+    recur 0..len(parts) as i..n {
+        if i < n {
+            let seg = parts[i]
+            if seg == "" || seg == "." {
+                recur((i + 1)..n)
             }
-        } else {
-            Array::push(mut stack, seg)
+            if seg == ".." {
+                let slen = len(ref stack)
+                if slen > 0 && stack[slen - 1] != ".." {
+                    let _ = Array::pop(mut stack)
+                } else if !abs && !drive_abs {
+                    Array::push(mut stack, "..")
+                }
+            } else {
+                Array::push(mut stack, seg)
+            }
+            recur((i + 1)..n)
         }
     }
     let joined = String::join(ref stack, "/")
@@ -86,11 +90,13 @@ pub fn join(base: str, child: str) -> str {
 
 -- Joins an array of path segments from left to right.
 pub fn join_many(via segments: []str) -> str {
-    var acc = ""
-    for segments as seg {
-        acc = join(acc, seg)
+    recur 0..len(segments) as i..n, "" as acc {
+        if i < n {
+            recur((i + 1)..n, join(acc, segments[i]))
+        } else {
+            acc
+        }
     }
-    acc
 }
 
 -- Returns the parent directory of `path`, or `None` when at a root or bare name.

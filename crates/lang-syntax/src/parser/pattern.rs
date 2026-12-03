@@ -9,12 +9,20 @@ use super::{Angle, Layout, Parser, Result};
 
 impl Parser<'_> {
     pub(super) fn pattern(&mut self, modified: bool) -> Result<PatternId> {
+        self.pattern_with(modified, modified)
+    }
+
+    pub(super) fn pattern_typed(&mut self, modified: bool) -> Result<PatternId> {
+        self.pattern_with(modified, true)
+    }
+
+    pub(super) fn pattern_with(&mut self, modified: bool, allow_typed: bool) -> Result<PatternId> {
         self.nested(|p| {
-            let first = p.pattern_atom(modified)?;
+            let first = p.pattern_atom_with(modified, allow_typed)?;
             let mut alternatives = Vec::new();
             while p.eat("|") {
                 p.skip_lines();
-                alternatives.push(p.pattern_atom(modified)?);
+                alternatives.push(p.pattern_atom_with(modified, allow_typed)?);
             }
             if alternatives.is_empty() {
                 return Ok(first);
@@ -26,12 +34,30 @@ impl Parser<'_> {
     }
 
     fn pattern_atom(&mut self, modified: bool) -> Result<PatternId> {
+        self.pattern_atom_with(modified, modified)
+    }
+
+    fn pattern_atom_with(&mut self, modified: bool, allow_typed: bool) -> Result<PatternId> {
         self.layout();
         let start = self.current().span;
         let kind = match self.text() {
             "_" => {
                 self.bump();
-                Pattern::Wildcard
+                if matches!(self.text(), ".." | "..=") {
+                    let inclusive = self.bump().text(self.file) == "..=";
+                    let hi = if self.eat("_") {
+                        None
+                    } else {
+                        Some(self.name(Some(Word::Value), false)?)
+                    };
+                    Pattern::RangeBind {
+                        lo: None,
+                        hi,
+                        inclusive,
+                    }
+                } else {
+                    Pattern::Wildcard
+                }
             }
             "<" => {
                 self.open("<", ">", Layout::List)?;
@@ -127,7 +153,22 @@ impl Parser<'_> {
                     ));
                 }
                 Kind::Word(Word::Value) => {
-                    Pattern::Binding(Storage::default(), self.name(Some(Word::Value), false)?)
+                    let first = self.name(Some(Word::Value), false)?;
+                    if matches!(self.text(), ".." | "..=") {
+                        let inclusive = self.bump().text(self.file) == "..=";
+                        let hi = if self.eat("_") {
+                            None
+                        } else {
+                            Some(self.name(Some(Word::Value), false)?)
+                        };
+                        Pattern::RangeBind {
+                            lo: Some(first),
+                            hi,
+                            inclusive,
+                        }
+                    } else {
+                        Pattern::Binding(Storage::default(), first)
+                    }
                 }
                 Kind::StringStart => {
                     let expression = self.string()?;
@@ -171,7 +212,15 @@ impl Parser<'_> {
                 _ => return Err(self.unexpected("expected pattern")),
             },
         };
-        Ok(self.ast.add_pattern(start.join(self.last), kind))
+        let base = self.ast.add_pattern(start.join(self.last), kind);
+        if allow_typed && self.eat(":") {
+            self.skip_lines();
+            let ty = self.ty()?;
+            return Ok(self
+                .ast
+                .add_pattern(start.join(self.last), Pattern::Typed { pattern: base, ty }));
+        }
+        Ok(base)
     }
 
     fn pattern_literal(&mut self) -> Result<Literal> {

@@ -35,7 +35,7 @@ pub type Orderable = int | f64 | str | bytes
 pub opaque type Derived<T>
 
 -- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
--- Supports `len` and `for` iteration in insertion order; operations live in `std/set`.
+-- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
 pub opaque(pkg) type Set<T>([T: ()])
 
 pkg meta fn compile_error_code(code: str, message: str) -> never
@@ -52,6 +52,96 @@ pub type LenTarget = \T -> match <T> {
     <[_: _]> -> <T>
     _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
 }
+
+-- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
+pub type InKey = \C -> match <C> {
+    <Derived<let Payload>> -> <InKey<Payload>>
+    <[let Key: _]> -> <Key>
+    <Set<let Elem>> -> <Elem>
+    _ -> compile_error_code("E0301", "In requires a map or Set")
+}
+
+-- Erased static-layer symbolic length of a string, bytes, array, map, `Set<T>`, or `Derived<T>`.
+pub type Len<xs: T, T |> LenTarget> -> int
+
+-- Erased static-layer operator referring to a parameter's call-entry state in postconditions.
+pub type Pre<x: T, T> -> T
+
+-- Erased static-layer membership predicate for maps and `Set<T>`.
+pub type Has<c: C, key: InKey<C>, C> -> bool
+
+-- Erased static-layer predicate asserting `x` is not IEEE-754 NaN.
+pub type IsNonNaN<x: f64> -> bool
+
+-- Erased static-layer predicate asserting `x` is finite (neither NaN nor ±Infinity).
+pub type IsFinite<x: f64> -> bool
+
+-- Erased static-layer predicate asserting every element `i` of `idxs` satisfies `0 <= i && i < Len<target>`.
+pub type AllInBounds<idxs: []int, target: T, T |> LenTarget> -> bool
+
+-- Static predicate that `n != 0`.
+pub type NonZero = \n: int -> n != 0
+
+-- First-class non-negative integer range type (`n >= 0`).
+pub type Nat = 0..
+
+-- First-class strictly positive integer range type (`n >= 1`).
+pub type Positive = 1..
+
+-- Static predicate that `n >= lo`.
+pub type AtLeast = \n: int, lo: int -> n >= lo
+
+-- Static predicate that `n <= hi`.
+pub type AtMost = \n: int, hi: int -> n <= hi
+
+-- Static predicate that `lo <= n && n <= hi`.
+pub type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
+
+-- Static predicate that `Len<xs> > 0`.
+pub type NonEmpty = \xs: T, T |> LenTarget -> Len<xs> > 0
+
+-- Static predicate that `Len<xs> == n`.
+pub type HasLen = \xs: T, n: int, T |> LenTarget -> Len<xs> == n
+
+-- Static predicate that `Len<xs> == Len<ys>`.
+pub type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> Len<xs> == Len<ys>
+
+-- Static predicate that `0 <= i && i < Len<xs>`.
+pub type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < Len<xs>
+
+-- Static predicate that `0 <= i && i <= Len<xs>`.
+pub type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= Len<xs>
+
+-- Static predicate that `key` is a present member of map or `Set` `c`.
+pub type In = \key: InKey<C>, c: C, C -> Has<c, key>
+
+-- Static predicate that `x` is not IEEE-754 NaN.
+pub type NonNaN = \x: f64 -> IsNonNaN<x>
+
+-- Static predicate that `x` is finite (neither NaN nor ±Infinity).
+pub type Finite = \x: f64 -> IsFinite<x>
+
+-- Static predicate that `x` is non-NaN and non-zero.
+pub type NonZeroF = \x: f64 -> IsNonNaN<x> && x != 0.0
+
+-- Static predicate that `x` is finite and strictly positive (`x > 0.0`).
+pub type PositiveF = \x: f64 -> IsFinite<x> && x > 0.0
+
+-- Static predicate that `x` is finite and non-negative (`x >= 0.0`).
+pub type NonNegF = \x: f64 -> IsFinite<x> && x >= 0.0
+
+-- Static predicate that `x` is finite and satisfies `lo <= x && x <= hi`.
+pub type BetweenF = \x: f64, lo: f64, hi: f64 -> IsFinite<x> && x >= lo && x <= hi
+
+-- Static predicate that `x` is finite and in the unit interval `[0.0, 1.0]`.
+pub type UnitInterval = \x: f64 -> BetweenF<x, 0.0, 1.0>
+
+-- Static predicate that `Len<a> >= Len<b>`.
+pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= Len<b>
+
+-- Static predicate on a `bool` value that `Len<a> >= Len<b>` holds whenever the value is `true`.
+pub type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
+    if ok { AtLeastLen<a, b> } else { true }
 
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,
 -- or element/entry count for arrays, maps, `Set<T>`, and `Derived` collections.
@@ -83,5 +173,39 @@ pub fn panic(message: str) -> never
 pub fn assert(condition: bool, message: str = "assertion failed") -> () {
     if !condition {
         panic(message)
+    }
+}
+
+-- Integer range traversal combinators implemented via tail-recursive `recur`.
+pub sub Range {
+    -- Calls `f(i)` for each integer `i` in `lo..hi` (`lo <= i < hi`) in ascending order.
+    pub fn each(lo: int, hi: int, via f: fn(lo..hi) @& -> ()) -> () {
+        recur lo..hi as i..end {
+            if i < end {
+                f(i)
+                recur((i + 1)..end)
+            }
+        }
+    }
+
+    -- Calls `f(i)` for each integer `i` in `lo..=hi` (`lo <= i <= hi`) in ascending order.
+    pub fn each_inclusive(lo: int, hi: int, via f: fn(lo..=hi) @& -> ()) -> () {
+        recur lo..=hi as i..=end {
+            if i <= end {
+                f(i)
+                recur((i + 1)..=end)
+            }
+        }
+    }
+
+    -- Folds `f(acc, i)` left-to-right over each integer `i` in `lo..hi` (`lo <= i < hi`).
+    pub fn fold<Acc>(lo: int, hi: int, init: Acc, via f: fn(Acc, lo..hi) @& -> Acc) -> Acc {
+        recur lo..hi as i..end, init as acc {
+            if i < end {
+                recur((i + 1)..end, f(acc, i))
+            } else {
+                acc
+            }
+        }
     }
 }

@@ -834,7 +834,6 @@ fn format_pipe_signature(
             mode_prefix_str(fun.signature.result_mode).to_owned()
         };
         append_guards_str(&mut ret_display, file, &fun.signature.guards);
-        append_inline_exit_proofs_str(&mut ret_display, file, &fun.signature.where_proofs);
         let ret_display = ret_display.trim_start().to_owned();
         let stmt_span = def
             .stmt
@@ -866,23 +865,6 @@ fn append_guards_str(
             let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
             if !compact.is_empty() {
                 out.push_str(" |> ");
-                out.push_str(&compact);
-            }
-        }
-    }
-}
-
-fn append_inline_exit_proofs_str(
-    out: &mut String,
-    file: &lang_hir::File,
-    where_proofs: &[lang_syntax::syntax::WhereProof],
-) {
-    for wp in where_proofs.iter().filter(|wp| wp.inline) {
-        let span = wp.path.span;
-        if let Some(raw) = file.source_text().get(span.start..span.end) {
-            let compact = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-            if !compact.is_empty() {
-                out.push(' ');
                 out.push_str(&compact);
             }
         }
@@ -1322,7 +1304,6 @@ pub(crate) fn callable_params_for_sig_help(
         mode_prefix_str(fun.signature.result_mode).to_owned()
     };
     append_guards_str(&mut ret, file, &fun.signature.guards);
-    append_inline_exit_proofs_str(&mut ret, file, &fun.signature.where_proofs);
     let ret = ret.trim_start().to_owned();
     let label = format!("fn {}({}) -> {ret}", def.name.value, params.join(", "));
     Some((label, params, ret))

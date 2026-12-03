@@ -22,10 +22,11 @@ fn main() @io -> () {
     let result = with {
         ctl Pause::yield_now = \k -> {
             let mut noise: []Boxed = []
-            var i = 0
-            while i < 200 {
-                Array::push(mut noise, Boxed.{ value: i, label: "gc-pressure-{i}" })
-                i += 1
+            recur 0..200 as i..end {
+                if i < end {
+                    Array::push(mut noise, Boxed.{ value: i, label: "gc-pressure-{i}" })
+                    recur((i + 1)..end)
+                }
             }
             assert(len(ref noise) == 200)
             k(45)

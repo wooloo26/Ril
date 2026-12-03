@@ -102,7 +102,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
 }
 
 impl Checker<'_> {
-    pub(super) fn eval_primitive(
+    pub(in crate::ty) fn eval_primitive(
         &mut self,
         env: &Env,
         name: &str,
@@ -118,11 +118,28 @@ impl Checker<'_> {
                 })
             }
             ("panic", _) => Err(defect(span, "static evaluation panicked")),
+            ("pre", [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
             ("has", [Value::Map(entries), key]) => Ok(Value::Bool(
                 entries.iter().any(|(stored, _)| ieee_equal(stored, key)),
             )),
             ("is_non_nan", [Value::F64(bits)]) => Ok(Value::Bool(!f64::from_bits(*bits).is_nan())),
             ("is_finite", [Value::F64(bits)]) => Ok(Value::Bool(f64::from_bits(*bits).is_finite())),
+            ("all_in_bounds", [Value::Array(idxs), target]) => {
+                let target_len = match target {
+                    Value::Array(items) => items.len(),
+                    Value::Map(items) => items.len(),
+                    Value::Str(s) => s.chars().count(),
+                    Value::Bytes(b) => b.len(),
+                    _ => return Err(nonstatic(span)),
+                };
+                let ok = idxs.iter().all(|v| match v {
+                    Value::Int(n) => {
+                        num_traits::ToPrimitive::to_usize(n).is_some_and(|i| i < target_len)
+                    }
+                    _ => false,
+                });
+                Ok(Value::Bool(ok))
+            }
             ("len", [Value::Array(items)]) => Ok(integer(items.len())),
             ("len", [Value::Map(items)]) => Ok(integer(items.len())),
             ("len", [Value::Str(str)]) => Ok(integer(str.chars().count())),

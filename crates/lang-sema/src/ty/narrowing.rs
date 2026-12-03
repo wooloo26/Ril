@@ -14,9 +14,6 @@ use super::{
     proofs::{CallReturnProof, LinExpr, ReturnAtom},
 };
 
-const MAX_WIDEN_ITERS: usize = 4;
-const MAX_LOOP_DEPTH: usize = 3;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Fact {
     pub(super) depth: usize,
@@ -36,10 +33,16 @@ impl Checker<'_> {
         let ast = self.ast(env.file);
         let node = ast.expr(expr);
         match &node.value {
-            Expr::Path(path) => Some(Place {
-                root: self.resolve(path.span)?,
-                path: Vec::new(),
-            }),
+            Expr::Path(path) => {
+                let root = self.resolve(path.span)?;
+                if self.hir.definition(root).kind == lang_hir::DefinitionKind::Type {
+                    return None;
+                }
+                Some(Place {
+                    root,
+                    path: Vec::new(),
+                })
+            }
             Expr::Member {
                 base,
                 member,
@@ -288,16 +291,27 @@ impl Checker<'_> {
         let ast = self.ast(env.file);
         let span = ast.expr(expr).span;
         if let Some(ty) = self.types.get(&span) {
-            return matches!(self.normalize(ty), Ty::Int);
+            return matches!(self.normalize(ty).erased_base(), Ty::Int);
         }
         // During pre-typecheck loop abstract interpretation, structurally verify integer type
         // (never treat `f64`, `str`, or unresolved expressions as `int`).
         match &ast.expr(expr).value {
             Expr::Literal(lit) => matches!(super::literal(lit), Ok(Value::Int(_))),
-            Expr::Path(path) => self
-                .resolve(path.span)
-                .and_then(|id| self.bindings.get(&id))
-                .is_some_and(|ty| matches!(self.normalize(ty), Ty::Int)),
+            Expr::Path(path) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                    if intr == Intrinsic::ProofLen {
+                        return true;
+                    }
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                    {
+                        return self.is_int_expr(env, *arg);
+                    }
+                }
+                self.resolve(path.span)
+                    .and_then(|id| self.bindings.get(&id))
+                    .is_some_and(|ty| matches!(self.normalize(ty).erased_base(), Ty::Int))
+            }
             Expr::Call { callee, .. } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
@@ -308,10 +322,9 @@ impl Checker<'_> {
                     ) {
                         return true;
                     }
-                    return self
-                        .callables
-                        .get(&id)
-                        .is_some_and(|sig| matches!(self.normalize(&sig.result), Ty::Int));
+                    return self.callables.get(&id).is_some_and(|sig| {
+                        matches!(self.normalize(&sig.result).erased_base(), Ty::Int)
+                    });
                 }
                 false
             }
@@ -542,7 +555,46 @@ impl Checker<'_> {
                 }
                 None
             }
-            Expr::Path(_) | Expr::Member { safe: false, .. } => {
+            Expr::Path(_) => {
+                if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+                    && let Some(place) = self.resolve_place(env, inner_arg)
+                {
+                    return Some(LinExpr::Pos {
+                        atom: Atom::EntryLen(place),
+                        offset: 0,
+                    });
+                }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                    if intr == Intrinsic::ProofLen
+                        && let [arg] = val_args.as_slice()
+                    {
+                        if let Some(p) = self.resolve_place(env, *arg) {
+                            return Some(LinExpr::Pos {
+                                atom: Atom::Len(p),
+                                offset: 0,
+                            });
+                        }
+                        if let Some(n) = self.literal_collection_len(env, *arg) {
+                            return Some(LinExpr::Const(n as i128));
+                        }
+                    }
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                        && let Some(p) = self.resolve_place(env, *arg)
+                    {
+                        return Some(LinExpr::Pos {
+                            atom: Atom::EntryVal(p),
+                            offset: 0,
+                        });
+                    }
+                }
+                let p = self.resolve_place(env, expr)?;
+                Some(LinExpr::Pos {
+                    atom: Atom::Val(p),
+                    offset: 0,
+                })
+            }
+            Expr::Member { safe: false, .. } => {
                 let p = self.resolve_place(env, expr)?;
                 Some(LinExpr::Pos {
                     atom: Atom::Val(p),
@@ -604,7 +656,43 @@ impl Checker<'_> {
                     dbm.unsat = true;
                 }
             }
-            Expr::Path(_) | Expr::Member { safe: false, .. } => {
+            Expr::Path(_) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, test) {
+                    if intr == Intrinsic::HasKey
+                        && let [c_arg, k_arg] = val_args.as_slice()
+                        && let Some(c_place) = self.resolve_place(env, *c_arg)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
+                    {
+                        if truth {
+                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        } else {
+                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                        }
+                        return;
+                    }
+                    if matches!(intr, Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
+                        && let [x_arg] = val_args.as_slice()
+                        && let Some(x_place) = self.resolve_place(env, *x_arg)
+                    {
+                        let constraint = if intr == Intrinsic::FloatIsFinite {
+                            FloatConstraint::Finite
+                        } else {
+                            FloatConstraint::NonNaN
+                        };
+                        dbm.add_float_bound(Atom::Val(x_place), constraint, None, !truth);
+                        return;
+                    }
+                }
+                let span = ast.expr(test).span;
+                let is_bool = self
+                    .types
+                    .get(&span)
+                    .is_some_and(|t| matches!(self.normalize(t), Ty::Bool));
+                if is_bool && let Some(p) = self.resolve_place(env, test) {
+                    dbm.add_bool(p, truth);
+                }
+            }
+            Expr::Member { safe: false, .. } => {
                 let span = ast.expr(test).span;
                 let is_bool = self
                     .types
@@ -1047,6 +1135,28 @@ impl Checker<'_> {
         }
         let ast = self.ast(env.file);
         match &ast.expr(expr).value {
+            Expr::Path(_) => {
+                if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+                    && let Some(place) = self.resolve_place(env, inner_arg)
+                {
+                    dbm.add_eq(target.clone(), Atom::EntryLen(place), 0);
+                    return;
+                }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                        && let Some(place) = self.resolve_place(env, *arg)
+                    {
+                        dbm.add_eq(target.clone(), Atom::EntryVal(place), 0);
+                        return;
+                    }
+                    if intr == Intrinsic::ProofLen
+                        && let [arg] = val_args.as_slice()
+                    {
+                        self.constrain_len_expr(env, dbm, target, *arg);
+                    }
+                }
+            }
             Expr::Call { callee, args } => {
                 // `pre(x)`
                 if let Expr::Path(path) = &ast.expr(*callee).value
@@ -1524,6 +1634,21 @@ impl Checker<'_> {
             dbm.ensure_atom(a.clone());
             return a;
         }
+        if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+            && let Some(p) = self.resolve_place(env, inner_arg)
+        {
+            let a = Atom::EntryLen(p);
+            dbm.ensure_atom(a.clone());
+            return a;
+        }
+        if let Some((_, Intrinsic::ProofLen, val_args)) = self.erased_type_fn_call(env.file, expr)
+            && let [arg] = val_args.as_slice()
+            && let Some(p) = self.resolve_place(env, *arg)
+        {
+            let a = Atom::Len(p);
+            dbm.ensure_atom(a.clone());
+            return a;
+        }
         if let Expr::Call { callee, args } = &self.ast(env.file).expr(expr).value
             && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
             && let Some(id) = self.resolve(path.span)
@@ -1540,10 +1665,48 @@ impl Checker<'_> {
         }
         let t = dbm.fresh_temp();
         self.constrain_expr(env, dbm, &t, expr);
+        if let Some(ty) = self.types.get(&self.ast(env.file).expr(expr).span).cloned()
+            && let Ty::Refined(_, refs) = self.normalize(&ty)
+        {
+            let subj = LinExpr::Pos {
+                atom: t.clone(),
+                offset: 0,
+            };
+            for r in &refs {
+                match r {
+                    super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                        if let Some(lo_b) = lo
+                            && let Some(lo_lin) = self.bound_expr_to_lin(env, dbm, lo_b)
+                            && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                        {
+                            dbm.assume(&pred);
+                        }
+                        if let Some(hi_b) = hi
+                            && let Some(hi_lin) = self.bound_expr_to_lin(env, dbm, hi_b)
+                            && let Some(pred) = LinExpr::compare(
+                                if *inclusive { "<=" } else { "<" },
+                                subj.clone(),
+                                hi_lin,
+                            )
+                        {
+                            dbm.assume(&pred);
+                        }
+                    }
+                    super::TypeRefinement::SingletonExpr(b) => {
+                        if let Some(rhs) = self.bound_expr_to_lin(env, dbm, b)
+                            && let Some(pred) = LinExpr::compare("==", subj.clone(), rhs)
+                        {
+                            dbm.assume(&pred);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         t
     }
 
-    fn literal_collection_len(&self, env: &Env, expr: ExprId) -> Option<usize> {
+    pub(super) fn literal_collection_len(&self, env: &Env, expr: ExprId) -> Option<usize> {
         let ast = self.ast(env.file);
         let span = ast.expr(expr).span;
         if let Some(val) = self.static_values.get(&span) {
@@ -1588,10 +1751,75 @@ impl Checker<'_> {
         }
         if let Some(place) = self.resolve_place(env, expr) {
             dbm.add_eq(target.clone(), Atom::Len(place), 0);
+            if let Some(ty) = self.types.get(&self.ast(env.file).expr(expr).span).cloned()
+                && let Ty::Refined(_, refs) = self.normalize(&ty)
+            {
+                let subj = LinExpr::Pos {
+                    atom: target.clone(),
+                    offset: 0,
+                };
+                for r in &refs {
+                    if let super::TypeRefinement::ArrayLen { lo, hi, inclusive } = r {
+                        if let Some(lo_b) = lo
+                            && let Some(lo_lin) = self.bound_expr_to_lin(env, dbm, lo_b)
+                            && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                        {
+                            dbm.assume(&pred);
+                        }
+                        if let Some(hi_b) = hi
+                            && let Some(hi_lin) = self.bound_expr_to_lin(env, dbm, hi_b)
+                            && let Some(pred) = LinExpr::compare(
+                                if *inclusive { "<=" } else { "<" },
+                                subj.clone(),
+                                hi_lin,
+                            )
+                        {
+                            dbm.assume(&pred);
+                        }
+                    }
+                }
+            }
             return;
+        }
+        if let Some(ty) = self.types.get(&self.ast(env.file).expr(expr).span).cloned()
+            && let Ty::Refined(_, refs) = self.normalize(&ty)
+        {
+            let subj = LinExpr::Pos {
+                atom: target.clone(),
+                offset: 0,
+            };
+            for r in &refs {
+                if let super::TypeRefinement::ArrayLen { lo, hi, inclusive } = r {
+                    if let Some(lo_b) = lo
+                        && let Some(lo_lin) = self.bound_expr_to_lin(env, dbm, lo_b)
+                        && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                    {
+                        dbm.assume(&pred);
+                    }
+                    if let Some(hi_b) = hi
+                        && let Some(hi_lin) = self.bound_expr_to_lin(env, dbm, hi_b)
+                        && let Some(pred) = LinExpr::compare(
+                            if *inclusive { "<=" } else { "<" },
+                            subj.clone(),
+                            hi_lin,
+                        )
+                    {
+                        dbm.assume(&pred);
+                    }
+                }
+            }
         }
         let ast = self.ast(env.file);
         match &ast.expr(expr).value {
+            Expr::Path(_) => {
+                if let Some((_, Intrinsic::Pre, val_args)) =
+                    self.erased_type_fn_call(env.file, expr)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(place) = self.resolve_place(env, *arg)
+                {
+                    dbm.add_eq(target.clone(), Atom::EntryLen(place), 0);
+                }
+            }
             Expr::Wrap { args, .. } => {
                 if let [arg] = args.as_slice() {
                     self.constrain_len_expr(env, dbm, target, arg.value);
@@ -2591,282 +2819,7 @@ impl Checker<'_> {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Pure Read-Only DBM Widening Fixpoint for `while` and `for` Loops
-    // -------------------------------------------------------------------------
-
-    pub(super) fn compute_while_invariant(
-        &self,
-        env: &Env,
-        condition: &Condition,
-        body: ExprId,
-    ) -> Dbm {
-        let d0 = env.refinements.dbm.clone();
-        let fallback = self.loop_fallback_dbm(env, &d0, body);
-        let mut w = d0.clone();
-        for _ in 0..MAX_WIDEN_ITERS {
-            let d_head = w.closed();
-            let mut d_body = d_head.clone();
-            if let Condition::Expr(test) = condition {
-                self.relate_proofs_in_dbm(env, &mut d_body, *test, true);
-            }
-            let mut breaks = Vec::new();
-            let mut continues = Vec::new();
-            let falls = self.step_loop_expr(env, &mut d_body, body, &mut breaks, &mut continues, 0);
-            let mut d_back: Option<Dbm> = if falls && !d_body.unsat {
-                Some(d_body)
-            } else {
-                None
-            };
-            for c in continues {
-                if !c.unsat {
-                    d_back = Some(match d_back {
-                        None => c,
-                        Some(cur) => Dbm::join(&cur, &c),
-                    });
-                }
-            }
-            let mut d_next = match d_back {
-                Some(mut back) => {
-                    back.forget_temps();
-                    Dbm::join(&d0, &back)
-                }
-                None => d0.clone(),
-            };
-            d_next.forget_temps();
-            if d_next.is_subsumed_by(&d_head) {
-                return d_head;
-            }
-            w = Dbm::widen(&w, &d_next);
-        }
-        fallback
-    }
-
-    pub(super) fn compute_for_invariant(
-        &self,
-        env: &Env,
-        iterable: ExprId,
-        pattern: PatternId,
-        body: ExprId,
-    ) -> (Dbm, Dbm) {
-        // Returns `(body_head_dbm, exit_dbm)` so `for 0..count { push(mut out, v) }` and
-        // `for xs as x { push(mut out, f(x)) }` prove exact `len(out) == count / len(xs)`!
-        let mut d0 = env.refinements.dbm.clone();
-        let ast = self.ast(env.file);
-        let loop_var = match &ast.pattern(pattern).value {
-            Pattern::Binding(_, name) => self.resolve(name.span),
-            _ => None,
-        };
-
-        // Determine loop trip bounds `(start_atom, end_atom, inclusive, is_range)` frozen before loop entry.
-        let mut trip: Option<(Atom, Atom, bool, bool)> = None;
-        if let Expr::Range {
-            start: Some(start),
-            end: Some(end),
-            inclusive,
-        } = ast.expr(iterable).value
-        {
-            let s = d0.fresh_temp();
-            self.constrain_expr(env, &mut d0, &s, start);
-            let e = d0.fresh_temp();
-            self.constrain_expr(env, &mut d0, &e, end);
-            trip = Some((s, e, inclusive, true));
-        } else {
-            // Iterating over a collection (`for xs as x`): trip count is `0..len(xs)`.
-            let iter_span = ast.expr(iterable).span;
-            if self.types.get(&iter_span).is_some_and(|t| {
-                matches!(t, Ty::Array(_) | Ty::Map(..)) || t.as_set(self.hir).is_some()
-            }) {
-                let s = d0.fresh_temp();
-                d0.add_eq(s.clone(), Atom::Zero, 0);
-                let e = d0.fresh_temp();
-                self.constrain_len_expr(env, &mut d0, &e, iterable);
-                trip = Some((s, e, false, false));
-            }
-        }
-
-        // Fast check: are there any mutations inside `body`?
-        let mut mutated_vars = HashSet::new();
-        let mut resized_colls = HashSet::new();
-        let mut has_open = false;
-        self.collect_loop_mutations(
-            env,
-            body,
-            &mut mutated_vars,
-            &mut resized_colls,
-            &mut has_open,
-        );
-        let fallback_base = self.loop_fallback_dbm(env, &env.refinements.dbm, body);
-
-        // Identify membership fact seeded at the top of each `for` iteration (`for m as (k, _)`,
-        // `for s as x`, `for Map::keys(m) as k`, `for Set::to_array(s) as x`), sound when the
-        // container is not mutated/resized inside the loop body.
-        let loop_membership: Option<(Place, Place)> = (|| {
-            let iter_span = ast.expr(iterable).span;
-            let iter_ty = self.types.get(&iter_span).map(|t| {
-                let norm = self.normalize(t);
-                match norm {
-                    Ty::Draft(inner) => self.normalize(&inner),
-                    other => other,
-                }
-            });
-            let (container, key_id) = if let Some(Ty::Map(..)) = iter_ty {
-                let c = self.resolve_place(env, iterable)?;
-                let Pattern::Tuple(items) = &ast.pattern(pattern).value else {
-                    return None;
-                };
-                let Pattern::Binding(_, name) = &ast.pattern(*items.first()?).value else {
-                    return None;
-                };
-                (c, self.resolve(name.span)?)
-            } else if iter_ty
-                .as_ref()
-                .is_some_and(|t| t.as_set(self.hir).is_some())
-            {
-                let c = self.resolve_place(env, iterable)?;
-                (c, loop_var?)
-            } else if let Expr::Call { callee, args } = &ast.expr(iterable).value
-                && let Expr::Path(path) = &ast.expr(*callee).value
-                && let Some(id) = self.resolve(path.span)
-                && (self.hir.intrinsic(id) == Some(Intrinsic::MapKeys)
-                    || self.is_set_stdlib_callee(id, "to_array"))
-                && let [arg] = args.as_slice()
-            {
-                let c = self.resolve_place(env, arg.value)?;
-                (c, loop_var?)
-            } else {
-                return None;
-            };
-            if resized_colls.contains(&container.root)
-                || (has_open
-                    && self.live.contains(&container.root)
-                    && !(container.path.is_empty()
-                        && self.confined_locals.contains(&container.root)))
-            {
-                return None;
-            }
-            Some((container, Place::local(key_id)))
-        })();
-
-        if let Some((start_a, end_a, inclusive, is_range)) = trip {
-            // Synthetic iteration counter `iter_c` starting at `start_a`, incrementing by +1 each step.
-            let iter_c = d0.fresh_temp();
-            d0.add_eq(iter_c.clone(), start_a.clone(), 0);
-            // If `start_a > end_a` (empty range), exit directly with `d0`; otherwise run widening with `iter_c <= end_a`.
-            let non_empty_guard = d0.entails_le(&start_a, &end_a, 0);
-
-            let mut w = d0.clone();
-            let mut converged: Option<(Dbm, Vec<Dbm>)> = None;
-            for _ in 0..MAX_WIDEN_ITERS {
-                let d_head = w.closed();
-                let mut d_body = d_head.clone();
-                // Loop condition: `iter_c < end_a` (or `<= end_a` if inclusive).
-                d_body.add_le(
-                    iter_c.clone(),
-                    end_a.clone(),
-                    if inclusive { 0 } else { -1 },
-                );
-                if is_range && let Some(vid) = loop_var {
-                    d_body.add_eq(Atom::Val(Place::local(vid)), iter_c.clone(), 0);
-                }
-                let mut breaks = Vec::new();
-                let mut continues = Vec::new();
-                let falls =
-                    self.step_loop_expr(env, &mut d_body, body, &mut breaks, &mut continues, 0);
-                // Advance `iter_c += 1` along back edges!
-                let advance = |mut state: Dbm| -> Dbm {
-                    if !state.unsat {
-                        state.assign_via_temp(iter_c.clone(), |d, t| {
-                            d.add_eq(t.clone(), iter_c.clone(), 1);
-                        });
-                        if let Some(vid) = loop_var {
-                            state.forget(&Atom::Val(Place::local(vid)));
-                        }
-                    }
-                    state
-                };
-                let mut d_back: Option<Dbm> = if falls && !d_body.unsat {
-                    Some(advance(d_body))
-                } else {
-                    None
-                };
-                for c in continues {
-                    if !c.unsat {
-                        let adv = advance(c);
-                        d_back = Some(match d_back {
-                            None => adv,
-                            Some(cur) => Dbm::join(&cur, &adv),
-                        });
-                    }
-                }
-                let d_next = match d_back {
-                    Some(back) => Dbm::join(&d0, &back),
-                    None => d0.clone(),
-                };
-                if d_next.is_subsumed_by(&d_head) {
-                    converged = Some((d_head, breaks));
-                    break;
-                }
-                w = Dbm::widen(&w, &d_next);
-            }
-
-            if let Some((d_inv, breaks)) = converged {
-                let mut body_head = d_inv.clone();
-                body_head.add_le(
-                    iter_c.clone(),
-                    end_a.clone(),
-                    if inclusive { 0 } else { -1 },
-                );
-                if is_range && let Some(vid) = loop_var {
-                    body_head.add_eq(Atom::Val(Place::local(vid)), iter_c.clone(), 0);
-                }
-                if let Some((ref c, ref k)) = loop_membership {
-                    body_head.add_contains(Atom::Val(c.clone()), Atom::Val(k.clone()));
-                }
-                // Normal loop exit: `iter_c >= end_a` (or `>= end_a + 1` if inclusive).
-                let mut normal_exit = d_inv;
-                if non_empty_guard {
-                    normal_exit.add_le(
-                        end_a.clone(),
-                        iter_c.clone(),
-                        if inclusive { -1 } else { 0 },
-                    );
-                }
-                let mut exit = normal_exit;
-                for b in breaks {
-                    if !b.unsat {
-                        exit = Dbm::join(&exit, &b);
-                    }
-                }
-                body_head.forget_temps();
-                exit.forget_temps();
-                return (body_head, exit);
-            }
-        }
-
-        // Fallback if widening did not converge.
-        let mut body_head = fallback_base.clone();
-        if let Expr::Range {
-            start: Some(start),
-            end: Some(end),
-            inclusive,
-        } = ast.expr(iterable).value
-            && let Some(vid) = loop_var
-        {
-            let v_atom = Atom::Val(Place::local(vid));
-            let s = self.expr_to_atom(env, &mut body_head, start);
-            body_head.add_le(s, v_atom.clone(), 0);
-            let e = self.expr_to_atom(env, &mut body_head, end);
-            body_head.add_le(v_atom, e, if inclusive { 0 } else { -1 });
-            body_head.forget_temps();
-        }
-        if let Some((ref c, ref k)) = loop_membership {
-            body_head.add_contains(Atom::Val(c.clone()), Atom::Val(k.clone()));
-        }
-        (body_head, fallback_base)
-    }
-
-    fn loop_fallback_dbm(&self, env: &Env, base: &Dbm, body: ExprId) -> Dbm {
+    pub(super) fn loop_fallback_dbm(&self, env: &Env, base: &Dbm, body: ExprId) -> Dbm {
         let mut mutated_vars = HashSet::new();
         let mut resized_colls = HashSet::new();
         let mut has_open = false;
@@ -2894,256 +2847,6 @@ impl Checker<'_> {
             });
         }
         out
-    }
-
-    /// Pure read-only abstract step of `expr` on `dbm`. Returns `true` if normal fallthrough is reachable.
-    fn step_loop_expr(
-        &self,
-        env: &Env,
-        dbm: &mut Dbm,
-        expr: ExprId,
-        breaks: &mut Vec<Dbm>,
-        continues: &mut Vec<Dbm>,
-        depth: usize,
-    ) -> bool {
-        if dbm.unsat || depth >= MAX_LOOP_DEPTH {
-            if depth >= MAX_LOOP_DEPTH {
-                *dbm = self.loop_fallback_dbm(env, dbm, expr);
-            }
-            return !dbm.unsat;
-        }
-        let ast = self.ast(env.file);
-        match &ast.expr(expr).value {
-            Expr::Block { statements, .. } => {
-                let mut locals_in_block = Vec::new();
-                let mut reachable = true;
-                for &stmt_id in statements {
-                    if !reachable || dbm.unsat {
-                        break;
-                    }
-                    let stmt = ast.stmt(stmt_id);
-                    match &stmt.value.kind {
-                        StmtKind::Binding {
-                            pattern,
-                            value,
-                            fallback,
-                            ..
-                        } => {
-                            if let Some(v) = value {
-                                reachable =
-                                    self.step_loop_expr(env, dbm, *v, breaks, continues, depth);
-                            }
-                            if let Some(f) = fallback {
-                                let mut fb = dbm.clone();
-                                let _ =
-                                    self.step_loop_expr(env, &mut fb, *f, breaks, continues, depth);
-                            }
-                            if reachable
-                                && let Pattern::Binding(_, name) = &ast.pattern(*pattern).value
-                                && let Some(id) = self.resolve(name.span)
-                            {
-                                locals_in_block.push(id);
-                                if let Some(v) = value {
-                                    let target = Atom::Val(Place::local(id));
-                                    dbm.assign_via_temp(target, |d, t| {
-                                        self.constrain_expr(env, d, t, *v);
-                                    });
-                                }
-                            }
-                        }
-                        StmtKind::Expr(e) => {
-                            reachable = self.step_loop_expr(env, dbm, *e, breaks, continues, depth);
-                        }
-                        StmtKind::Defer(e) => {
-                            *dbm = self.loop_fallback_dbm(env, dbm, *e);
-                        }
-                        _ => {}
-                    }
-                }
-                if !locals_in_block.is_empty() {
-                    let set: HashSet<DefinitionId> = locals_in_block.into_iter().collect();
-                    dbm.project_out(|a| match a {
-                        Atom::Val(p) | Atom::Len(p) => set.contains(&p.root),
-                        _ => false,
-                    });
-                }
-                reachable
-            }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                let mut yes_dbm = dbm.clone();
-                let mut no_dbm = dbm.clone();
-                if let Condition::Expr(test) = condition {
-                    let _ = self.step_loop_expr(env, &mut yes_dbm, *test, breaks, continues, depth);
-                    no_dbm = yes_dbm.clone();
-                    self.relate_proofs_in_dbm(env, &mut yes_dbm, *test, true);
-                    self.relate_proofs_in_dbm(env, &mut no_dbm, *test, false);
-                }
-                let yes_falls =
-                    self.step_loop_expr(env, &mut yes_dbm, *yes, breaks, continues, depth);
-                let no_falls = if let Some(no_e) = no {
-                    self.step_loop_expr(env, &mut no_dbm, *no_e, breaks, continues, depth)
-                } else {
-                    true
-                };
-                match (yes_falls && !yes_dbm.unsat, no_falls && !no_dbm.unsat) {
-                    (true, true) => {
-                        *dbm = Dbm::join(&yes_dbm, &no_dbm);
-                        true
-                    }
-                    (true, false) => {
-                        *dbm = yes_dbm;
-                        true
-                    }
-                    (false, true) => {
-                        *dbm = no_dbm;
-                        true
-                    }
-                    (false, false) => false,
-                }
-            }
-            Expr::Binary { op, left, right }
-                if matches!(
-                    op.value.as_str(),
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
-                ) =>
-            {
-                let _ = self.step_loop_expr(env, dbm, *right, breaks, continues, depth);
-                self.step_assign_in_dbm(env, dbm, &op.value, *left, *right);
-                true
-            }
-            Expr::Call { callee, args } => {
-                for arg in args {
-                    let _ = self.step_loop_expr(env, dbm, arg.value, breaks, continues, depth);
-                }
-                let callee_id = match &ast.expr(*callee).value {
-                    Expr::Path(path) => self.resolve(path.span),
-                    _ => None,
-                };
-                if let Some(id) = callee_id {
-                    let intr = self.hir.intrinsic(id);
-                    if matches!(intr, Some(Intrinsic::ArrayPush | Intrinsic::ArrayInsert))
-                        && let Some(first) = args.first()
-                        && let Some(coll) = self.resolve_place(env, first.value)
-                        && !self.shared_live.contains(&coll.root)
-                    {
-                        let len_atom = Atom::Len(coll);
-                        dbm.assign_via_temp(len_atom.clone(), |d, t| {
-                            d.add_eq(t.clone(), len_atom, 1);
-                        });
-                        return true;
-                    }
-                    if self.is_length_preserving_callee(id) || intr == Some(Intrinsic::Len) {
-                        return true;
-                    }
-                    if (matches!(intr, Some(Intrinsic::ArrayPop | Intrinsic::ArrayRemove))
-                        || self.is_array_stdlib_callee(id, "pop_front"))
-                        && let Some(first) = args.first()
-                        && let Some(coll) = self.resolve_place(env, first.value)
-                        && !self.shared_live.contains(&coll.root)
-                    {
-                        let len_atom = Atom::Len(coll);
-                        let ge1 = dbm.lb(&len_atom).is_some_and(|l| l >= 1);
-                        dbm.assign_via_temp(len_atom.clone(), |d, t| {
-                            d.add_le(Atom::Zero, t.clone(), 0);
-                            if ge1 {
-                                d.add_eq(t.clone(), len_atom, -1);
-                            } else {
-                                d.add_le(t.clone(), len_atom, 0);
-                            }
-                        });
-                        return true;
-                    }
-                    if matches!(intr, Some(Intrinsic::Panic)) {
-                        return false;
-                    }
-                    // Known pure user/stdlib call: check callable effects/state if already declared.
-                    if !args
-                        .iter()
-                        .any(|a| matches!(a.mode, Mode::Mut | Mode::Shared))
-                        && let Some(sig) = self.callables.get(&id)
-                        && !sig.open_effects
-                        && !sig.direct_open_effects
-                        && !sig.has_open_effect_or_state_param()
-                        && sig.effect_vars.is_empty()
-                        && !sig.open_state
-                        && sig.effects.iter().all(|e| e == "io")
-                        && sig.state.is_empty()
-                    {
-                        return true;
-                    }
-                }
-                // Conservative invalidation for unknown / effectful / mutating calls.
-                let mut mutated_vars = HashSet::new();
-                let mut resized_colls = HashSet::new();
-                let mut has_open = false;
-                self.collect_loop_mutations(
-                    env,
-                    expr,
-                    &mut mutated_vars,
-                    &mut resized_colls,
-                    &mut has_open,
-                );
-                for coll in resized_colls {
-                    dbm.forget_matching(|a| matches!(a, Atom::Len(p) if p.root == coll));
-                }
-                if has_open {
-                    dbm.forget_matching(|a| match a {
-                        Atom::Val(p) | Atom::Len(p) => {
-                            self.live.contains(&p.root)
-                                && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
-                        }
-                        _ => false,
-                    });
-                }
-                true
-            }
-            Expr::Transfer { kind, value } => {
-                if let Some(v) = value {
-                    let _ = self.step_loop_expr(env, dbm, *v, breaks, continues, depth);
-                }
-                match kind {
-                    lang_syntax::syntax::Transfer::Break => breaks.push(dbm.clone()),
-                    lang_syntax::syntax::Transfer::Continue => continues.push(dbm.clone()),
-                    lang_syntax::syntax::Transfer::Return => {}
-                }
-                false
-            }
-            Expr::While { body: inner, .. } | Expr::For { body: inner, .. } => {
-                *dbm = self.loop_fallback_dbm(env, dbm, *inner);
-                true
-            }
-            Expr::Match { value, arms, .. } => {
-                let _ = self.step_loop_expr(env, dbm, *value, breaks, continues, depth);
-                let mut acc: Option<Dbm> = None;
-                for arm in arms {
-                    let mut arm_dbm = dbm.clone();
-                    if self.step_loop_expr(env, &mut arm_dbm, arm.body, breaks, continues, depth)
-                        && !arm_dbm.unsat
-                    {
-                        acc = Some(match acc {
-                            None => arm_dbm,
-                            Some(cur) => Dbm::join(&cur, &arm_dbm),
-                        });
-                    }
-                }
-                match acc {
-                    Some(joined) => {
-                        *dbm = joined;
-                        true
-                    }
-                    None => false,
-                }
-            }
-            Expr::Pipeline { value, target, .. } => {
-                let _ = self.step_loop_expr(env, dbm, *value, breaks, continues, depth);
-                let _ = self.step_loop_expr(env, dbm, *target, breaks, continues, depth);
-                *dbm = self.loop_fallback_dbm(env, dbm, expr);
-                true
-            }
-            _ => true,
-        }
     }
 
     fn step_assign_in_dbm(&self, env: &Env, dbm: &mut Dbm, op: &str, left: ExprId, right: ExprId) {
@@ -3384,19 +3087,25 @@ impl Checker<'_> {
                     self.collect_loop_mutations(env, *no, mutated_vars, resized_colls, has_open);
                 }
             }
-            Expr::While {
-                condition, body, ..
-            } => {
-                match condition {
-                    Condition::Expr(e) | Condition::Binding { value: e, .. } => {
-                        self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
-                    }
+            Expr::RecurLoop { inits, spec, body } => {
+                for init in inits {
+                    self.collect_loop_mutations(
+                        env,
+                        init.value,
+                        mutated_vars,
+                        resized_colls,
+                        has_open,
+                    );
+                }
+                for &h in &spec.helpers {
+                    self.collect_stmt_mutations(env, h, mutated_vars, resized_colls, has_open);
                 }
                 self.collect_loop_mutations(env, *body, mutated_vars, resized_colls, has_open);
             }
-            Expr::For { iterable, body, .. } => {
-                self.collect_loop_mutations(env, *iterable, mutated_vars, resized_colls, has_open);
-                self.collect_loop_mutations(env, *body, mutated_vars, resized_colls, has_open);
+            Expr::RecurJump { args } => {
+                for &arg in args {
+                    self.collect_loop_mutations(env, arg, mutated_vars, resized_colls, has_open);
+                }
             }
             Expr::Match { value, arms, .. } => {
                 self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
@@ -3411,6 +3120,53 @@ impl Checker<'_> {
                         resized_colls,
                         has_open,
                     );
+                }
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(b) => {
+                            self.collect_loop_mutations(
+                                env,
+                                *b,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                        }
+                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                            self.collect_loop_mutations(
+                                env,
+                                *value,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                            self.collect_loop_mutations(
+                                env,
+                                *body,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.collect_loop_mutations(
+                                env,
+                                *condition,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                            self.collect_loop_mutations(
+                                env,
+                                *body,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                        }
+                    }
                 }
             }
             Expr::Unary { value, .. }

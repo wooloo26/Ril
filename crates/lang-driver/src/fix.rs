@@ -668,7 +668,6 @@ fn containment_regression(
         Code::E0608,
         Code::E0616,
         Code::E0625,
-        Code::E0526,
         Code::E0523,
         Code::E0524,
         Code::E0409,

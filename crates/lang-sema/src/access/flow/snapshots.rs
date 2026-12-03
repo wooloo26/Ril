@@ -83,7 +83,10 @@ impl Datum {
         allocations.into_iter().collect()
     }
 
-    pub(super) fn compact_snapshot(&mut self, local_data: impl Fn(Span) -> bool + Copy) -> bool {
+    pub(in crate::access) fn compact_snapshot(
+        &mut self,
+        local_data: impl Fn(Span) -> bool + Copy,
+    ) -> bool {
         let mut plain = true;
         for member in self.members.values_mut() {
             plain &= member.compact_snapshot(local_data);
@@ -122,10 +125,10 @@ impl Datum {
         1 + self.roots.len() + self.members.values().map(Self::size).sum::<usize>()
     }
 
-    pub(in crate::access) fn is_pure_fresh_return(&self) -> bool {
+    pub(in crate::access) fn is_pure_fresh_return(&self, allow_internal_reads: bool) -> bool {
         self.requires_new
             && !self.creates_environment()
-            && !self.has_array_layout()
+            && !self.has_significant_array_layout(true)
             && self.all_linear().is_empty()
             && self.latent_effects.is_empty()
             && self.latent_operations.is_empty()
@@ -138,17 +141,17 @@ impl Datum {
             && self.invocations.is_empty()
             && self.capture_paths.is_empty()
             && self.origins().all(|origin| {
-                origin.region.instance != RegionInstance::Source
+                (allow_internal_reads || origin.region.instance != RegionInstance::Source)
                     && origin.callback_result.is_none()
                     && origin.snapshot_provider.is_none()
-                    && origin.storage_read.is_none()
+                    && (allow_internal_reads || origin.storage_read.is_none())
                     && origin.confined.is_none()
-                    && origin.entry_graph.is_none()
+                    && (allow_internal_reads || origin.entry_graph.is_none())
                     && origin.capture.is_none()
                     && !origin.call_scoped_access
                     && !origin.inherits_mode
-                    && origin.reception.is_empty()
-                    && (origin.new || origin.mode == Access::Immutable)
+                    && (allow_internal_reads || origin.reception.is_empty())
+                    && (allow_internal_reads || origin.new || origin.mode == Access::Immutable)
             })
     }
 
@@ -435,6 +438,17 @@ impl Datum {
         self.array_len.is_some()
             || self.roots.iter().any(|root| root.array_extent.is_some())
             || self.members.values().any(Self::has_array_layout)
+    }
+
+    fn has_significant_array_layout(&self, top_level: bool) -> bool {
+        let local_layout =
+            self.array_len.is_some() || self.roots.iter().any(|root| root.array_extent.is_some());
+        if local_layout && (top_level || !self.results().is_empty()) {
+            return true;
+        }
+        self.members
+            .values()
+            .any(|member| member.has_significant_array_layout(false))
     }
 
     pub(in crate::access) fn forget_collection_layout(&mut self) {

@@ -331,34 +331,33 @@ mod tests {
     }
 
     #[test]
-    fn format_preserves_inline_exit_proofs_on_same_line() {
+    fn format_preserves_dependent_types_ranges_and_guard_match() {
         let input = concat!(
-            "fn ensure_key(mut m: [str: int], k: str) -> () Proof::In<k, m> {\n",
-            "    m[k] = 1\n",
-            "}\n",
+            "type Nat = 0..\n",
+            "type Method = \"GET\" | \"POST\"\n",
             "\n",
-            "fn push_count(mut xs: []int, v: int) -> |> Proof::Positive Proof::NonEmpty<xs> {\n",
-            "    Array::push(mut xs, v)\n",
-            "    len(ref xs)\n",
-            "}\n",
-            "\n",
-            "fn ensure_very_long_map_key_and_keep_inline_proof_together(mut table: [str: int], key: str, fallback: int) -> () Proof::In<key, table> {\n",
-            "    table[key] = fallback\n",
+            "fn demo(mut xs: [mut; n]int, i: 0..n) -> (n + 1)\n",
+            "where\n",
+            "    -> (Len<xs> == n)\n",
+            "{\n",
+            "    match {\n",
+            "        i == 0 -> 1\n",
+            "        else -> xs[i]\n",
+            "    }\n",
             "}\n",
         );
         let formatted = fmt(input);
+        assert!(formatted.contains("type Nat = 0.."), "got:\n{formatted}");
         assert!(
-            formatted.contains("-> () Proof::In<k, m>"),
+            formatted.contains("type Method = \"GET\" | \"POST\""),
             "got:\n{formatted}"
         );
         assert!(
-            formatted.contains("-> |> Proof::Positive Proof::NonEmpty<xs>"),
+            formatted.contains("[mut; n]int, i: 0..n) -> (n + 1)"),
             "got:\n{formatted}"
         );
-        assert!(
-            formatted.contains("-> () Proof::In<key, table>"),
-            "long signature must keep inline exit proof on same line as return type:\n{formatted}"
-        );
+        assert!(formatted.contains("-> (Len<xs> == n)"), "got:\n{formatted}");
+        assert!(formatted.contains("match {"), "got:\n{formatted}");
     }
 
     #[test]

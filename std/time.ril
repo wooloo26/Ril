@@ -1,6 +1,6 @@
 -- Standard Time module: monotonic clock and thread sleep primitives plus helpers.
 
-use std/proof::Nat
+use std/core::Nat
 
 -- Returns monotonic milliseconds elapsed since an arbitrary process-local origin (`@io`).
 pub fn now_ms() @io -> |> Nat

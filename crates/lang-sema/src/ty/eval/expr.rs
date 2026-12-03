@@ -6,7 +6,7 @@ use lang_syntax::syntax::{
     self, Argument, Condition, Expr, ExprId, StmtKind, StringPart, Transfer,
 };
 
-use super::{Budget, Eval, Frame, Signal, Values, defect, none, nonstatic, optional_payload};
+use super::{Budget, Eval, Frame, Signal, defect, none, nonstatic, optional_payload};
 use crate::ty::{
     GenericValue, Value, arithmetic,
     check::{Checker, Env},
@@ -130,16 +130,11 @@ impl Checker<'_> {
                 match (op, a) {
                     ("&&", Value::Bool(false)) => Ok(Value::Bool(false)),
                     ("||", Value::Bool(true)) => Ok(Value::Bool(true)),
-                    ("??", Value::Tag(tag, mut values))
-                        if matches!(tag.as_str(), "Some" | "Ok") =>
-                    {
+                    ("??", Value::Tag(tag, mut values)) if tag == "Some" => {
                         Ok(values.pop().unwrap_or(Value::Unit))
                     }
                     ("??", Value::Tag(tag, _)) if tag == "None" => {
                         self.evaluate(env, slots, *right, fuel)
-                    }
-                    ("??", Value::Tag(tag, values)) if tag == "Err" => {
-                        self.eval_closure(env, slots, *right, values, span, fuel)
                     }
                     (operator, a) => {
                         let b = self.evaluate(env, slots, *right, fuel)?;
@@ -198,71 +193,88 @@ impl Checker<'_> {
                     Ok(Value::Unit)
                 }
             }
-            Expr::While {
-                condition, body, ..
-            } => {
-                while self.eval_condition(env, slots, condition, fuel)? {
+            Expr::RecurLoop { inits, body, .. } => {
+                let mut current_args = Vec::with_capacity(inits.len());
+                for init in inits {
+                    if let Expr::Range {
+                        start: Some(start),
+                        end: Some(end),
+                        ..
+                    } = ast.expr(init.value).value
+                    {
+                        let lo = self.evaluate(env, slots, start, fuel)?;
+                        let hi = self.evaluate(env, slots, end, fuel)?;
+                        current_args.push(super::RecurEvalArg::Range(lo, hi));
+                    } else {
+                        let val = self.evaluate(env, slots, init.value, fuel)?;
+                        current_args.push(super::RecurEvalArg::Value(val));
+                    }
+                }
+                loop {
                     fuel.step(span)?;
-                    match self.evaluate(env, slots, *body, fuel) {
-                        Err(Signal::Break) => break,
-                        Ok(_) | Err(Signal::Continue) => {}
-                        Err(signal) => return Err(signal),
+                    let mut iter_env = env.clone();
+                    let saved_locals = slots.locals.clone();
+                    for (init, arg) in inits.iter().zip(current_args.iter()) {
+                        match (&ast.pattern(init.pattern).value, arg) {
+                            (
+                                lang_syntax::syntax::Pattern::RangeBind { lo, hi, .. },
+                                super::RecurEvalArg::Range(lo_val, hi_val),
+                            ) => {
+                                if let Some(name) = lo
+                                    && let Some(id) = self.resolve(name.span)
+                                {
+                                    slots.locals.insert(id, lo_val.clone());
+                                }
+                                if let Some(name) = hi
+                                    && let Some(id) = self.resolve(name.span)
+                                {
+                                    slots.locals.insert(id, hi_val.clone());
+                                }
+                            }
+                            (_, super::RecurEvalArg::Value(val)) => {
+                                let subject = (val.clone(), None);
+                                let _ = self.bind_pattern_value(
+                                    &mut iter_env,
+                                    slots,
+                                    init.pattern,
+                                    &subject,
+                                    lang_syntax::syntax::Mode::Plain,
+                                )?;
+                            }
+                            _ => return Err(defect(span, "invalid recur state binding")),
+                        }
+                    }
+                    let outcome = self.evaluate(&mut iter_env, slots, *body, fuel);
+                    for (k, v) in saved_locals {
+                        slots.locals.entry(k).or_insert(v);
+                    }
+                    match outcome {
+                        Ok(result) => return Ok(result),
+                        Err(Signal::Recur(next)) => {
+                            current_args = next;
+                        }
+                        Err(other) => return Err(other),
                     }
                 }
-                Ok(Value::Unit)
             }
-            Expr::For {
-                iterable,
-                pattern,
-                body,
-                ..
-            } => {
-                if let Expr::Range {
-                    start: Some(start),
-                    end: Some(end),
-                    inclusive,
-                } = ast.expr(*iterable).value
-                {
-                    let Value::Int(mut current) = self.evaluate(env, slots, start, fuel)? else {
-                        return Err(defect(span, "range endpoint is not int"));
-                    };
-                    let Value::Int(end) = self.evaluate(env, slots, end, fuel)? else {
-                        return Err(defect(span, "range endpoint is not int"));
-                    };
-                    while current < end || inclusive && current == end {
-                        let value = Value::Int(current.clone());
-                        if !self.eval_loop(env, slots, *pattern, &value, *body, fuel)? {
-                            break;
-                        }
-                        current += 1;
-                    }
-                } else {
-                    let iterable_span = ast.expr(*iterable).span;
-                    let is_set = self.types.get(&iterable_span).is_some_and(|ty| {
-                        let norm = self.normalize(ty);
-                        match &norm {
-                            crate::ty::Ty::Draft(inner) => inner.is_set(self.hir),
-                            other => other.is_set(self.hir),
-                        }
-                    });
-                    let values = match self.evaluate(env, slots, *iterable, fuel)? {
-                        Value::Array(items) => items,
-                        Value::Map(entries) if is_set => {
-                            entries.into_iter().map(|(k, _)| k).collect()
-                        }
-                        Value::Map(entries) => entries
-                            .into_iter()
-                            .map(|(k, v)| Value::Tuple(vec![k, v]))
-                            .collect(),
-                        _ => return Err(defect(span, "value is not iterable")),
-                    };
-                    for value in values {
-                        if !self.eval_loop(env, slots, *pattern, &value, *body, fuel)? {
-                            break;
-                        }
+            Expr::RecurJump { args } => {
+                let mut next = Vec::with_capacity(args.len());
+                for &arg in args {
+                    if let Expr::Range {
+                        start: Some(start),
+                        end: Some(end),
+                        ..
+                    } = ast.expr(arg).value
+                    {
+                        let lo = self.evaluate(env, slots, start, fuel)?;
+                        let hi = self.evaluate(env, slots, end, fuel)?;
+                        next.push(super::RecurEvalArg::Range(lo, hi));
+                    } else {
+                        let val = self.evaluate(env, slots, arg, fuel)?;
+                        next.push(super::RecurEvalArg::Value(val));
                     }
                 }
-                Ok(Value::Unit)
+                Err(Signal::Recur(next))
             }
             Expr::Match {
                 value, arms, mode, ..
@@ -283,6 +295,48 @@ impl Checker<'_> {
                     }
                 }
                 Err(defect(span, "non-exhaustive static match"))
+            }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                for &stmt in helpers {
+                    if let StmtKind::Binding {
+                        pattern,
+                        storage,
+                        value: Some(value),
+                        ..
+                    } = &ast.stmt(stmt).value.kind
+                    {
+                        let subject = self.pattern_subject(env, slots, *value, fuel)?;
+                        let _ =
+                            self.bind_pattern_value(env, slots, *pattern, &subject, storage.mode)?;
+                    }
+                }
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(body) => {
+                            return self.evaluate(env, slots, *body, fuel);
+                        }
+                        lang_syntax::syntax::GuardArm::Let {
+                            mode,
+                            pattern,
+                            value,
+                            body,
+                        } => {
+                            let subject = self.pattern_subject(env, slots, *value, fuel)?;
+                            let mut local = env.clone();
+                            if self
+                                .bind_pattern_value(&mut local, slots, *pattern, &subject, *mode)?
+                            {
+                                return self.evaluate(&mut local, slots, *body, fuel);
+                            }
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            if self.evaluate(env, slots, *condition, fuel)? == Value::Bool(true) {
+                                return self.evaluate(env, slots, *body, fuel);
+                            }
+                        }
+                    }
+                }
+                Err(defect(span, "non-exhaustive static guard match"))
             }
             Expr::Call { callee, args } => self.eval_call(env, slots, *callee, args, span, fuel),
             Expr::Wrap { path, args } => self.eval_wrap(env, slots, path, args, span, fuel),
@@ -431,15 +485,14 @@ impl Checker<'_> {
                 }
                 Ok(Value::Str(text))
             }
-            Expr::Transfer { kind, value } => Err(match kind {
-                Transfer::Break => Signal::Break,
-                Transfer::Continue => Signal::Continue,
-                Transfer::Return => Signal::Return(if let Some(value) = value {
-                    self.evaluate(env, slots, *value, fuel)?
-                } else {
-                    Value::Unit
-                }),
-            }),
+            Expr::Transfer {
+                kind: Transfer::Return,
+                value,
+            } => Err(Signal::Return(if let Some(value) = value {
+                self.evaluate(env, slots, *value, fuel)?
+            } else {
+                Value::Unit
+            })),
             Expr::Closure { .. } | Expr::Accessor(_) => Ok(Value::Closure(Box::new(
                 crate::ty::value::StaticCallable::Closure {
                     file: env.file,
@@ -464,28 +517,6 @@ impl Checker<'_> {
             .iter()
             .map(|&id| self.evaluate(env, slots, id, fuel))
             .collect()
-    }
-
-    fn eval_loop(
-        &mut self,
-        env: &mut Env,
-        slots: &mut Frame,
-        pattern: syntax::PatternId,
-        value: &Value,
-        body: ExprId,
-        fuel: &mut Budget,
-    ) -> Eval<bool> {
-        fuel.step(self.ast(env.file).expr(body).span)?;
-        let mut bindings = Values::new();
-        if self.value_pattern(env, pattern, value, &mut bindings)? {
-            slots.locals.extend(bindings);
-            match self.evaluate(env, slots, body, fuel) {
-                Err(Signal::Break) => return Ok(false),
-                Ok(_) | Err(Signal::Continue) => {}
-                Err(signal) => return Err(signal),
-            }
-        }
-        Ok(true)
     }
 
     fn eval_condition(
@@ -524,18 +555,16 @@ impl Checker<'_> {
         let id = self
             .resolve(path.span)
             .ok_or_else(|| nonstatic(path.span))?;
-        if matches!(
-            env.phase,
-            crate::ty::check::Phase::TypeEval | crate::ty::check::Phase::Proof
-        ) && self.hir.definition(id).kind == DefinitionKind::Type
-            && self.is_bool_proof_tf_readonly(id)
+        if env.phase == crate::ty::check::Phase::TypeEval
+            && self.hir.definition(id).kind == DefinitionKind::Type
+            && self.is_value_type_fn_readonly(id)
         {
-            return self.eval_bool_type_fn(env, slots, id, path, fuel);
+            return self.eval_value_type_fn(env, slots, id, path, fuel);
         }
         self.eval_def(env, slots, id, path.span, fuel)
     }
 
-    fn eval_bool_type_fn(
+    fn eval_value_type_fn(
         &mut self,
         env: &mut Env,
         slots: &mut Frame,
@@ -547,7 +576,7 @@ impl Checker<'_> {
             return Err(Signal::Error(
                 Code::E0811,
                 path.span,
-                "static proof exceeded the evaluation budget",
+                "static type function exceeded the evaluation budget",
             ));
         }
         let def = self.hir.definition(id);
@@ -557,16 +586,84 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             return Err(nonstatic(path.span));
         };
-        let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
-            return Err(nonstatic(path.span));
-        };
-        let tf_params = tf_params.clone();
-        let tf_body = *tf_body;
         let angle_args: Vec<syntax::GenericArg> = path
             .segments
             .last()
             .map(|s| s.arguments.clone())
             .unwrap_or_default();
+        if let syntax::TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && let syntax::Type::Range {
+                start,
+                end,
+                inclusive,
+            } = &self.ast(def_file).ty(*ty_id).value
+        {
+            let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.first() else {
+                return Err(nonstatic(path.span));
+            };
+            let Value::Int(val) = self.evaluate(env, slots, *arg_expr, fuel)? else {
+                return Err(nonstatic(path.span));
+            };
+            let eval_bound = |e: syntax::ExprId| -> Option<num_bigint::BigInt> {
+                match &self.ast(def_file).expr(e).value {
+                    Expr::Literal(lit) => match super::super::literal(lit).ok()? {
+                        Value::Int(n) => Some(n),
+                        _ => None,
+                    },
+                    Expr::Unary { op, value } if op.value == "-" => {
+                        if let Expr::Literal(lit) = &self.ast(def_file).expr(*value).value
+                            && let Ok(Value::Int(n)) = super::super::literal(lit)
+                        {
+                            Some(-n)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= lo);
+            let hi_ok = end
+                .and_then(eval_bound)
+                .is_none_or(|hi| if *inclusive { val <= hi } else { val < hi });
+            return Ok(Value::Bool(lo_ok && hi_ok));
+        }
+        if matches!(
+            decl.definition,
+            syntax::TypeDefinition::BuiltinFunction(_, _)
+        ) {
+            let mut vals = Vec::new();
+            for arg in &angle_args {
+                match arg {
+                    syntax::GenericArg::Value(arg_expr) => {
+                        vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
+                    }
+                    syntax::GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_path)) =
+                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        vals.push(self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?);
+                    }
+                    _ => {}
+                }
+            }
+            let prim_name = match self.hir.intrinsic(id) {
+                Some(lang_hir::Intrinsic::ProofLen) => "len",
+                Some(lang_hir::Intrinsic::HasKey) => "has",
+                Some(lang_hir::Intrinsic::Pre) => "pre",
+                Some(lang_hir::Intrinsic::FloatIsNonNaN) => "is_non_nan",
+                Some(lang_hir::Intrinsic::FloatIsFinite) => "is_finite",
+                Some(lang_hir::Intrinsic::AllInBounds) => "all_in_bounds",
+                _ => return Err(nonstatic(path.span)),
+            };
+            return self.eval_primitive(env, prim_name, vals, path.span);
+        }
+        let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
+            return Err(nonstatic(path.span));
+        };
+        let tf_params = tf_params.clone();
+        let tf_body = *tf_body;
         let mut local = Env::new(def_file, def_scope);
         local.phase = crate::ty::check::Phase::TypeEval;
         local.caller_scope = Some(env.effective_scope());
@@ -585,6 +682,11 @@ impl Checker<'_> {
             for (idx, param) in value_params.iter().enumerate() {
                 let val = if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.get(idx) {
                     self.evaluate(env, slots, *arg_expr, fuel)?
+                } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
+                    && let Some((sub_id, sub_path)) =
+                        self.value_type_fn_in_type_arg(env.file, *ty_id)
+                {
+                    self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?
                 } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
                     self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
                 } else {

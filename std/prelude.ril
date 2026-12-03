@@ -1,19 +1,48 @@
 -- Standard Prelude module: top-level ambient facade for every Ril compilation unit.
--- Layer 6 of the standard library DAG.
+-- Layer 5 of the standard library DAG.
 
 pub use std/array
 pub use std/bytes
 pub use std/core::(
+    AllInBounds,
+    AtLeast,
+    AtLeastLen,
+    AtMost,
+    Between,
+    BetweenF,
     Derived,
+    Err,
+    Finite,
+    Has,
+    HasLen,
+    In,
+    InBounds,
+    InKey,
+    IsFinite,
+    IsNonNaN,
+    Len,
     LenTarget,
+    Nat,
+    NonEmpty,
+    NonNaN,
+    NonNegF,
+    NonZero,
+    NonZeroF,
     None,
     Ok,
     Option,
     Orderable,
     Ordering,
+    Positive,
+    PositiveF,
+    Pre,
+    Range,
     Result,
+    SameLen,
     Some,
-    Err,
+    TrueAtLeastLen,
+    UnitInterval,
+    WithinLen,
     assert,
     len,
     panic,
@@ -24,7 +53,6 @@ pub use std/math
 pub use std/meta
 pub use std/numeric
 pub use std/options
-pub use std/proof
 pub use std/results
 pub use std/set
 pub use std/set::Set

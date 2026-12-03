@@ -1,0 +1,662 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use super::{
+    Block, BlockId, Function, FunctionId, Instruction, Program, Register, Target, Terminator,
+};
+
+const MAX_INLINE_ROUNDS: usize = 4;
+const SMALL_CALLEE_BLOCKS: usize = 20;
+const MAX_CALLER_BLOCKS: usize = 600;
+const ALWAYS_INLINE_MAX_BLOCKS: usize = 120;
+
+/// Runs closure devirtualization, dead closure op elimination, and unwind-safe MIR inlining.
+pub(crate) fn inline_program(program: &mut Program) {
+    for _ in 0..MAX_INLINE_ROUNDS {
+        let mut changed = false;
+        for function in &mut program.functions {
+            changed |= devirtualize_closures(function);
+            changed |= eliminate_dead_closure_ops(function);
+        }
+        let recursive = find_recursive_functions(program);
+        let inlined = inline_pass(program, &recursive);
+        changed |= inlined;
+        if !changed {
+            break;
+        }
+        super::opt::optimize(program);
+    }
+    for function in &mut program.functions {
+        if devirtualize_closures(function) | eliminate_dead_closure_ops(function) {
+            // Re-run light cleanup when final devirtualization fires.
+        }
+    }
+}
+
+/// Rewrites `Target::Indirect` calls whose closure comes from a statically known
+/// `lrt_closure(FunctionAddress(fn_id), RawU64(arity), env)` into direct
+/// `Target::FunctionWithEnv { function: fn_id, environment: env }` calls.
+pub(crate) fn devirtualize_closures(function: &mut Function) -> bool {
+    let order = function.rpo();
+    let mut fn_addrs: HashMap<Register, FunctionId> = HashMap::new();
+    let mut raw_u64s: HashMap<Register, u64> = HashMap::new();
+    let mut known_closures: HashMap<Register, (FunctionId, usize, Register)> = HashMap::new();
+    let mut addr_of: HashMap<Register, (Register, Option<usize>)> = HashMap::new();
+    let mut env_of: HashMap<Register, Register> = HashMap::new();
+
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            match inst {
+                Instruction::FunctionAddress(fid) => {
+                    fn_addrs.insert(dst, *fid);
+                }
+                Instruction::RawU64(val) => {
+                    raw_u64s.insert(dst, *val);
+                }
+                _ => {}
+            }
+        }
+        if let Some(Terminator::Invoke {
+            target: Target::Runtime(sym),
+            arguments,
+            normal,
+            ..
+        }) = &block.terminator
+        {
+            let res = function
+                .blocks
+                .get(normal.0)
+                .and_then(|b| b.params.first().copied());
+            match (*sym, arguments.as_slice(), res) {
+                ("lrt_closure", [addr_r, arity_r, env_r], Some(clos_r)) => {
+                    if let (Some(&fid), Some(&arity)) =
+                        (fn_addrs.get(addr_r), raw_u64s.get(arity_r))
+                        && let Ok(arity_usize) = usize::try_from(arity)
+                    {
+                        known_closures.insert(clos_r, (fid, arity_usize, *env_r));
+                    }
+                }
+                ("lrt_closure_address", [clos_r, arity_r], Some(out_r)) => {
+                    let arity = raw_u64s.get(arity_r).and_then(|&v| usize::try_from(v).ok());
+                    addr_of.insert(out_r, (*clos_r, arity));
+                }
+                ("lrt_closure_environment", [clos_r], Some(out_r)) => {
+                    env_of.insert(out_r, *clos_r);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Propagate known closures across single-value Jump block parameters.
+    let mut incoming: BTreeMap<BlockId, Vec<Vec<Register>>> = BTreeMap::new();
+    for &bid in &order {
+        if let Some(Terminator::Jump(target, args)) = function
+            .blocks
+            .get(bid.0)
+            .and_then(|b| b.terminator.as_ref())
+        {
+            incoming.entry(*target).or_default().push(args.clone());
+        }
+    }
+    for _ in 0..4 {
+        let mut grew = false;
+        for (&bid, edges) in &incoming {
+            let Some(params) = function.blocks.get(bid.0).map(|b| b.params.clone()) else {
+                continue;
+            };
+            for (idx, param) in params.into_iter().enumerate() {
+                if known_closures.contains_key(&param) {
+                    continue;
+                }
+                let mut agreed: Option<(FunctionId, usize, Register)> = None;
+                let mut ok = !edges.is_empty();
+                for edge in edges {
+                    let Some(&arg) = edge.get(idx) else {
+                        ok = false;
+                        break;
+                    };
+                    if arg == param {
+                        continue;
+                    }
+                    let Some(&info) = known_closures.get(&arg) else {
+                        ok = false;
+                        break;
+                    };
+                    match agreed {
+                        None => agreed = Some(info),
+                        Some(prev) if prev == info => {}
+                        Some(_) => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok && let Some(info) = agreed {
+                    known_closures.insert(param, info);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut changed = false;
+    for &bid in &order {
+        let Some(block) = function.blocks.get_mut(bid.0) else {
+            continue;
+        };
+        if let Some(Terminator::Invoke {
+            target, arguments, ..
+        }) = &mut block.terminator
+            && let Target::Indirect {
+                address,
+                environment,
+            } = target
+            && let Some(&(clos_a, checked_arity)) = addr_of.get(address)
+            && let Some(&clos_e) = env_of.get(environment)
+            && clos_a == clos_e
+            && let Some(&(fid, arity, env_reg)) = known_closures.get(&clos_a)
+            && checked_arity.is_none_or(|a| a == arity)
+            && arguments.len() == arity
+        {
+            *target = Target::FunctionWithEnv {
+                function: fid,
+                environment: env_reg,
+            };
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Removes dead `lrt_closure`, `lrt_closure_address`, and `lrt_closure_environment` calls
+/// whose result register is never read anywhere in `function` and whose `normal` block has
+/// only a single predecessor.
+pub(crate) fn eliminate_dead_closure_ops(function: &mut Function) -> bool {
+    let mut changed = false;
+    for _ in 0..4 {
+        let order = function.rpo();
+        let mut used = BTreeSet::new();
+        let mut pred_count: HashMap<BlockId, usize> = HashMap::new();
+        for &bid in &order {
+            let Some(block) = function.blocks.get(bid.0) else {
+                continue;
+            };
+            for (_, inst) in &block.instructions {
+                inst.visit_reads(|r| {
+                    used.insert(r);
+                });
+            }
+            if let Some(term) = &block.terminator {
+                term.visit_reads(|r| {
+                    used.insert(r);
+                });
+                for succ in term.successors() {
+                    *pred_count.entry(succ).or_insert(0) += 1;
+                }
+            }
+        }
+        let mut round_changed = false;
+        for &bid in &order {
+            let dead_target = {
+                let Some(block) = function.blocks.get(bid.0) else {
+                    continue;
+                };
+                match &block.terminator {
+                    Some(Terminator::Invoke {
+                        target:
+                            Target::Runtime(
+                                "lrt_closure" | "lrt_closure_address" | "lrt_closure_environment",
+                            ),
+                        normal,
+                        ..
+                    }) if pred_count.get(normal).copied().unwrap_or(0) == 1 => {
+                        let normal_unused = function
+                            .blocks
+                            .get(normal.0)
+                            .is_some_and(|nb| nb.params.iter().all(|p| !used.contains(p)));
+                        normal_unused.then_some(*normal)
+                    }
+                    _ => None,
+                }
+            };
+            if let Some(normal) = dead_target {
+                if let Some(nb) = function.blocks.get_mut(normal.0) {
+                    nb.params.clear();
+                }
+                if let Some(block) = function.blocks.get_mut(bid.0) {
+                    block.terminator = Some(Terminator::Jump(normal, Vec::new()));
+                }
+                round_changed = true;
+                changed = true;
+            }
+        }
+        if !round_changed {
+            break;
+        }
+    }
+    changed
+}
+
+fn find_recursive_functions(program: &Program) -> BTreeSet<FunctionId> {
+    let n = program.functions.len();
+    let mut edges: Vec<BTreeSet<FunctionId>> = vec![BTreeSet::new(); n];
+    for (idx, func) in program.functions.iter().enumerate() {
+        for block in &func.blocks {
+            if let Some(Terminator::Invoke {
+                target:
+                    Target::Function(callee)
+                    | Target::FunctionWithEnv {
+                        function: callee, ..
+                    },
+                ..
+            }) = &block.terminator
+                && callee.0 < n
+                && let Some(adj) = edges.get_mut(idx)
+            {
+                adj.insert(*callee);
+            }
+        }
+    }
+    let mut recursive = BTreeSet::new();
+    for start in 0..n {
+        let mut visited = BTreeSet::new();
+        let mut stack: Vec<FunctionId> = edges
+            .get(start)
+            .map(|s| s.iter().copied().collect())
+            .unwrap_or_default();
+        while let Some(cur) = stack.pop() {
+            if cur.0 == start {
+                recursive.insert(FunctionId(start));
+                break;
+            }
+            if visited.insert(cur)
+                && let Some(adj) = edges.get(cur.0)
+            {
+                for &next in adj {
+                    stack.push(next);
+                }
+            }
+        }
+    }
+    recursive
+}
+
+pub(crate) fn is_root_fail_block(callee: &Function) -> bool {
+    let Some(b1) = callee.blocks.get(1) else {
+        return false;
+    };
+    if !b1.params.is_empty() {
+        return false;
+    }
+    match (b1.instructions.as_slice(), &b1.terminator) {
+        ([(r, Instruction::Handle(0))], Some(Terminator::Return(ret))) => r == ret,
+        _ => false,
+    }
+}
+
+fn function_uses_environment(func: &Function) -> bool {
+    func.blocks.iter().any(|b| {
+        b.instructions
+            .iter()
+            .any(|(_, inst)| matches!(inst, Instruction::Environment))
+    })
+}
+
+fn should_inline_callee(
+    caller: &Function,
+    callee: &Function,
+    callee_id: FunctionId,
+    caller_id: FunctionId,
+    recursive: &BTreeSet<FunctionId>,
+) -> bool {
+    if caller_id == callee_id || recursive.contains(&callee_id) {
+        return false;
+    }
+    if callee.blocks.len() < 2 || !is_root_fail_block(callee) {
+        return false;
+    }
+    if caller.blocks.len() + callee.blocks.len() > MAX_CALLER_BLOCKS {
+        return false;
+    }
+    if callee.inline_always {
+        return callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS;
+    }
+    callee.blocks.len() <= SMALL_CALLEE_BLOCKS
+}
+
+fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool {
+    let count = program.functions.len();
+    let mut any_changed = false;
+
+    for caller_idx in 0..count {
+        let caller_id = FunctionId(caller_idx);
+        let Some(order) = program.functions.get(caller_idx).map(Function::rpo) else {
+            continue;
+        };
+        for bid in order {
+            let site = {
+                let Some(caller) = program.functions.get(caller_idx) else {
+                    continue;
+                };
+                let Some(block) = caller.blocks.get(bid.0) else {
+                    continue;
+                };
+                match &block.terminator {
+                    Some(Terminator::Invoke {
+                        target: Target::Function(callee_id),
+                        arguments,
+                        normal,
+                        unwind,
+                        cleanup,
+                        ..
+                    }) => Some((
+                        *callee_id,
+                        None,
+                        arguments.clone(),
+                        *normal,
+                        *unwind,
+                        *cleanup,
+                    )),
+                    Some(Terminator::Invoke {
+                        target:
+                            Target::FunctionWithEnv {
+                                function: callee_id,
+                                environment,
+                            },
+                        arguments,
+                        normal,
+                        unwind,
+                        cleanup,
+                        ..
+                    }) => Some((
+                        *callee_id,
+                        Some(*environment),
+                        arguments.clone(),
+                        *normal,
+                        *unwind,
+                        *cleanup,
+                    )),
+                    _ => None,
+                }
+            };
+            let Some((callee_id, env_reg, arguments, normal, unwind, cleanup)) = site else {
+                continue;
+            };
+            // Never inline a `cleanup: true` invoke: codegen brackets the entire call with
+            // `lrt_cleanup_enter` / `lrt_cleanup_leave` to suspend/restore `rt.unwinding`.
+            if cleanup {
+                continue;
+            }
+            let eligible = {
+                let Some(caller) = program.functions.get(caller_idx) else {
+                    continue;
+                };
+                let Some(callee) = program.functions.get(callee_id.0) else {
+                    continue;
+                };
+                should_inline_callee(caller, callee, callee_id, caller_id, recursive)
+                    && callee.arity == arguments.len()
+                    && (env_reg.is_some() || !function_uses_environment(callee))
+                    && caller
+                        .blocks
+                        .get(normal.0)
+                        .is_some_and(|nb| nb.params.len() <= 1)
+            };
+            if !eligible {
+                continue;
+            }
+            let Some(callee_snapshot) = program.functions.get(callee_id.0).map(clone_function)
+            else {
+                continue;
+            };
+            let Some(caller_mut) = program.functions.get_mut(caller_idx) else {
+                continue;
+            };
+            inline_callsite(
+                caller_mut,
+                bid,
+                &callee_snapshot,
+                env_reg,
+                arguments,
+                normal,
+                unwind,
+                cleanup,
+            );
+            any_changed = true;
+        }
+    }
+    any_changed
+}
+
+pub(crate) fn clone_function(func: &Function) -> Function {
+    Function {
+        name: func.name.clone(),
+        symbol: func.symbol.clone(),
+        source_loc: func.source_loc,
+        arity: func.arity,
+        registers: func.registers,
+        reg_types: func.reg_types.clone(),
+        stack_slots: func.stack_slots,
+        inline_always: func.inline_always,
+        blocks: func
+            .blocks
+            .iter()
+            .map(|b| Block {
+                params: b.params.clone(),
+                instructions: b
+                    .instructions
+                    .iter()
+                    .map(|(r, i)| (*r, clone_instruction(i)))
+                    .collect(),
+                terminator: b.terminator.as_ref().map(clone_terminator),
+            })
+            .collect(),
+    }
+}
+
+pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
+    match inst {
+        Instruction::Handle(v) => Instruction::Handle(*v),
+        Instruction::ConstSmallInt(v) => Instruction::ConstSmallInt(*v),
+        Instruction::RawU64(v) => Instruction::RawU64(*v),
+        Instruction::Environment => Instruction::Environment,
+        Instruction::FunctionAddress(f) => Instruction::FunctionAddress(*f),
+        Instruction::Integer(b) => Instruction::Integer(b.clone()),
+        Instruction::Float(v) => Instruction::Float(*v),
+        Instruction::Text(b) => Instruction::Text(b.clone()),
+        Instruction::Bytes(b) => Instruction::Bytes(b.clone()),
+        Instruction::IntBinOp { op, left, right } => Instruction::IntBinOp {
+            op: *op,
+            left: *left,
+            right: *right,
+        },
+        Instruction::IntUnaryOp { op, value } => Instruction::IntUnaryOp {
+            op: *op,
+            value: *value,
+        },
+        Instruction::BoolNot(r) => Instruction::BoolNot(*r),
+        Instruction::StackLoad(s) => Instruction::StackLoad(*s),
+        Instruction::StackStore { slot, value } => Instruction::StackStore {
+            slot: *slot,
+            value: *value,
+        },
+    }
+}
+
+pub(crate) fn clone_terminator(term: &Terminator) -> Terminator {
+    match term {
+        Terminator::Unreachable => Terminator::Unreachable,
+        Terminator::Jump(b, args) => Terminator::Jump(*b, args.clone()),
+        Terminator::Branch { condition, yes, no } => Terminator::Branch {
+            condition: *condition,
+            yes: *yes,
+            no: *no,
+        },
+        Terminator::Invoke {
+            target,
+            arguments,
+            normal,
+            unwind,
+            cleanup,
+            keep_result,
+        } => Terminator::Invoke {
+            target: target.clone(),
+            arguments: arguments.clone(),
+            normal: *normal,
+            unwind: *unwind,
+            cleanup: *cleanup,
+            keep_result: *keep_result,
+        },
+        Terminator::Return(r) => Terminator::Return(*r),
+    }
+}
+
+/// Inlines `callee` directly into `caller` at `call_block`, returning the block map
+/// (`callee BlockId -> caller BlockId`, with `BlockId(1)` mapped to `unwind`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn inline_callsite(
+    caller: &mut Function,
+    call_block: BlockId,
+    callee: &Function,
+    env_reg: Option<Register>,
+    arguments: Vec<Register>,
+    normal: BlockId,
+    unwind: BlockId,
+    caller_cleanup: bool,
+) -> HashMap<BlockId, BlockId> {
+    let slot_offset = caller.stack_slots;
+    caller.stack_slots += callee.stack_slots;
+
+    // 1. Allocate fresh registers for every callee register (except Environment instructions,
+    //    which are mapped directly to `env_reg`).
+    let mut env_dsts = BTreeSet::new();
+    if env_reg.is_some() {
+        for block in &callee.blocks {
+            for &(dst, ref inst) in &block.instructions {
+                if matches!(inst, Instruction::Environment) {
+                    env_dsts.insert(dst);
+                }
+            }
+        }
+    }
+
+    let mut reg_map: Vec<Register> = Vec::with_capacity(callee.registers);
+    for idx in 0..callee.registers {
+        let old = Register(idx);
+        if env_dsts.contains(&old)
+            && let Some(env_r) = env_reg
+        {
+            reg_map.push(env_r);
+        } else {
+            let new_reg = Register(caller.registers);
+            caller.registers += 1;
+            let ty = callee.reg_types.get(idx).copied().unwrap_or_default();
+            caller.reg_types.push(ty);
+            reg_map.push(new_reg);
+        }
+    }
+    let map_reg = |r: Register| -> Register { reg_map.get(r.0).copied().unwrap_or(r) };
+
+    // 2. Allocate fresh blocks for every reachable callee block except `BlockId(1)` (mapped to `unwind`).
+    let reachable: BTreeSet<BlockId> = callee.rpo().into_iter().collect();
+    let mut block_map: HashMap<BlockId, BlockId> = HashMap::new();
+    block_map.insert(BlockId(1), unwind);
+    for &old_bid in &reachable {
+        if old_bid == BlockId(1) {
+            continue;
+        }
+        let new_bid = BlockId(caller.blocks.len());
+        caller.blocks.push(Block::default());
+        block_map.insert(old_bid, new_bid);
+    }
+
+    let normal_takes_result = caller
+        .blocks
+        .get(normal.0)
+        .is_some_and(|b| !b.params.is_empty());
+
+    // 3. Populate cloned blocks with remapped registers, blocks, and stack slots.
+    for &old_bid in &reachable {
+        if old_bid == BlockId(1) {
+            continue;
+        }
+        let Some(&new_bid) = block_map.get(&old_bid) else {
+            continue;
+        };
+        let Some(old_block) = callee.blocks.get(old_bid.0) else {
+            continue;
+        };
+        let params = old_block.params.iter().map(|&r| map_reg(r)).collect();
+        let mut instructions = Vec::with_capacity(old_block.instructions.len());
+        for (dst, inst) in &old_block.instructions {
+            if env_dsts.contains(dst) {
+                continue;
+            }
+            let mut cloned = clone_instruction(inst);
+            cloned.remap_reads(|r| *r = map_reg(*r));
+            match &mut cloned {
+                Instruction::StackLoad(s) => *s += slot_offset,
+                Instruction::StackStore { slot, .. } => *slot += slot_offset,
+                _ => {}
+            }
+            instructions.push((map_reg(*dst), cloned));
+        }
+        let terminator = old_block.terminator.as_ref().map(|term| {
+            let mut cloned = clone_terminator(term);
+            cloned.remap_reads(|r| *r = map_reg(*r));
+            match cloned {
+                Terminator::Return(ret_val) => {
+                    if normal_takes_result {
+                        Terminator::Jump(normal, vec![ret_val])
+                    } else {
+                        Terminator::Jump(normal, Vec::new())
+                    }
+                }
+                Terminator::Jump(t, args) => {
+                    let mapped_t = block_map.get(&t).copied().unwrap_or(unwind);
+                    Terminator::Jump(mapped_t, args)
+                }
+                Terminator::Branch { condition, yes, no } => Terminator::Branch {
+                    condition,
+                    yes: block_map.get(&yes).copied().unwrap_or(unwind),
+                    no: block_map.get(&no).copied().unwrap_or(unwind),
+                },
+                Terminator::Invoke {
+                    target,
+                    arguments: inv_args,
+                    normal: inv_norm,
+                    unwind: inv_unw,
+                    cleanup,
+                    keep_result,
+                } => Terminator::Invoke {
+                    target,
+                    arguments: inv_args,
+                    normal: block_map.get(&inv_norm).copied().unwrap_or(unwind),
+                    unwind: block_map.get(&inv_unw).copied().unwrap_or(unwind),
+                    cleanup: cleanup || caller_cleanup,
+                    keep_result,
+                },
+                Terminator::Unreachable => Terminator::Unreachable,
+            }
+        });
+        if let Some(dst_block) = caller.blocks.get_mut(new_bid.0) {
+            dst_block.params = params;
+            dst_block.instructions = instructions;
+            dst_block.terminator = terminator;
+        }
+    }
+
+    // 4. Replace callsite terminator with a direct jump into the cloned callee entry.
+    let entry_bid = block_map.get(&BlockId(0)).copied().unwrap_or(normal);
+    if let Some(cb) = caller.blocks.get_mut(call_block.0) {
+        cb.terminator = Some(Terminator::Jump(entry_bid, arguments));
+    }
+
+    block_map
+}

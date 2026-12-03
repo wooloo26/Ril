@@ -198,7 +198,7 @@ pub(super) struct LowerError {
 }
 
 /// An atom inside a call's instantiated return postcondition (stored per call `ExprId`).
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) enum ReturnAtom {
     /// Refers to the call's return value (or its `Some`/`Ok` payload when `is_payload` is true).
     SubjectVal(Vec<String>),
@@ -585,6 +585,122 @@ impl Checker<'_> {
                     reason: "expected a type function declaration",
                 });
             };
+            if let TypeDefinition::Data(ty_id) = &decl.definition
+                && decl.kind == syntax::TypeKind::Alias
+                && let Type::Range {
+                    start: lo,
+                    end: hi,
+                    inclusive,
+                } = &self.ast(file).ty(*ty_id).value
+            {
+                let subj = ProofAtom::Val(ProofPlace {
+                    param_idx: 0,
+                    path: Vec::new(),
+                    is_entry: false,
+                });
+                let mut parts = Vec::new();
+                let const_int = |e: ExprId| -> Option<i128> {
+                    match &self.ast(file).expr(e).value {
+                        Expr::Literal(lit) => match super::literal(lit).ok()? {
+                            Value::Int(n) => n.to_i128(),
+                            _ => None,
+                        },
+                        Expr::Unary { op, value } if op.value == "-" => {
+                            if let Expr::Literal(lit) = &self.ast(file).expr(*value).value
+                                && let Ok(Value::Int(n)) = super::literal(lit)
+                            {
+                                n.to_i128().and_then(i128::checked_neg)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                if let Some(lo_e) = lo
+                    && let Some(lo_c) = const_int(*lo_e)
+                {
+                    parts.push(ProofPred::DiffLe {
+                        lhs: None,
+                        rhs: Some(subj.clone()),
+                        bound: -lo_c,
+                    });
+                }
+                if let Some(hi_e) = hi
+                    && let Some(hi_c) = const_int(*hi_e)
+                {
+                    parts.push(ProofPred::DiffLe {
+                        lhs: Some(subj),
+                        rhs: None,
+                        bound: if *inclusive { hi_c } else { hi_c - 1 },
+                    });
+                }
+                return Ok(LoweredTypeFn {
+                    pred: ProofPred::and(parts),
+                    value_param_count: 1,
+                });
+            }
+            if let TypeDefinition::BuiltinFunction(params, _) = &decl.definition {
+                let param_count = params.iter().filter(|p| !p.bound.is_empty()).count();
+                let pred = match self.hir.intrinsic(tf_id) {
+                    Some(Intrinsic::HasKey) if param_count >= 2 => ProofPred::Contains {
+                        container: ProofAtom::Val(ProofPlace {
+                            param_idx: 0,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                        key: ProofAtom::Val(ProofPlace {
+                            param_idx: 1,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                        negated: false,
+                    },
+                    Some(Intrinsic::FloatIsNonNaN) if param_count >= 1 => ProofPred::FloatBound {
+                        atom: ProofAtom::Val(ProofPlace {
+                            param_idx: 0,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                        constraint: FloatConstraint::NonNaN,
+                        rhs: None,
+                        negated: false,
+                    },
+                    Some(Intrinsic::FloatIsFinite) if param_count >= 1 => ProofPred::FloatBound {
+                        atom: ProofAtom::Val(ProofPlace {
+                            param_idx: 0,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                        constraint: FloatConstraint::Finite,
+                        rhs: None,
+                        negated: false,
+                    },
+                    Some(Intrinsic::AllInBounds) if param_count >= 2 => ProofPred::AllInBounds {
+                        elems: ProofAtom::Val(ProofPlace {
+                            param_idx: 0,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                        target: ProofAtom::Val(ProofPlace {
+                            param_idx: 1,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }),
+                        negated: false,
+                    },
+                    _ => {
+                        return Err(LowerError {
+                            span,
+                            reason: "builtin type function is not a boolean proof predicate",
+                        });
+                    }
+                };
+                return Ok(LoweredTypeFn {
+                    value_param_count: param_count,
+                    pred,
+                });
+            }
             let TypeDefinition::Function(params, body) = &decl.definition else {
                 return Err(LowerError {
                     span,
@@ -1044,6 +1160,46 @@ impl Checker<'_> {
                             ProofPred::False
                         });
                     }
+                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr) {
+                        if intr == Intrinsic::HasKey
+                            && let [c_arg, k_arg] = val_args.as_slice()
+                            && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
+                            && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
+                        {
+                            return Ok(ProofPred::Contains {
+                                container: ProofAtom::Val(c_place),
+                                key: k_atom,
+                                negated: false,
+                            });
+                        }
+                        if matches!(intr, Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
+                            && let [x_arg] = val_args.as_slice()
+                            && let Some(x_place) = self.lower_tf_place(file, *x_arg, locals)
+                        {
+                            let constraint = if intr == Intrinsic::FloatIsFinite {
+                                FloatConstraint::Finite
+                            } else {
+                                FloatConstraint::NonNaN
+                            };
+                            return Ok(ProofPred::FloatBound {
+                                atom: ProofAtom::Val(x_place),
+                                constraint,
+                                rhs: None,
+                                negated: false,
+                            });
+                        }
+                        if intr == Intrinsic::AllInBounds
+                            && let [e_arg, t_arg] = val_args.as_slice()
+                            && let Some(e_place) = self.lower_tf_place(file, *e_arg, locals)
+                            && let Some(t_place) = self.lower_tf_place(file, *t_arg, locals)
+                        {
+                            return Ok(ProofPred::AllInBounds {
+                                elems: ProofAtom::Val(e_place),
+                                target: ProofAtom::Val(t_place),
+                                negated: false,
+                            });
+                        }
+                    }
                     if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
                         && let Some(stmt) = self.hir.definition(id).stmt
                         && matches!(
@@ -1053,7 +1209,21 @@ impl Checker<'_> {
                                 .value
                                 .kind,
                             StmtKind::Type(decl)
-                                if matches!(decl.definition, TypeDefinition::Function(_, _))
+                                if matches!(
+                                    decl.definition,
+                                    TypeDefinition::Function(_, _)
+                                        | TypeDefinition::BuiltinFunction(_, _)
+                                ) || matches!(
+                                    decl.definition,
+                                    TypeDefinition::Data(ty_id)
+                                        if decl.kind == syntax::TypeKind::Alias
+                                            && matches!(
+                                                self.ast(self.hir.definition(id).name.span.file)
+                                                    .ty(ty_id)
+                                                    .value,
+                                                Type::Range { .. }
+                                            )
+                                )
                         )
                     {
                         let sub = self.lower_type_fn_inner(id, stack)?;
@@ -1265,6 +1435,79 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn erased_pre_in_len_call(&self, file: FileId, expr: ExprId) -> Option<ExprId> {
+        let Expr::Path(path) = &self.ast(file).expr(expr).value else {
+            return None;
+        };
+        let id = self.resolve(path.span)?;
+        if self.hir.intrinsic(id) != Some(Intrinsic::ProofLen) {
+            return None;
+        }
+        let seg = path.segments.last()?;
+        let [arg] = seg.arguments.as_slice() else {
+            return None;
+        };
+        match arg {
+            syntax::GenericArg::Value(inner_expr) => {
+                let (_, Intrinsic::Pre, inner_args) =
+                    self.erased_type_fn_call(file, *inner_expr)?
+                else {
+                    return None;
+                };
+                inner_args.first().copied()
+            }
+            syntax::GenericArg::Type(ty_id) => {
+                let Type::Named(inner_path) = &self.ast(file).ty(*ty_id).value else {
+                    return None;
+                };
+                let inner_id = self.resolve(inner_path.span)?;
+                if self.hir.intrinsic(inner_id) != Some(Intrinsic::Pre) {
+                    return None;
+                }
+                let inner_seg = inner_path.segments.last()?;
+                let [syntax::GenericArg::Value(inner_arg)] = inner_seg.arguments.as_slice() else {
+                    return None;
+                };
+                Some(*inner_arg)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn erased_type_fn_call(
+        &self,
+        file: FileId,
+        expr: ExprId,
+    ) -> Option<(DefinitionId, Intrinsic, Vec<ExprId>)> {
+        let Expr::Path(path) = &self.ast(file).expr(expr).value else {
+            return None;
+        };
+        let id = self.resolve(path.span)?;
+        let intr = self.hir.intrinsic(id)?;
+        if !matches!(
+            intr,
+            Intrinsic::ProofLen
+                | Intrinsic::Pre
+                | Intrinsic::HasKey
+                | Intrinsic::FloatIsNonNaN
+                | Intrinsic::FloatIsFinite
+                | Intrinsic::AllInBounds
+        ) {
+            return None;
+        }
+        let seg = path.segments.last()?;
+        if seg.arguments.is_empty() {
+            return None;
+        }
+        let mut args = Vec::new();
+        for arg in &seg.arguments {
+            if let syntax::GenericArg::Value(e) = arg {
+                args.push(*e);
+            }
+        }
+        Some((id, intr, args))
+    }
+
     fn lower_tf_place(
         &self,
         file: FileId,
@@ -1277,6 +1520,13 @@ impl Checker<'_> {
                 self.lower_tf_place(file, *value, locals)
             }
             Expr::Path(path) => {
+                if let Some((_, Intrinsic::Pre, val_args)) = self.erased_type_fn_call(file, expr)
+                    && let [arg] = val_args.as_slice()
+                {
+                    let mut p = self.lower_tf_place(file, *arg, locals)?;
+                    p.is_entry = true;
+                    return Some(p);
+                }
                 let id = self.resolve(path.span)?;
                 match locals.get(&id)? {
                     TfLocal::Place(p) | TfLocal::FloatPlace(p) => Some(p.clone()),
@@ -1342,6 +1592,36 @@ impl Checker<'_> {
                 }),
             },
             Expr::Path(path) => {
+                if let Some(inner_arg) = self.erased_pre_in_len_call(file, expr)
+                    && let Some(mut p) = self.lower_tf_place(file, inner_arg, locals)
+                {
+                    p.is_entry = true;
+                    return Ok(LinExpr::Pos {
+                        atom: ProofAtom::Len(p),
+                        offset: 0,
+                    });
+                }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr) {
+                    if intr == Intrinsic::ProofLen
+                        && let [arg] = val_args.as_slice()
+                        && let Some(p) = self.lower_tf_place(file, *arg, locals)
+                    {
+                        return Ok(LinExpr::Pos {
+                            atom: ProofAtom::Len(p),
+                            offset: 0,
+                        });
+                    }
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                        && let Some(mut p) = self.lower_tf_place(file, *arg, locals)
+                    {
+                        p.is_entry = true;
+                        return Ok(LinExpr::Pos {
+                            atom: ProofAtom::Val(p),
+                            offset: 0,
+                        });
+                    }
+                }
                 let Some(id) = self.resolve(path.span) else {
                     return Err(LowerError {
                         span,
@@ -1451,7 +1731,18 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
             return None;
         };
-        let TypeDefinition::Function(tf_params, _) = &decl.definition else {
+        if let TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(
+                self.ast(def.name.span.file).ty(*ty_id).value,
+                Type::Range { .. }
+            )
+        {
+            return Some(Vec::new());
+        }
+        let (TypeDefinition::Function(tf_params, _)
+        | TypeDefinition::BuiltinFunction(tf_params, _)) = &decl.definition
+        else {
             return None;
         };
         let (_, Some(_), trailing) = partition_type_fn_params(tf_params) else {
@@ -1492,7 +1783,27 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
             return None;
         };
-        let TypeDefinition::Function(tf_params, _) = &decl.definition else {
+        if let TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(
+                self.ast(def.name.span.file).ty(*ty_id).value,
+                Type::Range { .. }
+            )
+        {
+            let angle_args = path
+                .segments
+                .last()
+                .map(|s| s.arguments.as_slice())
+                .unwrap_or(&[]);
+            let arg0 = match angle_args.first() {
+                Some(syntax::GenericArg::Value(expr)) => Some(*expr),
+                _ => None,
+            };
+            return Some((tf_id, vec![arg0]));
+        }
+        let (TypeDefinition::Function(tf_params, _)
+        | TypeDefinition::BuiltinFunction(tf_params, _)) = &decl.definition
+        else {
             return None;
         };
         let (_, Some(_), trailing) = partition_type_fn_params(tf_params) else {
@@ -1520,9 +1831,22 @@ impl Checker<'_> {
         let mut out = Vec::new();
         for wp in &sig.where_proofs {
             if wp.is_exit == is_exit
-                && let Some((tf_id, args)) = self.extract_where_proof(&wp.path)
+                && let syntax::RefinementPred::Named(path) = &wp.pred
+                && let Some((tf_id, args)) = self.extract_where_proof(path)
             {
                 out.push((tf_id, args, wp.span));
+            }
+        }
+        out
+    }
+
+    fn where_expr_proofs_of(&self, sig: &syntax::Signature, is_exit: bool) -> Vec<(ExprId, Span)> {
+        let mut out = Vec::new();
+        for wp in &sig.where_proofs {
+            if wp.is_exit == is_exit
+                && let syntax::RefinementPred::Expr(expr) = wp.pred
+            {
+                out.push((expr, wp.span));
             }
         }
         out
@@ -1534,13 +1858,24 @@ impl Checker<'_> {
 
     pub(super) fn param_static_proofs(
         &self,
-        _file: FileId,
+        file: FileId,
         param: &syntax::Parameter,
     ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
         let mut out = Vec::new();
         for guard in &param.guards {
             if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
                 out.push((tf_id, extra, guard.span));
+            }
+        }
+        if let Some(ty_id) = param.ty
+            && let Type::Refined(_, preds) = &self.ast(file).ty(ty_id).value
+        {
+            for pred in preds {
+                if let syntax::RefinementPred::Named(guard) = pred
+                    && let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
+                {
+                    out.push((tf_id, extra, guard.span));
+                }
             }
         }
         out
@@ -1569,6 +1904,10 @@ impl Checker<'_> {
             let Some(param_id) = self.resolve(name.span) else {
                 continue;
             };
+            if let Some(param_ty) = self.bindings.get(&param_id).cloned() {
+                let param_place = Place::local(param_id);
+                self.seed_ty_refinements(env, &param_place, &param_ty);
+            }
             for (tf_id, extra, _) in self.param_static_proofs(env.file, p) {
                 let Ok(lowered) = self.lower_type_fn(tf_id) else {
                     continue;
@@ -1608,6 +1947,9 @@ impl Checker<'_> {
                 scratch.forget_temps();
                 env.refinements.dbm = scratch;
             }
+        }
+        for (expr, _) in self.where_expr_proofs_of(&fun.signature, false) {
+            self.relate_proofs(env, expr, true);
         }
         // Seed call-entry ghost atoms (`EntryVal` / `EntryLen`) for parameters so `pre(...)`
         // postconditions can relate exit state to call-entry state at zero runtime cost.
@@ -1772,7 +2114,14 @@ impl Checker<'_> {
             }
             return;
         }
-        if env.return_proofs.is_empty() && env.exit_where_proofs.is_empty() {
+        let refined_return_ty = env.expected_return.as_ref().and_then(|r| {
+            let norm = self.normalize(r);
+            matches!(norm, Ty::Refined(..) | Ty::Literal(_)).then_some(norm)
+        });
+        if env.return_proofs.is_empty()
+            && env.exit_where_proofs.is_empty()
+            && refined_return_ty.is_none()
+        {
             return;
         }
         if let Some(e) = expr {
@@ -1974,23 +2323,49 @@ impl Checker<'_> {
             );
         }
 
-        let exit_where_proofs = exit_env.exit_where_proofs.clone();
-        for guard in exit_where_proofs {
-            let Some((tf_id, args)) = self.extract_where_proof(&guard) else {
-                continue;
-            };
-            let arg_vals: Vec<ProofArgVal> = args
-                .into_iter()
-                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                .collect();
-            self.verify_proof_obligation(
+        if let Some(expected_ret) = exit_env.expected_return.clone()
+            && let Some(ret_expr) = expr
+        {
+            self.verify_ty_refinements(
                 &mut exit_env,
-                tf_id,
-                &arg_vals,
+                ret_expr,
+                &expected_ret,
                 report_span,
-                guard.span,
-                "function exit does not satisfy static proof",
+                "return value does not satisfy refined type",
             );
+        }
+
+        let exit_where_proofs = exit_env.exit_where_proofs.clone();
+        for pred in exit_where_proofs {
+            match pred {
+                syntax::RefinementPred::Named(guard) => {
+                    let Some((tf_id, args)) = self.extract_where_proof(&guard) else {
+                        continue;
+                    };
+                    let arg_vals: Vec<ProofArgVal> = args
+                        .into_iter()
+                        .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                        .collect();
+                    self.verify_proof_obligation(
+                        &mut exit_env,
+                        tf_id,
+                        &arg_vals,
+                        report_span,
+                        guard.span,
+                        "function exit does not satisfy static proof",
+                    );
+                }
+                syntax::RefinementPred::Expr(pred_expr) => {
+                    let pred_span = self.ast(exit_env.file).expr(pred_expr).span;
+                    self.verify_expr_predicate(
+                        &mut exit_env,
+                        pred_expr,
+                        report_span,
+                        pred_span,
+                        "function exit does not satisfy where predicate",
+                    );
+                }
+            }
         }
     }
 
@@ -2222,6 +2597,87 @@ impl Checker<'_> {
         if had_static_proof && all_ok {
             self.proved_ops.insert(call_span);
         }
+        // Check first-class `Ty::Refined` / `Ty::Literal` on parameters & `RefinementPred::Expr` in `where`.
+        if let Some(call_sig) = self.callables.get(&callee_id).cloned() {
+            let mut param_bound_subst: HashMap<DefinitionId, super::BoundExpr> = HashMap::new();
+            // 1. Bind formal parameters to caller expressions/places.
+            for (&fid, &caller_expr) in &formal_to_caller {
+                if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
+                    param_bound_subst.insert(fid, b);
+                }
+            }
+            // 2. Bind implicit 0-quantity indices from determining parameter positions (e.g., `xs: [n]T` -> `n = Len(caller_xs)`).
+            for (idx, param) in call_sig.parameters.iter().enumerate() {
+                let Some(Some(caller_expr)) = arg_by_formal.get(idx) else {
+                    continue;
+                };
+                self.extract_implicit_index_bindings(
+                    env,
+                    &param.ty,
+                    *caller_expr,
+                    &mut param_bound_subst,
+                );
+            }
+            // 3. Verify each refined/literal parameter type against its caller argument!
+            let mut ref_all_ok = true;
+            let mut had_ref = false;
+            for (idx, param) in call_sig.parameters.iter().enumerate() {
+                let Some(Some(caller_expr)) = arg_by_formal.get(idx) else {
+                    continue;
+                };
+                let norm_param = self.normalize(&param.ty);
+                if matches!(norm_param, Ty::Refined(..) | Ty::Literal(_)) {
+                    had_ref = true;
+                    let arg_span = self.ast(env.file).expr(*caller_expr).span;
+                    let subst_ty = self.substitute_ty_bounds(&norm_param, &param_bound_subst);
+                    let prev_diags = self.diagnostics.len();
+                    self.verify_ty_refinements_with_code(
+                        env,
+                        *caller_expr,
+                        &subst_ty,
+                        arg_span,
+                        "argument does not satisfy refined type",
+                        failure_code,
+                    );
+                    if self.diagnostics.len() > prev_diags {
+                        ref_all_ok = false;
+                    }
+                }
+            }
+            // 4. Verify `where (expr)` entry predicates!
+            for wp in &fun.signature.where_proofs {
+                if !wp.is_exit
+                    && let syntax::RefinementPred::Expr(pred_expr) = &wp.pred
+                {
+                    had_ref = true;
+                    let mut scratch = env.refinements.dbm.clone();
+                    if let Some(pred) = self.lower_callee_expr_pred(
+                        env,
+                        &mut scratch,
+                        def_file,
+                        *pred_expr,
+                        &formal_to_caller,
+                        &param_bound_subst,
+                    ) && !scratch.entails(&pred)
+                    {
+                        ref_all_ok = false;
+                        let mut diag = Diagnostic::error(
+                            failure_code,
+                            call_span,
+                            "call does not satisfy static refinement predicate",
+                        );
+                        if !self.hir.is_stdlib_file(wp.span.file) {
+                            diag = diag.with_label(wp.span, "required by this where clause");
+                        }
+                        self.attach_proof_failure_notes(&mut diag, &scratch, &pred);
+                        self.diagnostics.push(diag);
+                    }
+                }
+            }
+            if had_ref && ref_all_ok {
+                self.proved_ops.insert(call_span);
+            }
+        }
     }
 
     pub(super) fn seed_call_return_proofs(
@@ -2242,15 +2698,36 @@ impl Checker<'_> {
         };
         let ret_proofs = self.return_static_proofs(def_file, &fun.signature);
         let exit_where_proofs = self.where_proofs_of(&fun.signature, true);
-        if ret_proofs.is_empty() && exit_where_proofs.is_empty() {
+        let exit_where_exprs: Vec<ExprId> = fun
+            .signature
+            .where_proofs
+            .iter()
+            .filter_map(|wp| {
+                if wp.is_exit
+                    && let syntax::RefinementPred::Expr(e) = &wp.pred
+                {
+                    Some(*e)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let call_sig = self.callables.get(&callee_id).cloned();
+        let ret_ty = call_sig.as_ref().map(|c| self.normalize(&c.result));
+        let ret_has_refinement = ret_ty
+            .as_ref()
+            .is_some_and(|r| matches!(r, Ty::Refined(..) | Ty::Literal(_)));
+        if ret_proofs.is_empty()
+            && exit_where_proofs.is_empty()
+            && exit_where_exprs.is_empty()
+            && !ret_has_refinement
+        {
             return;
         }
         let params = fun.signature.params.clone();
 
-        let is_fallible = self
-            .callables
-            .get(&callee_id)
-            .map(|c| self.normalize(&c.result))
+        let is_fallible = ret_ty
+            .as_ref()
             .is_some_and(|r| r.is_option(self.hir) || r.is_result(self.hir));
 
         let mut formal_to_caller: HashMap<DefinitionId, ExprId> = HashMap::new();
@@ -2264,6 +2741,69 @@ impl Checker<'_> {
         }
 
         let mut instantiated = Vec::new();
+        // Seed first-class return `Ty::Refined` / `Ty::Literal` (including `BoolSingleton` & `SingletonExpr`!).
+        if let Some(ref sig) = call_sig
+            && let Some(ref norm_ret) = ret_ty
+            && ret_has_refinement
+        {
+            let mut param_bound_subst: HashMap<DefinitionId, super::BoundExpr> = HashMap::new();
+            for (&fid, &caller_expr) in &formal_to_caller {
+                if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
+                    param_bound_subst.insert(fid, b);
+                }
+            }
+            for (idx, param) in sig.parameters.iter().enumerate() {
+                if let Some(Some(caller_expr)) = arg_by_formal.get(idx) {
+                    self.extract_implicit_index_bindings(
+                        env,
+                        &param.ty,
+                        *caller_expr,
+                        &mut param_bound_subst,
+                    );
+                }
+            }
+            self.collect_return_ty_call_proofs(
+                env,
+                def_file,
+                norm_ret,
+                &formal_to_caller,
+                &param_bound_subst,
+                &mut instantiated,
+            );
+        }
+        for e in exit_where_exprs {
+            let mut param_bound_subst: HashMap<DefinitionId, super::BoundExpr> = HashMap::new();
+            for (&fid, &caller_expr) in &formal_to_caller {
+                if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
+                    param_bound_subst.insert(fid, b);
+                }
+            }
+            if let Some(ref sig) = call_sig {
+                for (idx, param) in sig.parameters.iter().enumerate() {
+                    if let Some(Some(caller_expr)) = arg_by_formal.get(idx) {
+                        self.extract_implicit_index_bindings(
+                            env,
+                            &param.ty,
+                            *caller_expr,
+                            &mut param_bound_subst,
+                        );
+                    }
+                }
+            }
+            let mut scratch = env.refinements.dbm.clone();
+            if let Some(pred) = self.lower_callee_expr_pred(
+                env,
+                &mut scratch,
+                def_file,
+                e,
+                &formal_to_caller,
+                &param_bound_subst,
+            ) {
+                scratch.assume(&pred);
+                scratch.forget_temps();
+                env.refinements.dbm = scratch;
+            }
+        }
         for (tf_id, extra, _) in ret_proofs {
             let Ok(lowered) = self.lower_type_fn(tf_id) else {
                 continue;
@@ -2544,6 +3084,79 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             return true;
         };
+        if let TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && let Type::Range {
+                start,
+                end,
+                inclusive,
+            } = &self.ast(def_file).ty(*ty_id).value
+        {
+            if let Some(Value::Int(val)) = const_values.first() {
+                let eval_bound = |e: ExprId| -> Option<num_bigint::BigInt> {
+                    match &self.ast(def_file).expr(e).value {
+                        Expr::Literal(lit) => match super::literal(lit).ok()? {
+                            Value::Int(n) => Some(n),
+                            _ => None,
+                        },
+                        Expr::Unary { op, value } if op.value == "-" => {
+                            if let Expr::Literal(lit) = &self.ast(def_file).expr(*value).value
+                                && let Ok(Value::Int(n)) = super::literal(lit)
+                            {
+                                Some(-n)
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                };
+                let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= &lo);
+                let hi_ok = end
+                    .and_then(eval_bound)
+                    .is_none_or(|hi| if *inclusive { val <= &hi } else { val < &hi });
+                if !(lo_ok && hi_ok) {
+                    let tf_name = self.hir.definition(tf_id).name.value.clone();
+                    let mut diag = Diagnostic::error(
+                        failure_code,
+                        report_span,
+                        format!("{msg_prefix} '{tf_name}'"),
+                    );
+                    if !self.hir.is_stdlib_file(guard_span.file) {
+                        diag = diag.with_label(guard_span, "required by this static proof");
+                    }
+                    self.diagnostics.push(diag);
+                    return false;
+                }
+            }
+            return true;
+        }
+        if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _)) {
+            let prim_name = match self.hir.intrinsic(tf_id) {
+                Some(Intrinsic::HasKey) => "has",
+                Some(Intrinsic::FloatIsNonNaN) => "is_non_nan",
+                Some(Intrinsic::FloatIsFinite) => "is_finite",
+                Some(Intrinsic::AllInBounds) => "all_in_bounds",
+                _ => return true,
+            };
+            return match self.eval_primitive(env, prim_name, const_values, report_span) {
+                Ok(Value::Bool(true)) => true,
+                Ok(Value::Bool(false)) => {
+                    let tf_name = self.hir.definition(tf_id).name.value.clone();
+                    let mut diag = Diagnostic::error(
+                        failure_code,
+                        report_span,
+                        format!("{msg_prefix} '{tf_name}'"),
+                    );
+                    if !self.hir.is_stdlib_file(guard_span.file) {
+                        diag = diag.with_label(guard_span, "required by this static proof");
+                    }
+                    self.diagnostics.push(diag);
+                    false
+                }
+                _ => true,
+            };
+        }
         let TypeDefinition::Function(params, body) = &decl.definition else {
             return true;
         };
@@ -2927,6 +3540,45 @@ impl Checker<'_> {
                 None
             }
             Expr::Path(path) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                    if intr == Intrinsic::HasKey
+                        && let [c_arg, k_arg] = val_args.as_slice()
+                        && let Some(c_place) = self.resolve_place(env, *c_arg)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
+                    {
+                        return Some(ProofPred::Contains {
+                            container: Atom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
+                    }
+                    if matches!(intr, Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
+                        && let [x_arg] = val_args.as_slice()
+                        && let Some(x_place) = self.resolve_place(env, *x_arg)
+                    {
+                        return Some(ProofPred::FloatBound {
+                            atom: Atom::Val(x_place),
+                            constraint: if intr == Intrinsic::FloatIsFinite {
+                                FloatConstraint::Finite
+                            } else {
+                                FloatConstraint::NonNaN
+                            },
+                            rhs: None,
+                            negated: false,
+                        });
+                    }
+                    if intr == Intrinsic::AllInBounds
+                        && let [e_arg, t_arg] = val_args.as_slice()
+                        && let Some(e_place) = self.resolve_place(env, *e_arg)
+                        && let Some(t_place) = self.resolve_place(env, *t_arg)
+                    {
+                        return Some(ProofPred::AllInBounds {
+                            elems: Atom::Val(e_place),
+                            target: Atom::Val(t_place),
+                            negated: false,
+                        });
+                    }
+                }
                 if let Some(id) = self.resolve(path.span)
                     && let Some(Value::Bool(b)) = self.static_constant_value(id)
                 {
@@ -2970,6 +3622,52 @@ impl Checker<'_> {
                 _ => None,
             },
             Expr::Path(path) => {
+                if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+                    && let Some(p) = self.resolve_place(env, inner_arg)
+                {
+                    dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                    return Some(LinExpr::Pos {
+                        atom: Atom::EntryLen(p),
+                        offset: 0,
+                    });
+                }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                        && let Some(p) = self.resolve_place(env, *arg)
+                    {
+                        dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                        return Some(LinExpr::Pos {
+                            atom: Atom::EntryVal(p),
+                            offset: 0,
+                        });
+                    }
+                    if intr == Intrinsic::ProofLen
+                        && let [arg] = val_args.as_slice()
+                    {
+                        if let Some((_, Intrinsic::Pre, inner_args)) =
+                            self.erased_type_fn_call(env.file, *arg)
+                            && let [inner_arg] = inner_args.as_slice()
+                            && let Some(p) = self.resolve_place(env, *inner_arg)
+                        {
+                            dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::EntryLen(p),
+                                offset: 0,
+                            });
+                        }
+                        if let Some(p) = self.resolve_place(env, *arg) {
+                            dbm.ensure_atom(Atom::Len(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::Len(p),
+                                offset: 0,
+                            });
+                        }
+                        let t = dbm.fresh_temp();
+                        self.constrain_len_expr(env, dbm, &t, *arg);
+                        return Some(LinExpr::Pos { atom: t, offset: 0 });
+                    }
+                }
                 if let Some(id) = self.resolve(path.span)
                     && let Some(Value::Int(n)) = self.static_constant_value(id)
                     && let Some(c) = n.to_i128()
@@ -3166,6 +3864,15 @@ impl Checker<'_> {
             }
             ProofArgVal::Expr(e) => {
                 if pp.path.is_empty()
+                    && let Some((_, Intrinsic::Pre, val_args)) =
+                        self.erased_type_fn_call(env.file, *e)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(p) = self.resolve_place(env, *arg)
+                {
+                    dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                    return Some(Atom::EntryVal(p));
+                }
+                if pp.path.is_empty()
                     && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
                     && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
@@ -3245,6 +3952,15 @@ impl Checker<'_> {
                 Some(atom)
             }
             ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Some((_, Intrinsic::Pre, val_args)) =
+                        self.erased_type_fn_call(env.file, *e)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(p) = self.resolve_place(env, *arg)
+                {
+                    dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                    return Some(Atom::EntryLen(p));
+                }
                 if pp.path.is_empty()
                     && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
                     && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
@@ -4465,12 +5181,23 @@ impl Checker<'_> {
         }
 
         let mut param_proofs = Vec::new();
+        let resolved_params = signature
+            .params
+            .iter()
+            .map(|p| {
+                p.name
+                    .as_ref()
+                    .and_then(|n| self.resolve(n.span))
+                    .and_then(|id| self.bindings.get(&id).cloned())
+            })
+            .collect::<Vec<_>>();
         for (idx, param) in signature.params.iter().enumerate() {
-            let subject = TfLocal::Place(ProofPlace {
+            let subject_place = ProofPlace {
                 param_idx: idx,
                 path: Vec::new(),
                 is_entry: false,
-            });
+            };
+            let subject = TfLocal::Place(subject_place.clone());
             for guard in &param.guards {
                 if self.hir.resolve_static_proof_guard(guard).is_none() {
                     continue;
@@ -4483,11 +5210,23 @@ impl Checker<'_> {
                     false,
                 ));
             }
+            if let Some(Some(pty)) = resolved_params.get(idx) {
+                self.export_ty_refinements(
+                    pty,
+                    &subject_place,
+                    &param_locals,
+                    false,
+                    &mut param_proofs,
+                );
+            }
         }
 
         for wp in &signature.where_proofs {
-            if !wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
-                param_proofs.push(self.export_where_proof(file, &wp.path, &param_locals));
+            if !wp.is_exit
+                && let syntax::RefinementPred::Named(path) = &wp.pred
+                && self.hir.resolve_static_proof_guard(path).is_some()
+            {
+                param_proofs.push(self.export_where_proof(file, path, &param_locals));
             }
         }
 
@@ -4502,11 +5241,12 @@ impl Checker<'_> {
             });
 
         let mut return_proofs = Vec::new();
-        let ret_subject = TfLocal::Place(ProofPlace {
+        let ret_place = ProofPlace {
             param_idx: 0,
             path: Vec::new(),
             is_entry: false,
-        });
+        };
+        let ret_subject = TfLocal::Place(ret_place.clone());
         for guard in &signature.guards {
             if self.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
@@ -4519,9 +5259,19 @@ impl Checker<'_> {
                 is_fallible_return,
             ));
         }
+        self.export_ty_refinements(
+            &norm_res,
+            &ret_place,
+            &return_locals,
+            false,
+            &mut return_proofs,
+        );
         for wp in &signature.where_proofs {
-            if wp.is_exit && self.hir.resolve_static_proof_guard(&wp.path).is_some() {
-                return_proofs.push(self.export_where_proof(file, &wp.path, &return_locals));
+            if wp.is_exit
+                && let syntax::RefinementPred::Named(path) = &wp.pred
+                && self.hir.resolve_static_proof_guard(path).is_some()
+            {
+                return_proofs.push(self.export_where_proof(file, path, &return_locals));
             }
         }
         (param_proofs, return_proofs)
@@ -4556,23 +5306,27 @@ impl Checker<'_> {
     ) {
         let mut proofs = Vec::new();
         let empty = HashMap::new();
+        let subject_place = ProofPlace {
+            param_idx: 0,
+            path: Vec::new(),
+            is_entry: false,
+        };
         for guard in &decl.guards {
             if self.hir.resolve_static_proof_guard(guard).is_none() {
                 continue;
             }
-            let subject = TfLocal::Place(ProofPlace {
-                param_idx: 0,
-                path: Vec::new(),
-                is_entry: false,
-            });
+            let subject = TfLocal::Place(subject_place.clone());
             proofs.push(self.export_single_guard(file, guard, subject, &empty, false));
+        }
+        if let Some(rep) = self.nominal_layouts.get(&type_id).cloned() {
+            self.export_ty_refinements(&rep, &subject_place, &empty, false, &mut proofs);
         }
         if !proofs.is_empty() {
             self.exported_type_invariants.insert(type_id, proofs);
         }
     }
 
-    /// Verifies every static invariant `|> Guard` declared on `adt` against the constructor payload.
+    /// Verifies every static invariant `|> Guard` (or refined payload representation) declared on `adt` against the constructor payload.
     pub(super) fn verify_type_invariants(
         &mut self,
         env: &mut Env,
@@ -4580,6 +5334,18 @@ impl Checker<'_> {
         subject: ProofArgVal,
         report_span: Span,
     ) {
+        if let ProofArgVal::Expr(expr_id) = subject
+            && let Some(rep) = self.representation(env, adt)
+            && matches!(self.normalize(&rep), Ty::Refined(..) | Ty::Literal(_))
+        {
+            self.verify_ty_refinements(
+                env,
+                expr_id,
+                &rep,
+                report_span,
+                "constructor payload does not satisfy type invariant",
+            );
+        }
         let def = self.hir.definition(adt.definition);
         let Some(stmt) = def.stmt else { return };
         let def_file = def.name.span.file;
@@ -4770,10 +5536,22 @@ impl Checker<'_> {
                             sub.path.push("#inner".to_owned());
                             self.seed_type_invariants_rec(env, &sub, &rep_norm, depth + 1, seen);
                         }
+                        Ty::Refined(..) | Ty::Literal(_) => {
+                            let mut sub = place.clone();
+                            sub.path.push("#inner".to_owned());
+                            self.seed_ty_refinements(env, &sub, &rep_norm);
+                        }
                         _ => {}
                     }
                     seen.remove(&adt.definition);
                 }
+            }
+            Ty::Literal(_) => {
+                self.seed_ty_refinements(env, place, &norm);
+            }
+            Ty::Refined(ref base, _) => {
+                self.seed_ty_refinements(env, place, &norm);
+                self.seed_type_invariants_rec(env, place, base, depth + 1, seen);
             }
             Ty::Record(fields, _) => {
                 for (fname, m) in fields {
@@ -5169,14 +5947,28 @@ impl Checker<'_> {
             return;
         }
         for wp in invariants {
-            let Some((tf_id, args)) = self.extract_where_proof(&wp.path) else {
-                continue;
-            };
-            let arg_vals: Vec<ProofArgVal> = args
-                .into_iter()
-                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                .collect();
-            self.verify_proof_obligation(env, tf_id, &arg_vals, report_span, wp.span, msg_prefix);
+            match &wp.pred {
+                syntax::RefinementPred::Named(path) => {
+                    let Some((tf_id, args)) = self.extract_where_proof(path) else {
+                        continue;
+                    };
+                    let arg_vals: Vec<ProofArgVal> = args
+                        .into_iter()
+                        .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                        .collect();
+                    self.verify_proof_obligation(
+                        env,
+                        tf_id,
+                        &arg_vals,
+                        report_span,
+                        wp.span,
+                        msg_prefix,
+                    );
+                }
+                syntax::RefinementPred::Expr(expr) => {
+                    self.verify_expr_predicate(env, *expr, report_span, wp.span, msg_prefix);
+                }
+            }
         }
     }
 
@@ -5191,254 +5983,37 @@ impl Checker<'_> {
             return;
         }
         for wp in invariants {
-            let Some((tf_id, args)) = self.extract_where_proof(&wp.path) else {
-                continue;
-            };
-            let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                continue;
-            };
-            let arg_vals: Vec<ProofArgVal> = args
-                .into_iter()
-                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                .collect();
-            let mut scratch = dbm.clone();
-            if let Some(pred) =
-                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
-            {
-                scratch.assume(&pred);
-                scratch.forget_temps();
-                *dbm = scratch;
-            }
-        }
-    }
-
-    /// Splits a `proof rank` expression into lexicographic component expressions (`(a, b)` -> `[a, b]`, `x` -> `[x]`).
-    pub(super) fn rank_components(&self, file: FileId, rank_expr: ExprId) -> Vec<ExprId> {
-        match &self.ast(file).expr(rank_expr).value {
-            Expr::Tuple(items) if !items.is_empty() => items.clone(),
-            _ => vec![rank_expr],
-        }
-    }
-
-    /// Verifies each integer component of a `proof rank` expression is `>= 0` (well-founded below by 0)
-    /// and returns fresh snapshot atoms recording the entry/loop-head rank values.
-    pub(super) fn snapshot_and_verify_rank(
-        &mut self,
-        env: &mut Env,
-        rank_expr: ExprId,
-        report_span: Span,
-    ) -> Option<Vec<Atom>> {
-        if env.shadow {
-            return None;
-        }
-        let comps = self.rank_components(env.file, rank_expr);
-        let mut snaps = Vec::with_capacity(comps.len());
-        let mut ok = true;
-        for comp in comps {
-            let comp_span = self.ast(env.file).expr(comp).span;
-            let mut rank_env = env.clone();
-            rank_env.phase = Phase::Proof;
-            let ty = self.expr(&mut rank_env, comp, None);
-            let norm = self.normalize(&ty);
-            if matches!(norm, Ty::Int) {
-                let snap = env.refinements.dbm.fresh_temp();
-                let mut scratch = env.refinements.dbm.clone();
-                self.constrain_expr(env, &mut scratch, &snap, comp);
-                if !scratch.is_nonneg(&snap) {
-                    self.error(
-                        Code::E0323,
-                        comp_span.join(report_span),
-                        "termination measure component is not proved >= 0",
-                    );
-                    ok = false;
+            match &wp.pred {
+                syntax::RefinementPred::Named(path) => {
+                    let Some((tf_id, args)) = self.extract_where_proof(path) else {
+                        continue;
+                    };
+                    let Ok(lowered) = self.lower_type_fn(tf_id) else {
+                        continue;
+                    };
+                    let arg_vals: Vec<ProofArgVal> = args
+                        .into_iter()
+                        .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
+                        .collect();
+                    let mut scratch = dbm.clone();
+                    if let Some(pred) =
+                        self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+                    {
+                        scratch.assume(&pred);
+                        scratch.forget_temps();
+                        *dbm = scratch;
+                    }
                 }
-                let mut next_dbm = env.refinements.dbm.clone();
-                // For `hi - lo`, snapshot `hi` and `lo` into immutable temps so body mutations
-                // to `hi` / `lo` do not erase `old_snap == hi_old - lo_old`!
-                if let Expr::Binary { op, left, right } = &self.ast(env.file).expr(comp).value
-                    && op.value == "-"
-                {
-                    let hi_snap = next_dbm.fresh_temp();
-                    let lo_snap = next_dbm.fresh_temp();
-                    self.constrain_expr(env, &mut next_dbm, &hi_snap, *left);
-                    self.constrain_expr(env, &mut next_dbm, &lo_snap, *right);
-                    next_dbm.add_diff_eq(snap.clone(), hi_snap, lo_snap, 0);
-                } else {
-                    self.constrain_expr(env, &mut next_dbm, &snap, comp);
+                syntax::RefinementPred::Expr(expr) => {
+                    let mut scratch = dbm.clone();
+                    if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, *expr) {
+                        scratch.assume(&pred);
+                        scratch.forget_temps();
+                        *dbm = scratch;
+                    }
                 }
-                env.refinements.dbm = next_dbm;
-                snaps.push(snap);
-            } else if matches!(norm, Ty::Bool) {
-                let snap = env.refinements.dbm.fresh_temp();
-                snaps.push(snap);
-            } else if norm.contains_writable_member_schema() {
-                self.error(
-                    Code::E0323,
-                    comp_span,
-                    "structural 'proof rank' requires a deeply immutable type (mutable graphs may contain cycles)",
-                );
-                ok = false;
-            } else {
-                let snap = env.refinements.dbm.fresh_temp();
-                snaps.push(snap);
             }
         }
-        ok.then_some(snaps)
-    }
-
-    /// Verifies lexicographic strict decrease `(new_0, ..., new_{k-1}) < (old_0, ..., old_{k-1})`
-    /// against `env.refinements.dbm`.
-    pub(super) fn verify_rank_decrease(
-        &mut self,
-        env: &Env,
-        rank_expr: ExprId,
-        old_snaps: &[Atom],
-        report_span: Span,
-    ) -> bool {
-        if env.shadow || env.refinements.dbm.unsat {
-            return true;
-        }
-        let comps = self.rank_components(env.file, rank_expr);
-        if comps.len() != old_snaps.len() {
-            return false;
-        }
-        let mut scratch = env.refinements.dbm.clone();
-        // Fast exact check for single difference rank `hi - lo` (two-pointer / binary search):
-        // `(hi_new - lo_new) - (hi_old - lo_old) <= diff_ub(hi_new, hi_old) + diff_ub(lo_old, lo_new) <= -1`.
-        if let [only_comp] = comps.as_slice()
-            && let Expr::Binary { op, left, right } = &self.ast(env.file).expr(*only_comp).value
-            && op.value == "-"
-            && old_snaps.len() == 1
-            && let Some(old_snap) = old_snaps.first()
-        {
-            let new_t = scratch.fresh_temp();
-            self.constrain_expr(env, &mut scratch, &new_t, *only_comp);
-            if scratch.entails_le(&new_t, old_snap, -1) && scratch.is_nonneg(&new_t) {
-                return true;
-            }
-            // Also check via `diff_eq` recorded at snapshot time: `old_snap == hi_old - lo_old`.
-            let hi_new = scratch.fresh_temp();
-            let lo_new = scratch.fresh_temp();
-            self.constrain_expr(env, &mut scratch, &hi_new, *left);
-            self.constrain_expr(env, &mut scratch, &lo_new, *right);
-            if let Some((hi_old, lo_old)) = scratch.find_diff_eq_operands(old_snap)
-                && let (Some(d_hi), Some(d_lo)) = (
-                    scratch.diff_ub(&hi_new, &hi_old),
-                    scratch.diff_ub(&lo_old, &lo_new),
-                )
-                && d_hi.checked_add(d_lo).is_some_and(|sum| sum <= -1)
-                && scratch.entails_le(&lo_new, &hi_new, 0)
-            {
-                return true;
-            }
-        }
-        let mut new_atoms = Vec::with_capacity(comps.len());
-        for &comp in &comps {
-            let t = scratch.fresh_temp();
-            self.constrain_expr(env, &mut scratch, &t, comp);
-            new_atoms.push(t);
-        }
-        // Build lexicographic strict decrease predicate:
-        // `(new_0 < old_0) || (new_0 == old_0 && new_1 < old_1) || ...`
-        let mut disjuncts = Vec::with_capacity(comps.len());
-        let mut prefix_eqs = Vec::new();
-        for (new_a, old_a) in new_atoms.iter().zip(old_snaps.iter()) {
-            let mut branch = prefix_eqs.clone();
-            // `new_a - old_a <= -1` (strict decrease) AND `0 - new_a <= 0` (remains >= 0).
-            branch.push(ProofPred::diff_le(
-                Some(new_a.clone()),
-                Some(old_a.clone()),
-                -1,
-            ));
-            branch.push(ProofPred::diff_le(None, Some(new_a.clone()), 0));
-            disjuncts.push(ProofPred::and(branch));
-            prefix_eqs.push(ProofPred::diff_eq(
-                Some(new_a.clone()),
-                Some(old_a.clone()),
-                0,
-            ));
-        }
-        let goal = ProofPred::or(disjuncts);
-        if !scratch.entails(&goal) {
-            self.error(
-                Code::E0323,
-                report_span,
-                "termination measure 'proof rank' did not strictly decrease",
-            );
-            return false;
-        }
-        true
-    }
-
-    /// Checks a self-recursive call against the enclosing function's `proof rank`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn verify_recursive_rank_call(
-        &mut self,
-        env: &Env,
-        fn_id: DefinitionId,
-        rank_file: FileId,
-        formal_ids: &[Option<DefinitionId>],
-        rank_expr: ExprId,
-        arg_by_formal: &[Option<ExprId>],
-        call_span: Span,
-    ) -> bool {
-        if env.shadow || env.refinements.dbm.unsat || env.file != rank_file {
-            return true;
-        }
-        let _ = fn_id;
-        let comps = self.rank_components(rank_file, rank_expr);
-        let mut scratch = env.refinements.dbm.clone();
-        let mut old_atoms = Vec::with_capacity(comps.len());
-        let mut new_atoms = Vec::with_capacity(comps.len());
-        for &comp in &comps {
-            // Simple direct formal parameter rank `proof rank b` or `proof rank (m, n)`.
-            let Expr::Path(path) = &self.ast(rank_file).expr(comp).value else {
-                // Non-trivial expression rank: evaluate old directly, conservatively require simple param match.
-                return true;
-            };
-            let Some(param_def) = self.resolve(path.span) else {
-                return true;
-            };
-            let Some(formal_idx) = formal_ids.iter().position(|id| *id == Some(param_def)) else {
-                return true;
-            };
-            let Some(Some(arg_expr)) = arg_by_formal.get(formal_idx) else {
-                return true;
-            };
-            let old_a = Atom::Val(Place::local(param_def));
-            scratch.ensure_atom(old_a.clone());
-            let new_t = scratch.fresh_temp();
-            self.constrain_expr(env, &mut scratch, &new_t, *arg_expr);
-            old_atoms.push(old_a);
-            new_atoms.push(new_t);
-        }
-        let mut disjuncts = Vec::with_capacity(comps.len());
-        let mut prefix_eqs = Vec::new();
-        for (new_a, old_a) in new_atoms.iter().zip(old_atoms.iter()) {
-            let mut branch = prefix_eqs.clone();
-            branch.push(ProofPred::diff_le(
-                Some(new_a.clone()),
-                Some(old_a.clone()),
-                -1,
-            ));
-            branch.push(ProofPred::diff_le(None, Some(new_a.clone()), 0));
-            disjuncts.push(ProofPred::and(branch));
-            prefix_eqs.push(ProofPred::diff_eq(
-                Some(new_a.clone()),
-                Some(old_a.clone()),
-                0,
-            ));
-        }
-        let goal = ProofPred::or(disjuncts);
-        if !scratch.entails(&goal) {
-            self.error(
-                Code::E0323,
-                call_span,
-                "recursive call does not strictly decrease 'proof rank' termination measure",
-            );
-            return false;
-        }
-        true
     }
 
     fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
@@ -5513,5 +6088,1752 @@ impl Checker<'_> {
             return Some(TfLocal::Pred(pred));
         }
         self.lower_tf_key_const(file, expr).map(TfLocal::Const)
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. First-Class TypeRefinement Seeding, Verification & Decidable Lowering
+    // -------------------------------------------------------------------------
+
+    pub(super) fn bound_expr_to_lin(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        bound: &super::BoundExpr,
+    ) -> Option<LinExpr<Atom>> {
+        match bound {
+            super::BoundExpr::Const(c) => Some(LinExpr::Const(*c)),
+            super::BoundExpr::Place(p, off) => {
+                let a = Atom::Val(p.clone());
+                dbm.ensure_atom(a.clone());
+                Some(LinExpr::Pos {
+                    atom: a,
+                    offset: *off,
+                })
+            }
+            super::BoundExpr::Len(p, off) => {
+                let a = Atom::Len(p.clone());
+                dbm.ensure_atom(a.clone());
+                Some(LinExpr::Pos {
+                    atom: a,
+                    offset: *off,
+                })
+            }
+            super::BoundExpr::EntryVal(p, off) => {
+                let a = Atom::EntryVal(p.clone());
+                dbm.ensure_atom(a.clone());
+                Some(LinExpr::Pos {
+                    atom: a,
+                    offset: *off,
+                })
+            }
+            super::BoundExpr::EntryLen(p, off) => {
+                let a = Atom::EntryLen(p.clone());
+                dbm.ensure_atom(a.clone());
+                Some(LinExpr::Pos {
+                    atom: a,
+                    offset: *off,
+                })
+            }
+            super::BoundExpr::Expr(file, expr) if *file == env.file => {
+                self.lower_proof_expr_to_lin(env, dbm, *expr)
+            }
+            super::BoundExpr::Expr(..) => None,
+        }
+    }
+
+    fn bound_expr_to_check_operand(
+        &self,
+        bound: &super::BoundExpr,
+    ) -> Result<super::CheckOperand, Code> {
+        match bound {
+            super::BoundExpr::Const(c) => Ok(super::CheckOperand::Const(*c)),
+            super::BoundExpr::Place(p, off) if p.path.is_empty() => {
+                if self.hir.is_erased_index(p.root) {
+                    return Err(Code::E0817);
+                }
+                Ok(super::CheckOperand::Local(p.root, *off))
+            }
+            super::BoundExpr::Len(p, off) if p.path.is_empty() => {
+                if self.hir.is_erased_index(p.root) {
+                    return Err(Code::E0817);
+                }
+                Ok(super::CheckOperand::LenLocal(p.root, *off))
+            }
+            super::BoundExpr::Expr(file, expr) => Ok(super::CheckOperand::Expr(*file, *expr)),
+            super::BoundExpr::EntryVal(..) | super::BoundExpr::EntryLen(..) => Err(Code::E0364),
+            _ => Err(Code::E0364),
+        }
+    }
+
+    pub(super) fn seed_ty_refinements(&mut self, env: &mut Env, place: &Place, ty: &Ty) {
+        use num_traits::ToPrimitive;
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(c) = n.to_i128() {
+                    let a = Atom::Val(place.clone());
+                    env.refinements.dbm.add_eq(a, Atom::Zero, c);
+                }
+            }
+            Ty::Literal(Value::Bool(b)) => {
+                env.refinements.dbm.add_bool(place.clone(), *b);
+            }
+            Ty::Refined(base, refs) => {
+                self.seed_ty_refinements(env, place, base);
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let subj = LinExpr::Pos {
+                                atom: Atom::Val(place.clone()),
+                                offset: 0,
+                            };
+                            scratch.ensure_atom(Atom::Val(place.clone()));
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                            {
+                                scratch.assume(&pred);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(pred) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj,
+                                    hi_lin,
+                                )
+                            {
+                                scratch.assume(&pred);
+                            }
+                            scratch.forget_temps();
+                            env.refinements.dbm = scratch;
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let len_atom = Atom::Len(place.clone());
+                            scratch.ensure_atom(len_atom.clone());
+                            scratch.add_le(Atom::Zero, len_atom.clone(), 0);
+                            let subj = LinExpr::Pos {
+                                atom: len_atom,
+                                offset: 0,
+                            };
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                            {
+                                scratch.assume(&pred);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(pred) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj,
+                                    hi_lin,
+                                )
+                            {
+                                scratch.assume(&pred);
+                            }
+                            scratch.forget_temps();
+                            env.refinements.dbm = scratch;
+                        }
+                        super::TypeRefinement::SingletonExpr(bound) => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let subj = LinExpr::Pos {
+                                atom: Atom::Val(place.clone()),
+                                offset: 0,
+                            };
+                            scratch.ensure_atom(Atom::Val(place.clone()));
+                            if let Some(rhs) = self.bound_expr_to_lin(env, &mut scratch, bound)
+                                && let Some(pred) = LinExpr::compare("==", subj, rhs)
+                            {
+                                scratch.assume(&pred);
+                            }
+                            scratch.forget_temps();
+                            env.refinements.dbm = scratch;
+                        }
+                        super::TypeRefinement::ValueUnion(members) => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let subj = LinExpr::Pos {
+                                atom: Atom::Val(place.clone()),
+                                offset: 0,
+                            };
+                            let mut disj = Vec::new();
+                            for m in members {
+                                match m {
+                                    super::ValueUnionMember::Literal(Value::Int(n)) => {
+                                        if let Some(c) = n.to_i128()
+                                            && let Some(p) = LinExpr::compare(
+                                                "==",
+                                                subj.clone(),
+                                                LinExpr::Const(c),
+                                            )
+                                        {
+                                            disj.push(p);
+                                        }
+                                    }
+                                    super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let mut parts = Vec::new();
+                                        if let Some(lo_b) = lo
+                                            && let Some(lo_lin) =
+                                                self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                            && let Some(p) =
+                                                LinExpr::compare("<=", lo_lin, subj.clone())
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if let Some(hi_b) = hi
+                                            && let Some(hi_lin) =
+                                                self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                            && let Some(p) = LinExpr::compare(
+                                                if *inclusive { "<=" } else { "<" },
+                                                subj.clone(),
+                                                hi_lin,
+                                            )
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if !parts.is_empty() {
+                                            disj.push(ProofPred::and(parts));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !disj.is_empty() && disj.len() == members.len() {
+                                scratch.assume(&ProofPred::or(disj));
+                                scratch.forget_temps();
+                                env.refinements.dbm = scratch;
+                            }
+                        }
+                        super::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            ..
+                        } if *file == env.file => {
+                            let Ok(lowered) = self.lower_type_fn(*tf_id) else {
+                                continue;
+                            };
+                            let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                            arg_vals.push(ProofArgVal::Place(place.clone()));
+                            for opt in value_args {
+                                arg_vals.push(opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr));
+                            }
+                            let mut scratch = env.refinements.dbm.clone();
+                            if let Some(pred) = self.instantiate_proof_pred(
+                                env,
+                                &mut scratch,
+                                &lowered.pred,
+                                &arg_vals,
+                            ) {
+                                scratch.assume(&pred);
+                                scratch.forget_temps();
+                                env.refinements.dbm = scratch;
+                            }
+                        }
+                        super::TypeRefinement::ExprGuard { file, expr, .. }
+                            if *file == env.file =>
+                        {
+                            self.relate_proofs(env, *expr, true);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn verify_expr_predicate(
+        &mut self,
+        env: &mut Env,
+        pred_expr: ExprId,
+        report_span: Span,
+        guard_span: Span,
+        msg_prefix: &str,
+    ) {
+        if env.shadow || env.refinements.dbm.unsat {
+            return;
+        }
+        let mut scratch = env.refinements.dbm.clone();
+        if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr)
+            && !scratch.entails(&pred)
+        {
+            let mut diag = Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
+            if !self.hir.is_stdlib_file(guard_span.file) {
+                diag = diag.with_label(guard_span, "required by this refinement predicate");
+            }
+            self.attach_proof_failure_notes(&mut diag, &scratch, &pred);
+            self.diagnostics.push(diag);
+        }
+    }
+
+    pub(super) fn verify_ty_refinements(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        expected_ty: &Ty,
+        report_span: Span,
+        msg_prefix: &str,
+    ) {
+        self.verify_ty_refinements_with_code(
+            env,
+            expr,
+            expected_ty,
+            report_span,
+            msg_prefix,
+            Code::E0323,
+        );
+    }
+
+    pub(super) fn verify_ty_refinements_with_code(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        expected_ty: &Ty,
+        report_span: Span,
+        msg_prefix: &str,
+        failure_code: Code,
+    ) {
+        use num_traits::ToPrimitive;
+        if env.shadow || env.refinements.dbm.unsat {
+            return;
+        }
+        let norm = self.normalize(expected_ty);
+        match &norm {
+            Ty::Literal(expected_val) => {
+                let expr_span = self.ast(env.file).expr(expr).span;
+                if let Some(actual_val) = self.static_values.get(&expr_span) {
+                    if actual_val != expected_val {
+                        self.error(
+                            failure_code,
+                            report_span,
+                            format!(
+                                "{msg_prefix}: expected literal {}, got {}",
+                                super::render(expected_val),
+                                super::render(actual_val)
+                            ),
+                        );
+                    }
+                    return;
+                }
+                if let Expr::Literal(lit) = &self.ast(env.file).expr(expr).value
+                    && let Ok(actual_val) = super::literal(lit)
+                {
+                    if &actual_val != expected_val {
+                        self.error(
+                            failure_code,
+                            report_span,
+                            format!(
+                                "{msg_prefix}: expected literal {}, got {}",
+                                super::render(expected_val),
+                                super::render(&actual_val)
+                            ),
+                        );
+                    }
+                    return;
+                }
+                if let Value::Int(n) = expected_val
+                    && let Some(c) = n.to_i128()
+                {
+                    let mut scratch = env.refinements.dbm.clone();
+                    let a = self.expr_to_atom(env, &mut scratch, expr);
+                    let goal = ProofPred::diff_eq(Some(a), None, c);
+                    if !scratch.entails(&goal) {
+                        let mut diag = Diagnostic::error(
+                            failure_code,
+                            report_span,
+                            format!("{msg_prefix}: value is not proved equal to {c}"),
+                        );
+                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        self.diagnostics.push(diag);
+                    }
+                    return;
+                }
+                if let Some(actual_ty) = self.types.get(&expr_span)
+                    && matches!(self.normalize(actual_ty), Ty::Literal(v) if &v == expected_val)
+                {
+                    return;
+                }
+                self.error(
+                    failure_code,
+                    report_span,
+                    format!(
+                        "{msg_prefix}: value is not statically proved equal to {}",
+                        super::render(expected_val)
+                    ),
+                );
+            }
+            Ty::Refined(base, refs) => {
+                self.verify_ty_refinements_with_code(
+                    env,
+                    expr,
+                    base,
+                    report_span,
+                    msg_prefix,
+                    failure_code,
+                );
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                            let subj = LinExpr::Pos {
+                                atom: val_atom,
+                                offset: 0,
+                            };
+                            let mut goals = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj.clone())
+                            {
+                                goals.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj,
+                                    hi_lin,
+                                )
+                            {
+                                goals.push(p);
+                            }
+                            if !goals.is_empty() {
+                                let goal = ProofPred::and(goals);
+                                if !scratch.entails(&goal) {
+                                    let mut diag = Diagnostic::error(
+                                        failure_code,
+                                        report_span,
+                                        format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                    );
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let len_atom = scratch.fresh_temp();
+                            self.constrain_len_expr(env, &mut scratch, &len_atom, expr);
+                            let subj = LinExpr::Pos {
+                                atom: len_atom,
+                                offset: 0,
+                            };
+                            let mut goals = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj.clone())
+                            {
+                                goals.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj,
+                                    hi_lin,
+                                )
+                            {
+                                goals.push(p);
+                            }
+                            if !goals.is_empty() {
+                                let goal = ProofPred::and(goals);
+                                if !scratch.entails(&goal) {
+                                    let mut diag = Diagnostic::error(
+                                        failure_code,
+                                        report_span,
+                                        format!(
+                                            "{msg_prefix}: array length does not satisfy '{}'",
+                                            norm.display(self.hir)
+                                        ),
+                                    );
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                        }
+                        super::TypeRefinement::ValueUnion(members) => {
+                            let expr_span = self.ast(env.file).expr(expr).span;
+                            // Fast path: literal value directly in the union.
+                            let lit_val =
+                                self.static_values.get(&expr_span).cloned().or_else(|| {
+                                    if let Expr::Literal(lit) = &self.ast(env.file).expr(expr).value
+                                    {
+                                        super::literal(lit).ok()
+                                    } else {
+                                        None
+                                    }
+                                });
+                            if let Some(val) = lit_val {
+                                let matched = members.iter().any(|m| match m {
+                                    super::ValueUnionMember::Literal(lv) => lv == &val,
+                                    super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let Value::Int(n) = &val else { return false };
+                                        let Some(v) = n.to_i128() else { return false };
+                                        let lo_ok = match lo {
+                                            Some(super::BoundExpr::Const(l)) => v >= *l,
+                                            None => true,
+                                            _ => false,
+                                        };
+                                        let hi_ok = match hi {
+                                            Some(super::BoundExpr::Const(h)) => {
+                                                if *inclusive {
+                                                    v <= *h
+                                                } else {
+                                                    v < *h
+                                                }
+                                            }
+                                            None => true,
+                                            _ => false,
+                                        };
+                                        lo_ok && hi_ok
+                                    }
+                                });
+                                if !matched {
+                                    self.error(
+                                        failure_code,
+                                        report_span,
+                                        format!(
+                                            "{msg_prefix}: literal {} is not in '{}'",
+                                            super::render(&val),
+                                            norm.display(self.hir)
+                                        ),
+                                    );
+                                }
+                                continue;
+                            }
+                            if let Some(actual_ty) = self.types.get(&expr_span)
+                                && self.normalize(actual_ty) == norm
+                            {
+                                continue;
+                            }
+                            // Integer range/literal union via DBM.
+                            if **base == Ty::Int {
+                                let mut scratch = env.refinements.dbm.clone();
+                                let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                                let subj = LinExpr::Pos {
+                                    atom: val_atom,
+                                    offset: 0,
+                                };
+                                let mut disj = Vec::new();
+                                for m in members {
+                                    match m {
+                                        super::ValueUnionMember::Literal(Value::Int(n)) => {
+                                            if let Some(c) = n.to_i128()
+                                                && let Some(p) = LinExpr::compare(
+                                                    "==",
+                                                    subj.clone(),
+                                                    LinExpr::Const(c),
+                                                )
+                                            {
+                                                disj.push(p);
+                                            }
+                                        }
+                                        super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                            let mut parts = Vec::new();
+                                            if let Some(lo_b) = lo
+                                                && let Some(lo_lin) =
+                                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                                && let Some(p) =
+                                                    LinExpr::compare("<=", lo_lin, subj.clone())
+                                            {
+                                                parts.push(p);
+                                            }
+                                            if let Some(hi_b) = hi
+                                                && let Some(hi_lin) =
+                                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                                && let Some(p) = LinExpr::compare(
+                                                    if *inclusive { "<=" } else { "<" },
+                                                    subj.clone(),
+                                                    hi_lin,
+                                                )
+                                            {
+                                                parts.push(p);
+                                            }
+                                            if !parts.is_empty() {
+                                                disj.push(ProofPred::and(parts));
+                                            }
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                                if !disj.is_empty() {
+                                    let goal = ProofPred::or(disj);
+                                    if !scratch.entails(&goal) {
+                                        let mut diag = Diagnostic::error(
+                                            failure_code,
+                                            report_span,
+                                            format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                        );
+                                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                        self.diagnostics.push(diag);
+                                    }
+                                    continue;
+                                }
+                            }
+                            self.error(
+                                failure_code,
+                                report_span,
+                                format!(
+                                    "{msg_prefix}: value is not statically proved in '{}'",
+                                    norm.display(self.hir)
+                                ),
+                            );
+                        }
+                        super::TypeRefinement::SingletonExpr(bound) => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                            let subj = LinExpr::Pos {
+                                atom: val_atom,
+                                offset: 0,
+                            };
+                            if let Some(rhs) = self.bound_expr_to_lin(env, &mut scratch, bound)
+                                && let Some(goal) = LinExpr::compare("==", subj, rhs)
+                                && !scratch.entails(&goal)
+                            {
+                                let mut diag = Diagnostic::error(
+                                    failure_code,
+                                    report_span,
+                                    format!(
+                                        "{msg_prefix}: value is not proved equal to '{}'",
+                                        norm.display(self.hir)
+                                    ),
+                                );
+                                self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                self.diagnostics.push(diag);
+                            }
+                        }
+                        super::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            span,
+                            ..
+                        } if *file == env.file => {
+                            let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                            arg_vals.push(ProofArgVal::Expr(expr));
+                            for opt in value_args {
+                                arg_vals.push(opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr));
+                            }
+                            self.verify_proof_obligation(
+                                env,
+                                *tf_id,
+                                &arg_vals,
+                                report_span,
+                                *span,
+                                msg_prefix,
+                            );
+                        }
+                        super::TypeRefinement::ExprGuard {
+                            file,
+                            expr: pred_expr,
+                            span,
+                        } if *file == env.file => {
+                            self.verify_expr_predicate(
+                                env,
+                                *pred_expr,
+                                report_span,
+                                *span,
+                                msg_prefix,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn lower_ty_to_decidable_check(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        span: Span,
+    ) -> Result<super::DecidableCheck, Code> {
+        let _ = span;
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Literal(v) => Ok(super::DecidableCheck::EqLit(v.clone())),
+            Ty::Refined(base, refs) => {
+                let mut checks = Vec::new();
+                if matches!(base.as_ref(), Ty::Literal(_) | Ty::Refined(..)) {
+                    checks.push(self.lower_ty_to_decidable_check(env, base, span)?);
+                }
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            if let Some(lo_b) = lo {
+                                checks.push(super::DecidableCheck::IntGe(
+                                    self.bound_expr_to_check_operand(lo_b)?,
+                                ));
+                            }
+                            if let Some(hi_b) = hi {
+                                let op = self.bound_expr_to_check_operand(hi_b)?;
+                                checks.push(if *inclusive {
+                                    super::DecidableCheck::IntLe(op)
+                                } else {
+                                    super::DecidableCheck::IntLt(op)
+                                });
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            if lo == hi
+                                && *inclusive
+                                && let Some(exact) = lo
+                            {
+                                checks.push(super::DecidableCheck::LenEq(
+                                    self.bound_expr_to_check_operand(exact)?,
+                                ));
+                            } else {
+                                if let Some(lo_b) = lo {
+                                    checks.push(super::DecidableCheck::LenGe(
+                                        self.bound_expr_to_check_operand(lo_b)?,
+                                    ));
+                                }
+                                if let Some(hi_b) = hi {
+                                    let op = self.bound_expr_to_check_operand(hi_b)?;
+                                    checks.push(if *inclusive {
+                                        super::DecidableCheck::LenLe(op)
+                                    } else {
+                                        super::DecidableCheck::LenLt(op)
+                                    });
+                                }
+                            }
+                        }
+                        super::TypeRefinement::ValueUnion(members) => {
+                            let mut disj = Vec::new();
+                            for m in members {
+                                match m {
+                                    super::ValueUnionMember::Literal(v) => {
+                                        disj.push(super::DecidableCheck::EqLit(v.clone()));
+                                    }
+                                    super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let mut parts = Vec::new();
+                                        if let Some(lo_b) = lo {
+                                            parts.push(super::DecidableCheck::IntGe(
+                                                self.bound_expr_to_check_operand(lo_b)?,
+                                            ));
+                                        }
+                                        if let Some(hi_b) = hi {
+                                            let op = self.bound_expr_to_check_operand(hi_b)?;
+                                            parts.push(if *inclusive {
+                                                super::DecidableCheck::IntLe(op)
+                                            } else {
+                                                super::DecidableCheck::IntLt(op)
+                                            });
+                                        }
+                                        disj.push(super::DecidableCheck::And(parts));
+                                    }
+                                }
+                            }
+                            checks.push(super::DecidableCheck::Or(disj));
+                        }
+                        super::TypeRefinement::NamedGuard { tf_id, .. } => {
+                            let Ok(lowered) = self.lower_type_fn(*tf_id) else {
+                                return Err(Code::E0364);
+                            };
+                            if lowered_pred_has_non_decidable(&lowered.pred) {
+                                return Err(Code::E0364);
+                            }
+                            return Err(Code::E0364);
+                        }
+                        _ => return Err(Code::E0364),
+                    }
+                }
+                Ok(if checks.len() == 1 {
+                    checks.pop().unwrap_or(super::DecidableCheck::True)
+                } else {
+                    super::DecidableCheck::And(checks)
+                })
+            }
+            Ty::Adt(adt)
+                if matches!(adt.kind, super::AdtKind::Nominal | super::AdtKind::Opaque) =>
+            {
+                if !adt.is_transparent_in(self.hir, env.effective_scope()) {
+                    return Err(Code::E0364);
+                }
+                let Some(rep) = self.representation(env, adt) else {
+                    return Ok(super::DecidableCheck::True);
+                };
+                self.lower_ty_to_decidable_check(env, &rep, span)
+            }
+            _ => Ok(super::DecidableCheck::True),
+        }
+    }
+
+    pub(super) fn violates_mutable_refinement_invariance(
+        &mut self,
+        env: &Env,
+        actual: &Ty,
+        expected: &Ty,
+    ) -> bool {
+        let a = self.normalize(actual);
+        let b = self.normalize(expected);
+        let a_has = matches!(a, Ty::Refined(..) | Ty::Literal(_));
+        let b_has = matches!(b, Ty::Refined(..) | Ty::Literal(_));
+        if !a_has && !b_has {
+            return false;
+        }
+        // Passing an unrefined `[]T` to `mut xs: [n]T` where `n` is an implicit 0-quantity index
+        // instantiates `n = Len(xs)` without widening any invariant on the caller's array.
+        if let (Ty::Array(a_elem), Ty::Refined(b_base, b_refs)) = (&a, &b)
+            && let Ty::Array(b_elem) = b_base.as_ref()
+            && let [
+                super::TypeRefinement::ArrayLen {
+                    lo: Some(super::BoundExpr::Place(p1, 0)),
+                    hi: Some(super::BoundExpr::Place(p2, 0)),
+                    inclusive: true,
+                },
+            ] = b_refs.as_slice()
+            && p1 == p2
+            && p1.path.is_empty()
+            && self.hir.is_erased_index(p1.root)
+        {
+            return !self.equiv(env, &a_elem.ty, &b_elem.ty);
+        }
+        // Similarly passing `[5]T` to `mut xs: [n]T` where `n` is an implicit 0-quantity index.
+        if let (Ty::Refined(a_base, a_refs), Ty::Refined(b_base, b_refs)) = (&a, &b)
+            && let (Ty::Array(a_elem), Ty::Array(b_elem)) = (a_base.as_ref(), b_base.as_ref())
+            && a_refs
+                .iter()
+                .any(|r| matches!(r, super::TypeRefinement::ArrayLen { .. }))
+            && let [
+                super::TypeRefinement::ArrayLen {
+                    lo: Some(super::BoundExpr::Place(p1, 0)),
+                    hi: Some(super::BoundExpr::Place(p2, 0)),
+                    inclusive: true,
+                },
+            ] = b_refs.as_slice()
+            && p1 == p2
+            && p1.path.is_empty()
+            && self.hir.is_erased_index(p1.root)
+        {
+            return !self.equiv(env, &a_elem.ty, &b_elem.ty);
+        }
+        !self.equiv(env, &a, &b)
+    }
+
+    pub(super) fn caller_expr_to_bound(&self, env: &Env, expr: ExprId) -> Option<super::BoundExpr> {
+        if let Some(c) = self.const_int_in_dbm(env, &env.refinements.dbm, expr) {
+            return Some(super::BoundExpr::Const(c));
+        }
+        if let Some(p) = self.resolve_place(env, expr) {
+            return Some(super::BoundExpr::Place(p, 0));
+        }
+        Some(super::BoundExpr::Expr(env.file, expr))
+    }
+
+    pub(super) fn extract_implicit_index_bindings(
+        &self,
+        env: &Env,
+        param_ty: &Ty,
+        caller_expr: ExprId,
+        out: &mut HashMap<DefinitionId, super::BoundExpr>,
+    ) {
+        let norm = self.normalize(param_ty);
+        let Ty::Refined(base, refs) = norm else {
+            return;
+        };
+        for r in &refs {
+            match r {
+                super::TypeRefinement::ArrayLen {
+                    lo: Some(super::BoundExpr::Place(p1, 0)),
+                    hi: Some(super::BoundExpr::Place(p2, 0)),
+                    inclusive: true,
+                } if p1 == p2 && p1.path.is_empty() && self.hir.is_erased_index(p1.root) => {
+                    if !out.contains_key(&p1.root) {
+                        if let Some(n) = self.literal_collection_len(env, caller_expr) {
+                            out.insert(p1.root, super::BoundExpr::Const(n as i128));
+                        } else if let Some(place) = self.resolve_place(env, caller_expr) {
+                            out.insert(p1.root, super::BoundExpr::Len(place, 0));
+                        } else if let Some(actual_ty) = self
+                            .types
+                            .get(&self.ast(env.file).expr(caller_expr).span)
+                            .map(|t| self.normalize(t))
+                            && let Ty::Refined(_, a_refs) = actual_ty
+                        {
+                            for ar in a_refs {
+                                if let super::TypeRefinement::ArrayLen {
+                                    lo: Some(lo_b),
+                                    hi: Some(hi_b),
+                                    inclusive: true,
+                                } = ar
+                                    && lo_b == hi_b
+                                {
+                                    out.insert(p1.root, lo_b);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                super::TypeRefinement::SingletonExpr(super::BoundExpr::Place(p, 0))
+                    if p.path.is_empty() && self.hir.is_erased_index(p.root) =>
+                {
+                    if !out.contains_key(&p.root)
+                        && let Some(b) = self.caller_expr_to_bound(env, caller_expr)
+                    {
+                        out.insert(p.root, b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Also extract inner dimension index from `[m][n]T` when caller is `[m_c][n_c]T`!
+        if let Ty::Array(elem_param) = base.as_ref()
+            && let Some(actual_ty) = self
+                .types
+                .get(&self.ast(env.file).expr(caller_expr).span)
+                .map(|t| self.normalize(t))
+            && let Ty::Array(actual_elem) = actual_ty.erased_base()
+            && let Ty::Refined(_, inner_param_refs) = self.normalize(&elem_param.ty)
+            && let Ty::Refined(_, inner_actual_refs) = self.normalize(&actual_elem.ty)
+        {
+            for r in &inner_param_refs {
+                if let super::TypeRefinement::ArrayLen {
+                    lo: Some(super::BoundExpr::Place(p1, 0)),
+                    hi: Some(super::BoundExpr::Place(p2, 0)),
+                    inclusive: true,
+                } = r
+                    && p1 == p2
+                    && p1.path.is_empty()
+                    && self.hir.is_erased_index(p1.root)
+                    && !out.contains_key(&p1.root)
+                {
+                    for ar in &inner_actual_refs {
+                        if let super::TypeRefinement::ArrayLen {
+                            lo: Some(lo_b),
+                            hi: Some(hi_b),
+                            inclusive: true,
+                        } = ar
+                            && lo_b == hi_b
+                        {
+                            out.insert(p1.root, lo_b.clone());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn substitute_bound(
+        bound: &super::BoundExpr,
+        subst: &HashMap<DefinitionId, super::BoundExpr>,
+    ) -> super::BoundExpr {
+        match bound {
+            super::BoundExpr::Place(p, off) if p.path.is_empty() => {
+                if let Some(repl) = subst.get(&p.root) {
+                    match repl {
+                        super::BoundExpr::Const(c) => {
+                            super::BoundExpr::Const(c.saturating_add(*off))
+                        }
+                        super::BoundExpr::Place(rp, roff) => {
+                            super::BoundExpr::Place(rp.clone(), roff.saturating_add(*off))
+                        }
+                        super::BoundExpr::Len(rp, roff) => {
+                            super::BoundExpr::Len(rp.clone(), roff.saturating_add(*off))
+                        }
+                        other => other.clone(),
+                    }
+                } else {
+                    bound.clone()
+                }
+            }
+            super::BoundExpr::Len(p, off) if p.path.is_empty() => {
+                if let Some(super::BoundExpr::Place(rp, 0)) = subst.get(&p.root) {
+                    super::BoundExpr::Len(rp.clone(), *off)
+                } else {
+                    bound.clone()
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn substitute_ty_bounds(&self, ty: &Ty, subst: &HashMap<DefinitionId, super::BoundExpr>) -> Ty {
+        if subst.is_empty() {
+            return ty.clone();
+        }
+        match self.normalize(ty) {
+            Ty::Refined(base, refs) => {
+                let new_base = self.substitute_ty_bounds(&base, subst);
+                let new_refs = refs
+                    .into_iter()
+                    .map(|r| match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            super::TypeRefinement::IntRange {
+                                lo: lo.as_ref().map(|b| Self::substitute_bound(b, subst)),
+                                hi: hi.as_ref().map(|b| Self::substitute_bound(b, subst)),
+                                inclusive,
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            super::TypeRefinement::ArrayLen {
+                                lo: lo.as_ref().map(|b| Self::substitute_bound(b, subst)),
+                                hi: hi.as_ref().map(|b| Self::substitute_bound(b, subst)),
+                                inclusive,
+                            }
+                        }
+                        super::TypeRefinement::SingletonExpr(b) => {
+                            super::TypeRefinement::SingletonExpr(Self::substitute_bound(&b, subst))
+                        }
+                        super::TypeRefinement::ValueUnion(members) => {
+                            super::TypeRefinement::ValueUnion(
+                                members
+                                    .into_iter()
+                                    .map(|m| match m {
+                                        super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                            super::ValueUnionMember::IntRange {
+                                                lo: lo
+                                                    .as_ref()
+                                                    .map(|b| Self::substitute_bound(b, subst)),
+                                                hi: hi
+                                                    .as_ref()
+                                                    .map(|b| Self::substitute_bound(b, subst)),
+                                                inclusive,
+                                            }
+                                        }
+                                        other => other,
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        other => other,
+                    })
+                    .collect();
+                Ty::Refined(Box::new(new_base), new_refs)
+            }
+            other => other,
+        }
+    }
+
+    fn bound_expr_to_return_lin(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        bound: &super::BoundExpr,
+    ) -> Option<LinExpr<ReturnAtom>> {
+        let lin = self.bound_expr_to_lin(env, dbm, bound)?;
+        Some(match lin {
+            LinExpr::Const(c) => LinExpr::Const(c),
+            LinExpr::Pos { atom, offset } => LinExpr::Pos {
+                atom: ReturnAtom::Caller(atom),
+                offset,
+            },
+            LinExpr::Neg { atom, offset } => LinExpr::Neg {
+                atom: ReturnAtom::Caller(atom),
+                offset,
+            },
+            LinExpr::Diff { pos, neg, offset } => LinExpr::Diff {
+                pos: ReturnAtom::Caller(pos),
+                neg: ReturnAtom::Caller(neg),
+                offset,
+            },
+            LinExpr::General { terms, offset } => LinExpr::General {
+                terms: terms
+                    .into_iter()
+                    .map(|(a, k)| (ReturnAtom::Caller(a), k))
+                    .collect(),
+                offset,
+            },
+        })
+    }
+
+    fn lower_callee_expr_pred(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        def_file: FileId,
+        expr: ExprId,
+        formal_to_caller: &HashMap<DefinitionId, ExprId>,
+        bound_subst: &HashMap<DefinitionId, super::BoundExpr>,
+    ) -> Option<ProofPred<Atom>> {
+        let ast = self.ast(def_file);
+        match &ast.expr(expr).value {
+            Expr::Binary { op, left, right } => match op.value.as_str() {
+                "&&" => {
+                    let l = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *left,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let r = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *right,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    Some(ProofPred::and(vec![l, r]))
+                }
+                "||" => {
+                    let l = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *left,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let r = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *right,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    Some(ProofPred::or(vec![l, r]))
+                }
+                "<" | "<=" | ">" | ">=" | "==" | "!=" => {
+                    let l = self.lower_callee_lin(
+                        env,
+                        dbm,
+                        def_file,
+                        *left,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let r = self.lower_callee_lin(
+                        env,
+                        dbm,
+                        def_file,
+                        *right,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    LinExpr::compare(&op.value, l, r)
+                }
+                _ => None,
+            },
+            Expr::Unary { op, value } if op.value == "!" => {
+                let inner = self.lower_callee_expr_pred(
+                    env,
+                    dbm,
+                    def_file,
+                    *value,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                Some(inner.negate())
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_callee_lin(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        def_file: FileId,
+        expr: ExprId,
+        formal_to_caller: &HashMap<DefinitionId, ExprId>,
+        bound_subst: &HashMap<DefinitionId, super::BoundExpr>,
+    ) -> Option<LinExpr<Atom>> {
+        let ast = self.ast(def_file);
+        match &ast.expr(expr).value {
+            Expr::Literal(lit) => {
+                if let Ok(Value::Int(n)) = super::literal(lit) {
+                    return n.to_i128().map(LinExpr::Const);
+                }
+                None
+            }
+            Expr::Path(path) => {
+                if let Some((_, Intrinsic::ProofLen, val_args)) =
+                    self.erased_type_fn_call(def_file, expr)
+                    && let [arg] = val_args.as_slice()
+                    && let Expr::Path(arg_path) = &ast.expr(*arg).value
+                    && let Some(arg_id) = self.resolve(arg_path.span)
+                    && let Some(&caller_e) = formal_to_caller.get(&arg_id)
+                {
+                    let len_atom = dbm.fresh_temp();
+                    self.constrain_len_expr(env, dbm, &len_atom, caller_e);
+                    return Some(LinExpr::Pos {
+                        atom: len_atom,
+                        offset: 0,
+                    });
+                }
+                let id = self.resolve(path.span)?;
+                if let Some(b) = bound_subst.get(&id) {
+                    return self.bound_expr_to_lin(env, dbm, b);
+                }
+                if let Some(&caller_e) = formal_to_caller.get(&id) {
+                    let a = self.expr_to_atom(env, dbm, caller_e);
+                    return Some(LinExpr::Pos { atom: a, offset: 0 });
+                }
+                None
+            }
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.lower_callee_lin(
+                    env,
+                    dbm,
+                    def_file,
+                    *left,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                let r = self.lower_callee_lin(
+                    env,
+                    dbm,
+                    def_file,
+                    *right,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                if op.value == "+" {
+                    LinExpr::add(l, r)
+                } else {
+                    LinExpr::sub(l, r)
+                }
+            }
+            Expr::Unary { op, value } if op.value == "-" => {
+                let v = self.lower_callee_lin(
+                    env,
+                    dbm,
+                    def_file,
+                    *value,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                v.neg()
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_return_ty_call_proofs(
+        &mut self,
+        env: &mut Env,
+        _def_file: FileId,
+        ret_ty: &Ty,
+        formal_to_caller: &HashMap<DefinitionId, ExprId>,
+        bound_subst: &HashMap<DefinitionId, super::BoundExpr>,
+        out: &mut Vec<CallReturnProof>,
+    ) {
+        let subst_ret = self.substitute_ty_bounds(ret_ty, bound_subst);
+        match &subst_ret {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(c) = n.to_i128() {
+                    out.push(CallReturnProof {
+                        pred: ProofPred::diff_eq(Some(ReturnAtom::SubjectVal(Vec::new())), None, c),
+                        is_payload: false,
+                    });
+                }
+            }
+            Ty::Refined(base, refs) => {
+                if matches!(base.as_ref(), Ty::Refined(..) | Ty::Literal(_)) {
+                    self.collect_return_ty_call_proofs(
+                        env,
+                        _def_file,
+                        base,
+                        formal_to_caller,
+                        bound_subst,
+                        out,
+                    );
+                }
+                let subj_val = LinExpr::Pos {
+                    atom: ReturnAtom::SubjectVal(Vec::new()),
+                    offset: 0,
+                };
+                let subj_len = LinExpr::Pos {
+                    atom: ReturnAtom::SubjectLen(Vec::new()),
+                    offset: 0,
+                };
+                let mut scratch = env.refinements.dbm.clone();
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_return_lin(env, &mut scratch, lo_b)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj_val.clone())
+                            {
+                                parts.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_return_lin(env, &mut scratch, hi_b)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj_val.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                parts.push(p);
+                            }
+                            if !parts.is_empty() {
+                                out.push(CallReturnProof {
+                                    pred: ProofPred::and(parts),
+                                    is_payload: false,
+                                });
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_return_lin(env, &mut scratch, lo_b)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj_len.clone())
+                            {
+                                parts.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_return_lin(env, &mut scratch, hi_b)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj_len.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                parts.push(p);
+                            }
+                            if !parts.is_empty() {
+                                out.push(CallReturnProof {
+                                    pred: ProofPred::and(parts),
+                                    is_payload: false,
+                                });
+                            }
+                        }
+                        super::TypeRefinement::SingletonExpr(bound) => {
+                            if let Some(rhs) =
+                                self.bound_expr_to_return_lin(env, &mut scratch, bound)
+                                && let Some(p) = LinExpr::compare("==", subj_val.clone(), rhs)
+                            {
+                                out.push(CallReturnProof {
+                                    pred: p,
+                                    is_payload: false,
+                                });
+                            }
+                        }
+                        super::TypeRefinement::BoolSingleton { file, pred } => {
+                            let caller_pred: Option<ProofPred<Atom>> = match pred {
+                                super::BoolSingletonPred::Has { container, key } => {
+                                    formal_to_caller.get(&container.root).and_then(|&ce| {
+                                        let cplace = self.resolve_place(env, ce)?;
+                                        let key_ref = self.resolve_callee_guard_arg_for_return(
+                                            env,
+                                            *file,
+                                            *key,
+                                            formal_to_caller,
+                                        )?;
+                                        let key_atom = match key_ref {
+                                            CallerArgRef::Place(kp) => Atom::Val(kp),
+                                            CallerArgRef::KeyConst(kc) => Atom::KeyConst(kc),
+                                            CallerArgRef::Const(c) => {
+                                                Atom::KeyConst(KeyConst::Int(c))
+                                            }
+                                            _ => return None,
+                                        };
+                                        Some(ProofPred::Contains {
+                                            container: Atom::Val(cplace),
+                                            key: key_atom,
+                                            negated: false,
+                                        })
+                                    })
+                                }
+                                super::BoolSingletonPred::IsFinite(place) => {
+                                    formal_to_caller.get(&place.root).and_then(|&ce| {
+                                        let cplace = self.resolve_place(env, ce)?;
+                                        Some(ProofPred::FloatBound {
+                                            atom: Atom::Val(cplace),
+                                            constraint: FloatConstraint::Finite,
+                                            rhs: None,
+                                            negated: false,
+                                        })
+                                    })
+                                }
+                                super::BoolSingletonPred::IsNonNaN(place) => {
+                                    formal_to_caller.get(&place.root).and_then(|&ce| {
+                                        let cplace = self.resolve_place(env, ce)?;
+                                        Some(ProofPred::FloatBound {
+                                            atom: Atom::Val(cplace),
+                                            constraint: FloatConstraint::NonNaN,
+                                            rhs: None,
+                                            negated: false,
+                                        })
+                                    })
+                                }
+                                super::BoolSingletonPred::Expr(expr_id) => {
+                                    let mut scratch = env.refinements.dbm.clone();
+                                    self.lower_callee_expr_pred(
+                                        env,
+                                        &mut scratch,
+                                        *file,
+                                        *expr_id,
+                                        formal_to_caller,
+                                        bound_subst,
+                                    )
+                                }
+                                super::BoolSingletonPred::Named { tf_id, value_args } => {
+                                    let Ok(lowered) = self.lower_type_fn(*tf_id) else {
+                                        continue;
+                                    };
+                                    let mut arg_vals = Vec::with_capacity(value_args.len());
+                                    let mut ok = true;
+                                    for opt in value_args {
+                                        if let Some(e) = opt {
+                                            if let Some(v) = self.eval_callee_guard_arg(
+                                                env,
+                                                *file,
+                                                *e,
+                                                formal_to_caller,
+                                            ) {
+                                                arg_vals.push(v);
+                                            } else {
+                                                ok = false;
+                                                break;
+                                            }
+                                        } else {
+                                            arg_vals.push(ProofArgVal::Const(0));
+                                        }
+                                    }
+                                    if ok {
+                                        let mut scratch = env.refinements.dbm.clone();
+                                        self.instantiate_proof_pred(
+                                            env,
+                                            &mut scratch,
+                                            &lowered.pred,
+                                            &arg_vals,
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            if let Some(p) = caller_pred
+                                && let Some(rp) =
+                                    p.map_atoms(&mut |a| Some(ReturnAtom::Caller(a.clone())))
+                            {
+                                let subj_true = ProofPred::Bool {
+                                    atom: ReturnAtom::SubjectVal(Vec::new()),
+                                    negated: false,
+                                };
+                                let subj_false = ProofPred::Bool {
+                                    atom: ReturnAtom::SubjectVal(Vec::new()),
+                                    negated: true,
+                                };
+                                let iff = ProofPred::or(vec![
+                                    ProofPred::and(vec![subj_true, rp.clone()]),
+                                    ProofPred::and(vec![subj_false, rp.negate()]),
+                                ]);
+                                out.push(CallReturnProof {
+                                    pred: iff,
+                                    is_payload: false,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn export_bound_to_lin(
+        bound: &super::BoundExpr,
+        locals: &HashMap<DefinitionId, TfLocal>,
+    ) -> Option<LinExpr<ProofAtom>> {
+        match bound {
+            super::BoundExpr::Const(c) => Some(LinExpr::Const(*c)),
+            super::BoundExpr::Place(p, off) => {
+                let TfLocal::Place(pp) = locals.get(&p.root)? else {
+                    return None;
+                };
+                let mut full = pp.clone();
+                full.path.extend(p.path.iter().cloned());
+                Some(LinExpr::Pos {
+                    atom: ProofAtom::Val(full),
+                    offset: *off,
+                })
+            }
+            super::BoundExpr::Len(p, off) => {
+                let TfLocal::Place(pp) = locals.get(&p.root)? else {
+                    return None;
+                };
+                let mut full = pp.clone();
+                full.path.extend(p.path.iter().cloned());
+                Some(LinExpr::Pos {
+                    atom: ProofAtom::Len(full),
+                    offset: *off,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn export_ty_refinements(
+        &self,
+        ty: &Ty,
+        subject: &ProofPlace,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        is_payload: bool,
+        out: &mut Vec<ExportProof>,
+    ) {
+        match self.normalize(ty) {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(c) = n.to_i128() {
+                    out.push(ExportProof {
+                        pred: Some(ProofPred::diff_eq(
+                            Some(ProofAtom::Val(subject.clone())),
+                            None,
+                            c,
+                        )),
+                        fallback: String::new(),
+                        is_payload,
+                    });
+                }
+            }
+            Ty::Literal(v) => {
+                out.push(ExportProof {
+                    pred: None,
+                    fallback: format!("lit:{}", super::render(&v)),
+                    is_payload,
+                });
+            }
+            Ty::Refined(base, refs) => {
+                self.export_ty_refinements(&base, subject, locals, is_payload, out);
+                let subj_val = LinExpr::Pos {
+                    atom: ProofAtom::Val(subject.clone()),
+                    offset: 0,
+                };
+                let subj_len = LinExpr::Pos {
+                    atom: ProofAtom::Len(subject.clone()),
+                    offset: 0,
+                };
+                for r in &refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) = Self::export_bound_to_lin(lo_b, locals)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj_val.clone())
+                            {
+                                parts.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) = Self::export_bound_to_lin(hi_b, locals)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj_val.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                parts.push(p);
+                            }
+                            if !parts.is_empty() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::and(parts)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) = Self::export_bound_to_lin(lo_b, locals)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj_len.clone())
+                            {
+                                parts.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) = Self::export_bound_to_lin(hi_b, locals)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj_len.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                parts.push(p);
+                            }
+                            if !parts.is_empty() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::and(parts)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        super::TypeRefinement::SingletonExpr(b) => {
+                            if let Some(rhs) = Self::export_bound_to_lin(b, locals)
+                                && let Some(p) = LinExpr::compare("==", subj_val.clone(), rhs)
+                            {
+                                out.push(ExportProof {
+                                    pred: Some(p),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        super::TypeRefinement::ValueUnion(members) => {
+                            let mut disj = Vec::new();
+                            for m in members {
+                                match m {
+                                    super::ValueUnionMember::Literal(Value::Int(n)) => {
+                                        if let Some(c) = n.to_i128()
+                                            && let Some(p) = LinExpr::compare(
+                                                "==",
+                                                subj_val.clone(),
+                                                LinExpr::Const(c),
+                                            )
+                                        {
+                                            disj.push(p);
+                                        }
+                                    }
+                                    super::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let mut parts = Vec::new();
+                                        if let Some(lo_b) = lo
+                                            && let Some(lo_lin) =
+                                                Self::export_bound_to_lin(lo_b, locals)
+                                            && let Some(p) =
+                                                LinExpr::compare("<=", lo_lin, subj_val.clone())
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if let Some(hi_b) = hi
+                                            && let Some(hi_lin) =
+                                                Self::export_bound_to_lin(hi_b, locals)
+                                            && let Some(p) = LinExpr::compare(
+                                                if *inclusive { "<=" } else { "<" },
+                                                subj_val.clone(),
+                                                hi_lin,
+                                            )
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if !parts.is_empty() {
+                                            disj.push(ProofPred::and(parts));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !disj.is_empty() && disj.len() == members.len() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::or(disj)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            } else {
+                                out.push(ExportProof {
+                                    pred: None,
+                                    fallback: format!("union:{}", ty.display(self.hir)),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn is_unstable_live_binding(&self, id: DefinitionId) -> bool {
+        if !self.live.contains(&id) {
+            return false;
+        }
+        if self.shared_live.contains(&id) {
+            return true;
+        }
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return true;
+        };
+        match &self.ast(def.name.span.file).stmt(stmt).value.kind {
+            StmtKind::Binding { storage, .. } => {
+                storage.variable || matches!(storage.mode, syntax::Mode::Mut | syntax::Mode::Shared)
+            }
+            StmtKind::Function(fun) => fun.signature.params.iter().any(|p| {
+                p.name.as_ref().is_some_and(|n| n.span == def.name.span)
+                    && matches!(p.mode, syntax::Mode::Mut | syntax::Mode::Shared)
+            }),
+            _ => false,
+        }
+    }
+
+    pub(super) fn check_stable_refinements(&mut self, ty: &Ty, span: Span) {
+        let mut unstable = None;
+        let check_bound = |b: &super::BoundExpr| -> Option<DefinitionId> {
+            match b {
+                super::BoundExpr::Place(p, _) | super::BoundExpr::Len(p, _)
+                    if self.is_unstable_live_binding(p.root) =>
+                {
+                    Some(p.root)
+                }
+                _ => None,
+            }
+        };
+        super::check::transform(&self.normalize(ty), &mut |part| {
+            if unstable.is_some() {
+                return None;
+            }
+            if let Ty::Refined(_, refs) = part {
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, .. }
+                        | super::TypeRefinement::ArrayLen { lo, hi, .. } => {
+                            if let Some(b) = lo {
+                                unstable = unstable.or_else(|| check_bound(b));
+                            }
+                            if let Some(b) = hi {
+                                unstable = unstable.or_else(|| check_bound(b));
+                            }
+                        }
+                        super::TypeRefinement::SingletonExpr(b) => {
+                            unstable = unstable.or_else(|| check_bound(b));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            None
+        });
+        if let Some(id) = unstable {
+            let name = &self.hir.definition(id).name.value;
+            self.error(
+                Code::E0363,
+                span,
+                format!(
+                    "dependent type cannot reference non-stable live/mutable binding '{name}'; snapshot into an immutable 'let' binding first"
+                ),
+            );
+        }
+    }
+}
+
+fn lowered_pred_has_non_decidable(pred: &ProofPred<ProofAtom>) -> bool {
+    match pred {
+        ProofPred::AllInBounds { .. } => true,
+        ProofPred::DiffLe { lhs, rhs, .. } | ProofPred::DiffNe { lhs, rhs, .. } => {
+            matches!(
+                lhs,
+                Some(ProofAtom::Val(p) | ProofAtom::Len(p)) if p.is_entry
+            ) || matches!(
+                rhs,
+                Some(ProofAtom::Val(p) | ProofAtom::Len(p)) if p.is_entry
+            )
+        }
+        ProofPred::And(ps) | ProofPred::Or(ps) => ps.iter().any(lowered_pred_has_non_decidable),
+        _ => false,
     }
 }

@@ -295,7 +295,7 @@ impl Analyzer<'_> {
                 }) {
                     ledger.inspect(&value);
                 } else if !value.results().is_empty()
-                    && (!primitive || !matches!(name, "inner" | "len"))
+                    && (!primitive || !matches!(name, "inner" | "len" | "entries"))
                 {
                     self.discard(ledger, &value);
                 }

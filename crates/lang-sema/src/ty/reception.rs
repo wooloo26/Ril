@@ -50,6 +50,11 @@ impl Checker<'_> {
         adjustments: &mut Vec<Adjustment>,
     ) -> bool {
         match (actual, expected) {
+            (Ty::Refined(a, _), Ty::Refined(b, _)) => {
+                self.adjustments(env, a, b, path, adjustments)
+            }
+            (Ty::Refined(a, _), b) => self.adjustments(env, a, b, path, adjustments),
+            (a, Ty::Refined(b, _)) => self.adjustments(env, a, b, path, adjustments),
             (Ty::Array(a), Ty::Array(b)) => {
                 path.push(Step::Elements);
                 let equivalent = self.member_adjustments(env, a, b, path, adjustments);

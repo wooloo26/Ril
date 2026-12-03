@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
 
+mod inline;
 mod lower;
 mod opt;
 mod promote;
+mod specialize_abort_ctl;
 mod verify;
 
 use lang_sema::{access::Analysis, hir::DefinitionId, ty::TypedProgram};
@@ -47,6 +49,12 @@ pub fn lower_tests_with_options(
 
 fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(), Diagnostic> {
     opt::optimize(lowered);
+    inline::inline_program(lowered);
+    opt::optimize(lowered);
+    if specialize_abort_ctl::specialize_program(lowered) {
+        inline::inline_program(lowered);
+        opt::optimize(lowered);
+    }
     if cfg!(debug_assertions) {
         verify::verify(lowered)?;
     }
@@ -222,6 +230,7 @@ pub struct Function {
     pub registers: usize,
     pub reg_types: Vec<MirTy>,
     pub stack_slots: usize,
+    pub inline_always: bool,
     pub blocks: Vec<Block>,
 }
 

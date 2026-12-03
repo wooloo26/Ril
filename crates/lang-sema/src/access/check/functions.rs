@@ -40,7 +40,7 @@ impl Analyzer<'_> {
         };
         ctx.in_function = true;
         ctx.set_caller_storage(outer);
-        ctx.runtime = !fun.is_meta && !fun.is_proof;
+        ctx.runtime = !fun.is_meta;
         ctx.expected = fun.signature.result_mode;
         ctx.formals = fun
             .signature
@@ -98,7 +98,6 @@ impl Analyzer<'_> {
         ledger.inspected.clear();
         ledger.reset_revocations();
         ledger.no_continuation = false;
-        ledger.iteration.clear();
         ledger.holds.clear();
         let body_span = self.ast(ctx.file).expr(body).span;
         for (ast_param, param) in fun.signature.params.iter().zip(&callable.parameters) {
@@ -301,6 +300,10 @@ impl Analyzer<'_> {
         } = storage::StorageExit::join(&exits);
         let returned_new = !ctx.return_values.is_empty()
             && ctx.return_values.iter().all(|value| value.requires_new);
+        let all_value_params = callable
+            .parameters
+            .iter()
+            .all(|p| p.mode == Mode::Plain && self.program.is_value(&p.ty));
         if ctx.expected == Mode::New
             && returned_new
             && return_sources.is_empty()
@@ -310,7 +313,10 @@ impl Analyzer<'_> {
             && updates.is_empty()
             && storage_flow.is_none()
             && ctx.return_values.iter().map(Datum::size).sum::<usize>() > 16
-            && ctx.return_values.iter().all(Datum::is_pure_fresh_return)
+            && ctx
+                .return_values
+                .iter()
+                .all(|d| d.is_pure_fresh_return(all_value_params))
         {
             let root_access = ctx
                 .return_values
@@ -765,7 +771,10 @@ impl Analyzer<'_> {
                         }
                     }
                 }
-                Pattern::Subset { binding, .. } => {
+                Pattern::Subset { binding, .. }
+                | Pattern::Typed {
+                    pattern: binding, ..
+                } => {
                     walk_pattern(this, ast, *binding, mark_ty, forbids_drop, local_generics);
                 }
                 _ => {}
@@ -1030,59 +1039,37 @@ impl Analyzer<'_> {
                     }
                     merge_sum(&mut reads, branch_reads);
                 }
-                Expr::While {
-                    condition, body, ..
-                } => {
-                    let mut loop_reads = BTreeMap::new();
-                    match condition {
-                        Condition::Expr(e) => {
-                            merge_sum(
-                                &mut loop_reads,
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    *e,
-                                    mark_ty,
-                                    forbids_drop,
-                                    forbids_dup,
-                                    local_generics,
-                                ),
-                            );
-                        }
-                        Condition::Binding { pattern, value, .. } => {
-                            merge_sum(
-                                &mut loop_reads,
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    *value,
-                                    mark_ty,
-                                    forbids_drop,
-                                    forbids_dup,
-                                    local_generics,
-                                ),
-                            );
-                            walk_pattern(
+                Expr::RecurLoop { inits, body, .. } => {
+                    for init in inits {
+                        merge_sum(
+                            &mut reads,
+                            walk_expr(
                                 this,
                                 ast,
-                                *pattern,
+                                init.value,
                                 mark_ty,
                                 forbids_drop,
+                                forbids_dup,
                                 local_generics,
-                            );
-                        }
-                    }
-                    merge_sum(
-                        &mut loop_reads,
-                        walk_expr(
+                            ),
+                        );
+                        walk_pattern(
                             this,
                             ast,
-                            *body,
+                            init.pattern,
                             mark_ty,
                             forbids_drop,
-                            forbids_dup,
                             local_generics,
-                        ),
+                        );
+                    }
+                    let loop_reads = walk_expr(
+                        this,
+                        ast,
+                        *body,
+                        mark_ty,
+                        forbids_drop,
+                        forbids_dup,
+                        local_generics,
                     );
                     for &def_id in loop_reads.keys() {
                         let dspan = this.program.hir.definition(def_id).name.span;
@@ -1099,42 +1086,21 @@ impl Analyzer<'_> {
                     }
                     merge_sum(&mut reads, loop_reads);
                 }
-                Expr::For {
-                    iterable,
-                    pattern,
-                    body,
-                    ..
-                } => {
-                    match this.ty(ast.expr(*iterable).span) {
-                        Ty::Array(item) => mark_ty(&item.ty, forbids_dup),
-                        Ty::Map(_, item) => mark_ty(&item.ty, forbids_dup),
-                        _ => {}
+                Expr::RecurJump { args } => {
+                    for &arg in args {
+                        merge_sum(
+                            &mut reads,
+                            walk_expr(
+                                this,
+                                ast,
+                                arg,
+                                mark_ty,
+                                forbids_drop,
+                                forbids_dup,
+                                local_generics,
+                            ),
+                        );
                     }
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *iterable,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    walk_pattern(this, ast, *pattern, mark_ty, forbids_drop, local_generics);
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *body,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
                 }
                 Expr::Match { value, arms, .. } => {
                     merge_sum(
@@ -1186,6 +1152,141 @@ impl Analyzer<'_> {
                                 local_generics,
                             ),
                         );
+                        merge_max(&mut arm_reads, one);
+                    }
+                    merge_sum(&mut reads, arm_reads);
+                }
+                Expr::GuardMatch { arms, helpers, .. } => {
+                    for &h in helpers {
+                        if let StmtKind::Binding {
+                            pattern,
+                            value,
+                            fallback,
+                            ..
+                        } = &ast.stmt(h).value.kind
+                        {
+                            walk_pattern(
+                                this,
+                                ast,
+                                *pattern,
+                                mark_ty,
+                                forbids_drop,
+                                local_generics,
+                            );
+                            if let Some(v) = value {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *v,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                            if let Some(fb) = fallback {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *fb,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    let mut arm_reads = BTreeMap::new();
+                    for arm in arms {
+                        let mut one = BTreeMap::new();
+                        match arm {
+                            lang_syntax::syntax::GuardArm::Else(body) => {
+                                merge_sum(
+                                    &mut one,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *body,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                            lang_syntax::syntax::GuardArm::Let {
+                                pattern,
+                                value,
+                                body,
+                                ..
+                            } => {
+                                merge_sum(
+                                    &mut one,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *value,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                                walk_pattern(
+                                    this,
+                                    ast,
+                                    *pattern,
+                                    mark_ty,
+                                    forbids_drop,
+                                    local_generics,
+                                );
+                                merge_sum(
+                                    &mut one,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *body,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                                merge_sum(
+                                    &mut one,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *condition,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                                merge_sum(
+                                    &mut one,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *body,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                        }
                         merge_max(&mut arm_reads, one);
                     }
                     merge_sum(&mut reads, arm_reads);
@@ -1831,19 +1932,43 @@ impl Analyzer<'_> {
                         walk_expr(ast, arm.body, holes, meta);
                     }
                 }
-                Expr::While {
-                    condition, body, ..
+                Expr::GuardMatch {
+                    is_meta,
+                    arms,
+                    helpers,
                 } => {
-                    match condition {
-                        Condition::Expr(e) | Condition::Binding { value: e, .. } => {
-                            walk_expr(ast, *e, holes, meta);
+                    if *is_meta {
+                        *meta = true;
+                    }
+                    for &h in helpers {
+                        walk_stmt(ast, h, holes, meta);
+                    }
+                    for arm in arms {
+                        match arm {
+                            lang_syntax::syntax::GuardArm::Else(b) => {
+                                walk_expr(ast, *b, holes, meta);
+                            }
+                            lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                                walk_expr(ast, *value, holes, meta);
+                                walk_expr(ast, *body, holes, meta);
+                            }
+                            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                                walk_expr(ast, *condition, holes, meta);
+                                walk_expr(ast, *body, holes, meta);
+                            }
                         }
+                    }
+                }
+                Expr::RecurLoop { inits, body, .. } => {
+                    for init in inits {
+                        walk_expr(ast, init.value, holes, meta);
                     }
                     walk_expr(ast, *body, holes, meta);
                 }
-                Expr::For { iterable, body, .. } => {
-                    walk_expr(ast, *iterable, holes, meta);
-                    walk_expr(ast, *body, holes, meta);
+                Expr::RecurJump { args } => {
+                    for &arg in args {
+                        walk_expr(ast, arg, holes, meta);
+                    }
                 }
                 Expr::Unary { value, .. }
                 | Expr::Cast { value, .. }

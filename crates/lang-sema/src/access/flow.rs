@@ -450,7 +450,6 @@ pub(super) struct ResultOccurrence {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ResultHolder {
     Binding(Span),
-    Iterable(usize),
     Handler(usize),
 }
 
@@ -538,7 +537,6 @@ pub(super) struct Ledger {
     pub linear_obligations: BTreeSet<LinearOccurrence>,
     pub linear_consumed: BTreeSet<LinearOccurrence>,
     pub linear_armed: BTreeMap<LinearOccurrence, Span>,
-    pub iteration: Vec<Datum>,
     pub holds: Vec<(Mode, Datum)>,
     pub choices: Choices,
     pub no_continuation: bool,

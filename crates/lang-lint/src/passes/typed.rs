@@ -590,35 +590,28 @@ fn walk_expr(
                 walk_expr(ctx, typed, file_id, ast, src, *n, in_loop, in_fallible_fn);
             }
         }
-        Expr::While {
-            condition, body, ..
-        } => {
-            if let Condition::Expr(c) = condition {
-                if is_bool_lit(ast, *c, false) && ctx.may_fire(&registry::UNREACHABLE_CODE) {
-                    ctx.report(
-                        &registry::UNREACHABLE_CODE,
-                        ast.expr(*body).span,
-                        "body of `while false` is unreachable",
-                    );
-                }
-                walk_expr(ctx, typed, file_id, ast, src, *c, true, in_fallible_fn);
-            } else if let Condition::Binding { value, .. } = condition {
-                walk_expr(ctx, typed, file_id, ast, src, *value, true, in_fallible_fn);
+        Expr::RecurLoop { inits, spec, body } => {
+            for init in inits {
+                walk_expr(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
+                    init.value,
+                    in_loop,
+                    in_fallible_fn,
+                );
+            }
+            for &h in &spec.helpers {
+                walk_stmt(ctx, typed, file_id, ast, src, h, true, in_fallible_fn);
             }
             walk_expr(ctx, typed, file_id, ast, src, *body, true, in_fallible_fn);
         }
-        Expr::For { iterable, body, .. } => {
-            walk_expr(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *iterable,
-                in_loop,
-                in_fallible_fn,
-            );
-            walk_expr(ctx, typed, file_id, ast, src, *body, true, in_fallible_fn);
+        Expr::RecurJump { args } => {
+            for &arg in args {
+                walk_expr(ctx, typed, file_id, ast, src, arg, in_loop, in_fallible_fn);
+            }
         }
         Expr::Match {
             is_meta,
@@ -653,6 +646,71 @@ fn walk_expr(
                     in_loop,
                     in_fallible_fn,
                 );
+            }
+        }
+        Expr::GuardMatch { arms, helpers, .. } => {
+            for &h in helpers {
+                walk_stmt(ctx, typed, file_id, ast, src, h, in_loop, in_fallible_fn);
+            }
+            for arm in arms {
+                match arm {
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        walk_expr(
+                            ctx,
+                            typed,
+                            file_id,
+                            ast,
+                            src,
+                            *condition,
+                            in_loop,
+                            in_fallible_fn,
+                        );
+                        walk_expr(
+                            ctx,
+                            typed,
+                            file_id,
+                            ast,
+                            src,
+                            *body,
+                            in_loop,
+                            in_fallible_fn,
+                        );
+                    }
+                    lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                        walk_expr(
+                            ctx,
+                            typed,
+                            file_id,
+                            ast,
+                            src,
+                            *value,
+                            in_loop,
+                            in_fallible_fn,
+                        );
+                        walk_expr(
+                            ctx,
+                            typed,
+                            file_id,
+                            ast,
+                            src,
+                            *body,
+                            in_loop,
+                            in_fallible_fn,
+                        );
+                    }
+                    lang_syntax::syntax::GuardArm::Else(body) => {
+                        walk_expr(
+                            ctx,
+                            typed,
+                            file_id,
+                            ast,
+                            src,
+                            *body,
+                            in_loop,
+                            in_fallible_fn,
+                        );
+                    }
+                }
             }
         }
         Expr::Closure {
@@ -1327,7 +1385,6 @@ fn fn_is_meta_or_has_proofs(typed: &TypedProgram, def_id: lang_hir::DefinitionId
     match &ast.stmt(stmt_id).value.kind {
         StmtKind::Function(fun) => {
             fun.is_meta
-                || fun.is_proof
                 || fun
                     .signature
                     .params
@@ -1395,7 +1452,7 @@ fn is_unit_expr(ast: &Ast, id: ExprId) -> bool {
 
 fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
     match &ast.expr(id).value {
-        Expr::Transfer { .. } => true,
+        Expr::Transfer { .. } | Expr::RecurJump { .. } => true,
         Expr::Block { statements, .. } => {
             statements.iter().any(|&s| match ast.stmt(s).value.kind {
                 StmtKind::Expr(e) => contains_control_transfer(ast, e),
@@ -1437,6 +1494,15 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
     let StmtKind::Type(decl) = &file.ast.stmt(stmt).value.kind else {
         return false;
     };
+    if let TypeDefinition::Data(ty_id) = &decl.definition
+        && decl.kind == lang_syntax::syntax::TypeKind::Alias
+        && matches!(
+            file.ast.ty(*ty_id).value,
+            lang_syntax::syntax::Type::Range { .. }
+        )
+    {
+        return true;
+    }
     let TypeDefinition::Function(params, _) = &decl.definition else {
         return false;
     };
@@ -1803,32 +1869,14 @@ fn check_proof_placement(
             if fun.signature.where_proofs.is_empty() {
                 return;
             }
-            let non_inline_where_count = fun
-                .signature
-                .where_proofs
-                .iter()
-                .filter(|wp| !wp.inline)
-                .count();
             for wp in &fun.signature.where_proofs {
-                if wp.inline {
-                    continue;
-                }
                 if wp.is_exit {
-                    if fun.helpers.is_empty() && non_inline_where_count == 1 {
-                        let proof_txt = src
-                            .get(wp.path.span.start..wp.path.span.end)
-                            .unwrap_or("...");
-                        ctx.report(
-                            &registry::PROOF_PLACEMENT,
-                            wp.span,
-                            format!(
-                                "single exit proof belongs inline after the return type under `proof_placement = \"signature\"`; write `-> ... {proof_txt}`"
-                            ),
-                        );
-                    }
                     continue;
                 }
-                let Some(last_seg) = wp.path.segments.last() else {
+                let lang_syntax::syntax::RefinementPred::Named(path) = &wp.pred else {
+                    continue;
+                };
+                let Some(last_seg) = path.segments.last() else {
                     continue;
                 };
                 let Some(lang_syntax::syntax::GenericArg::Value(first_arg)) =
@@ -1849,8 +1897,7 @@ fn check_proof_placement(
                 let Some(&param_name) = param_defs.get(&arg_def) else {
                     continue;
                 };
-                let proof_name = wp
-                    .path
+                let proof_name = path
                     .segments
                     .iter()
                     .map(|s| s.name.value.as_str())
@@ -1944,20 +1991,6 @@ fn check_proof_placement(
                     }
                 }
             }
-            for wp in &fun.signature.where_proofs {
-                if wp.is_exit && wp.inline {
-                    let proof_txt = src
-                        .get(wp.path.span.start..wp.path.span.end)
-                        .unwrap_or("...");
-                    ctx.report(
-                        &registry::PROOF_PLACEMENT,
-                        wp.span,
-                        format!(
-                            "return-independent exit proof belongs in `where` under `proof_placement = \"where_multi\"`; write `where -> {proof_txt}`"
-                        ),
-                    );
-                }
-            }
         }
         ProofPlacement::Any => {}
     }
@@ -1975,13 +2008,14 @@ fn may_contain_f64(ty: &Ty) -> bool {
             .arguments
             .iter()
             .any(|arg| matches!(arg, GenericValue::Type(t) if may_contain_f64(t))),
-        Ty::Draft(inner) => may_contain_f64(inner),
+        Ty::Draft(inner) | Ty::Refined(inner, _) => may_contain_f64(inner),
         Ty::Unit
         | Ty::Bool
         | Ty::Int
         | Ty::Str
         | Ty::Bytes
         | Ty::Never
+        | Ty::Literal(_)
         | Ty::Callable(_)
         | Ty::TypeValue(_) => false,
     }

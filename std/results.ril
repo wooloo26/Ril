@@ -1,7 +1,7 @@
 -- Standard Results module: pure `E0720`-native combinators for `Result<T, E>` (`!<T, E>`).
 
 use std/array
-use std/core::(Err, None, Ok, Some)
+use std/core::(Err, None, Ok, Some, len)
 
 -- Applies `f` to the `Ok` payload of `res`, leaving `Err` unchanged.
 --
@@ -54,21 +54,24 @@ pub fn ok<T, E>(via res: !<T, E>) &return(res) -> new ?T {
     }
 }
 
--- Collects an array of fallible results into `Ok(values)`, or returns the first `Err(e)`
--- while inspecting every element to satisfy `E0720`.
+-- Collects an array of fallible results into `Ok(values)`, or returns the first `Err(e)`,
+-- inspecting every element to satisfy `E0720`.
 pub fn all<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
     let mut out: []T = []
     var first_err: ?E = None
-    for xs as item {
-        match item {
-            Ok(v) ->
-                if first_err == None {
-                    Array::push(mut out, v)
-                }
-            Err(e) ->
-                if first_err == None {
-                    first_err = Some(e)
-                }
+    recur 0..len(xs) as i..n {
+        if i < n {
+            match xs[i] {
+                Ok(v) ->
+                    if first_err == None {
+                        Array::push(mut out, v)
+                    }
+                Err(e) ->
+                    if first_err == None {
+                        first_err = Some(e)
+                    }
+            }
+            recur((i + 1)..n)
         }
     }
     if let Some(e) = first_err {

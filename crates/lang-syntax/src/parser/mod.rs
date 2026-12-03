@@ -23,7 +23,7 @@ pub enum FileKind {
 
 /// Token-level detection of whether a source file defines a top-level ordinary `fn main`.
 ///
-/// Ignores comments, string literals, nested blocks, `meta fn main`, and `proof fn main`.
+/// Ignores comments, string literals, nested blocks, and `meta fn main`.
 pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
     let mut depth = 0usize;
     let mut prev_was_phase = false;
@@ -43,7 +43,7 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 depth = depth.saturating_sub(1);
                 prev_was_phase = false;
             }
-            "meta" | "proof" if depth == 0 => {
+            "meta" if depth == 0 => {
                 prev_was_phase = true;
             }
             "fn" if depth == 0 && !prev_was_phase => {

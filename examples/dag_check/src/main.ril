@@ -11,21 +11,25 @@ eff Cycle {
 
 fn extract_std_imports(text: str) -> new []str {
     let mut deps: []str = []
-    for String::lines(text) as raw {
-        let line = String::trim(raw)
-        let opt_rest = if let Some(r) = String::strip_prefix(line, "pub use std/") {
-            Some(r)
-        } else {
-            String::strip_prefix(line, "use std/")
-        }
-        if let Some(rest) = opt_rest {
-            let by_colon = String::split(rest, "::")
-            let head = by_colon?[0] ?? ""
-            let by_space = String::split(head, " ")
-            let name = String::trim(by_space?[0] ?? "")
-            if name != "" {
-                Array::push(mut deps, name)
+    let lines = String::lines(text)
+    recur 0..len(lines) as i..end {
+        if i < end {
+            let line = String::trim(lines[i])
+            let opt_rest = if let Some(r) = String::strip_prefix(line, "pub use std/") {
+                Some(r)
+            } else {
+                String::strip_prefix(line, "use std/")
             }
+            if let Some(rest) = opt_rest {
+                let by_colon = String::split(rest, "::")
+                let head = by_colon?[0] ?? ""
+                let by_space = String::split(head, " ")
+                let name = String::trim(by_space?[0] ?? "")
+                if name != "" {
+                    Array::push(mut deps, name)
+                }
+            }
+            recur((i + 1)..end)
         }
     }
     deps
@@ -48,12 +52,12 @@ fn visit(
         let _ = Set::remove(mut visiting, node)
     }
     if let Some(deps) = graph?[node] {
-        var i = 0
-        let n = len(deps)
-        while i >= 0 && i < n {
-            let dep = deps[i]
-            visit(dep, graph, mut visiting, mut visited)
-            i += 1
+        recur 0..len(deps) as i..end {
+            if i < end {
+                let dep = deps[i]
+                visit(dep, graph, mut visiting, mut visited)
+                recur((i + 1)..end)
+            }
         }
     }
     Set::insert(mut visited, node)
@@ -67,15 +71,19 @@ fn main() @io -> () {
     let (graph, names): ([str: []str], []str) = {
         let mut graph_mut: [str: []str] = [:]
         let mut names_mut: []str = []
-        for entries as entry {
-            if let Some(mod_name) = String::strip_suffix(entry.name, ".ril") {
-                let content = match Fs::read_text(Path::join("std", entry.name)) {
-                    Ok(s) -> s
-                    Err(e) -> panic("failed to read {entry.name}: {e}")
+        recur 0..len(entries) as i..end {
+            if i < end {
+                let entry = entries[i]
+                if let Some(mod_name) = String::strip_suffix(entry.name, ".ril") {
+                    let content = match Fs::read_text(Path::join("std", entry.name)) {
+                        Ok(s) -> s
+                        Err(e) -> panic("failed to read {entry.name}: {e}")
+                    }
+                    let deps = extract_std_imports(content)
+                    Map::insert(mut graph_mut, mod_name, deps)
+                    Array::push(mut names_mut, mod_name)
                 }
-                let deps = extract_std_imports(content)
-                Map::insert(mut graph_mut, mod_name, deps)
-                Array::push(mut names_mut, mod_name)
+                recur((i + 1)..end)
             }
         }
         (graph_mut, names_mut)
@@ -86,8 +94,11 @@ fn main() @io -> () {
         ctl Cycle::found = \edge -> Some(edge)
         let mut visiting: Set<str> = Set::empty()
         let mut visited: Set<str> = Set::empty()
-        for names as mod_name {
-            visit(mod_name, graph, mut visiting, mut visited)
+        recur 0..len(names) as i..end {
+            if i < end {
+                visit(names[i], graph, mut visiting, mut visited)
+                recur((i + 1)..end)
+            }
         }
         None
     }

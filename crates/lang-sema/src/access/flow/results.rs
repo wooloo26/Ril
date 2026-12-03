@@ -1,6 +1,13 @@
 use super::*;
 
 impl Datum {
+    pub(in crate::access) fn clear_all_results(&mut self) {
+        self.results.clear();
+        for member in self.members.values_mut() {
+            member.clear_all_results();
+        }
+    }
+
     pub(in crate::access) fn results(&self) -> BTreeSet<ResultOccurrence> {
         self.root_results()
             .into_iter()
@@ -394,15 +401,6 @@ impl Ledger {
         self.lost_results.extend(lost);
     }
 
-    pub(in crate::access) fn covers_result_samples(
-        &self,
-        samples: &BTreeSet<ResultOccurrence>,
-    ) -> bool {
-        samples
-            .iter()
-            .all(|item| !self.lost_results.contains(&item.span) && !self.result_pending(item))
-    }
-
     pub(in crate::access) fn forget_result_samples(
         &mut self,
         samples: &BTreeSet<ResultOccurrence>,
@@ -426,7 +424,6 @@ impl Ledger {
                     .map(|update| &mut update.value),
             )
             .chain(self.loop_members.values_mut())
-            .chain(&mut self.iteration)
             .chain(self.holds.iter_mut().map(|(_, value)| value))
         {
             value
@@ -495,11 +492,21 @@ impl Ledger {
         if value.results().is_empty() {
             return Vec::new();
         }
-        let paths: BTreeSet<_> = value
+        let mut paths: BTreeSet<_> = value
             .roots
             .iter()
             .map(|root| root.branches.clone())
+            .chain(value.results.iter().map(|item| item.branches.clone()))
             .collect();
+        fn collect_member_branches(datum: &Datum, out: &mut BTreeSet<Choices>) {
+            for item in &datum.results {
+                out.insert(item.branches.clone());
+            }
+            for member in datum.members.values() {
+                collect_member_branches(member, out);
+            }
+        }
+        collect_member_branches(value, &mut paths);
         if paths.len() > BRANCH_LIMIT
             || (paths.len() == 1 && paths.first().is_some_and(Choices::is_empty))
         {
@@ -567,11 +574,6 @@ impl Ledger {
             .slots
             .iter()
             .map(|(&id, slot)| (ResultHolder::Binding(id), &slot.value));
-        let iterables = self
-            .iteration
-            .iter()
-            .enumerate()
-            .map(|(id, value)| (ResultHolder::Iterable(id), value));
         let handlers = self
             .holds
             .iter()
@@ -580,7 +582,7 @@ impl Ledger {
         // A carried identity is determined by its surviving paths. Different
         // evaluations of one site remain distinct when held in different slots.
         if !carried.is_empty() {
-            for (holder, value) in bindings.chain(iterables).chain(handlers) {
+            for (holder, value) in bindings.chain(handlers) {
                 self.snapshot(value)
                     .result_places(holder, &mut Vec::new(), &mut carried);
             }

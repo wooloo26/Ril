@@ -49,18 +49,6 @@ impl Analyzer<'_> {
                 self.error_diag(diag);
             }
         }
-        if ledger.iteration.iter().any(|iterable| {
-            iterable
-                .roots
-                .iter()
-                .any(|origin| origin.mode == Access::Shared)
-        }) {
-            self.error(
-                Code::E0526,
-                span,
-                "shared collection being iterated cannot cross an unhandled effect",
-            );
-        }
         self.seed(ctx, Obligation::EffectVar(var));
     }
 
@@ -106,18 +94,6 @@ impl Analyzer<'_> {
                 }
                 self.error_diag(diag);
             }
-        }
-        if ledger.iteration.iter().any(|iterable| {
-            iterable
-                .roots
-                .iter()
-                .any(|origin| origin.mode == Access::Shared)
-        }) {
-            self.error(
-                Code::E0526,
-                span,
-                "shared collection being iterated cannot cross an unhandled effect",
-            );
         }
         self.seed(
             ctx,
@@ -207,7 +183,6 @@ impl Analyzer<'_> {
                 }
                 if let Some(handler) = ctx.handlers.get(op) {
                     self.link_invocation_if(ctx, handler, if_exercised.as_ref());
-                    self.check_handler_iteration(ledger, handler, span, if_exercised.as_ref());
                     if handler.live_callable_state
                         || handler
                             .origins()
@@ -272,25 +247,6 @@ impl Analyzer<'_> {
                 }
             }
         }
-        if (has_ctl || label != "io")
-            && ledger.iteration.iter().any(|iterable| {
-                iterable
-                    .roots
-                    .iter()
-                    .any(|origin| origin.mode == Access::Shared)
-            })
-        {
-            let diag = Diagnostic::error(
-                Code::E0526,
-                span,
-                "shared collection being iterated cannot cross an unhandled effect",
-            );
-            if let Some(fact) = &if_exercised {
-                self.deferred_errors.push((vec![fact.clone()], diag));
-            } else {
-                self.error_diag(diag);
-            }
-        }
         let local_effect = self
             .program
             .effect_definition(&label)
@@ -326,47 +282,6 @@ impl Analyzer<'_> {
                     obligation,
                 },
             });
-        }
-    }
-
-    pub(super) fn check_handler_iteration(
-        &mut self,
-        ledger: &Ledger,
-        handler: &Datum,
-        span: Span,
-        exercised: Option<&Fact>,
-    ) {
-        if ledger.iteration.is_empty() {
-            return;
-        }
-        for (&owner, captures) in &handler.invocations {
-            for (&source, actual) in captures {
-                let overlap = handler.origins().any(|origin| {
-                    origin.mode.writes()
-                        && (actual.contains(&origin.region.source)
-                            || origin.dependency_spans().any(|span| span == source))
-                        && ledger
-                            .iteration
-                            .iter()
-                            .any(|iterable| iterable.origins().any(|value| value.overlaps(origin)))
-                });
-                if overlap {
-                    let premises = std::iter::once(Fact {
-                        owner,
-                        obligation: Obligation::Write(source),
-                    })
-                    .chain(exercised.cloned())
-                    .collect();
-                    self.deferred_errors.push((
-                        premises,
-                        Diagnostic::error(
-                            Code::E0526,
-                            span,
-                            "effect handler writes to a collection being iterated",
-                        ),
-                    ));
-                }
-            }
         }
     }
 

@@ -268,10 +268,36 @@ pub struct StateClause {
 }
 
 #[derive(Clone, Debug)]
+pub enum RefinementPred {
+    Named(Path),
+    Expr(ExprId),
+}
+
+impl RefinementPred {
+    pub fn as_path(&self) -> Option<&Path> {
+        match self {
+            Self::Named(path) => Some(path),
+            Self::Expr(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ArrayLen {
+    Expr(ExprId),
+    Range {
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+    },
+    PatternBinding(Name),
+    PatternWildcard,
+}
+
+#[derive(Clone, Debug)]
 pub struct WhereProof {
     pub is_exit: bool,
-    pub inline: bool,
-    pub path: Path,
+    pub pred: RefinementPred,
     pub span: Span,
 }
 
@@ -294,18 +320,15 @@ pub struct Signature {
 pub struct LoopSpec {
     pub invariants: Vec<WhereProof>,
     pub helpers: Vec<StmtId>,
-    pub rank: Option<ExprId>,
 }
 
 #[derive(Clone, Debug)]
 pub struct Function {
     pub name: Name,
     pub is_meta: bool,
-    pub is_proof: bool,
     pub generics: Vec<GenericParam>,
     pub signature: Signature,
     pub helpers: Vec<StmtId>,
-    pub rank: Option<ExprId>,
     pub body: Option<ExprId>,
 }
 
@@ -322,7 +345,6 @@ pub struct TypeDecl {
     pub kind: TypeKind,
     pub pkg_opaque: bool,
     pub is_linear: bool,
-    pub is_proof: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
     pub guards: Vec<Path>,
@@ -332,6 +354,7 @@ pub struct TypeDecl {
 pub enum TypeDefinition {
     Data(TypeId),
     Function(Vec<GenericParam>, ExprId),
+    BuiltinFunction(Vec<GenericParam>, TypeId),
     Sum(Vec<Variant>),
     Opaque,
 }
@@ -470,6 +493,19 @@ pub enum Type {
         rest: bool,
     },
     TypeSet(Vec<TypeId>),
+    Refined(TypeId, Vec<RefinementPred>),
+    Range {
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+    },
+    SizedArray {
+        storage: Storage,
+        len: ArrayLen,
+        elem: TypeId,
+    },
+    Literal(Literal),
+    StaticExpr(ExprId),
 }
 
 #[derive(Clone, Debug)]
@@ -505,8 +541,6 @@ pub enum Member {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Transfer {
     Return,
-    Break,
-    Continue,
 }
 
 #[derive(Clone, Debug)]
@@ -520,6 +554,27 @@ pub struct MatchArm {
     pub pattern: PatternId,
     pub guard: Option<ExprId>,
     pub body: ExprId,
+}
+
+#[derive(Clone, Debug)]
+pub enum GuardArm {
+    Else(ExprId),
+    Let {
+        mode: Mode,
+        pattern: PatternId,
+        value: ExprId,
+        body: ExprId,
+    },
+    Cond {
+        condition: ExprId,
+        body: ExprId,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct RecurInit {
+    pub value: ExprId,
+    pub pattern: PatternId,
 }
 
 #[derive(Clone, Debug)]
@@ -614,23 +669,24 @@ pub enum Expr {
         yes: ExprId,
         no: Option<ExprId>,
     },
-    While {
-        condition: Condition,
+    RecurLoop {
+        inits: Vec<RecurInit>,
         spec: LoopSpec,
         body: ExprId,
     },
-    For {
-        mode: Mode,
-        iterable: ExprId,
-        pattern: PatternId,
-        spec: LoopSpec,
-        body: ExprId,
+    RecurJump {
+        args: Vec<ExprId>,
     },
     Match {
         is_meta: bool,
         mode: Mode,
         value: ExprId,
         arms: Vec<MatchArm>,
+    },
+    GuardMatch {
+        is_meta: bool,
+        arms: Vec<GuardArm>,
+        helpers: Vec<StmtId>,
     },
     Closure {
         params: Vec<Parameter>,
@@ -676,9 +732,18 @@ pub enum Pattern {
         high: Literal,
         inclusive: bool,
     },
+    RangeBind {
+        lo: Option<Name>,
+        hi: Option<Name>,
+        inclusive: bool,
+    },
     Subset {
         ty: TypeId,
         binding: PatternId,
+    },
+    Typed {
+        pattern: PatternId,
+        ty: TypeId,
     },
     Type(TypeId),
     TypeBinding(Name),

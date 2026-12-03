@@ -46,8 +46,9 @@ impl Checker<'_> {
                 for part in parts {
                     if let syntax::StringPart::Interpolation(value) = part {
                         let ty = self.expr(env, *value, None);
+                        let base_ty = self.normalize(&ty).erased_base();
                         if !matches!(
-                            ty,
+                            base_ty,
                             Ty::Str | Ty::Bool | Ty::Int | Ty::F64 | Ty::Unknown | Ty::Never
                         ) {
                             self.error(
@@ -63,255 +64,29 @@ impl Checker<'_> {
             Expr::Block {
                 statements,
                 helpers,
-            } => {
-                let saved_defers = env.active_defers.len();
-                for &helper in helpers {
-                    if !matches!(
-                        &self.ast(env.file).stmt(helper).value.kind,
-                        StmtKind::Function(_)
-                    ) {
-                        self.statement(env, helper, false);
-                    }
-                }
-                let has_ctl_stmt = statements.iter().any(|&item| {
-                    matches!(
-                        &self.ast(env.file).stmt(item).value.kind,
-                        StmtKind::With(h) if h.is_ctl
-                    )
-                });
-                let ctl_answer = if has_ctl_stmt {
-                    Some(expected.cloned().unwrap_or_else(|| self.fresh()))
-                } else {
-                    None
-                };
-                let mut result = Ty::Unit;
-                let mut ctl_arm_results = Vec::new();
-                for (idx, &item) in statements.iter().enumerate() {
-                    let last = idx + 1 == statements.len();
-                    if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind
-                        && handler.is_ctl
-                    {
-                        let pre_refinements = env.refinements.clone();
-                        let saved_effects = std::mem::take(&mut env.effects_seen);
-                        let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                        let saved_open = std::mem::take(&mut env.open_effects_seen);
-                        let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
-                        let rest = statements.get(idx + 1..).unwrap_or_default();
-                        let body_res = self.check_ctl_block_tail(
-                            env,
-                            rest,
-                            ctl_answer.as_ref().or(expected),
-                            check_tail,
-                            &mut tail_checked_inside,
-                            &mut ctl_arm_results,
-                        );
-                        if result != Ty::Never {
-                            result = body_res;
-                        }
-                        if result == Ty::Never {
-                            env.refinements.dbm.unsat = true;
-                        }
-                        let body_effects = std::mem::take(&mut env.effects_seen);
-                        let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                        let body_open = std::mem::take(&mut env.open_effects_seen);
-                        let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
-                        let handled =
-                            self.handled_effect_labels(env, std::slice::from_ref(handler));
-                        let mut residual: Vec<String> = body_effects
-                            .into_iter()
-                            .filter(|e| !handled.contains(e))
-                            .collect();
-                        residual.sort();
-                        env.effects_seen = saved_effects;
-                        env.effects_seen.extend(residual.iter().cloned());
-                        env.effect_vars_seen = saved_effect_vars;
-                        env.effect_vars_seen.extend(body_effect_vars);
-                        env.open_effects_seen = saved_open || body_open;
-                        env.direct_open_effects_seen = saved_direct || body_direct;
-                        let mut arm_env = env.clone();
-                        arm_env.refinements = pre_refinements;
-                        if let Some(arm_res) = self.check_handler_arm(
-                            &mut arm_env,
-                            handler,
-                            ctl_answer.as_ref(),
-                            &residual,
-                            (body_open, body_direct),
-                        ) {
-                            ctl_arm_results.push(arm_res);
-                        }
-                        env.merge_effects_from(&arm_env);
-                        break;
-                    }
-                    let right = if last
-                        && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind
-                    {
-                        if check_tail {
-                            env.checking_fn_tail = true;
-                            tail_checked_inside = true;
-                        }
-                        self.expr(env, expr, ctl_answer.as_ref().or(expected))
-                    } else {
-                        self.statement(env, item, last)
-                    };
-                    if result != Ty::Never {
-                        result = right;
-                    }
-                    if result == Ty::Never {
-                        env.refinements.dbm.unsat = true;
-                    }
-                }
-                if result == Ty::Unit
-                    && env.refinements.dbm.unsat
-                    && let Some(&last_stmt) = statements.last()
-                    && matches!(
-                        self.ast(env.file).stmt(last_stmt).value.kind,
-                        StmtKind::Expr(e) if matches!(
-                            self.ast(env.file).expr(e).value,
-                            Expr::If { .. } | Expr::Match { .. }
-                        )
-                    )
-                {
-                    result = Ty::Never;
-                }
-                env.active_defers.truncate(saved_defers);
-                for arm_res in ctl_arm_results {
-                    result = self.join(env, span, result, arm_res);
-                }
-                for &helper in helpers {
-                    if let StmtKind::Function(fun) = &self.ast(env.file).stmt(helper).value.kind {
-                        self.function(env, fun);
-                    }
-                }
-                if self.exposes_type(&result, |id| {
-                    let def = self.hir.definition(id);
-                    def.name.span.file == env.file
-                        && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
-                }) {
-                    self.error(Code::E0315, span, "block result exposes a local type");
-                    Ty::Unknown
-                } else {
-                    result
-                }
-            }
+            } => self.check_block(
+                env,
+                statements,
+                helpers,
+                expected,
+                span,
+                check_tail,
+                &mut tail_checked_inside,
+            ),
             Expr::With {
                 handlers,
                 statements,
                 helpers,
-            } => {
-                let has_ctl = handlers.iter().any(|h| h.is_ctl);
-                let answer_ty = if has_ctl {
-                    Some(expected.cloned().unwrap_or_else(|| self.fresh()))
-                } else {
-                    None
-                };
-                for &helper in helpers {
-                    if !matches!(
-                        &self.ast(env.file).stmt(helper).value.kind,
-                        StmtKind::Function(_)
-                    ) {
-                        self.statement(env, helper, false);
-                    }
-                }
-                let mut arm_results = Vec::new();
-                for handler in handlers {
-                    if !handler.is_ctl {
-                        self.check_handler_arm(env, handler, None, &[], (false, false));
-                    }
-                }
-                let pre_body_refinements = env.refinements.clone();
-                let saved_effects = std::mem::take(&mut env.effects_seen);
-                let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                let saved_open = std::mem::take(&mut env.open_effects_seen);
-                let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
-                let saved_defers = env.active_defers.len();
-                let mut result = Ty::Unit;
-                for (index, &item) in statements.iter().enumerate() {
-                    let last = index + 1 == statements.len();
-                    let right = if last
-                        && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind
-                    {
-                        if check_tail {
-                            env.checking_fn_tail = true;
-                            tail_checked_inside = true;
-                        }
-                        self.expr(env, expr, answer_ty.as_ref().or(expected))
-                    } else {
-                        self.statement(env, item, last)
-                    };
-                    if result != Ty::Never {
-                        result = right;
-                    }
-                    if result == Ty::Never {
-                        env.refinements.dbm.unsat = true;
-                    }
-                }
-                if result == Ty::Unit
-                    && env.refinements.dbm.unsat
-                    && let Some(&last_stmt) = statements.last()
-                    && matches!(
-                        self.ast(env.file).stmt(last_stmt).value.kind,
-                        StmtKind::Expr(e) if matches!(
-                            self.ast(env.file).expr(e).value,
-                            Expr::If { .. } | Expr::Match { .. }
-                        )
-                    )
-                {
-                    result = Ty::Never;
-                }
-                env.active_defers.truncate(saved_defers);
-                let body_effects = std::mem::take(&mut env.effects_seen);
-                let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                let body_open = std::mem::take(&mut env.open_effects_seen);
-                let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
-                let handled = self.handled_effect_labels(env, handlers);
-                let mut residual: Vec<String> = body_effects
-                    .into_iter()
-                    .filter(|e| !handled.contains(e))
-                    .collect();
-                residual.sort();
-                env.effects_seen = saved_effects;
-                env.effects_seen.extend(residual.iter().cloned());
-                env.effect_vars_seen = saved_effect_vars;
-                env.effect_vars_seen.extend(body_effect_vars);
-                env.open_effects_seen = saved_open || body_open;
-                env.direct_open_effects_seen = saved_direct || body_direct;
-                if has_ctl {
-                    let mut arm_env = env.clone();
-                    arm_env.refinements = pre_body_refinements;
-                    for handler in handlers {
-                        if handler.is_ctl
-                            && let Some(arm_res) = self.check_handler_arm(
-                                &mut arm_env,
-                                handler,
-                                answer_ty.as_ref(),
-                                &residual,
-                                (body_open, body_direct),
-                            )
-                        {
-                            arm_results.push(arm_res);
-                        }
-                    }
-                    env.merge_effects_from(&arm_env);
-                }
-                for arm_res in arm_results {
-                    result = self.join(env, span, result, arm_res);
-                }
-                for &helper in helpers {
-                    if let StmtKind::Function(fun) = &self.ast(env.file).stmt(helper).value.kind {
-                        self.function(env, fun);
-                    }
-                }
-                if self.exposes_type(&result, |id| {
-                    let def = self.hir.definition(id);
-                    def.name.span.file == env.file
-                        && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
-                }) {
-                    self.error(Code::E0315, span, "with block result exposes a local type");
-                    Ty::Unknown
-                } else {
-                    result
-                }
-            }
+            } => self.check_with(
+                env,
+                handlers,
+                statements,
+                helpers,
+                expected,
+                span,
+                check_tail,
+                &mut tail_checked_inside,
+            ),
             Expr::Unary { op, value } => self.unary(env, op, *value),
             Expr::Binary { op, left, right } => self.binary(env, op, *left, *right, expected, span),
             Expr::Cast { value, target } => {
@@ -433,7 +208,8 @@ impl Checker<'_> {
                 self.record(env, name.as_ref(), fields, expected, span)
             }
             Expr::Array(items) => {
-                let mut member = if let Some(Ty::Array(member)) = expected {
+                let expected_base = expected.map(|t| self.normalize(t).erased_base());
+                let mut member = if let Some(Ty::Array(member)) = &expected_base {
                     self.literal_element(env, items.first().copied(), member)
                 } else {
                     self.inferred_element(env, items.first().copied())
@@ -451,13 +227,27 @@ impl Checker<'_> {
                 Ty::Array(Box::new(member))
             }
             Expr::Tuple(items) => {
+                let expected_base = expected.map(|t| self.normalize(t).erased_base());
                 let mut members = Vec::new();
                 for (position, &item) in items.iter().enumerate() {
-                    let member = match expected {
+                    let member = match &expected_base {
                         Some(Ty::Tuple(known)) => known.get(position),
                         _ => None,
                     };
                     let ty = self.expr(env, item, member.map(|m| &m.ty));
+                    if !env.shadow
+                        && let Some(m) = member
+                        && matches!(self.normalize(&m.ty), Ty::Refined(..) | Ty::Literal(_))
+                    {
+                        let item_span = self.ast(env.file).expr(item).span;
+                        self.verify_ty_refinements(
+                            env,
+                            item,
+                            &m.ty,
+                            item_span,
+                            "tuple element does not satisfy refined type",
+                        );
+                    }
                     members.push(Member {
                         mode: member.map_or(super::MemberMode::PLAIN, |m| {
                             self.literal_element(env, Some(item), m).mode
@@ -468,7 +258,8 @@ impl Checker<'_> {
                 Ty::Tuple(members)
             }
             Expr::Map(items) => {
-                let (key, mut member) = match expected {
+                let expected_base = expected.map(|t| self.normalize(t).erased_base());
+                let (key, mut member) = match &expected_base {
                     Some(Ty::Map(key, value)) => (
                         (**key).clone(),
                         self.literal_element(env, items.first().map(|(_, value)| *value), value),
@@ -501,454 +292,38 @@ impl Checker<'_> {
                 env.allow_domain = prev;
                 Ty::TypeValue(Some(Box::new(inner)))
             }
-            Expr::Meta(inner) => {
-                if env.phase != Phase::Runtime {
-                    self.error(
-                        Code::E0810,
-                        span,
-                        "'meta' expression is only allowed in runtime code; compile-time code is already evaluated statically",
-                    );
-                }
-                let mut local = env.clone();
-                local.phase = Phase::MetaValue;
-                local.expected_return = None;
-                local.inferred_return = None;
-                local.return_scope = None;
-                local.clear_effects_seen();
-                if env.phase == Phase::Runtime {
-                    local.static_boundary = Some(span);
-                }
-                let stripped_expected = expected.map(Self::strip_live_modes);
-                let ty = self.expr(&mut local, *inner, stripped_expected.as_ref());
-                let norm = self.normalize(&ty);
-                if !env.shadow && local.has_effects_seen() {
-                    self.error(
-                        Code::E0810,
-                        span,
-                        "compile-time meta expression cannot perform runtime effects",
-                    );
-                }
-                let valid_output = if norm.contains_type_value() {
-                    self.error(
-                        Code::E0816,
-                        span,
-                        "type values cannot escape a compile-time meta expression into runtime code",
-                    );
-                    false
-                } else if !self.meta_exportable(&local, &norm, &mut HashSet::new()) {
-                    self.error(
-                        Code::E0816,
-                        span,
-                        "meta expression result cannot cross into runtime code",
-                    );
-                    false
-                } else {
-                    true
-                };
-                if !env.shadow && env.phase == Phase::Runtime && valid_output {
-                    self.stage_static_expr(&local, *inner, span);
-                }
-                norm
-            }
+            Expr::Meta(inner) => self.check_meta(env, *inner, expected, span),
             Expr::If {
                 is_meta,
                 condition,
                 yes,
                 no,
-            } => {
-                if *is_meta {
-                    if env.phase != Phase::Runtime {
-                        self.error(
-                            Code::E0810,
-                            span,
-                            "'meta if' is only allowed in runtime functions; compile-time code uses plain 'if'",
-                        );
-                    }
-                    let mut cond_env = env.clone();
-                    cond_env.phase = Phase::MetaValue;
-                    let cond_span = match condition {
-                        Condition::Expr(test) => self.ast(env.file).expr(*test).span,
-                        Condition::Binding { value, .. } => self.ast(env.file).expr(*value).span,
-                    };
-                    if env.phase == Phase::Runtime {
-                        cond_env.static_boundary = Some(cond_span);
-                    }
-                    self.condition(&mut cond_env, condition);
-                    let mut yes_env = env.clone();
-                    yes_env.refinements = cond_env.refinements.clone();
-                    let mut no_env = env.clone();
-                    if let Condition::Expr(test) = condition {
-                        no_env.refinements = yes_env.refinements.clone();
-                        let mut concrete = cond_env.clone();
-                        concrete.require_concrete_types = true;
-                        match self.evaluate_static(&concrete, *test) {
-                            Ok(Value::Bool(taken)) => {
-                                self.meta_if_decisions.insert(span, taken);
-                                return if taken {
-                                    self.assumption(&mut yes_env, condition, true);
-                                    let ty = self.expr(&mut yes_env, *yes, expected);
-                                    env.merge_effects_from(&yes_env);
-                                    env.refinements = yes_env.refinements;
-                                    ty
-                                } else {
-                                    self.assumption(&mut no_env, condition, false);
-                                    let ty = no
-                                        .map(|no| self.expr(&mut no_env, no, expected))
-                                        .unwrap_or(Ty::Unit);
-                                    env.merge_effects_from(&no_env);
-                                    env.refinements = no_env.refinements;
-                                    ty
-                                };
-                            }
-                            Ok(_) => {}
-                            Err(super::eval::Signal::Dependent(_)) => {
-                                if let Some(cond_span) =
-                                    self.stage_condition(&cond_env, *test, true)
-                                {
-                                    use super::staging::StaticGate::Condition;
-                                    yes_env.staging_gates.push(Condition {
-                                        span: cond_span,
-                                        expected: true,
-                                    });
-                                    no_env.staging_gates.push(Condition {
-                                        span: cond_span,
-                                        expected: false,
-                                    });
-                                }
-                            }
-                            Err(failure) => {
-                                let diag = failure.diagnostic(self.ast(env.file).expr(*test).span);
-                                self.diagnostics.push(diag);
-                            }
-                        }
-                    } else if let Condition::Binding { pattern, value, .. } = condition {
-                        let mut concrete = cond_env.clone();
-                        concrete.require_concrete_types = true;
-                        match self.evaluate_static(&concrete, *value) {
-                            Ok(val) => {
-                                if !matches!(val, Value::Type(_)) {
-                                    let val_span = self.ast(env.file).expr(*value).span;
-                                    self.static_values.insert(val_span, val.clone());
-                                }
-                                let mut bindings = Default::default();
-                                match self.value_pattern(
-                                    &mut yes_env,
-                                    *pattern,
-                                    &val,
-                                    &mut bindings,
-                                ) {
-                                    Ok(taken) => {
-                                        self.meta_if_decisions.insert(span, taken);
-                                        return if taken {
-                                            let ty = self.expr(&mut yes_env, *yes, expected);
-                                            env.merge_effects_from(&yes_env);
-                                            env.refinements = yes_env.refinements;
-                                            ty
-                                        } else {
-                                            let ty = no
-                                                .map(|no| self.expr(&mut no_env, no, expected))
-                                                .unwrap_or(Ty::Unit);
-                                            env.merge_effects_from(&no_env);
-                                            env.refinements = no_env.refinements;
-                                            ty
-                                        };
-                                    }
-                                    Err(super::eval::Signal::Dependent(_)) => {}
-                                    Err(failure) => {
-                                        let diag = failure
-                                            .diagnostic(self.ast(env.file).pattern(*pattern).span);
-                                        self.diagnostics.push(diag);
-                                    }
-                                }
-                            }
-                            Err(super::eval::Signal::Dependent(_)) => {}
-                            Err(failure) => {
-                                let diag = failure.diagnostic(self.ast(env.file).expr(*value).span);
-                                self.diagnostics.push(diag);
-                            }
-                        }
-                    }
-                    self.assumption(&mut yes_env, condition, true);
-                    self.assumption(&mut no_env, condition, false);
-                    if check_tail && no.is_some() {
-                        yes_env.checking_fn_tail = true;
-                        no_env.checking_fn_tail = true;
-                        tail_checked_inside = true;
-                    }
-                    let yes = self.expr(&mut yes_env, *yes, expected);
-                    let no = no
-                        .map(|no| self.expr(&mut no_env, no, expected))
-                        .unwrap_or(Ty::Unit);
-                    env.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
-                    env.merge_effects_from(&yes_env);
-                    env.merge_effects_from(&no_env);
-                    self.join(env, span, yes, no)
-                } else {
-                    let mut yes_env = env.clone();
-                    self.condition(&mut yes_env, condition);
-                    let mut no_env = env.clone();
-                    if let Condition::Expr(_) = condition {
-                        no_env.refinements = yes_env.refinements.clone();
-                    }
-                    self.assumption(&mut yes_env, condition, true);
-                    self.assumption(&mut no_env, condition, false);
-                    let implicit_else_unsat = no.is_none() && no_env.refinements.dbm.unsat;
-                    if check_tail && (no.is_some() || implicit_else_unsat) {
-                        yes_env.checking_fn_tail = true;
-                        no_env.checking_fn_tail = true;
-                        tail_checked_inside = true;
-                    }
-                    let yes = self.expr(&mut yes_env, *yes, expected);
-                    let no = if let Some(no) = no {
-                        self.expr(&mut no_env, *no, expected)
-                    } else if implicit_else_unsat {
-                        Ty::Never
-                    } else {
-                        Ty::Unit
-                    };
-                    env.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
-                    env.merge_effects_from(&yes_env);
-                    env.merge_effects_from(&no_env);
-                    self.join(env, span, yes, no)
-                }
-            }
-            Expr::While {
+            } => self.check_if(
+                env,
+                *is_meta,
                 condition,
+                *yes,
+                *no,
+                expected,
+                span,
+                check_tail,
+                &mut tail_checked_inside,
+            ),
+            Expr::RecurLoop { inits, spec, body } => self.check_recur_loop(
+                env,
+                inits,
                 spec,
-                body,
-            } => {
-                // 1. Check loop-private `where` helpers and explicit invariants.
-                for &helper in &spec.helpers {
-                    self.statement(env, helper, false);
+                *body,
+                expected,
+                span,
+                check_tail,
+                &mut tail_checked_inside,
+            ),
+            Expr::RecurJump { args } => {
+                if check_tail {
+                    tail_checked_inside = true;
                 }
-                for inv in &spec.invariants {
-                    self.check_where_proof(env, &inv.path);
-                }
-                // 2. Verify explicit invariants hold on entry.
-                self.verify_loop_invariants(
-                    env,
-                    &spec.invariants,
-                    span,
-                    "loop invariant does not hold on entry for static proof",
-                );
-                // 3. Compute sound inductive DBM invariant via hybrid widening + explicit invariants!
-                let mut loop_inv = self.compute_while_invariant(env, condition, *body);
-                self.seed_loop_invariants(env, &mut loop_inv, &spec.invariants);
-                let mut body_env = env.clone();
-                body_env.refinements.dbm = loop_inv.clone();
-                self.condition(&mut body_env, condition);
-                if let Condition::Expr(test) = condition
-                    && let Some(span) = self.stage_condition(env, *test, false)
-                {
-                    body_env
-                        .staging_gates
-                        .push(super::staging::StaticGate::Condition {
-                            span,
-                            expected: true,
-                        });
-                }
-                self.assumption(&mut body_env, condition, true);
-                let rank_snaps = spec.rank.and_then(|rank_expr| {
-                    self.snapshot_and_verify_rank(&mut body_env, rank_expr, span)
-                });
-                let body_result = self.expr(&mut body_env, *body, Some(&Ty::Unit));
-                let body_span = self.ast(env.file).expr(*body).span;
-                self.require(&body_env, body_span, &body_result, &Ty::Unit);
-                // 4. Verify inductive preservation of explicit invariants & termination rank at back-edge.
-                if !matches!(body_result, Ty::Never) && !body_env.refinements.dbm.unsat {
-                    self.verify_loop_invariants(
-                        &mut body_env,
-                        &spec.invariants,
-                        body_span,
-                        "loop invariant is not preserved at back-edge for static proof",
-                    );
-                    if let (Some(rank_expr), Some(snaps)) = (spec.rank, &rank_snaps)
-                        && self.verify_rank_decrease(&body_env, rank_expr, snaps, body_span)
-                    {
-                        self.proved_terminating_loops.insert(span);
-                    }
-                } else if spec.rank.is_some() && rank_snaps.is_some() {
-                    self.proved_terminating_loops.insert(span);
-                }
-                let mut exit_env = env.clone();
-                exit_env.refinements =
-                    self.merge_refinements(env, &body_env, &Ty::Unit, &body_result);
-                // Normal loop exit satisfies `loop_inv && !cond` (joined with any `break` exits)!
-                let mut post_dbm = loop_inv;
-                if let Condition::Expr(test) = condition {
-                    let mut neg_env = env.clone();
-                    neg_env.refinements.dbm = post_dbm;
-                    self.relate_proofs(&mut neg_env, *test, false);
-                    post_dbm = neg_env.refinements.dbm;
-                }
-                if self.has_break(env, *body) {
-                    post_dbm = super::dbm::Dbm::join(&post_dbm, &exit_env.refinements.dbm);
-                }
-                exit_env.refinements.dbm = post_dbm;
-                env.refinements = exit_env.refinements;
-                env.merge_effects_from(&body_env);
-                if matches!(condition, Condition::Expr(test) if matches!(&self.ast(env.file).expr(*test).value,
-                    Expr::Literal(value) if matches!(literal(value), Ok(Value::Bool(true)))))
-                    && !self.has_break(env, *body)
-                {
-                    Ty::Never
-                } else {
-                    Ty::Unit
-                }
-            }
-            Expr::For {
-                iterable,
-                pattern,
-                spec,
-                body,
-                ..
-            } => {
-                let item = if let Expr::Range { start, end, .. } =
-                    &self.ast(env.file).expr(*iterable).value
-                {
-                    for &value in start.iter().chain(end) {
-                        self.expect(env, value, &Ty::Int);
-                    }
-                    Ty::Int
-                } else {
-                    let ty = self.expr(env, *iterable, None);
-                    let norm = match self.normalize(&ty) {
-                        Ty::Draft(inner) => *inner,
-                        other => other,
-                    };
-                    if let Some(elem) = norm.as_set(self.hir) {
-                        elem.clone()
-                    } else {
-                        match norm {
-                            Ty::Array(item) => item.ty,
-                            Ty::Map(key, value) => Ty::Tuple(vec![Member::plain(*key), *value]),
-                            Ty::Unknown => Ty::Unknown,
-                            _ => {
-                                self.error(
-                                    Code::E0355,
-                                    self.ast(env.file).expr(*iterable).span,
-                                    "value is not iterable",
-                                );
-                                Ty::Unknown
-                            }
-                        }
-                    }
-                };
-                if !matches!(item, Ty::Unknown | Ty::Never) {
-                    let shape = self.pattern_shape(env, *pattern, &item);
-                    if self.useful(env, &[shape], super::coverage::Shape::Any, &item) {
-                        self.error(
-                            Code::E0345,
-                            self.ast(env.file).pattern(*pattern).span,
-                            "for-loop pattern must be irrefutable",
-                        );
-                    }
-                }
-                let mut body_env = env.clone();
-                self.pattern(&mut body_env, *pattern, &item);
-                for &helper in &spec.helpers {
-                    self.statement(&mut body_env, helper, false);
-                }
-                for inv in &spec.invariants {
-                    self.check_where_proof(&mut body_env, &inv.path);
-                }
-                // Check explicit `for` invariants on entry (for `a..b as i`, with `i == a`).
-                if !spec.invariants.is_empty() {
-                    let mut entry_env = body_env.clone();
-                    if let Expr::Range {
-                        start: Some(start), ..
-                    } = &self.ast(env.file).expr(*iterable).value
-                        && let syntax::Pattern::Binding(_, name) =
-                            &self.ast(env.file).pattern(*pattern).value
-                        && let Some(pid) = self.resolve(name.span)
-                    {
-                        let p_atom = super::dbm::Atom::Val(super::dbm::Place::local(pid));
-                        let mut d = entry_env.refinements.dbm.clone();
-                        self.constrain_expr(env, &mut d, &p_atom, *start);
-                        entry_env.refinements.dbm = d;
-                    }
-                    self.verify_loop_invariants(
-                        &mut entry_env,
-                        &spec.invariants,
-                        span,
-                        "loop invariant does not hold on entry for static proof",
-                    );
-                }
-                let (mut for_body_dbm, mut for_exit_dbm) =
-                    self.compute_for_invariant(env, *iterable, *pattern, *body);
-                self.seed_loop_invariants(&body_env, &mut for_body_dbm, &spec.invariants);
-                body_env.refinements.dbm = for_body_dbm;
-                let mut for_ids = Vec::new();
-                self.collect_pattern_defs(&body_env, *pattern, &mut for_ids);
-                for id in for_ids {
-                    if let Some(bound_ty) = self.bindings.get(&id).cloned() {
-                        self.seed_type_invariants(
-                            &mut body_env,
-                            &super::dbm::Place::local(id),
-                            &bound_ty,
-                        );
-                    }
-                }
-                let body_ty = self.expr(&mut body_env, *body, Some(&Ty::Unit));
-                let body_span = self.ast(env.file).expr(*body).span;
-                self.require(&body_env, body_span, &body_ty, &Ty::Unit);
-                // Verify inductive preservation of `for` invariants after advancing the range counter `i += 1`.
-                if !spec.invariants.is_empty()
-                    && !matches!(body_ty, Ty::Never)
-                    && !body_env.refinements.dbm.unsat
-                {
-                    let mut back_env = body_env.clone();
-                    if let Expr::Range { .. } = &self.ast(env.file).expr(*iterable).value
-                        && let syntax::Pattern::Binding(_, name) =
-                            &self.ast(env.file).pattern(*pattern).value
-                        && let Some(pid) = self.resolve(name.span)
-                    {
-                        let p_atom = super::dbm::Atom::Val(super::dbm::Place::local(pid));
-                        back_env
-                            .refinements
-                            .dbm
-                            .assign_via_temp(p_atom.clone(), |d, t| {
-                                d.add_eq(t.clone(), p_atom.clone(), 1);
-                            });
-                    }
-                    self.verify_loop_invariants(
-                        &mut back_env,
-                        &spec.invariants,
-                        body_span,
-                        "loop invariant is not preserved at back-edge for static proof",
-                    );
-                    // On normal exit of `for a..b as i` (with `a <= b`), seed invariants at `i == b`!
-                    if let Expr::Range {
-                        start: Some(start),
-                        end: Some(end),
-                        inclusive: false,
-                    } = &self.ast(env.file).expr(*iterable).value
-                        && let syntax::Pattern::Binding(_, name) =
-                            &self.ast(env.file).pattern(*pattern).value
-                        && let Some(pid) = self.resolve(name.span)
-                    {
-                        let mut s_t = env.refinements.dbm.clone();
-                        let sa = s_t.fresh_temp();
-                        let ea = s_t.fresh_temp();
-                        self.constrain_expr(env, &mut s_t, &sa, *start);
-                        self.constrain_expr(env, &mut s_t, &ea, *end);
-                        if s_t.entails_le(&sa, &ea, 0) {
-                            let p_atom = super::dbm::Atom::Val(super::dbm::Place::local(pid));
-                            self.constrain_expr(env, &mut for_exit_dbm, &p_atom, *end);
-                            self.seed_loop_invariants(
-                                &body_env,
-                                &mut for_exit_dbm,
-                                &spec.invariants,
-                            );
-                            for_exit_dbm.project_out(|a| *a == p_atom);
-                        }
-                    }
-                }
-                let mut merged = self.merge_refinements(env, &body_env, &Ty::Unit, &body_ty);
-                merged.dbm = for_exit_dbm;
-                env.refinements = merged;
-                env.merge_effects_from(&body_env);
-                Ty::Unit
+                self.check_recur_jump(env, args, span)
             }
             Expr::Match {
                 is_meta,
@@ -978,6 +353,16 @@ impl Checker<'_> {
                     span,
                     check_tail,
                 )
+            }
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => {
+                if check_tail {
+                    tail_checked_inside = true;
+                }
+                self.check_guard_match(env, *is_meta, arms, helpers, expected, span, check_tail)
             }
             Expr::Closure {
                 params,
@@ -1029,10 +414,11 @@ impl Checker<'_> {
                     ..unknown_callable()
                 }))
             }
-            Expr::Transfer { kind, value } => {
-                if *kind == Transfer::Return {
-                    self.check_return(env, *value, span);
-                }
+            Expr::Transfer {
+                kind: Transfer::Return,
+                value,
+            } => {
+                self.check_return(env, *value, span);
                 Ty::Never
             }
             Expr::Hole => {
@@ -1242,15 +628,34 @@ impl Checker<'_> {
     ) -> Ty {
         if let Some(id) = self.resolve(path.span) {
             let def = self.hir.definition(id);
+            if self.hir.is_erased_index(id) {
+                if env.phase == Phase::Runtime && !env.shadow {
+                    self.error(
+                        Code::E0817,
+                        path.span,
+                        format!(
+                            "erased index '{}' cannot be evaluated at runtime; bind a runtime value (e.g. 'len(xs)') instead",
+                            def.name.value
+                        ),
+                    );
+                }
+                return Ty::Int;
+            }
             if matches!(def.kind, DefinitionKind::Variant(_)) {
                 return self.variant(env, id, expected, path.span);
             }
-            if !called
-                && matches!(env.phase, Phase::TypeEval | Phase::Proof)
-                && def.kind == DefinitionKind::Type
-                && self.is_bool_proof_tf(id)
-            {
-                return self.check_inline_bool_tf_call(env, id, path);
+            if !called && def.kind == DefinitionKind::Type && self.is_value_type_fn(id) {
+                if env.phase == Phase::TypeEval {
+                    return self.check_inline_value_tf_call(env, id, path);
+                }
+                if !env.shadow {
+                    self.error(
+                        Code::E0810,
+                        path.span,
+                        "erased type function cannot be evaluated in runtime or meta value context",
+                    );
+                }
+                return Ty::Unknown;
             }
             let ty = self.def_type(env, id, path.span, called);
             substitute(&ty, &env.generics)
@@ -1262,7 +667,7 @@ impl Checker<'_> {
         }
     }
 
-    fn check_inline_bool_tf_call(
+    pub(in crate::ty) fn check_inline_value_tf_call(
         &mut self,
         env: &mut Env,
         id: DefinitionId,
@@ -1270,17 +675,47 @@ impl Checker<'_> {
     ) -> Ty {
         let def = self.hir.definition(id);
         let Some(stmt) = def.stmt else {
-            return Ty::Bool;
+            return Ty::Unknown;
         };
         let def_file = def.name.span.file;
         let def_scope = def.scope;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            return Ty::Bool;
+            return Ty::Unknown;
         };
-        let syntax::TypeDefinition::Function(tf_params, _) = &decl.definition else {
+        if let syntax::TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(
+                self.ast(def_file).ty(*ty_id).value,
+                syntax::Type::Range { .. }
+            )
+        {
+            let angle_args: Vec<syntax::GenericArg> = path
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if angle_args.len() != 1 {
+                self.error(
+                    Code::E0340,
+                    path.span,
+                    "range predicate expects 1 integer argument",
+                );
+            } else if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.first() {
+                self.expect(env, *arg_expr, &Ty::Int);
+            }
             return Ty::Bool;
+        }
+        let (tf_params, builtin_ret, body_span) = match &decl.definition {
+            syntax::TypeDefinition::Function(params, body) => (
+                params.clone(),
+                None,
+                Some(self.ast(def_file).expr(*body).span),
+            ),
+            syntax::TypeDefinition::BuiltinFunction(params, ret) => {
+                (params.clone(), Some(*ret), None)
+            }
+            _ => return Ty::Unknown,
         };
-        let tf_params = tf_params.clone();
         let angle_args: Vec<syntax::GenericArg> = path
             .segments
             .last()
@@ -1289,8 +724,13 @@ impl Checker<'_> {
         let (type_params, subject_opt, trailing_params) =
             super::forms::partition_type_fn_params(&tf_params);
         let Some(subject_param) = subject_opt else {
-            // Pure type-parameter bool type function (e.g. `IsInt<T>`).
+            // Pure type-parameter value type function (e.g. `IsInt<T>`).
             let _ = self.type_arguments(env, id, &tf_params, &angle_args, path.span);
+            if let Some(span) = body_span
+                && let Some(ty) = self.types.get(&span)
+            {
+                return self.normalize(ty);
+            }
             return Ty::Bool;
         };
         let mut value_params = Vec::with_capacity(1 + trailing_params.len());
@@ -1308,7 +748,7 @@ impl Checker<'_> {
             self.error(
                 Code::E0340,
                 path.span,
-                "too many arguments for static proof",
+                "too many arguments for static type function",
             );
         }
         let mut subst = std::collections::HashMap::new();
@@ -1328,24 +768,34 @@ impl Checker<'_> {
         }
         for (idx, param) in value_params.iter().enumerate() {
             if let Some(arg) = angle_args.get(idx) {
-                let syntax::GenericArg::Value(arg_expr) = arg else {
-                    self.error(
-                        Code::E0314,
-                        path.span,
-                        "expected value argument for static proof parameter",
-                    );
-                    continue;
-                };
                 let param_ty = self
                     .value_generic_param_type(&mut tf_env, param)
                     .unwrap_or(Ty::Unknown);
                 let expected_arg = substitute(&param_ty, &subst);
-                let _ = self.expect(env, *arg_expr, &expected_arg);
+                match arg {
+                    syntax::GenericArg::Value(arg_expr) => {
+                        let _ = self.expect(env, *arg_expr, &expected_arg);
+                    }
+                    syntax::GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_path)) =
+                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        let actual = self.check_inline_value_tf_call(env, sub_id, &sub_path);
+                        self.require(env, sub_path.span, &actual, &expected_arg);
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0314,
+                            path.span,
+                            "expected value argument for static type function parameter",
+                        );
+                    }
+                }
             } else if param.default.is_none() {
                 self.error(
                     Code::E0314,
                     path.span,
-                    "missing required static proof argument",
+                    "missing required static type function argument",
                 );
             }
         }
@@ -1367,6 +817,16 @@ impl Checker<'_> {
                     );
                 }
             }
+        }
+        if let Some(ret_id) = builtin_ret {
+            let ret_ty = self.type_expr(&mut tf_env, ret_id);
+            let resolved = substitute(&ret_ty, &subst);
+            return self.normalize(&resolved);
+        }
+        if let Some(span) = body_span
+            && let Some(ty) = self.types.get(&span)
+        {
+            return self.normalize(ty);
         }
         Ty::Bool
     }
@@ -1436,28 +896,8 @@ impl Checker<'_> {
         env.unrefined = previous;
         env.map_store = previous_map_store;
         let a = self.normalize(&a);
-        let fallback;
         let right_expected = if name == "??" {
-            if let Some(item) = a.as_option(self.hir) {
-                Some(item)
-            } else if let Some((ok, error)) = a.as_result(self.hir) {
-                fallback = Ty::Callable(Arc::new(Callable {
-                    parameters: vec![Parameter {
-                        label: None,
-                        mode: Mode::Plain,
-                        ty: error.clone(),
-                        optional: false,
-                        is_meta: false,
-                    }],
-                    result: ok.clone(),
-                    open_effects: true,
-                    open_state: true,
-                    ..unknown_callable()
-                }));
-                Some(&fallback)
-            } else {
-                None
-            }
+            a.as_option(self.hir)
         } else if matches!(name, "<<" | ">>") {
             None
         } else {
@@ -1532,32 +972,10 @@ impl Checker<'_> {
                 self.require(env, op.span, &b, &ty);
                 return ty;
             }
-            if let Some((ok, err)) = a.as_result(self.hir) {
-                let (ok, err) = (ok.clone(), err.clone());
-                if let Ty::Callable(call) = b
-                    && call.parameters.len() == 1
-                {
-                    if let Some(param) = call.parameters.first() {
-                        self.require(env, op.span, &err, &param.ty);
-                    }
-                    self.require(env, op.span, &call.result, &ok);
-                    return ok;
-                }
-                self.error(
-                    Code::E0711,
-                    op.span,
-                    "result fallback requires a one-argument callable",
-                );
-                return Ty::Unknown;
-            }
             if matches!(a, Ty::Unknown | Ty::Never) {
                 return Ty::Unknown;
             }
-            self.error(
-                Code::E0714,
-                op.span,
-                "fallback requires an option or result",
-            );
+            self.error(Code::E0714, op.span, "fallback requires an option");
             return Ty::Unknown;
         }
         if matches!(name, "&&" | "||") {
@@ -1629,7 +1047,7 @@ impl Checker<'_> {
                     self.ast(env.file).expr(right).span,
                     "invalid literal divisor or shift count",
                 );
-            } else if !env.shadow && a == Ty::Int && b == Ty::Int {
+            } else if !env.shadow && a.erased_base() == Ty::Int && b.erased_base() == Ty::Int {
                 if matches!(base, "/" | "%") {
                     if self.is_proved_nonzero(env, right) {
                         self.proved_ops.insert(span);
@@ -1637,7 +1055,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0361,
                             self.ast(env.file).expr(right).span,
-                            "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> Proof::NonZero'",
+                            "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> NonZero'",
                         );
                     }
                 } else if self.is_proved_nonneg(env, right) {
@@ -1646,18 +1064,39 @@ impl Checker<'_> {
                     self.error(
                         Code::E0361,
                         self.ast(env.file).expr(right).span,
-                        "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Proof::Nat'",
+                        "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Nat'",
                     );
                 }
             }
         }
         if assignment {
+            if !env.shadow && matches!(self.normalize(&a), Ty::Refined(..) | Ty::Literal(_)) {
+                if name == "=" {
+                    self.verify_ty_refinements(
+                        env,
+                        right,
+                        &a,
+                        ast.expr(right).span,
+                        "assigned value does not satisfy refined type",
+                    );
+                } else {
+                    self.assign_place(env, name, left, right, ast.expr(left).span);
+                    self.verify_ty_refinements(
+                        env,
+                        left,
+                        &a,
+                        ast.expr(right).span,
+                        "assigned value does not satisfy refined type",
+                    );
+                    return Ty::Unit;
+                }
+            }
             self.assign_place(env, name, left, right, ast.expr(left).span);
             Ty::Unit
         } else if comparison {
             Ty::Bool
         } else {
-            a
+            a.erased_base()
         }
     }
 
@@ -1668,6 +1107,8 @@ impl Checker<'_> {
     fn equatable(&mut self, env: &Env, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
         match ty {
             Ty::Callable(_) | Ty::Draft(_) => false,
+            Ty::Literal(_) => true,
+            Ty::Refined(base, _) => self.equatable(env, base, seen),
             Ty::Array(item) => self.equatable(env, &item.ty, seen),
             Ty::Tuple(items) => items.iter().all(|item| self.equatable(env, &item.ty, seen)),
             Ty::Record(fields, _) => fields
@@ -1711,13 +1152,26 @@ impl Checker<'_> {
 
     fn require_domain(&mut self, env: &Env, actual: &Ty, valid: &[Ty], span: Span) {
         let mut current = actual.clone();
-        while let Ty::Adt(adt) = &current {
-            if adt.kind == AdtKind::Opaque
-                && adt.is_transparent_in(self.hir, env.scope)
-                && let Some(rep) = self.representation(env, adt)
-            {
-                current = rep;
-                continue;
+        loop {
+            match &current {
+                Ty::Adt(adt)
+                    if adt.kind == AdtKind::Opaque
+                        && adt.is_transparent_in(self.hir, env.scope) =>
+                {
+                    if let Some(rep) = self.representation(env, adt) {
+                        current = rep;
+                        continue;
+                    }
+                }
+                Ty::Refined(base, _) => {
+                    current = (**base).clone();
+                    continue;
+                }
+                Ty::Literal(v) => {
+                    current = Ty::literal_base(v);
+                    continue;
+                }
+                _ => {}
             }
             break;
         }
@@ -1758,98 +1212,1176 @@ impl Checker<'_> {
         }
     }
 
-    fn has_break(&self, env: &Env, id: ExprId) -> bool {
-        let ast = self.ast(env.file);
-        match &ast.expr(id).value {
-            Expr::Transfer {
-                kind: Transfer::Break,
-                ..
-            } => true,
-            Expr::Block { statements, .. } => {
-                statements
-                    .iter()
-                    .any(|&stmt| self.stmt_has_break(env, stmt))
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_block(
+        &mut self,
+        env: &mut Env,
+        statements: &[syntax::StmtId],
+        helpers: &[syntax::StmtId],
+        expected: Option<&Ty>,
+        span: Span,
+        check_tail: bool,
+        tail_checked_inside: &mut bool,
+    ) -> Ty {
+        let saved_defers = env.active_defers.len();
+        for &helper in helpers {
+            if !matches!(
+                &self.ast(env.file).stmt(helper).value.kind,
+                StmtKind::Function(_)
+            ) {
+                self.statement(env, helper, false);
             }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                handlers.iter().any(|h| self.has_break(env, h.value))
-                    || statements
-                        .iter()
-                        .any(|&stmt| self.stmt_has_break(env, stmt))
+        }
+        let has_ctl_stmt = statements.iter().any(|&item| {
+            matches!(
+                &self.ast(env.file).stmt(item).value.kind,
+                StmtKind::With(h) if h.is_ctl
+            )
+        });
+        let ctl_answer = if has_ctl_stmt {
+            Some(expected.cloned().unwrap_or_else(|| self.fresh()))
+        } else {
+            None
+        };
+        let mut result = Ty::Unit;
+        let mut ctl_arm_results = Vec::new();
+        for (idx, &item) in statements.iter().enumerate() {
+            let last = idx + 1 == statements.len();
+            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind
+                && handler.is_ctl
+            {
+                let pre_refinements = env.refinements.clone();
+                let saved_effects = std::mem::take(&mut env.effects_seen);
+                let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
+                let saved_open = std::mem::take(&mut env.open_effects_seen);
+                let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
+                let rest = statements.get(idx + 1..).unwrap_or_default();
+                let body_res = self.check_ctl_block_tail(
+                    env,
+                    rest,
+                    ctl_answer.as_ref().or(expected),
+                    check_tail,
+                    tail_checked_inside,
+                    &mut ctl_arm_results,
+                );
+                if result != Ty::Never {
+                    result = body_res;
+                }
+                if result == Ty::Never {
+                    env.refinements.dbm.unsat = true;
+                }
+                let body_effects = std::mem::take(&mut env.effects_seen);
+                let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
+                let body_open = std::mem::take(&mut env.open_effects_seen);
+                let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
+                let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
+                let mut residual: Vec<String> = body_effects
+                    .into_iter()
+                    .filter(|e| !handled.contains(e))
+                    .collect();
+                residual.sort();
+                env.effects_seen = saved_effects;
+                env.effects_seen.extend(residual.iter().cloned());
+                env.effect_vars_seen = saved_effect_vars;
+                env.effect_vars_seen.extend(body_effect_vars);
+                env.open_effects_seen = saved_open || body_open;
+                env.direct_open_effects_seen = saved_direct || body_direct;
+                let mut arm_env = Box::new(env.clone());
+                arm_env.refinements = pre_refinements;
+                if let Some(arm_res) = self.check_handler_arm(
+                    &mut arm_env,
+                    handler,
+                    ctl_answer.as_ref(),
+                    &residual,
+                    (body_open, body_direct),
+                ) {
+                    ctl_arm_results.push(arm_res);
+                }
+                env.merge_effects_from(&arm_env);
+                break;
             }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                let cond_break = match condition {
-                    Condition::Expr(e) | Condition::Binding { value: e, .. } => {
-                        self.has_break(env, *e)
+            let right =
+                if last && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind {
+                    if check_tail {
+                        env.checking_fn_tail = true;
+                        *tail_checked_inside = true;
                     }
+                    self.expr(env, expr, ctl_answer.as_ref().or(expected))
+                } else {
+                    self.statement(env, item, last)
                 };
-                cond_break
-                    || self.has_break(env, *yes)
-                    || no.is_some_and(|no| self.has_break(env, no))
+            if result != Ty::Never {
+                result = right;
             }
-            Expr::Match { value, arms, .. } => {
-                self.has_break(env, *value)
-                    || arms.iter().any(|arm| {
-                        arm.guard.is_some_and(|g| self.has_break(env, g))
-                            || self.has_break(env, arm.body)
-                    })
+            if result == Ty::Never {
+                env.refinements.dbm.unsat = true;
             }
-            Expr::Binary { left, right, .. } => {
-                self.has_break(env, *left) || self.has_break(env, *right)
+        }
+        if result == Ty::Unit
+            && env.refinements.dbm.unsat
+            && let Some(&last_stmt) = statements.last()
+            && matches!(
+                self.ast(env.file).stmt(last_stmt).value.kind,
+                StmtKind::Expr(e) if matches!(
+                    self.ast(env.file).expr(e).value,
+                    Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. }
+                )
+            )
+        {
+            result = Ty::Never;
+        }
+        env.active_defers.truncate(saved_defers);
+        for arm_res in ctl_arm_results {
+            result = self.join(env, span, result, arm_res);
+        }
+        for &helper in helpers {
+            if let StmtKind::Function(fun) = &self.ast(env.file).stmt(helper).value.kind {
+                self.function(env, fun);
             }
-            Expr::Unary { value, .. }
-            | Expr::Cast { value, .. }
-            | Expr::Member { base: value, .. }
-            | Expr::Transfer {
-                value: Some(value), ..
-            } => self.has_break(env, *value),
-            Expr::Index { base, index, .. } => {
-                self.has_break(env, *base) || self.has_break(env, *index)
-            }
-            Expr::Call { callee, args } => {
-                self.has_break(env, *callee) || args.iter().any(|a| self.has_break(env, a.value))
-            }
-            Expr::Pipeline { value, target, .. } => {
-                self.has_break(env, *value) || self.has_break(env, *target)
-            }
-            Expr::Array(items) | Expr::Tuple(items) => {
-                items.iter().any(|&item| self.has_break(env, item))
-            }
-            Expr::Record { fields, .. } => fields
-                .iter()
-                .any(|f| f.value.is_some_and(|v| self.has_break(env, v))),
-            Expr::Map(entries) => entries
-                .iter()
-                .any(|&(k, v)| self.has_break(env, k) || self.has_break(env, v)),
-            Expr::Wrap { args, .. } => args.iter().any(|a| self.has_break(env, a.value)),
-            Expr::Range { start, end, .. } => {
-                start.is_some_and(|s| self.has_break(env, s))
-                    || end.is_some_and(|e| self.has_break(env, e))
-            }
-            Expr::Interpolated(parts) => parts.iter().any(|part| {
-                matches!(part, syntax::StringPart::Interpolation(e) if self.has_break(env, *e))
-            }),
-            _ => false,
+        }
+        if self.exposes_type(&result, |id| {
+            let def = self.hir.definition(id);
+            def.name.span.file == env.file && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
+        }) {
+            self.error(Code::E0315, span, "block result exposes a local type");
+            Ty::Unknown
+        } else {
+            result
         }
     }
 
-    fn stmt_has_break(&self, env: &Env, stmt: syntax::StmtId) -> bool {
-        let ast = self.ast(env.file);
-        match &ast.stmt(stmt).value.kind {
-            StmtKind::Expr(id) | StmtKind::Defer(id) => self.has_break(env, *id),
-            StmtKind::Binding {
-                value, fallback, ..
-            } => {
-                value.is_some_and(|v| self.has_break(env, v))
-                    || fallback.is_some_and(|f| self.has_break(env, f))
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_with(
+        &mut self,
+        env: &mut Env,
+        handlers: &[syntax::Handler],
+        statements: &[syntax::StmtId],
+        helpers: &[syntax::StmtId],
+        expected: Option<&Ty>,
+        span: Span,
+        check_tail: bool,
+        tail_checked_inside: &mut bool,
+    ) -> Ty {
+        let has_ctl = handlers.iter().any(|h| h.is_ctl);
+        let answer_ty = if has_ctl {
+            Some(expected.cloned().unwrap_or_else(|| self.fresh()))
+        } else {
+            None
+        };
+        for &helper in helpers {
+            if !matches!(
+                &self.ast(env.file).stmt(helper).value.kind,
+                StmtKind::Function(_)
+            ) {
+                self.statement(env, helper, false);
             }
-            StmtKind::With(h) => self.has_break(env, h.value),
-            _ => false,
         }
+        let mut arm_results = Vec::new();
+        for handler in handlers {
+            if !handler.is_ctl {
+                self.check_handler_arm(env, handler, None, &[], (false, false));
+            }
+        }
+        let pre_body_refinements = env.refinements.clone();
+        let saved_effects = std::mem::take(&mut env.effects_seen);
+        let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
+        let saved_open = std::mem::take(&mut env.open_effects_seen);
+        let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
+        let saved_defers = env.active_defers.len();
+        let saved_recur = if has_ctl {
+            env.recur_frame.take()
+        } else {
+            None
+        };
+        let mut result = Ty::Unit;
+        for (index, &item) in statements.iter().enumerate() {
+            let last = index + 1 == statements.len();
+            let right =
+                if last && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind {
+                    if check_tail {
+                        env.checking_fn_tail = true;
+                        *tail_checked_inside = true;
+                    }
+                    self.expr(env, expr, answer_ty.as_ref().or(expected))
+                } else {
+                    self.statement(env, item, last)
+                };
+            if result != Ty::Never {
+                result = right;
+            }
+            if result == Ty::Never {
+                env.refinements.dbm.unsat = true;
+            }
+        }
+        if result == Ty::Unit
+            && env.refinements.dbm.unsat
+            && let Some(&last_stmt) = statements.last()
+            && matches!(
+                self.ast(env.file).stmt(last_stmt).value.kind,
+                StmtKind::Expr(e) if matches!(
+                    self.ast(env.file).expr(e).value,
+                    Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. }
+                )
+            )
+        {
+            result = Ty::Never;
+        }
+        env.active_defers.truncate(saved_defers);
+        if has_ctl {
+            env.recur_frame = saved_recur;
+        }
+        let body_effects = std::mem::take(&mut env.effects_seen);
+        let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
+        let body_open = std::mem::take(&mut env.open_effects_seen);
+        let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
+        let handled = self.handled_effect_labels(env, handlers);
+        let mut residual: Vec<String> = body_effects
+            .into_iter()
+            .filter(|e| !handled.contains(e))
+            .collect();
+        residual.sort();
+        env.effects_seen = saved_effects;
+        env.effects_seen.extend(residual.iter().cloned());
+        env.effect_vars_seen = saved_effect_vars;
+        env.effect_vars_seen.extend(body_effect_vars);
+        env.open_effects_seen = saved_open || body_open;
+        env.direct_open_effects_seen = saved_direct || body_direct;
+        if has_ctl {
+            let mut arm_env = Box::new(env.clone());
+            arm_env.refinements = pre_body_refinements;
+            for handler in handlers {
+                if handler.is_ctl
+                    && let Some(arm_res) = self.check_handler_arm(
+                        &mut arm_env,
+                        handler,
+                        answer_ty.as_ref(),
+                        &residual,
+                        (body_open, body_direct),
+                    )
+                {
+                    arm_results.push(arm_res);
+                }
+            }
+            env.merge_effects_from(&arm_env);
+        }
+        for arm_res in arm_results {
+            result = self.join(env, span, result, arm_res);
+        }
+        for &helper in helpers {
+            if let StmtKind::Function(fun) = &self.ast(env.file).stmt(helper).value.kind {
+                self.function(env, fun);
+            }
+        }
+        if self.exposes_type(&result, |id| {
+            let def = self.hir.definition(id);
+            def.name.span.file == env.file && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
+        }) {
+            self.error(Code::E0315, span, "with block result exposes a local type");
+            Ty::Unknown
+        } else {
+            result
+        }
+    }
+
+    #[inline(never)]
+    fn check_meta(
+        &mut self,
+        env: &mut Env,
+        inner: ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        if env.phase != Phase::Runtime {
+            self.error(
+                Code::E0810,
+                span,
+                "'meta' expression is only allowed in runtime code; compile-time code is already evaluated statically",
+            );
+        }
+        let mut local = Box::new(env.clone());
+        local.phase = Phase::MetaValue;
+        local.expected_return = None;
+        local.inferred_return = None;
+        local.return_scope = None;
+        local.recur_frame = None;
+        local.clear_effects_seen();
+        if env.phase == Phase::Runtime {
+            local.static_boundary = Some(span);
+        }
+        let stripped_expected = expected.map(Self::strip_live_modes);
+        let ty = self.expr(&mut local, inner, stripped_expected.as_ref());
+        let norm = self.normalize(&ty);
+        if !env.shadow && local.has_effects_seen() {
+            self.error(
+                Code::E0810,
+                span,
+                "compile-time meta expression cannot perform runtime effects",
+            );
+        }
+        let valid_output = if norm.contains_type_value() {
+            self.error(
+                Code::E0816,
+                span,
+                "type values cannot escape a compile-time meta expression into runtime code",
+            );
+            false
+        } else if !self.meta_exportable(&local, &norm, &mut HashSet::new()) {
+            self.error(
+                Code::E0816,
+                span,
+                "meta expression result cannot cross into runtime code",
+            );
+            false
+        } else {
+            true
+        };
+        if !env.shadow && env.phase == Phase::Runtime && valid_output {
+            self.stage_static_expr(&local, inner, span);
+        }
+        norm
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_recur_loop(
+        &mut self,
+        env: &mut Env,
+        inits: &[syntax::RecurInit],
+        spec: &syntax::LoopSpec,
+        body: ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+        check_tail: bool,
+        tail_checked_inside: &mut bool,
+    ) -> Ty {
+        use super::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
+        use super::dbm::{Atom, Place};
+
+        let mut loop_env = Box::new(env.clone());
+        let mut slots = Vec::with_capacity(inits.len());
+        let mut init_constraints: Vec<(DefinitionId, ExprId)> = Vec::new();
+        let mut range_init_constraints: Vec<(
+            Option<DefinitionId>,
+            Option<DefinitionId>,
+            Atom,
+            Atom,
+        )> = Vec::new();
+
+        for init in inits {
+            let pat_node = self.ast(env.file).pattern(init.pattern).clone();
+            let val_span = self.ast(env.file).expr(init.value).span;
+            match &pat_node.value {
+                syntax::Pattern::RangeBind { lo, hi, inclusive } => {
+                    let val_expr = self.ast(env.file).expr(init.value).value.clone();
+                    let (init_lo, init_hi) = match val_expr {
+                        Expr::Range {
+                            start: Some(s),
+                            end: Some(e),
+                            inclusive: init_inc,
+                        } => {
+                            if init_inc != *inclusive {
+                                self.error(
+                                    Code::E0301,
+                                    pat_node.span,
+                                    "recur range pattern inclusiveness ('..' vs '..=') must match initializer",
+                                );
+                            }
+                            self.expect(env, s, &Ty::Int);
+                            self.expect(env, e, &Ty::Int);
+                            let mut d = loop_env.refinements.dbm.clone();
+                            let a_0 = self.expr_to_atom(env, &mut d, s);
+                            let b_0 = self.expr_to_atom(env, &mut d, e);
+                            loop_env.refinements.dbm = d;
+                            (a_0, b_0)
+                        }
+                        _ => {
+                            self.error(
+                                Code::E0301,
+                                val_span,
+                                "range pattern 'lo..hi' requires a bounded range initializer 'a..b' or 'a..=b'",
+                            );
+                            let mut d = loop_env.refinements.dbm.clone();
+                            let a_0 = d.fresh_temp();
+                            let b_0 = d.fresh_temp();
+                            loop_env.refinements.dbm = d;
+                            (a_0, b_0)
+                        }
+                    };
+                    let lo_def = lo.as_ref().and_then(|n| {
+                        self.define_name(n, Ty::Int);
+                        self.resolve(n.span)
+                    });
+                    let hi_def = hi.as_ref().and_then(|n| {
+                        self.define_name(n, Ty::Int);
+                        self.resolve(n.span)
+                    });
+                    range_init_constraints.push((lo_def, hi_def, init_lo.clone(), init_hi.clone()));
+                    slots.push(RecurSlot {
+                        is_range: Some(RecurRangeSlot {
+                            inclusive: *inclusive,
+                            lo_def,
+                            hi_def,
+                            init_lo,
+                            init_hi,
+                        }),
+                        ty: Ty::Int,
+                        simple_def: None,
+                        acyclic_structural: false,
+                    });
+                }
+                syntax::Pattern::Typed {
+                    pattern: inner,
+                    ty: ty_id,
+                } => {
+                    let ann_ty = self.type_expr(env, *ty_id);
+                    let val_ty = self.expr(env, init.value, Some(&ann_ty));
+                    self.require(env, val_span, &val_ty, &ann_ty);
+                    let norm_ann = self.normalize(&ann_ty);
+                    if !env.shadow && matches!(norm_ann, Ty::Refined(..) | Ty::Literal(_)) {
+                        self.verify_ty_refinements(
+                            env,
+                            init.value,
+                            &norm_ann,
+                            val_span,
+                            "recur initial value does not satisfy state refinement",
+                        );
+                    }
+                    if !matches!(norm_ann, Ty::Unknown | Ty::Never) {
+                        let shape = self.pattern_shape(env, *inner, &norm_ann);
+                        if self.useful(env, &[shape], super::coverage::Shape::Any, &norm_ann) {
+                            self.error(
+                                Code::E0345,
+                                self.ast(env.file).pattern(*inner).span,
+                                "recur state pattern must be irrefutable",
+                            );
+                        }
+                    }
+                    self.pattern(&mut loop_env, *inner, &norm_ann);
+                    let simple_def = if let syntax::Pattern::Binding(_, name) =
+                        &self.ast(env.file).pattern(*inner).value
+                    {
+                        self.resolve(name.span)
+                    } else {
+                        None
+                    };
+                    if let Some(d) = simple_def {
+                        init_constraints.push((d, init.value));
+                        self.seed_ty_refinements(&mut loop_env, &Place::local(d), &norm_ann);
+                    }
+                    let acyclic = self.is_inductively_acyclic(env, &norm_ann);
+                    slots.push(RecurSlot {
+                        is_range: None,
+                        ty: norm_ann,
+                        simple_def,
+                        acyclic_structural: acyclic,
+                    });
+                }
+                _ => {
+                    let raw_ty = self.expr(env, init.value, None);
+                    let state_ty = match self.normalize(&raw_ty) {
+                        Ty::Literal(v) => Ty::literal_base(&v),
+                        other => other,
+                    };
+                    if !matches!(state_ty, Ty::Unknown | Ty::Never) {
+                        let shape = self.pattern_shape(env, init.pattern, &state_ty);
+                        if self.useful(env, &[shape], super::coverage::Shape::Any, &state_ty) {
+                            self.error(
+                                Code::E0345,
+                                pat_node.span,
+                                "recur state pattern must be irrefutable",
+                            );
+                        }
+                    }
+                    self.pattern(&mut loop_env, init.pattern, &state_ty);
+                    let simple_def = if let syntax::Pattern::Binding(_, name) = &pat_node.value {
+                        self.resolve(name.span)
+                    } else {
+                        None
+                    };
+                    if let Some(d) = simple_def {
+                        init_constraints.push((d, init.value));
+                        self.seed_ty_refinements(&mut loop_env, &Place::local(d), &state_ty);
+                    }
+                    let acyclic = self.is_inductively_acyclic(env, &state_ty);
+                    slots.push(RecurSlot {
+                        is_range: None,
+                        ty: state_ty,
+                        simple_def,
+                        acyclic_structural: acyclic,
+                    });
+                }
+            }
+        }
+
+        // Check `where` helpers and invariants in `loop_env`.
+        for &helper in &spec.helpers {
+            self.statement(&mut loop_env, helper, false);
+        }
+        for inv in &spec.invariants {
+            self.check_where_pred(&mut loop_env, &inv.pred);
+        }
+
+        // Verify entry invariants before widening to loop-invariant DBM.
+        if !spec.invariants.is_empty() {
+            let mut entry_env = Box::new((*loop_env).clone());
+            let mut d = entry_env.refinements.dbm.clone();
+            for &(def_id, init_expr) in &init_constraints {
+                let p_atom = Atom::Val(Place::local(def_id));
+                self.constrain_expr(env, &mut d, &p_atom, init_expr);
+            }
+            for (lo_def, hi_def, init_lo, init_hi) in &range_init_constraints {
+                if let Some(ld) = lo_def {
+                    let a = Atom::Val(Place::local(*ld));
+                    d.add_le(a.clone(), init_lo.clone(), 0);
+                    d.add_le(init_lo.clone(), a, 0);
+                }
+                if let Some(hd) = hi_def {
+                    let a = Atom::Val(Place::local(*hd));
+                    d.add_le(a.clone(), init_hi.clone(), 0);
+                    d.add_le(init_hi.clone(), a, 0);
+                }
+            }
+            entry_env.refinements.dbm = d;
+            self.verify_loop_invariants(
+                &mut entry_env,
+                &spec.invariants,
+                span,
+                "recur loop invariant not satisfied on entry",
+            );
+        }
+
+        // Drop DBM facts on outer `var`/`mut`/`^mut` mutated inside `body`,
+        // then seed `K-RECUR-RANGE` monotonic containment invariants + explicit loop invariants.
+        let mut loop_dbm = self.loop_fallback_dbm(env, &loop_env.refinements.dbm, body);
+        for slot in &slots {
+            if let Some(rs) = &slot.is_range {
+                if let Some(ld) = rs.lo_def {
+                    loop_dbm.add_le(rs.init_lo.clone(), Atom::Val(Place::local(ld)), 0);
+                }
+                if let Some(hd) = rs.hi_def {
+                    loop_dbm.add_le(Atom::Val(Place::local(hd)), rs.init_hi.clone(), 0);
+                }
+            }
+        }
+        loop_env.refinements.dbm = loop_dbm;
+        for slot in &slots {
+            if let Some(d) = slot.simple_def {
+                self.seed_ty_refinements(&mut loop_env, &Place::local(d), &slot.ty);
+            }
+        }
+        let inv_env = (*loop_env).clone();
+        self.seed_loop_invariants(&inv_env, &mut loop_env.refinements.dbm, &spec.invariants);
+
+        loop_env.recur_frame = Some(RecurFrame {
+            slots,
+            invariants: spec.invariants.clone(),
+            loop_span: span,
+        });
+        self.recur_sct.insert(
+            span,
+            RecurTerminationTrack {
+                jump_count: 0,
+                all_strict_decrease: true,
+            },
+        );
+        if check_tail {
+            loop_env.checking_fn_tail = true;
+            *tail_checked_inside = true;
+        }
+        let body_ty = self.expr(&mut loop_env, body, expected);
+        env.merge_effects_from(&loop_env);
+        if body_ty == Ty::Never || loop_env.refinements.dbm.unsat {
+            env.refinements.dbm.unsat = true;
+        } else {
+            // Preserve facts proved on the normal exit path of `recur` (such as loop invariants
+            // combined with the exit branch condition), projecting out loop-local state bindings.
+            let mut local_state_defs = HashSet::new();
+            if let Some(frame) = &loop_env.recur_frame {
+                for slot in &frame.slots {
+                    if let Some(d) = slot.simple_def {
+                        local_state_defs.insert(d);
+                    }
+                    if let Some(rs) = &slot.is_range {
+                        if let Some(ld) = rs.lo_def {
+                            local_state_defs.insert(ld);
+                        }
+                        if let Some(hd) = rs.hi_def {
+                            local_state_defs.insert(hd);
+                        }
+                    }
+                }
+            }
+            let mut exit_dbm = loop_env.refinements.dbm.clone();
+            exit_dbm.project_out(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
+                _ => false,
+            });
+            env.refinements.dbm = exit_dbm;
+        }
+        if let Some(track) = self.recur_sct.remove(&span)
+            && (track.jump_count == 0 || track.all_strict_decrease)
+        {
+            self.proved_terminating_loops.insert(span);
+        }
+        body_ty
+    }
+
+    #[inline(never)]
+    fn check_recur_jump(&mut self, env: &mut Env, args: &[ExprId], span: Span) -> Ty {
+        use super::dbm::{Atom, Place};
+
+        let Some(frame) = env.recur_frame.clone() else {
+            for &arg in args {
+                let _ = self.expr(env, arg, None);
+            }
+            return Ty::Never;
+        };
+
+        if args.len() != frame.slots.len() {
+            self.error(
+                Code::E0314,
+                span,
+                format!(
+                    "recur(...) expects {} argument(s), found {}",
+                    frame.slots.len(),
+                    args.len()
+                ),
+            );
+            for &arg in args {
+                if let Expr::Range {
+                    start: Some(s),
+                    end: Some(e),
+                    ..
+                } = self.ast(env.file).expr(arg).value
+                {
+                    self.expect(env, s, &Ty::Int);
+                    self.expect(env, e, &Ty::Int);
+                } else {
+                    let _ = self.expr(env, arg, None);
+                }
+            }
+            if let Some(track) = self.recur_sct.get_mut(&frame.loop_span) {
+                track.jump_count += 1;
+                track.all_strict_decrease = false;
+            }
+            return Ty::Never;
+        }
+
+        let mut decreased = false;
+        let mut next_constraints: Vec<(DefinitionId, Atom)> = Vec::new();
+        let mut scratch = env.refinements.dbm.clone();
+
+        for (&arg, slot) in args.iter().zip(frame.slots.iter()) {
+            let arg_span = self.ast(env.file).expr(arg).span;
+            if let Some(rs) = &slot.is_range {
+                let arg_val = self.ast(env.file).expr(arg).value.clone();
+                match arg_val {
+                    Expr::Range {
+                        start: Some(s),
+                        end: Some(e),
+                        inclusive: arg_inc,
+                    } => {
+                        if arg_inc != rs.inclusive {
+                            self.error(
+                                Code::E0301,
+                                arg_span,
+                                "recur(...) range argument inclusiveness ('..' vs '..=') must match loop header",
+                            );
+                        }
+                        self.expect(env, s, &Ty::Int);
+                        self.expect(env, e, &Ty::Int);
+                        if !env.shadow && !scratch.unsat {
+                            let s_atom = self.expr_to_atom(env, &mut scratch, s);
+                            let e_atom = self.expr_to_atom(env, &mut scratch, e);
+                            let mut lo_strict = false;
+                            let mut hi_strict = false;
+                            let mut non_expanding = true;
+                            if let Some(ld) = rs.lo_def {
+                                let lo_atom = Atom::Val(Place::local(ld));
+                                if !scratch.entails_le(&lo_atom, &s_atom, 0) {
+                                    non_expanding = false;
+                                    self.error(
+                                        Code::E0323,
+                                        self.ast(env.file).expr(s).span,
+                                        "recur range lower bound may expand below loop invariant",
+                                    );
+                                } else if scratch.entails_le(&lo_atom, &s_atom, -1) {
+                                    lo_strict = true;
+                                }
+                                next_constraints.push((ld, s_atom));
+                            }
+                            if let Some(hd) = rs.hi_def {
+                                let hi_atom = Atom::Val(Place::local(hd));
+                                if !scratch.entails_le(&e_atom, &hi_atom, 0) {
+                                    non_expanding = false;
+                                    self.error(
+                                        Code::E0323,
+                                        self.ast(env.file).expr(e).span,
+                                        "recur range upper bound may expand above loop invariant",
+                                    );
+                                } else if scratch.entails_le(&e_atom, &hi_atom, -1) {
+                                    hi_strict = true;
+                                }
+                                next_constraints.push((hd, e_atom));
+                            }
+                            if non_expanding && (lo_strict || hi_strict) {
+                                // Bounded below by `lo <= hi` (or `lo <= hi + 1` for inclusive)
+                                let bounded = match (rs.lo_def, rs.hi_def) {
+                                    (Some(ld), Some(hd)) => {
+                                        let lo_a = Atom::Val(Place::local(ld));
+                                        let hi_a = Atom::Val(Place::local(hd));
+                                        scratch.entails_le(
+                                            &lo_a,
+                                            &hi_a,
+                                            if rs.inclusive { 1 } else { 0 },
+                                        )
+                                    }
+                                    _ => false,
+                                };
+                                if bounded {
+                                    decreased = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0301,
+                            arg_span,
+                            "recur(...) expects a bounded range argument 'a..b' or 'a..=b' for this slot",
+                        );
+                    }
+                }
+            } else {
+                let arg_ty = self.expr(env, arg, Some(&slot.ty));
+                self.require(env, arg_span, &arg_ty, &slot.ty);
+                if !env.shadow
+                    && matches!(self.normalize(&slot.ty), Ty::Refined(..) | Ty::Literal(_))
+                {
+                    self.verify_ty_refinements(
+                        env,
+                        arg,
+                        &slot.ty,
+                        arg_span,
+                        "recur(...) argument does not satisfy state refinement",
+                    );
+                }
+                if let Some(def_id) = slot.simple_def {
+                    if !scratch.unsat && slot.ty.erased_base() == Ty::Int {
+                        let cur_atom = Atom::Val(Place::local(def_id));
+                        let next_atom = self.expr_to_atom(env, &mut scratch, arg);
+                        // 1. Strictly decreasing non-negative integer (`0 <= cur && next < cur`).
+                        if scratch.entails_le(&Atom::Zero, &cur_atom, 0)
+                            && scratch.entails_le(&next_atom, &cur_atom, -1)
+                        {
+                            decreased = true;
+                        }
+                        // 2. Strictly increasing bounded integer (`cur < next && cur < invariant_upper`).
+                        if !decreased && scratch.entails_le(&cur_atom, &next_atom, -1) {
+                            let mut varying_roots = HashSet::new();
+                            for s in &frame.slots {
+                                if let Some(d) = s.simple_def {
+                                    varying_roots.insert(d);
+                                }
+                                if let Some(r) = &s.is_range {
+                                    if let Some(ld) = r.lo_def {
+                                        varying_roots.insert(ld);
+                                    }
+                                    if let Some(hd) = r.hi_def {
+                                        varying_roots.insert(hd);
+                                    }
+                                }
+                            }
+                            if scratch.has_upper_bound_atom(&cur_atom, &varying_roots) {
+                                decreased = true;
+                            }
+                        }
+                        next_constraints.push((def_id, next_atom));
+                    }
+                    // 3. GC-cycle-safe structural subterm decrease on an inductively acyclic value.
+                    if !decreased
+                        && slot.acyclic_structural
+                        && self.is_structural_subterm_of(env, arg, def_id)
+                    {
+                        decreased = true;
+                    }
+                }
+            }
+        }
+
+        // Re-verify explicit loop invariants for the next iteration state.
+        if !frame.invariants.is_empty() && !env.shadow && !scratch.unsat {
+            let mut next_dbm = scratch.clone();
+            let next_defs: HashSet<DefinitionId> =
+                next_constraints.iter().map(|(d, _)| *d).collect();
+            // Snapshot next-iteration atoms into fresh temps BEFORE projecting out old loop state
+            // bindings (so an unchanged binding like `end` keeps its equalities like `end == n`).
+            let mut next_temps = Vec::with_capacity(next_constraints.len());
+            for (def_id, next_atom) in next_constraints {
+                let tmp = next_dbm.fresh_temp();
+                next_dbm.add_le(tmp.clone(), next_atom.clone(), 0);
+                next_dbm.add_le(next_atom, tmp.clone(), 0);
+                next_temps.push((def_id, tmp));
+            }
+            next_dbm.project_out(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => next_defs.contains(&p.root),
+                _ => false,
+            });
+            for (def_id, tmp) in next_temps {
+                let cur = Atom::Val(Place::local(def_id));
+                next_dbm.add_le(cur.clone(), tmp.clone(), 0);
+                next_dbm.add_le(tmp, cur, 0);
+            }
+            let mut next_env = Box::new(env.clone());
+            next_env.refinements.dbm = next_dbm;
+            self.verify_loop_invariants(
+                &mut next_env,
+                &frame.invariants,
+                span,
+                "recur loop invariant not preserved by recur(...)",
+            );
+        }
+
+        if let Some(track) = self.recur_sct.get_mut(&frame.loop_span) {
+            track.jump_count += 1;
+            track.all_strict_decrease &= decreased;
+        }
+        Ty::Never
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_if(
+        &mut self,
+        env: &mut Env,
+        is_meta: bool,
+        condition: &Condition,
+        yes: ExprId,
+        no: Option<ExprId>,
+        expected: Option<&Ty>,
+        span: Span,
+        check_tail: bool,
+        tail_checked_inside: &mut bool,
+    ) -> Ty {
+        if is_meta {
+            return self.check_meta_if(
+                env,
+                condition,
+                yes,
+                no,
+                expected,
+                span,
+                check_tail,
+                tail_checked_inside,
+            );
+        }
+        let mut yes_env = Box::new(env.clone());
+        self.condition(&mut yes_env, condition);
+        let mut no_env = Box::new(env.clone());
+        if let Condition::Expr(_) = condition {
+            no_env.refinements = yes_env.refinements.clone();
+        }
+        self.assumption(&mut yes_env, condition, true);
+        self.assumption(&mut no_env, condition, false);
+        let implicit_else_unsat = no.is_none() && no_env.refinements.dbm.unsat;
+        if check_tail && (no.is_some() || implicit_else_unsat) {
+            yes_env.checking_fn_tail = true;
+            no_env.checking_fn_tail = true;
+            *tail_checked_inside = true;
+        }
+        let yes = self.expr(&mut yes_env, yes, expected);
+        let no = if let Some(no) = no {
+            self.expr(&mut no_env, no, expected)
+        } else if implicit_else_unsat {
+            Ty::Never
+        } else {
+            Ty::Unit
+        };
+        env.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
+        env.merge_effects_from(&yes_env);
+        env.merge_effects_from(&no_env);
+        self.join(env, span, yes, no)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_meta_if(
+        &mut self,
+        env: &mut Env,
+        condition: &Condition,
+        yes: ExprId,
+        no: Option<ExprId>,
+        expected: Option<&Ty>,
+        span: Span,
+        check_tail: bool,
+        tail_checked_inside: &mut bool,
+    ) -> Ty {
+        if env.phase != Phase::Runtime {
+            self.error(
+                Code::E0810,
+                span,
+                "'meta if' is only allowed in runtime functions; compile-time code uses plain 'if'",
+            );
+        }
+        let mut cond_env = Box::new(env.clone());
+        cond_env.phase = Phase::MetaValue;
+        let cond_span = match condition {
+            Condition::Expr(test) => self.ast(env.file).expr(*test).span,
+            Condition::Binding { value, .. } => self.ast(env.file).expr(*value).span,
+        };
+        if env.phase == Phase::Runtime {
+            cond_env.static_boundary = Some(cond_span);
+        }
+        self.condition(&mut cond_env, condition);
+        let mut yes_env = Box::new(env.clone());
+        yes_env.refinements = cond_env.refinements.clone();
+        let mut no_env = Box::new(env.clone());
+        if let Condition::Expr(test) = condition {
+            no_env.refinements = yes_env.refinements.clone();
+            let mut concrete = Box::new((*cond_env).clone());
+            concrete.require_concrete_types = true;
+            match self.evaluate_static(&concrete, *test) {
+                Ok(Value::Bool(taken)) => {
+                    self.meta_if_decisions.insert(span, taken);
+                    return if taken {
+                        self.assumption(&mut yes_env, condition, true);
+                        let ty = self.expr(&mut yes_env, yes, expected);
+                        env.merge_effects_from(&yes_env);
+                        env.refinements = yes_env.refinements;
+                        ty
+                    } else {
+                        self.assumption(&mut no_env, condition, false);
+                        let ty = no
+                            .map(|no| self.expr(&mut no_env, no, expected))
+                            .unwrap_or(Ty::Unit);
+                        env.merge_effects_from(&no_env);
+                        env.refinements = no_env.refinements;
+                        ty
+                    };
+                }
+                Ok(_) => {}
+                Err(super::eval::Signal::Dependent(_)) => {
+                    if let Some(cond_span) = self.stage_condition(&cond_env, *test, true) {
+                        use super::staging::StaticGate::Condition;
+                        yes_env.staging_gates.push(Condition {
+                            span: cond_span,
+                            expected: true,
+                        });
+                        no_env.staging_gates.push(Condition {
+                            span: cond_span,
+                            expected: false,
+                        });
+                    }
+                }
+                Err(failure) => {
+                    let diag = failure.diagnostic(self.ast(env.file).expr(*test).span);
+                    self.diagnostics.push(diag);
+                }
+            }
+        } else if let Condition::Binding { pattern, value, .. } = condition {
+            let mut concrete = Box::new((*cond_env).clone());
+            concrete.require_concrete_types = true;
+            match self.evaluate_static(&concrete, *value) {
+                Ok(val) => {
+                    if !matches!(val, Value::Type(_)) {
+                        let val_span = self.ast(env.file).expr(*value).span;
+                        self.static_values.insert(val_span, val.clone());
+                    }
+                    let mut bindings = Default::default();
+                    match self.value_pattern(&mut yes_env, *pattern, &val, &mut bindings) {
+                        Ok(taken) => {
+                            self.meta_if_decisions.insert(span, taken);
+                            return if taken {
+                                let ty = self.expr(&mut yes_env, yes, expected);
+                                env.merge_effects_from(&yes_env);
+                                env.refinements = yes_env.refinements;
+                                ty
+                            } else {
+                                let ty = no
+                                    .map(|no| self.expr(&mut no_env, no, expected))
+                                    .unwrap_or(Ty::Unit);
+                                env.merge_effects_from(&no_env);
+                                env.refinements = no_env.refinements;
+                                ty
+                            };
+                        }
+                        Err(super::eval::Signal::Dependent(_)) => {}
+                        Err(failure) => {
+                            let diag =
+                                failure.diagnostic(self.ast(env.file).pattern(*pattern).span);
+                            self.diagnostics.push(diag);
+                        }
+                    }
+                }
+                Err(super::eval::Signal::Dependent(_)) => {}
+                Err(failure) => {
+                    let diag = failure.diagnostic(self.ast(env.file).expr(*value).span);
+                    self.diagnostics.push(diag);
+                }
+            }
+        }
+        self.assumption(&mut yes_env, condition, true);
+        self.assumption(&mut no_env, condition, false);
+        if check_tail && no.is_some() {
+            yes_env.checking_fn_tail = true;
+            no_env.checking_fn_tail = true;
+            *tail_checked_inside = true;
+        }
+        let yes = self.expr(&mut yes_env, yes, expected);
+        let no = no
+            .map(|no| self.expr(&mut no_env, no, expected))
+            .unwrap_or(Ty::Unit);
+        env.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
+        env.merge_effects_from(&yes_env);
+        env.merge_effects_from(&no_env);
+        self.join(env, span, yes, no)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_guard_match(
+        &mut self,
+        env: &mut Env,
+        _is_meta: bool,
+        arms: &[syntax::GuardArm],
+        helpers: &[syntax::StmtId],
+        expected: Option<&Ty>,
+        span: Span,
+        check_tail: bool,
+    ) -> Ty {
+        let mut inner = env.clone();
+        for &helper in helpers {
+            self.statement(&mut inner, helper, false);
+        }
+        let mut remaining = inner.clone();
+        let mut exhausted = false;
+        let mut result_ty: Option<Ty> = None;
+        let mut exit_dbm: Option<super::dbm::Dbm> = None;
+        for arm in arms {
+            match arm {
+                syntax::GuardArm::Else(body) => {
+                    let mut arm_env = remaining.clone();
+                    arm_env.checking_fn_tail = check_tail;
+                    let ty = self.expr(&mut arm_env, *body, expected);
+                    if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
+                        exit_dbm = Some(match exit_dbm {
+                            None => arm_env.refinements.dbm.clone(),
+                            Some(cur) => super::dbm::Dbm::join(&cur, &arm_env.refinements.dbm),
+                        });
+                    }
+                    result_ty = Some(match result_ty {
+                        None => ty,
+                        Some(prev) => self.join(env, self.ast(env.file).expr(*body).span, prev, ty),
+                    });
+                    env.merge_effects_from(&arm_env);
+                    exhausted = true;
+                    remaining.refinements.dbm.unsat = true;
+                }
+                syntax::GuardArm::Let {
+                    mode: _,
+                    pattern,
+                    value,
+                    body,
+                } => {
+                    let mut cond_env = remaining.clone();
+                    let val_ty = self.expr(&mut cond_env, *value, None);
+                    let mut arm_env = cond_env.clone();
+                    self.pattern(&mut arm_env, *pattern, &val_ty);
+                    arm_env.checking_fn_tail = check_tail;
+                    let ty = self.expr(&mut arm_env, *body, expected);
+                    if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
+                        exit_dbm = Some(match exit_dbm {
+                            None => arm_env.refinements.dbm.clone(),
+                            Some(cur) => super::dbm::Dbm::join(&cur, &arm_env.refinements.dbm),
+                        });
+                    }
+                    result_ty = Some(match result_ty {
+                        None => ty,
+                        Some(prev) => self.join(env, self.ast(env.file).expr(*body).span, prev, ty),
+                    });
+                    env.merge_effects_from(&cond_env);
+                    env.merge_effects_from(&arm_env);
+                    remaining = cond_env;
+                }
+                syntax::GuardArm::Cond { condition, body } => {
+                    let mut cond_env = remaining.clone();
+                    cond_env.clear_effects_seen();
+                    let cond_ty = self.expr(&mut cond_env, *condition, Some(&Ty::Bool));
+                    let cond_norm = self.normalize(&cond_ty).erased_base();
+                    if !matches!(cond_norm, Ty::Bool | Ty::Unknown | Ty::Never) {
+                        self.error(
+                            Code::E0350,
+                            self.ast(env.file).expr(*condition).span,
+                            "guard match condition must be bool",
+                        );
+                    }
+                    let mut mutated_vars = std::collections::HashSet::new();
+                    let mut resized_colls = std::collections::HashSet::new();
+                    let mut has_open = false;
+                    self.collect_loop_mutations(
+                        &cond_env,
+                        *condition,
+                        &mut mutated_vars,
+                        &mut resized_colls,
+                        &mut has_open,
+                    );
+                    let cond_is_pure = !cond_env.has_effects_seen()
+                        && mutated_vars.is_empty()
+                        && resized_colls.is_empty()
+                        && !has_open;
+                    let mut arm_env = cond_env.clone();
+                    self.relate_proofs(&mut arm_env, *condition, true);
+                    arm_env.checking_fn_tail = check_tail;
+                    let ty = self.expr(&mut arm_env, *body, expected);
+                    if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
+                        exit_dbm = Some(match exit_dbm {
+                            None => arm_env.refinements.dbm.clone(),
+                            Some(cur) => super::dbm::Dbm::join(&cur, &arm_env.refinements.dbm),
+                        });
+                    }
+                    result_ty = Some(match result_ty {
+                        None => ty,
+                        Some(prev) => self.join(env, self.ast(env.file).expr(*body).span, prev, ty),
+                    });
+                    env.merge_effects_from(&cond_env);
+                    env.merge_effects_from(&arm_env);
+                    remaining = cond_env;
+                    if cond_is_pure {
+                        self.relate_proofs(&mut remaining, *condition, false);
+                        for &helper in helpers {
+                            if let StmtKind::Binding {
+                                storage,
+                                pattern,
+                                value: Some(val_expr),
+                                ..
+                            } = &self.ast(env.file).stmt(helper).value.kind
+                                && !storage.variable
+                                && storage.mode == Mode::Plain
+                                && let syntax::Pattern::Binding(_, name) =
+                                    &self.ast(env.file).pattern(*pattern).value
+                                && let Some(def_id) = self.resolve(name.span)
+                            {
+                                let atom = super::dbm::Atom::Val(super::dbm::Place::local(def_id));
+                                let mut d = remaining.refinements.dbm.clone();
+                                self.constrain_expr(&remaining, &mut d, &atom, *val_expr);
+                                remaining.refinements.dbm = d;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !exhausted && !remaining.refinements.dbm.unsat && !env.shadow {
+            self.error(
+                Code::E0351,
+                span,
+                "non-exhaustive guard match; add an 'else -> ...' arm or cover all reachable cases",
+            );
+        }
+        if let Some(d) = exit_dbm {
+            env.refinements.dbm = d;
+        }
+        result_ty.unwrap_or(Ty::Unit)
     }
 }

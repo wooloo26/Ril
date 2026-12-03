@@ -924,20 +924,20 @@ fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell) &^mut 
 
 -- @case a_recursive_callee_can_guarantee_replacement compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell, recur: bool) &^mut -> () {
-    if recur { publish(mut shelf, ^mut source, false) }
+fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) &^mut -> () {
+    if again { publish(mut shelf, ^mut source, false) }
     else { shelf.item = ^mut source }
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, recur: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again: bool) &^mut -> () {
 -- ^ E0527
     shelf.item = ^mut discarded
-    publish(mut shelf, ^mut retained, recur)
+    publish(mut shelf, ^mut retained, again)
 }
 
 -- @case mutual_recursion_guarantees_a_store_but_can_change_its_source compile-fail E0527
 type Shelf = .{ var ^mut left: Cell, var ^mut right: Cell }
-fn publish(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, recur: bool) &^mut -> () {
-    if recur { relay(mut shelf, ^mut b, ^mut a) }
+fn publish(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, again: bool) &^mut -> () {
+    if again { relay(mut shelf, ^mut b, ^mut a) }
     else {
         shelf.left = ^mut a
         shelf.right = ^mut b
@@ -946,10 +946,10 @@ fn publish(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell, recur: bool) &^mut -> (
 fn relay(mut shelf: Shelf, ^mut a: Cell, ^mut b: Cell) &^mut -> () {
     publish(mut shelf, ^mut a, ^mut b, false)
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut first: Cell, ^mut second: Cell, recur: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut first: Cell, ^mut second: Cell, again: bool) &^mut -> () {
 -- ^ E0527
     shelf.left = ^mut discarded
-    publish(mut shelf, ^mut first, ^mut second, recur)
+    publish(mut shelf, ^mut first, ^mut second, again)
 }
 
 -- @case recursive_callee_can_return_without_replacing_the_old_source compile-pass
@@ -1059,10 +1059,8 @@ fn overwrite(
 
 -- @case an_unreachable_loop_break_cannot_ground_a_later_write compile-fail E0527
 fn diverge() -> () {
-    while true {
-        while true { break }
-        diverge()
-        break
+    recur {
+        if false { () } else { recur() }
     }
 }
 fn change(mut cell: Cell) -> () {
@@ -1073,17 +1071,16 @@ fn change(mut cell: Cell) -> () {
 
 -- @case each_reachable_loop_break_preserves_its_recursive_store compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
-fn publish(mut shelf: Shelf, ^mut source: Cell, recur: bool) &^mut -> () {
-    while true {
-        if recur { publish(mut shelf, ^mut source, false) }
+fn publish(mut shelf: Shelf, ^mut source: Cell, again: bool) &^mut -> () {
+    recur {
+        if again { publish(mut shelf, ^mut source, false) }
         else { shelf.item = ^mut source }
-        break
     }
 }
-fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, recur: bool) &^mut -> () {
+fn overwrite(mut shelf: Shelf, ^mut discarded: Cell, ^mut retained: Cell, again: bool) &^mut -> () {
 -- ^ E0527
     shelf.item = ^mut discarded
-    publish(mut shelf, ^mut retained, recur)
+    publish(mut shelf, ^mut retained, again)
 }
 
 -- @case conditional_callee_update_keeps_the_unmodified_retention_path compile-pass
@@ -1356,7 +1353,9 @@ fn run(flag: bool) -> int {
 -- @case while_let_inspects_a_nested_result_before_exiting compile-pass
 fn get(flag: bool) -> new !<int, str> { if flag { Ok(1) } else { Err("failed") } }
 fn run(flag: bool) -> () {
-    while let Some(Ok(_)) = Some(get(flag)) { break }
+    recur {
+        if let Some(Ok(_)) = Some(get(flag)) { () }
+    }
 }
 
 -- @case matching_the_outer_result_does_not_inspect_its_payload compile-fail E0720
@@ -1489,8 +1488,11 @@ fn get(value: int) -> new !<int, str> { Ok(value) }
 fn batch() -> new []!<int, str> { [get(1), get(2)] }
 fn run() -> () {
     let values = batch()
-    for values as item {
-        match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(values) as i..end {
+        if i < end {
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1500,9 +1502,10 @@ fn batch() -> new []!<int, str> { [get(1), get(2)] }
 fn run() -> () {
     let values = batch()
     -- ^ E0720
-    for values as item {
-        match item { Ok(_) -> (); Err(_) -> () }
-        break
+    recur 0..len(values) as i..end {
+        if i < end {
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+        }
     }
 }
 
@@ -1539,56 +1542,80 @@ fn batch(flag: bool) -> new []!<int, str> {
     if flag { [Ok(1), Err("failed")] } else { [] }
 }
 fn run(flag: bool) -> () {
-    for batch(flag) as item {
-        match item { Ok(_) -> (); Err(_) -> () }
+    let values = batch(flag)
+    recur 0..len(values) as i..end {
+        if i < end {
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
 -- @case a_break_cannot_inspect_the_rest_of_a_variable_length_array compile-fail E0720
 fn run(values: []!<int, str>) -> () {
 -- ^ E0720
-    for values as item {
-        match item { Ok(_) -> (); Err(_) -> () }
-        break
+    recur 0..len(values) as i..end {
+        if i < end {
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+        }
     }
 }
 
 -- @case continuing_before_inspection_leaves_a_variable_array_pending compile-fail E0720
 fn run(values: []!<int, str>, skip: bool) -> () {
 -- ^ E0720
-    for values as item {
-        if skip { continue }
-        match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(values) as i..end {
+        if i < end {
+            if skip { recur((i + 1)..end) }
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
 -- @case continuing_after_inspection_preserves_array_coverage compile-pass
 fn run(values: []!<int, str>) -> () {
-    for values as item {
-        match item { Ok(_) -> continue; Err(_) -> () }
+    recur 0..len(values) as i..end {
+        if i < end {
+            match values[i] {
+                Ok(_) -> recur((i + 1)..end)
+                Err(_) -> recur((i + 1)..end)
+            }
+        }
     }
 }
 
 -- @case returning_from_array_iteration_requires_the_unvisited_results compile-fail E0720
 fn run(values: []!<int, str>) -> () {
 -- ^ E0720
-    for values as item {
-        match item { Ok(_) -> (); Err(_) -> () }
-        return
+    recur 0..len(values) as i..end {
+        if i < end {
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+            return
+        }
     }
 }
 
 -- @case returning_the_array_transfers_its_unvisited_results compile-pass
 fn run(values: []!<int, str>) -> []!<int, str> {
-    for values as item { return values }
+    recur 0..len(values) as i..end {
+        if i < end { return values }
+    }
     values
 }
 
 -- @case nested_variable_arrays_can_be_inspected_by_nested_traversals compile-pass
 fn run(rows: [][]!<int, str>) -> () {
-    for rows as row {
-        for row as item {
-            match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(rows) as r..rend {
+        if r < rend {
+            let row = rows[r]
+            recur 0..len(row) as i..end {
+                if i < end {
+                    match row[i] { Ok(_) -> (); Err(_) -> () }
+                    recur((i + 1)..end)
+                }
+            }
+            recur((r + 1)..rend)
         }
     }
 }
@@ -1597,16 +1624,29 @@ fn run(rows: [][]!<int, str>) -> () {
 fn run(first: []!<int, str>, second: []!<int, str>, flag: bool) -> () {
 -- ^ E0720
     let chosen = if flag { first } else { second }
-    for chosen as item {
-        match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(chosen) as i..end {
+        if i < end {
+            match chosen[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
 -- @case traversing_both_arrays_after_a_conditional_swap_inspects_both compile-pass
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    for left as item { match item { Ok(_) -> (); Err(_) -> () } }
-    for right as item { match item { Ok(_) -> (); Err(_) -> () } }
+    recur 0..len(left) as i..end {
+        if i < end {
+            match left[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
+    recur 0..len(right) as i..end {
+        if i < end {
+            match right[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
 }
 
 -- @case traversing_one_selected_fixed_array_leaves_the_other_pending compile-fail E0720
@@ -1617,7 +1657,12 @@ fn run(swap: bool) -> () {
     let second = [get(2)]
     -- ^ E0720
     let selected = if swap { first } else { second }
-    for selected as item { match item { Ok(_) -> (); Err(_) -> () } }
+    recur 0..len(selected) as i..end {
+        if i < end {
+            match selected[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
 }
 
 -- @case traversing_both_fixed_arrays_after_a_conditional_swap_inspects_both compile-pass
@@ -1626,8 +1671,18 @@ fn run(swap: bool) -> () {
     let first = [get(1)]
     let second = [get(2)]
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    for left as item { match item { Ok(_) -> (); Err(_) -> () } }
-    for right as item { match item { Ok(_) -> (); Err(_) -> () } }
+    recur 0..len(left) as i..end {
+        if i < end {
+            match left[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
+    recur 0..len(right) as i..end {
+        if i < end {
+            match right[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
 }
 
 -- @case matching_one_selected_result_leaves_the_other_pending compile-fail E0720
@@ -1676,8 +1731,9 @@ fn run(first: !<int, str>, second: !<int, str>, swap: bool) -> () {
 fn run(first: !<int, str>, second: !<int, str>, swap: bool, repeat: bool) -> () {
     let (left, right) = if swap { (first, second) } else { (second, first) }
     match left { Ok(_) -> (); Err(_) -> () }
-    var again = repeat
-    while again { again = false }
+    recur repeat as again {
+        if again { recur(false) }
+    }
     match right { Ok(_) -> (); Err(_) -> () }
 }
 
@@ -1691,25 +1747,46 @@ fn run(first: !<int, str>, second: !<int, str>, swap: bool) -> !<int, str> {
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
 -- ^ E0720
     let selected = if swap { first } else { second }
-    for selected as item { match item { Ok(_) -> (); Err(_) -> () } }
-    for selected as item { match item { Ok(_) -> (); Err(_) -> () } }
+    recur 0..len(selected) as i..end {
+        if i < end {
+            match selected[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
+    recur 0..len(selected) as i..end {
+        if i < end {
+            match selected[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
 }
 
 -- @case breaking_the_second_swapped_array_traversal_leaves_results_pending compile-fail E0720
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> () {
 -- ^ E0720
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    for left as item { match item { Ok(_) -> (); Err(_) -> () } }
-    for right as item {
-        match item { Ok(_) -> (); Err(_) -> () }
-        break
+    recur 0..len(left) as i..end {
+        if i < end {
+            match left[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
+    recur 0..len(right) as i..end {
+        if i < end {
+            match right[i] { Ok(_) -> (); Err(_) -> () }
+        }
     }
 }
 
 -- @case returning_the_other_swapped_array_transfers_the_remaining_obligation compile-pass
 fn run(first: []!<int, str>, second: []!<int, str>, swap: bool) -> []!<int, str> {
     let (left, right) = if swap { (first, second) } else { (second, first) }
-    for left as item { match item { Ok(_) -> (); Err(_) -> () } }
+    recur 0..len(left) as i..end {
+        if i < end {
+            match left[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
+    }
     right
 }
 
@@ -1739,18 +1816,30 @@ fn run() -> () {
 
 -- @case exhausting_map_entries_discharges_received_results compile-pass
 fn run(batch: [str: !<int, str>]) -> int {
-    var sum = 0
-    for batch as (_, value) {
-        match value { Ok(n) -> { sum += n }; Err(_) -> continue }
+    let entries = Map::entries(batch)
+    recur 0..len(entries) as i..end, 0 as sum {
+        if i < end {
+            let (_, value) = entries[i]
+            match value {
+                Ok(n) -> recur((i + 1)..end, sum + n)
+                Err(_) -> recur((i + 1)..end, sum)
+            }
+        } else {
+            sum
+        }
     }
-    sum
 }
 
 -- @case exhausting_a_local_map_checks_each_stored_result compile-pass
 fn run() -> () {
     let table: [str: !<int, str>] = ["one": Ok(1), "two": Err("failed")]
-    for table as (_, value) {
-        match value { Ok(_) -> (); Err(_) -> () }
+    let entries = Map::entries(table)
+    recur 0..len(entries) as i..end {
+        if i < end {
+            let (_, value) = entries[i]
+            match value { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1758,8 +1847,13 @@ fn run() -> () {
 fn run() -> () {
     let table: [str: !<int, str>] = ["one": Ok(1), "one": Ok(2)]
     -- ^ E0720
-    for table as (_, value) {
-        match value { Ok(_) -> (); Err(_) -> () }
+    let entries = Map::entries(table)
+    recur 0..len(entries) as i..end {
+        if i < end {
+            let (_, value) = entries[i]
+            match value { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1767,39 +1861,61 @@ fn run() -> () {
 fn run() -> () {
     let key: !<int, str> = Ok(1)
     let table = [key: 3]
-    for table as (item, _) {
-        match item { Ok(_) -> (); Err(_) -> () }
+    let entries = Map::entries(table)
+    recur 0..len(entries) as i..end {
+        if i < end {
+            let (item, _) = entries[i]
+            match item { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
 -- @case breaking_map_iteration_leaves_unvisited_results_pending compile-fail E0720
 fn run(batch: [str: !<int, str>]) -> () {
 -- ^ E0720
-    for batch as (_, value) {
-        match value { Ok(_) -> (); Err(_) -> () }
-        break
+    let entries = Map::entries(batch)
+    recur 0..len(entries) as i..end {
+        if i < end {
+            let (_, value) = entries[i]
+            match value { Ok(_) -> (); Err(_) -> () }
+        }
     }
 }
 
 -- @case exhausting_a_map_requires_inspection_of_its_keys_and_values compile-fail E0720
 fn run(batch: [!<int, str>: !<bool, str>]) -> () {
-    for batch as (_key, value) {
-        match value { Ok(_) -> (); Err(_) -> () }
+    let entries = Map::entries(batch)
+    recur 0..len(entries) as i..end {
+        if i < end {
+            let (_key, value) = entries[i]
+            match value { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
 -- @case inspecting_both_halves_of_every_map_entry_discharges_its_results compile-pass
 fn run(batch: [!<int, str>: !<bool, str>]) -> () {
-    for batch as (key, value) {
-        match key { Ok(_) -> (); Err(_) -> () }
-        match value { Ok(_) -> (); Err(_) -> () }
+    let entries = Map::entries(batch)
+    recur 0..len(entries) as i..end {
+        if i < end {
+            let (key, value) = entries[i]
+            match key { Ok(_) -> (); Err(_) -> () }
+            match value { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
 -- @case exhausting_a_received_set_discharges_its_results compile-pass
 fn run(batch: Set<!<int, str>>) -> () {
-    for batch as value {
-        match value { Ok(_) -> (); Err(_) -> () }
+    let items = Set::to_array(batch)
+    recur 0..len(items) as i..end {
+        if i < end {
+            match items[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1807,8 +1923,11 @@ fn run(batch: Set<!<int, str>>) -> () {
 fn run(values: []!<int, str>, flag: bool) -> () {
 -- ^ E0720
     let chosen: []!<int, str> = if flag { values } else { [] }
-    for chosen as item {
-        match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(chosen) as i..end {
+        if i < end {
+            match chosen[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1818,8 +1937,11 @@ fn batch(flag: bool) -> new []!<int, str> {
 }
 fn run(flag: bool) -> () {
     let chosen = if flag { batch(true) } else { batch(false) }
-    for chosen as item {
-        match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(chosen) as i..end {
+        if i < end {
+            match chosen[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1827,8 +1949,11 @@ fn run(flag: bool) -> () {
 fn run(new values: []!<int, str>) -> () {
 -- ^ E0720
     if len(ref values) > 0 { values[0] = Ok(1) }
-    for ref values as item {
-        match item { Ok(_) -> (); Err(_) -> () }
+    recur 0..len(ref values) as i..end {
+        if i < end {
+            match values[i] { Ok(_) -> (); Err(_) -> () }
+            recur((i + 1)..end)
+        }
     }
 }
 
@@ -1887,9 +2012,12 @@ fn compute(value: int) -> new !<int, str> { Ok(value) }
 fn checked() -> () {
     var pending = compute(0)
     assert(pending == Ok(0))
-    for 1..3 as index {
-        pending = compute(index)
-        -- ^ E0720
+    recur 1..3 as index..end {
+        if index < end {
+            pending = compute(index)
+            -- ^ E0720
+            recur((index + 1)..end)
+        }
     }
     assert(pending == Ok(2))
 }
@@ -1898,10 +2026,13 @@ fn checked() -> () {
 fn compute(value: int) -> new !<int, str> { Ok(value) }
 fn checked() -> () {
     var pending = compute(0)
-    for 1..3 as index {
-        let previous = pending
-        pending = compute(index)
-        assert(previous == Ok(index - 1))
+    recur 1..3 as index..end {
+        if index < end {
+            let previous = pending
+            pending = compute(index)
+            assert(previous == Ok(index - 1))
+            recur((index + 1)..end)
+        }
     }
     assert(pending == Ok(2))
 }
@@ -1913,10 +2044,13 @@ fn checked() -> () {
     var newer = compute(0)
     assert(older == Ok(-1))
     assert(newer == Ok(0))
-    for 1..4 as index {
-        older = newer
-        newer = compute(index)
-        -- ^ E0720
+    recur 1..4 as index..end {
+        if index < end {
+            older = newer
+            newer = compute(index)
+            -- ^ E0720
+            recur((index + 1)..end)
+        }
     }
     assert(older == Ok(2))
     assert(newer == Ok(3))
@@ -1927,28 +2061,16 @@ fn compute(value: int) -> new !<int, str> { Ok(value) }
 fn checked() -> () {
     var older = compute(-1)
     var newer = compute(0)
-    for 1..4 as index {
-        assert(older == Ok(index - 2))
-        older = newer
-        newer = compute(index)
+    recur 1..4 as index..end {
+        if index < end {
+            assert(older == Ok(index - 2))
+            older = newer
+            newer = compute(index)
+            recur((index + 1)..end)
+        }
     }
     assert(older == Ok(2))
     assert(newer == Ok(3))
-}
-
--- @case a_bounded_loop_can_defer_inspection_until_exit compile-pass
-fn compute(value: int) -> new !<int, str> { Ok(value) }
-fn checked() -> () {
-    var older = compute(-1)
-    var newer = compute(0)
-    assert(older == Ok(-1))
-    assert(newer == Ok(0))
-    for 1..3 as index {
-        older = newer
-        newer = compute(index)
-    }
-    assert(older == Ok(1))
-    assert(newer == Ok(2))
 }
 
 -- @case typeof_cannot_supply_reachable_write compile-fail E0527
@@ -2533,7 +2655,7 @@ fn update() -> () {
 }
 
 -- @case loops_and_recursion_with_no_exit_typecheck_as_never compile-pass
-fn loop_forever() -> never { while true {} }
+fn loop_forever() -> never { recur { recur() } }
 fn recurse_forever() -> never { recurse_forever() }
 
 -- @case exclusive_arguments_remain_disjoint_when_branches_swap_them compile-pass
@@ -2592,10 +2714,13 @@ fn update(again: bool) -> int {
     let mut target = Cell.{ count: 0 }
     let other = Cell.{ count: 1 }
     var ref reader = other
-    while again {
-        copy(mut target, ref reader)
-        -- ^ E0524
-        reader = ref target
+    recur {
+        if again {
+            copy(mut target, ref reader)
+            -- ^ E0524
+            reader = ref target
+            recur()
+        }
     }
     target.count
 }
@@ -2606,11 +2731,13 @@ fn update() -> int {
     let mut target = Cell.{ count: 0 }
     let other = Cell.{ count: 1 }
     var ref reader = other
-    for 0..4 as _ {
-        copy(mut target, ref reader)
-        -- ^ E0524
-        reader = ref target
-        continue
+    recur 0..4 as i..end {
+        if i < end {
+            copy(mut target, ref reader)
+            -- ^ E0524
+            reader = ref target
+            recur((i + 1)..end)
+        }
     }
     target.count
 }
@@ -2621,10 +2748,12 @@ fn update() -> int {
     let mut target = Cell.{ count: 0 }
     let other = Cell.{ count: 1 }
     var ref reader = other
-    for 0..1 as _ {
-        copy(mut target, ref reader)
-        reader = ref target
-        continue
+    recur 0..1 as i..end {
+        if i < end {
+            copy(mut target, ref reader)
+            reader = ref target
+            recur((i + 1)..end)
+        }
     }
     target.count + reader.count
 }
@@ -2637,13 +2766,16 @@ fn update(again: bool) -> int {
     other.count += 1
     var ^mut reader = other
     var ^mut queued = other
-    while again {
-        copy(mut target, ref reader)
-        -- ^ E0524
-        reader = ^mut queued
-        reader.count += 1
-        queued = ^mut target
-        queued.count += 1
+    recur {
+        if again {
+            copy(mut target, ref reader)
+            -- ^ E0524
+            reader = ^mut queued
+            reader.count += 1
+            queued = ^mut target
+            queued.count += 1
+            recur()
+        }
     }
     target.count
 }
@@ -2651,10 +2783,9 @@ fn update(again: bool) -> int {
 -- @case only_break_paths_contribute_to_normal_loop_storage compile-fail E0527
 type Shelf = .{ var ^mut item: Cell }
 fn replace(mut shelf: Shelf, ^mut replacement: Cell, again: bool) &^mut -> () {
-    while true {
-        if again { continue }
+    recur {
+        if again { recur() }
         shelf.item = ^mut replacement
-        break
     }
 }
 fn update(mut shelf: Shelf, ^mut discarded: Cell, ^mut replacement: Cell, again: bool) &^mut -> () {
@@ -2673,14 +2804,17 @@ fn update(again: bool, swap: bool) -> () {
     let mut second = Cell.{ count: 2 }
     var ^mut left = first
     var ^mut right = second
-    while again {
-        add(mut left, mut right)
-        if swap {
-            left = ^mut second
-            right = ^mut first
-        } else {
-            left = ^mut first
-            right = ^mut second
+    recur {
+        if again {
+            add(mut left, mut right)
+            if swap {
+                left = ^mut second
+                right = ^mut first
+            } else {
+                left = ^mut first
+                right = ^mut second
+            }
+            recur()
         }
     }
     add(mut left, mut right)
@@ -2697,10 +2831,13 @@ fn run(count: int) -> int {
     let mut initial = Node::(.{ value: 7, next: Some(^mut tail) })
     initial.value += 1
     var ^mut head = initial
-    for 0..count as i {
-        let mut node = Node::(.{ value: i, next: Some(^mut head) })
-        node.value += 1
-        head = ^mut node
+    recur 0..count as i..end {
+        if i < end {
+            let mut node = Node::(.{ value: i, next: Some(^mut head) })
+            node.value += 1
+            head = ^mut node
+            recur((i + 1)..end)
+        }
     }
     head.value += 1
     match ref head.next {
@@ -3267,8 +3404,11 @@ fn bad() -> () {
         let _ = ready[0]
         -- ^ E0548
     }
-    while let Some(k) = Array::pop_front(mut ready) {
-        unwind_ctl(k)
+    recur {
+        if let Some(k) = Array::pop_front(mut ready) {
+            unwind_ctl(k)
+            recur()
+        }
     }
 }
 
@@ -3417,8 +3557,11 @@ fn use_file() -> new !<str, str> {
 fn use_pool() -> int {
     let mut pool: [str: Net::Conn<Net::Connected>] = [:]
     defer {
-        while let Some((_, c)) = Map::pop_entry(mut pool) {
-            let _ = Net::close_connected(c)
+        recur {
+            if let Some((_, c)) = Map::pop_entry(mut pool) {
+                let _ = Net::close_connected(c)
+                recur()
+            }
         }
     }
     let raw = Net::create(1)
@@ -3428,15 +3571,38 @@ fn use_pool() -> int {
         let _ = Net::close_connected(old)
     }
     let _ = Map::contains(ref pool, "primary")
-    let _ = Map::keys(ref pool)
-    var total = 0
-    for mut pool as (_, conn) {
-        Net::send(mut conn, 2)
+    let ks = Map::keys(ref pool)
+    recur 0..len(ks) as i..end {
+        if i < end {
+            let k = ks[i]
+            if let Some(conn) = Map::remove(mut pool, k) {
+                let mut c2 = conn
+                Net::send(mut c2, 2)
+                if let Some(old) = Map::replace(mut pool, k, c2) {
+                    let _ = Net::close_connected(old)
+                }
+            }
+            recur((i + 1)..end)
+        }
     }
-    for ref pool as (_, conn) {
-        total = total + Net::id(ref conn)
+    let ks2 = Map::keys(ref pool)
+    recur 0..len(ks2) as i..end, 0 as total {
+        if i < end {
+            let k = ks2[i]
+            let next = if let Some(conn) = Map::remove(mut pool, k) {
+                let id = Net::id(ref conn)
+                if let Some(old) = Map::replace(mut pool, k, conn) {
+                    let _ = Net::close_connected(old)
+                }
+                total + id
+            } else {
+                total
+            }
+            recur((i + 1)..end, next)
+        } else {
+            total
+        }
     }
-    total
 }
 
 -- @case linear_unconsumed_on_exit_rejected compile-fail E0625
@@ -3603,17 +3769,24 @@ fn bad() -> int {
     -- ^ E0625
 }
 
--- @case linear_plain_for_rejected compile-fail E0548
+-- @case linear_plain_index_in_recur_rejected compile-fail E0548
 linear type Ticket(int)
 fn spend(t: Ticket) -> int { t::_ }
 fn bad() -> () {
     let mut xs: []Ticket = [Ticket::(1)]
-    for xs as t {
-    -- ^ E0548
-        let _ = spend(t)
+    recur 0..len(ref xs) as i..end {
+        if i < end {
+            let t = xs[i]
+            -- ^ E0548
+            let _ = spend(t)
+            recur((i + 1)..end)
+        }
     }
-    while let Some(t) = Array::pop(mut xs) {
-        let _ = spend(t)
+    recur {
+        if let Some(t) = Array::pop(mut xs) {
+            let _ = spend(t)
+            recur()
+        }
     }
 }
 
@@ -3633,11 +3806,12 @@ fn bad() -> () {
 -- @case linear_generic_while_dup_rejected compile-fail E0548
 linear type Ticket(int)
 fn loop_use<T>(n: int, x: T) -> () {
-    var i = 0
-    while i < n {
-        let y = x
-        let _ = y
-        i = i + 1
+    recur 0..n as i..end {
+        if i < end {
+            let y = x
+            let _ = y
+            recur((i + 1)..end)
+        }
     }
 }
 fn bad() -> () {

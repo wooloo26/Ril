@@ -68,12 +68,6 @@ enum SchemaRequirement {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum LoopExtent {
-    Exact(usize),
-    Repeat,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
 enum BindingSite {
     Declaration,
     ScopedPattern,
@@ -112,6 +106,17 @@ struct DeferredAction {
 }
 
 #[derive(Clone)]
+struct RecurCollectionTraversal {
+    slot_index: usize,
+    coll_decl: Span,
+    lo_decl: Span,
+    hi_decl: Span,
+    guard_if_span: Span,
+    covered: Vec<ResultOccurrence>,
+    collections: BTreeSet<ResultOccurrence>,
+}
+
+#[derive(Clone)]
 struct Context {
     owner: Span,
     file: FileId,
@@ -129,13 +134,14 @@ struct Context {
     defers: Vec<DeferredAction>,
     no_ctl: Option<Span>,
     ctl_boundary: Option<Span>,
-    loop_defer_depth: Option<usize>,
+    recur_defer_depth: Option<usize>,
     expected: Mode,
     returns: Vec<Span>,
     declared_contained: Vec<(Access, Span)>,
     return_values: Vec<Datum>,
     return_guards: Vec<lang_syntax::syntax::Path>,
-    loop_owner: Option<Span>,
+    recur_owner: Option<Span>,
+    recur_traversal: Option<RecurCollectionTraversal>,
     reachable: bool,
     shadow: bool,
     in_function: bool,
@@ -161,13 +167,14 @@ impl Context {
             defers: Vec::new(),
             no_ctl: None,
             ctl_boundary: None,
-            loop_defer_depth: None,
+            recur_defer_depth: None,
             expected: Mode::Plain,
             returns: Vec::new(),
             declared_contained: Vec::new(),
             return_values: Vec::new(),
             return_guards: Vec::new(),
-            loop_owner: None,
+            recur_owner: None,
+            recur_traversal: None,
             reachable: true,
             shadow: false,
             in_function: false,
@@ -265,20 +272,6 @@ struct ClosureModes {
     captures: Vec<(Span, bool)>,
 }
 
-#[derive(Default)]
-struct LoopTransfers {
-    breaks: Vec<Ledger>,
-    continues: Vec<Ledger>,
-}
-
-struct LoopSyntax {
-    owner: Span,
-    repeated: Span,
-    body: ExprId,
-    extent: LoopExtent,
-    exact_elements: bool,
-}
-
 struct Analyzer<'a> {
     program: &'a TypedProgram,
     diagnostics: Vec<Diagnostic>,
@@ -300,7 +293,9 @@ struct Analyzer<'a> {
     invocation_summaries: BTreeMap<Span, BTreeSet<Invocation>>,
     mode_call_summaries: BTreeMap<Span, BTreeSet<CallbackModeCall>>,
     callback_results: Vec<calls::CallbackResult>,
-    loop_transfers: BTreeMap<Span, LoopTransfers>,
+    recur_jumps: BTreeMap<Span, Vec<(Ledger, Vec<Datum>)>>,
+    recur_traversal_samples: BTreeMap<Span, BTreeSet<ResultOccurrence>>,
+    recur_traversal_invalid: BTreeSet<Span>,
     binding_scopes: BTreeMap<Span, Span>,
     storage_exits: BTreeMap<Span, Vec<storage::StorageExit>>,
     recursive_storage: BTreeMap<Span, storage::CallStorage>,
@@ -343,7 +338,9 @@ fn collect<'a>(
         invocation_summaries: BTreeMap::new(),
         mode_call_summaries: BTreeMap::new(),
         callback_results: Vec::new(),
-        loop_transfers: BTreeMap::new(),
+        recur_jumps: BTreeMap::new(),
+        recur_traversal_samples: BTreeMap::new(),
+        recur_traversal_invalid: BTreeSet::new(),
         binding_scopes: BTreeMap::new(),
         storage_exits: BTreeMap::new(),
         recursive_storage,

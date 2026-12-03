@@ -148,7 +148,22 @@ impl Checker<'_> {
     ) -> bool {
         let node = self.ast(file).expr(expr);
         match &node.value {
-            syntax::Expr::Literal(_) | syntax::Expr::Unit | syntax::Expr::Path(_) => true,
+            syntax::Expr::Literal(_) | syntax::Expr::Unit => true,
+            syntax::Expr::Path(path) => {
+                if let Some(seg) = path.segments.last() {
+                    let mut ok = true;
+                    for arg in &seg.arguments {
+                        if let GenericArg::Value(arg_expr) = arg
+                            && !self.validate_static_proof_arg_expr(file, *arg_expr)
+                        {
+                            ok = false;
+                        }
+                    }
+                    ok
+                } else {
+                    true
+                }
+            }
             syntax::Expr::Unary { op, value } if matches!(op.value.as_str(), "-" | "!" | "~") => {
                 self.validate_static_proof_arg_expr(file, *value)
             }
@@ -190,13 +205,10 @@ impl Checker<'_> {
                 {
                     let def = self.hir.definition(id);
                     match def.kind {
-                        lang_hir::DefinitionKind::Primitive(phase) => matches!(
-                            phase,
-                            lang_hir::PrimitivePhase::Static | lang_hir::PrimitivePhase::Proof
-                        ),
-                        lang_hir::DefinitionKind::Function => {
-                            self.is_meta_fn(id) || self.is_proof_fn(id)
+                        lang_hir::DefinitionKind::Primitive(phase) => {
+                            matches!(phase, lang_hir::PrimitivePhase::Static)
                         }
+                        lang_hir::DefinitionKind::Function => self.is_meta_fn(id),
                         _ => false,
                     }
                 } else {
@@ -206,7 +218,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0306,
                         callee_expr.span,
-                        "only meta fn or proof fn may be called in static proof arguments",
+                        "only meta fn may be called in static proof arguments",
                     );
                     return false;
                 }
@@ -223,7 +235,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0306,
                     node.span,
-                    "static proof arguments in `<...>` must be pure expressions (literals, paths, projections, arithmetic, meta fn, or proof fn calls)",
+                    "static proof arguments in `<...>` must be pure expressions (literals, paths, projections, arithmetic, type functions, or meta fn calls)",
                 );
                 false
             }
@@ -243,23 +255,50 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let def_scope = def.scope;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            self.error(Code::E0306, span, "static proof requires a proof type");
-            return;
-        };
-        if !decl.is_proof {
             self.error(
                 Code::E0306,
                 span,
-                "static proof requires a `proof type` declaration",
+                "static proof requires a predicate type function",
+            );
+            return;
+        };
+        if let TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(
+                self.ast(def_file).ty(*ty_id).value,
+                syntax::Type::Range { .. }
+            )
+        {
+            if !angle_args.is_empty() {
+                self.error(
+                    Code::E0340,
+                    span,
+                    "range guard does not accept extra arguments",
+                );
+            }
+            self.require(env, span, subject, &Ty::Int);
+            return;
+        }
+        let (tf_params, tf_body_opt) = match &decl.definition {
+            TypeDefinition::Function(params, body) => (params.clone(), Some(*body)),
+            TypeDefinition::BuiltinFunction(params, _) => (params.clone(), None),
+            _ => {
+                self.error(
+                    Code::E0306,
+                    span,
+                    "static proof requires a predicate type function",
+                );
+                return;
+            }
+        };
+        if !self.is_bool_proof_tf(id) {
+            self.error(
+                Code::E0306,
+                span,
+                "static value proof requires a boolean-returning type function",
             );
             return;
         }
-        let TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
-            self.error(Code::E0306, span, "static proof requires a proof type");
-            return;
-        };
-        let tf_params = tf_params.clone();
-        let tf_body = *tf_body;
         let (type_params, Some(subject_param), trailing_params) =
             partition_type_fn_params(&tf_params)
         else {
@@ -313,31 +352,45 @@ impl Checker<'_> {
         // Bind trailing value arguments from `<...>`.
         for (idx, param) in trailing_params.iter().enumerate() {
             if let Some(arg) = angle_args.get(idx) {
-                let GenericArg::Value(arg_expr) = arg else {
-                    self.error(
-                        Code::E0314,
-                        span,
-                        "expected value argument for static proof parameter",
-                    );
-                    continue;
-                };
-                self.validate_static_proof_arg_expr(env.file, *arg_expr);
-                let arg_span = self.ast(env.file).expr(*arg_expr).span;
                 let param_ty = self
                     .value_generic_param_type(&mut tf_env, param)
                     .unwrap_or(Ty::Unknown);
                 let expected_arg = super::check::substitute(&param_ty, &subst);
-                let mut arg_env = env.clone();
-                arg_env.phase = Phase::Proof;
-                arg_env.shadow = true;
-                arg_env.clear_effects_seen();
-                let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
-                if arg_env.has_effects_seen() {
-                    self.error(
-                        Code::E0409,
-                        arg_span,
-                        "static proof argument expression must be pure",
-                    );
+                match arg {
+                    GenericArg::Value(arg_expr) => {
+                        self.validate_static_proof_arg_expr(env.file, *arg_expr);
+                        let arg_span = self.ast(env.file).expr(*arg_expr).span;
+                        let mut arg_env = env.clone();
+                        arg_env.phase = Phase::TypeEval;
+                        arg_env.shadow = true;
+                        arg_env.clear_effects_seen();
+                        let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
+                        if arg_env.has_effects_seen() {
+                            self.error(
+                                Code::E0409,
+                                arg_span,
+                                "static proof argument expression must be pure",
+                            );
+                        }
+                    }
+                    GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_path)) =
+                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        let mut arg_env = env.clone();
+                        arg_env.phase = Phase::TypeEval;
+                        arg_env.shadow = true;
+                        let actual =
+                            self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
+                        self.require(&arg_env, sub_path.span, &actual, &expected_arg);
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0314,
+                            span,
+                            "expected value argument for static proof parameter",
+                        );
+                    }
                 }
             } else if param.default.is_none() {
                 self.error(Code::E0314, span, "missing required static proof argument");
@@ -379,7 +432,9 @@ impl Checker<'_> {
         }
 
         // Validate that the Type Function body returns `bool` (or `never`).
-        self.check_static_proof_shape(id, def_file, tf_body, span);
+        if let Some(tf_body) = tf_body_opt {
+            self.check_static_proof_shape(id, def_file, tf_body, span);
+        }
     }
 
     pub(in crate::ty) fn check_where_proof(&mut self, env: &mut Env, path: &syntax::Path) {
@@ -397,23 +452,64 @@ impl Checker<'_> {
         let def_file = def.name.span.file;
         let def_scope = def.scope;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
-            self.error(Code::E0306, span, "static proof requires a proof type");
-            return;
-        };
-        if !decl.is_proof {
             self.error(
                 Code::E0306,
                 span,
-                "static proof requires a `proof type` declaration",
+                "static proof requires a predicate type function",
+            );
+            return;
+        };
+        if let TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(
+                self.ast(def_file).ty(*ty_id).value,
+                syntax::Type::Range { .. }
+            )
+        {
+            let angle_args: Vec<GenericArg> = path
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if angle_args.len() != 1 {
+                self.error(
+                    Code::E0340,
+                    span,
+                    "range predicate in where clause expects 1 integer argument",
+                );
+            } else if let Some(GenericArg::Value(expr)) = angle_args.first() {
+                let mut arg_env = env.clone();
+                arg_env.shadow = true;
+                self.expect(&mut arg_env, *expr, &Ty::Int);
+            } else {
+                self.error(
+                    Code::E0306,
+                    span,
+                    "range predicate argument must be an integer value",
+                );
+            }
+            return;
+        }
+        let (tf_params, tf_body_opt) = match &decl.definition {
+            TypeDefinition::Function(params, body) => (params.clone(), Some(*body)),
+            TypeDefinition::BuiltinFunction(params, _) => (params.clone(), None),
+            _ => {
+                self.error(
+                    Code::E0306,
+                    span,
+                    "static proof requires a predicate type function",
+                );
+                return;
+            }
+        };
+        if !self.is_bool_proof_tf(id) {
+            self.error(
+                Code::E0306,
+                span,
+                "static value proof requires a boolean-returning type function",
             );
             return;
         }
-        let TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
-            self.error(Code::E0306, span, "static proof requires a proof type");
-            return;
-        };
-        let tf_params = tf_params.clone();
-        let tf_body = *tf_body;
         let (type_params, Some(subject_param), trailing_params) =
             partition_type_fn_params(&tf_params)
         else {
@@ -463,36 +559,55 @@ impl Checker<'_> {
         let mut deferred_checks: Vec<(usize, syntax::ExprId)> = Vec::new();
         for (idx, param) in value_params.iter().enumerate() {
             if let Some(arg) = angle_args.get(idx) {
-                let GenericArg::Value(arg_expr) = arg else {
-                    self.error(
-                        Code::E0314,
-                        span,
-                        "expected value argument for static proof parameter",
-                    );
-                    continue;
-                };
-                self.validate_static_proof_arg_expr(env.file, *arg_expr);
-                let arg_span = self.ast(env.file).expr(*arg_expr).span;
-                let param_ty = self
-                    .value_generic_param_type(&mut tf_env, param)
-                    .unwrap_or(Ty::Unknown);
-                if param_ty == Ty::Unknown && (!param.bound.is_empty() || !param.guards.is_empty())
-                {
-                    deferred_checks.push((idx, *arg_expr));
-                    continue;
-                }
-                let expected_arg = super::check::substitute(&param_ty, &subst);
-                let mut arg_env = env.clone();
-                arg_env.phase = Phase::Proof;
-                arg_env.shadow = true;
-                arg_env.clear_effects_seen();
-                let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
-                if arg_env.has_effects_seen() {
-                    self.error(
-                        Code::E0409,
-                        arg_span,
-                        "static proof argument expression must be pure",
-                    );
+                match arg {
+                    GenericArg::Value(arg_expr) => {
+                        self.validate_static_proof_arg_expr(env.file, *arg_expr);
+                        let arg_span = self.ast(env.file).expr(*arg_expr).span;
+                        let param_ty = self
+                            .value_generic_param_type(&mut tf_env, param)
+                            .unwrap_or(Ty::Unknown);
+                        if param_ty == Ty::Unknown
+                            && (!param.bound.is_empty() || !param.guards.is_empty())
+                        {
+                            deferred_checks.push((idx, *arg_expr));
+                            continue;
+                        }
+                        let expected_arg = super::check::substitute(&param_ty, &subst);
+                        let mut arg_env = env.clone();
+                        arg_env.phase = Phase::TypeEval;
+                        arg_env.shadow = true;
+                        arg_env.clear_effects_seen();
+                        let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
+                        if arg_env.has_effects_seen() {
+                            self.error(
+                                Code::E0409,
+                                arg_span,
+                                "static proof argument expression must be pure",
+                            );
+                        }
+                    }
+                    GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_path)) =
+                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        let param_ty = self
+                            .value_generic_param_type(&mut tf_env, param)
+                            .unwrap_or(Ty::Unknown);
+                        let expected_arg = super::check::substitute(&param_ty, &subst);
+                        let mut arg_env = env.clone();
+                        arg_env.phase = Phase::TypeEval;
+                        arg_env.shadow = true;
+                        let actual =
+                            self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
+                        self.require(&arg_env, sub_path.span, &actual, &expected_arg);
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0314,
+                            span,
+                            "expected value argument for static proof parameter",
+                        );
+                    }
                 }
             } else if param.default.is_none() {
                 self.error(Code::E0314, span, "missing required static proof argument");
@@ -546,7 +661,9 @@ impl Checker<'_> {
             }
         }
 
-        self.check_static_proof_shape(id, def_file, tf_body, span);
+        if let Some(tf_body) = tf_body_opt {
+            self.check_static_proof_shape(id, def_file, tf_body, span);
+        }
     }
 
     pub(in crate::ty) fn ensure_type_fn_checked(&mut self, tf_id: DefinitionId) {
@@ -567,6 +684,66 @@ impl Checker<'_> {
         }
     }
 
+    pub(in crate::ty) fn is_value_type_fn(&mut self, tf_id: DefinitionId) -> bool {
+        self.ensure_type_fn_checked(tf_id);
+        self.is_value_type_fn_readonly(tf_id)
+    }
+
+    pub(in crate::ty) fn value_type_fn_in_type_arg(
+        &self,
+        file: lang_source::span::FileId,
+        ty_id: syntax::TypeId,
+    ) -> Option<(DefinitionId, syntax::Path)> {
+        let Type::Named(path) = &self.ast(file).ty(ty_id).value else {
+            return None;
+        };
+        let id = self.resolve(path.span)?;
+        if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
+            && self.is_value_type_fn_readonly(id)
+        {
+            Some((id, path.clone()))
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::ty) fn is_value_type_fn_readonly(&self, tf_id: DefinitionId) -> bool {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return false;
+        };
+        match &decl.definition {
+            TypeDefinition::Data(ty_id)
+                if decl.kind == syntax::TypeKind::Alias
+                    && matches!(self.ast(file).ty(*ty_id).value, syntax::Type::Range { .. }) =>
+            {
+                true
+            }
+            TypeDefinition::BuiltinFunction(_, _) => true,
+            TypeDefinition::Function(params, body) => {
+                let body_span = self.ast(file).expr(*body).span;
+                if let Some(ty) = self.types.get(&body_span) {
+                    let norm = self.normalize(ty);
+                    return match norm {
+                        Ty::Bool | Ty::Int | Ty::Str | Ty::Bytes => true,
+                        Ty::TypeValue(_) => false,
+                        Ty::Never => partition_type_fn_params(params).1.is_some(),
+                        _ => false,
+                    };
+                }
+                if partition_type_fn_params(params).1.is_none() {
+                    return false;
+                }
+                !self.expr_returns_quote(file, *body)
+            }
+            _ => false,
+        }
+    }
+
     pub(in crate::ty) fn is_bool_proof_tf(&mut self, tf_id: DefinitionId) -> bool {
         self.ensure_type_fn_checked(tf_id);
         self.is_bool_proof_tf_readonly(tf_id)
@@ -581,24 +758,37 @@ impl Checker<'_> {
         let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
             return false;
         };
-        let TypeDefinition::Function(params, body) = &decl.definition else {
-            return false;
-        };
-        let body_span = self.ast(file).expr(*body).span;
-        if let Some(ty) = self.types.get(&body_span) {
-            let norm = self.normalize(ty);
-            return match norm {
-                Ty::Bool => true,
-                Ty::TypeValue(_) => false,
-                Ty::Never => partition_type_fn_params(params).1.is_some(),
-                _ => false,
-            };
+        match &decl.definition {
+            TypeDefinition::Data(ty_id)
+                if decl.kind == syntax::TypeKind::Alias
+                    && matches!(self.ast(file).ty(*ty_id).value, syntax::Type::Range { .. }) =>
+            {
+                true
+            }
+            TypeDefinition::BuiltinFunction(_, ret) => matches!(
+                &self.ast(file).ty(*ret).value,
+                syntax::Type::Named(p)
+                    if p.segments.len() == 1
+                        && p.segments.first().is_some_and(|s| s.name.value == "bool")
+            ),
+            TypeDefinition::Function(params, body) => {
+                let body_span = self.ast(file).expr(*body).span;
+                if let Some(ty) = self.types.get(&body_span) {
+                    let norm = self.normalize(ty);
+                    return match norm {
+                        Ty::Bool => true,
+                        Ty::TypeValue(_) => false,
+                        Ty::Never => partition_type_fn_params(params).1.is_some(),
+                        _ => false,
+                    };
+                }
+                if partition_type_fn_params(params).1.is_none() {
+                    return false;
+                }
+                !self.expr_returns_quote(file, *body)
+            }
+            _ => false,
         }
-        // Fallback before typechecking completes: inspect return branches syntactically.
-        if partition_type_fn_params(params).1.is_none() {
-            return false;
-        }
-        !self.expr_returns_quote(file, *body)
     }
 
     fn expr_returns_quote(&self, file: lang_source::span::FileId, expr: syntax::ExprId) -> bool {
@@ -619,6 +809,11 @@ impl Checker<'_> {
             syntax::Expr::Match { arms, .. } => {
                 arms.iter().any(|a| self.expr_returns_quote(file, a.body))
             }
+            syntax::Expr::GuardMatch { arms, .. } => arms.iter().any(|a| match a {
+                syntax::GuardArm::Else(b)
+                | syntax::GuardArm::Let { body: b, .. }
+                | syntax::GuardArm::Cond { body: b, .. } => self.expr_returns_quote(file, *b),
+            }),
             _ => false,
         }
     }
@@ -1106,8 +1301,9 @@ impl Checker<'_> {
                 self.check_guard(env, guard, &check_subject);
             }
             for wp in &signature.where_proofs {
-                self.check_where_proof(env, &wp.path);
+                self.check_where_pred(env, &wp.pred);
             }
+            self.validate_implicit_indices(env.file, signature);
         }
         let (preconditions, postconditions) =
             self.export_signature_proofs(env.file, signature, &result);
@@ -1270,10 +1466,20 @@ impl Checker<'_> {
             let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
                 return None;
             };
-            let TypeDefinition::Function(tf_params, _) = &decl.definition else {
-                return None;
+            if let TypeDefinition::Data(ty_id) = &decl.definition
+                && decl.kind == syntax::TypeKind::Alias
+                && matches!(
+                    self.ast(def_file).ty(*ty_id).value,
+                    syntax::Type::Range { .. }
+                )
+            {
+                return Some(Ty::Int);
+            }
+            let tf_params = match &decl.definition {
+                TypeDefinition::Function(tf_params, _)
+                | TypeDefinition::BuiltinFunction(tf_params, _) => tf_params.clone(),
+                _ => return None,
             };
-            let tf_params = tf_params.clone();
             let (type_params, Some(subject_param), trailing_params) =
                 partition_type_fn_params(&tf_params)
             else {
@@ -1349,6 +1555,9 @@ impl Checker<'_> {
         type_level: bool,
     ) -> Ty {
         let mut ty = self.normalize(base);
+        while let Ty::Refined(inner, _) = ty {
+            ty = self.normalize(&inner);
+        }
         if let Coordinate::Computed(expr) = field
             && let syntax::Expr::Path(path) = &self.ast(env.file).expr(*expr).value
             && let Some(key) = self.resolve(path.span)
@@ -1679,7 +1888,163 @@ impl Checker<'_> {
                 seen.remove(&adt.definition);
                 result
             }
+            Ty::Refined(base, _) => self.meta_exportable(env, &base, seen),
             _ => true,
+        }
+    }
+
+    pub(in crate::ty) fn check_where_pred(&mut self, env: &mut Env, pred: &syntax::RefinementPred) {
+        match pred {
+            syntax::RefinementPred::Named(path) => self.check_where_proof(env, path),
+            syntax::RefinementPred::Expr(expr) => {
+                let mut pred_env = env.clone();
+                pred_env.phase = Phase::TypeEval;
+                pred_env.shadow = true;
+                pred_env.clear_effects_seen();
+                let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
+                if pred_env.has_effects_seen() {
+                    self.error(
+                        Code::E0409,
+                        self.ast(env.file).expr(*expr).span,
+                        "where predicate expression must be pure",
+                    );
+                }
+            }
+        }
+    }
+
+    pub(in crate::ty) fn validate_implicit_indices(
+        &mut self,
+        file: lang_source::span::FileId,
+        sig: &syntax::Signature,
+    ) {
+        let indices = self.hir.signature_implicit_indices(sig.arrow_span).to_vec();
+        if indices.is_empty() {
+            return;
+        }
+        let mut counts: std::collections::HashMap<DefinitionId, usize> =
+            std::collections::HashMap::new();
+        let mut count_span = |span: Span| {
+            for (_, def_id) in self.hir.references_within(span) {
+                if indices.contains(&def_id) {
+                    *counts.entry(def_id).or_insert(0) += 1;
+                }
+            }
+        };
+        for p in &sig.params {
+            if let Some(ty) = p.ty {
+                count_span(self.ast(file).ty(ty).span);
+            }
+            for g in &p.guards {
+                count_span(g.span);
+            }
+        }
+        if let Some(ret) = sig.result {
+            count_span(self.ast(file).ty(ret).span);
+        }
+        for g in &sig.guards {
+            count_span(g.span);
+        }
+        for wp in &sig.where_proofs {
+            count_span(wp.span);
+        }
+
+        let mut determined: HashSet<DefinitionId> = HashSet::new();
+        for p in &sig.params {
+            if let Some(ty) = p.ty {
+                self.collect_determined_indices(file, ty, &indices, &mut determined);
+            }
+        }
+
+        for id in indices {
+            let uses = counts.get(&id).copied().unwrap_or(0);
+            let is_det = determined.contains(&id);
+            if uses < 2 || !is_det {
+                let def = self.hir.definition(id);
+                let name = def.name.value.clone();
+                let span = def.name.span;
+                self.error(
+                    Code::E0344,
+                    span,
+                    if !is_det {
+                        format!(
+                            "implicit erased index '{name}' is not determined by any parameter (use '[n]T', '[n + c]T', or 'x: n')"
+                        )
+                    } else {
+                        format!(
+                            "implicit erased index '{name}' must be referenced at least twice in the signature"
+                        )
+                    },
+                );
+            }
+        }
+    }
+
+    fn collect_determined_indices(
+        &self,
+        file: lang_source::span::FileId,
+        ty_id: syntax::TypeId,
+        indices: &[DefinitionId],
+        out: &mut HashSet<DefinitionId>,
+    ) {
+        let ast = self.ast(file);
+        match &ast.ty(ty_id).value {
+            Type::SizedArray { len, elem, .. } => {
+                if let syntax::ArrayLen::Expr(e) = len {
+                    self.collect_linear_index_var(file, *e, indices, out);
+                }
+                self.collect_determined_indices(file, *elem, indices, out);
+            }
+            Type::Named(path) => {
+                if let Some(id) = self.resolve(path.span)
+                    && indices.contains(&id)
+                {
+                    out.insert(id);
+                }
+            }
+            Type::Refined(base, _) | Type::Option(base) | Type::Array(_, base) => {
+                self.collect_determined_indices(file, *base, indices, out);
+            }
+            Type::Tuple(items) => {
+                for (_, item) in items {
+                    self.collect_determined_indices(file, *item, indices, out);
+                }
+            }
+            Type::Record { fields, .. } => {
+                for f in fields {
+                    self.collect_determined_indices(file, f.ty, indices, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_linear_index_var(
+        &self,
+        file: lang_source::span::FileId,
+        expr: syntax::ExprId,
+        indices: &[DefinitionId],
+        out: &mut HashSet<DefinitionId>,
+    ) {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            syntax::Expr::Path(path) => {
+                if let Some(id) = self.resolve(path.span)
+                    && indices.contains(&id)
+                {
+                    out.insert(id);
+                }
+            }
+            syntax::Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let left_const = matches!(ast.expr(*left).value, syntax::Expr::Literal(_));
+                let right_const = matches!(ast.expr(*right).value, syntax::Expr::Literal(_));
+                if left_const {
+                    self.collect_linear_index_var(file, *right, indices, out);
+                } else if right_const {
+                    self.collect_linear_index_var(file, *left, indices, out);
+                }
+            }
+            _ => {}
         }
     }
 }

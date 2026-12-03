@@ -19,9 +19,9 @@ This specification defines Ril's syntax, static semantics, access modes, state a
 | Provenance & `new` | `new` marks unbound newly constructed `SharedObject` graphs (plus exiting-scope promotion of pinned `let mut` locals and `new` parameters at block/function exit); targets choose access modes for `new` subgraphs while nested existing sources retain their authority and aliases |
 | Value vs. shared object | `bool`, `int`, `f64`, `str`, `bytes`, `()`, `never`, unit nominals, and `.ril` nominal/opaque wrappers over value types copy by value; records, nonempty tuples, collections, sums, and wrappers over shared objects have automatically reclaimed object identity |
 | Records & constructors | Anonymous records and record type aliases attach `.{...}` (`Alias.{ id: 1 }`); sum variants are default-qualified (`Shape::Rect(10.0, 20.0)`; prelude `Ok(42)`, `Some(x)`) with tight `(...)`; payload nominal/opaque types wrap via tight `::(...)` (`UserId::(42)`, `User::(.{ id: 1 })`) |
-| Type forms | `type A = B` is a transparent type alias (or named closed type set `type Orderable = int \| f64 \| str \| bytes`); `type A` / `type A(B)` is an erased nominal type; `opaque type A(B)` seals representation outside its defining file or `sub` (`opaque(pkg) type A(B)` keeps it transparent within the defining package and sealed outside); `[opaque[(pkg)]] linear type` marks must-consume linear types; non-linear payload nominal/opaque types admit immutable static proof invariants (`type Port(int) \|> Proof::Between<1, 65535>`) |
+| Type forms | `type A = B` is a transparent type alias (or named closed type set `type Orderable = int \| f64 \| str \| bytes`); `type A` / `type A(B)` is an erased nominal type; `opaque type A(B)` seals representation outside its defining file or `sub` (`opaque(pkg) type A(B)` keeps it transparent within the defining package and sealed outside); `[opaque[(pkg)]] linear type` marks must-consume linear types; first-class refinement (`A \|> P`, `A \|> (expr)`), range (`0..n`, `1..=65535`), sized-array (`[n]T`, `[mut; n]T`), homogeneous literal-union (`"GET" \| "POST"`), and singleton (`n`, `Has<m, k>`) types carry zero runtime overhead; non-linear payload nominal/opaque types admit immutable refinement invariants (`type Port(1..=65535)`) |
 | Reachable authority use | `var` requires slot replacement, `mut` requires writable use, `^mut` parameters require surviving retention, and named effect/state clauses must be minimal (`E0527`, `E0529`, `E0626`) |
-| `where` & static proofs | Braceless `where` hoists helper declarations (`type`, `fn`, `meta fn`, `proof fn`, `proof type`, block `eff`) and `proof rank`; `\|>` runs zero-cost compile-time static checks and `proof type` static proofs on generic parameters, function parameters/returns, immutable `let` bindings, and nominal/opaque types |
+| `where` & static layer | The static layer has two exits: `meta fn`/`meta let` materializes compile-time constants into runtime code (`meta expr`/`meta if`/`meta match`), while erased `type` functions return types or erased scalar predicates/values with zero runtime cost. Braceless `where` hoists helper declarations (`type`, `fn`, `meta fn`, block `eff`, guard-`match` `let`) and contract predicates; `\|>` attaches erased predicates and `(expr)` refinements on types, generic parameters, function parameters/returns, immutable `let` bindings, and nominal/opaque types |
 | Purity, effects & defects | Purity excludes outward effects and non-pure state obligations; `eff` separates direct `fn` ops from one-shot algebraic `ctl` ops, `@io` is the built-in system effect, and defects unwind active `defer` statements LIFO |
 
 ### Ril at a Glance
@@ -33,14 +33,14 @@ eff Clock { fn now_ms() -> int }
 -- Access modes flow through generic calls ('via' / 'infer') and '&return(...)'.
 fn relay<T>(via x: T) -> infer T { let via y = x; y }
 fn bump(mut c: Cell) -> () { c.count += 1 }
-fn share_in_list(^mut c: Cell) &^mut &return(^mut c) -> new [^mut]Cell |> Proof::Len<1> { [^mut c] }
+fn share_in_list(^mut c: Cell) &^mut &return(^mut c) -> new [^mut; 1]Cell { [^mut c] }
 fn stamp(ref c: Cell) @Clock -> str { "{Clock::now_ms()}:{c.count}" }
 
 fn demo() -> str {
     let mut cell = Cell.{ count: 1 }           -- Unshared writable 'new'-qualified local
     bump(mut cell)                             -- Call-scoped write; explicit 'mut' marker
-    let mut shared = share_in_list(^mut cell)  -- Unshared 'new' list holding shared '^mut' cell
-    shared[0].count += 1                       -- Proved in-bounds by 'Proof::Len<1>'; updates 'cell.count' to 3
+    let mut shared = share_in_list(^mut cell)  -- Unshared 'new' sized list holding shared '^mut' cell
+    shared[0].count += 1                       -- Proved in-bounds by '[^mut; 1]Cell'; updates 'cell.count' to 3
 
     let snap = clone(ref cell)                 -- Isolated deeply immutable snapshot
     let mut next = relay({
@@ -95,6 +95,7 @@ fn demo() -> str {
     - [Array, Map, Set, and Tuple Types](#array-map-set-and-tuple-types)
     - [Sum Types and Variant Spreading](#sum-types-and-variant-spreading)
     - [Nominal, Type Alias, and Opaque Types](#nominal-type-alias-and-opaque-types)
+    - [Dependent, Range, Sized-Array, and Literal Types](#dependent-range-sized-array-and-literal-types)
     - [Deep Immutability](#deep-immutability)
     - [Type Identity and Subtyping](#type-identity-and-subtyping)
     - [Complete Provenance and Required Annotations](#complete-provenance-and-required-annotations)
@@ -223,7 +224,7 @@ Specific diagnostics take precedence over general syntax (`E0120`) or type misma
 
 ### Abstract Machine and Memory Semantics
 
-Operands and call arguments evaluate strictly left-to-right; short-circuit operators (`&&`, `||`, `??`, `?.`, `?[`) and control transfers (`return`, `break`, `continue`, `?`) skip unevaluated operands.
+Operands and call arguments evaluate strictly left-to-right; short-circuit operators (`&&`, `||`, `??`, `?.`, `?[`) and control transfers (`return`, `recur(...)`, `?`) skip unevaluated operands.
 
 ```ril
 let mut trace: []int = []
@@ -252,16 +253,16 @@ fn connect_port(raw: str) -> new !<int, str> {
 -- parse_port("80")                    -- Error [E0720]: uninspected Result
 ```
 
-1. **Fallible results (`!<T, E>` / `Result<T, E>` and `?T` / `Option<T>`)**: Expected domain failures are values. Every `Result` must be inspected, propagated via `?`, or handled via `??` (`E0720`).
+1. **Fallible results (`!<T, E>` / `Result<T, E>` and `?T` / `Option<T>`)**: Expected domain failures are values. Every `Result` must be inspected, matched, or propagated via `?` (`E0720`).
 2. **Defects (`panic` / `assert`)**: Trigger deterministic LIFO unwinding of active `defer` statements without requiring explicit source-level signature annotations. `Panic::recover` (`use std/panic`) isolates panics as `!<T, Panic::Error>`. Panicking inside a `defer` body is statically rejected (`E0627`).
-3. **Purity & Implicit Behavioral Analysis**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable return-source clauses (`&return(x)`) add no state effect. `never` denotes computations that never complete normally. Interprocedural static analysis tracks implicit `@panic` (reachable panics), `@abort` (unrecoverable resource/runtime aborts such as unbounded stack recursion, loop allocation, or huge shifts), and `@diverge` (potential non-termination via `while` loops, recursion, or indirect calls); these implicit facts are surfaced in tooling (`ril inspect`, LSP inlay hints and hover) and are not written in source signatures.
+3. **Purity & Implicit Behavioral Analysis**: A callable with no writable parameters (`mut`/`^mut`), empty outward effects, and empty outward state obligations after local containment is observationally pure (deterministic, free of host I/O and external mutation). Immutable return-source clauses (`&return(x)`) add no state effect. `never` denotes computations that never complete normally. Interprocedural static analysis tracks implicit `@panic` (reachable panics), `@abort` (unrecoverable resource/runtime aborts such as unbounded stack recursion, allocation exhaustion, or huge shifts — `recur` compiles to constant-space jumps and never incurs stack-overflow `@abort`), and `@diverge` (potential non-termination via `recur` loops not proved terminating by automatic GC-cycle-safe structural/size-change termination, recursion, or indirect calls); these implicit facts are surfaced in tooling (`ril inspect`, LSP inlay hints and hover) and are not written in source signatures.
 
 ### Runtime Failure Conditions
 
 | Condition | Outcome |
 | :--- | :--- |
-| Integer `/` or `%` without static `b != 0` proof, or `<<`/`>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `Proof::NonZero` / `Proof::Nat` static proofs, `if`/`while`/`match` narrowing, or runtime guards) |
-| Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, `m[k]` (read or `m[k] += v`), `Array::{swap,insert,remove}`, or `String::scalar_at` without static bounds/membership proof | Compile-time error `E0362` (prove via `Proof::InBounds`/`Proof::Between`/`Proof::Len`/`Proof::NonEmpty`/`Proof::In`, `if`/`while`/`for` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`) |
+| Integer `/` or `%` without static `b != 0` proof, or `<<`/`>>` without static `k >= 0` proof | Compile-time error `E0361` (prove via `NonZero` / `Nat` / `Positive` types, `if`/`recur`/`match` narrowing, or runtime guards) |
+| Array/bytes/slice/map `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, `m[k]` (read or `m[k] += v`), `Array::{swap,insert,remove}`, or `String::scalar_at` without static bounds/membership proof | Compile-time error `E0362` (prove via `0..n`/`[n]T`/`InBounds`/`Between`/`HasLen`/`NonEmpty`/`In`, `if`/`recur`/`match` narrowing, or use boundary `xs?[i]`/`b?[i]`/`s?[a..b]`/`m?[k]`/`Array::{first,last}`) |
 | `if`/`else if` without `else` or `match` not statically exhaustive | Compile-time error `E0351`/`E0303`; DBM-proved `unsat` implicit `else`, residual `match` fallthrough, block tail, and irrefutable `let` patterns introduce no `@panic`/`@abort`/`@diverge` |
 | `panic(msg)` or false `assert(cond)` | LIFO panic unwinding (`E0830`/`E0831` in static evaluation) |
 | Panicking operation or callee inside `defer` | Compile-time error `E0627` (statically eliminates `defer` double-panic abort) |
@@ -380,7 +381,7 @@ meta let MAX_RETRY = 3                 -- OK: SCREAMING_SNAKE_CASE constant
 | `ScreamingSnakeCase` | Uppercase with `_` or $\ge 2$ chars (`PI`, `UTF8`, `N_MAX`). Reserved exclusively for `meta let` constants (`E0101` on `let`/other declarations; `E0103` in patterns) |
 | `Wildcard` (`_`) | Discard binding/pattern only (`E0322` if read as an expression) |
 
-- **Name resolution (`E0203`, `E0204`, `E0206`)**: Duplicate same-scope declarations fail `E0203`. Only inner-block local variable bindings (`let`/`var`, pattern binders, `for` variables, closure parameters) may shadow outer local variables (including function parameters); all other shadowing — module/`sub` top-level declarations or `use` imports shadowing Prelude bindings, `where` local declarations or block-local `use` shadowing outer/module/Prelude names, and local variables shadowing module declarations, imports, or Prelude bindings — fails `E0203`. `Type` and `Super` cannot be redeclared or shadowed (`E0203`). Unresolved names fail `E0204`. Sum variants live only in their defining sum's namespace (`Sum::Variant`) unless explicitly imported via `use` (at module or block scope); colliding imports fail `E0203` / `E0206`.
+- **Name resolution (`E0203`, `E0204`, `E0206`)**: Duplicate same-scope declarations fail `E0203`. Only inner-block local variable bindings (`let`/`var`, pattern binders, `recur` state binders, closure parameters) may shadow outer local variables (including function parameters); all other shadowing — module/`sub` top-level declarations or `use` imports shadowing Prelude bindings, `where` local declarations or block-local `use` shadowing outer/module/Prelude names, and local variables shadowing module declarations, imports, or Prelude bindings — fails `E0203`. `Type` and `Super` cannot be redeclared or shadowed (`E0203`). Unresolved names fail `E0204`. Sum variants live only in their defining sum's namespace (`Sum::Variant`) unless explicitly imported via `use` (at module or block scope); colliding imports fail `E0203` / `E0206`.
 
 ```ebnf
 Identifier         ::= PascalCase | ValueName | ScreamingSnakeCase
@@ -398,13 +399,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 32 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 28 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
-as       break    continue ctl      defer    eff      else     false
-fn       for      if       infer    let      match    meta     mut
-new      pkg      proof    pub      ref      return   sub      true
-type     typeof   use      var      via      where    while    with
+as       ctl      defer    eff      else     false    fn
+if       infer    let      match    meta     mut      new
+pkg      pub      recur    ref      return   sub      true
+type     typeof   use      var      via      where    with
 ```
 
 - **Protected Names (`bool`, `int`, `f64`, `str`, `bytes`, `never`, `Type`, `Super`)**: Primitive type names cannot be used as identifiers or field labels (`E0113`), `Type` and `Super` cannot be redeclared or shadowed (`E0203`), and bare type names in runtime value expressions fail `E0319` (write `<int>`, `<never>`).
@@ -506,26 +507,54 @@ Literal ::= IntLiteral | FloatLiteral | StringLiteral | RawStringLiteral
 
 ## Types and Memory Model
 
+Type expressions follow a strict six-level precedence hierarchy from lowest to highest: refinement (`|>`), union (`|`), prefix (`?`, array `[...]`), range (`..`, `..=`), postfix projection (`.`, `::_`), and atomic types (`PrimitiveType`, paths, value literals, records, maps, callables, parenthesized types or static expressions, unquotes, and `typeof`).
+
 ```ebnf
-PrimitiveType  ::= "bool" | "int" | "f64" | "str" | "bytes" | "never"
-TypeExpression ::= PrimaryType
-                 | RecordType
-                 | TupleType
-                 | ArrayType
-                 | MapType
-                 | CallableType
-                 | TypeProjection
-                 | "?" TypeExpression
-                 | "typeof" UnaryExpr
-                 | MappedRecordType
-PrimaryType    ::= PrimitiveType
-                 | TypeReference
-                 | ResultType
-                 | TypeValueType
-                 | "(" TypeExpression ")"
-                 | "<" Expression ">"
-ResultType     ::= "!<" TypeExpression "," TypeExpression [ "," ] ">"
-TypeReference  ::= QualifiedName [ GenericArgs ]
+PrimitiveType         ::= "bool" | "int" | "f64" | "str" | "bytes" | "never"
+TypeExpression        ::= TypeRefinement
+TypeRefinement        ::= TypeUnion { "|>" RefinementPred }
+RefinementPred        ::= QualifiedName [ GenericArgs ]
+                        | "(" TypeStaticExpr ")"
+TypeUnion             ::= TypePrefix { "|" TypePrefix }
+TypePrefix            ::= "?" TypePrefix
+                        | ArrayTypePrefix TypePrefix
+                        | TypeRange
+TypeRange             ::= TypePostfix [ ".." [ RangeBound ] | "..=" RangeBound ]
+                        | ( ".." | "..=" ) RangeBound
+RangeBound            ::= TypePostfix
+TypePostfix           ::= TypeAtom { "." ( FieldLabel | PascalCase | TupleIndex | "(" Expression ")" ) | "::_" }
+TypeAtom              ::= PrimitiveType
+                        | TypeReference
+                        | ValueLiteralType
+                        | ResultType
+                        | TypeValueType
+                        | MapType
+                        | RecordType
+                        | MappedRecordType
+                        | CallableType
+                        | ParenTypeOrStaticExpr
+                        | "<" Expression ">"
+                        | "typeof" UnaryExpr
+ValueLiteralType      ::= [ "-" ] IntLiteral
+                        | StringLiteral | RawStringLiteral | ByteStringLiteral
+                        | "true" | "false"
+ParenTypeOrStaticExpr ::= TupleType
+                        | "(" TypeStaticExpr ")"
+                        | "(" TypeExpression ")"
+TypeStaticExpr        ::= StaticLogicalOr
+StaticLogicalOr       ::= StaticLogicalAnd { "||" StaticLogicalAnd }
+StaticLogicalAnd      ::= StaticComparison { "&&" StaticComparison }
+StaticComparison      ::= StaticBitXor [ RelOperator StaticBitXor ]
+StaticBitXor          ::= StaticBitAnd { "^" StaticBitAnd }
+StaticBitAnd          ::= StaticShift { "&" StaticShift }
+StaticShift           ::= StaticAdd { ( "<<" | ">>" ) StaticAdd }
+StaticAdd             ::= StaticMul { ( "+" | "-" ) StaticMul }
+StaticMul             ::= StaticUnary { ( "*" | "/" | "%" ) StaticUnary }
+StaticUnary           ::= ( "-" | "!" | "~" ) StaticUnary | StaticPostfix
+StaticPostfix         ::= StaticPrimary { "(" [ ArgumentList ] ")" | "[" Expression "]" | "." ( FieldLabel | TupleIndex ) | "::_" }
+StaticPrimary         ::= Literal | QualifiedName [ GenericArgs ] | "(" TypeStaticExpr ")"
+ResultType            ::= "!<" TypeExpression "," TypeExpression [ "," ] ">"
+TypeReference         ::= QualifiedName [ GenericArgs ]
 ```
 
 ### Value Types
@@ -601,10 +630,10 @@ MemberMode      ::= "var" [ "mut" | "^mut" | "ref" ]
 
 ### Array, Map, Set, and Tuple Types
 
-Arrays `[M]T`, maps `[K: M V]`, and `Set<T>` are shared-object collections with automatically reclaimed identity; tuples `()` and `(A, B, ...)` are fixed-arity immutable aggregates.
+Arrays `[M]T` / `[n]T` / `[M; n]T`, maps `[K: M V]`, and `Set<T>` are shared-object collections with automatically reclaimed identity; tuples `()` and `(A, B, ...)` are fixed-arity immutable aggregates.
 
 ```ril
-let xs: []int = [10, 20, 30]
+let xs: [3]int = [10, 20, 30]
 let mut table: [str: int] = ["ok": 200]
 table["not_found"] = 404
 let pair: (int, str) = (1, "one")
@@ -617,12 +646,16 @@ assert(xs[0] == 10 && table?["ok"] == Some(200) && pair.1 == "one")
 -- type BadElem = [var][]int           -- Error [E0356]: element mode forbids 'var'
 ```
 
-- **Element modes (`E0356`)**: Unmarked `[]T` / `[K: V]` hold deeply immutable elements. Element modes admit `mut`, `^mut`, `ref`, `via`, or a static `Access` expression (`E0356`; `var` / `Slot` is forbidden on collection elements). Must-consume linear values (`ctl(...)` continuations, user-defined `[opaque] linear type`s, and composites transitively containing them) live in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) with destructive extraction (`match`, `let`, `while let`, `Array::pop`, `Array::pop_front`, `Array::remove`, `Map::replace`, `Map::remove`, `Map::pop_entry`) while forbidding `var` (`E0532`), member access modes (`E0356`), non-destructive indexing/plain iteration (`xs[i]`, `m?[k]`, plain `for`, `E0548`), `Array::clear`/`Map::clear` and `Map::insert` overwrite (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections additionally support non-consuming `for ref` and `for mut` traversal and linear-safe `Map::contains` / `Map::keys`.
-- **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> Proof::In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `for` over `m` / `Map::keys(m)`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. Iteration (`for`) and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
+- **Element modes & lengths (`E0356`, `E0323`, `E0815`)**: Unmarked `[]T` / `[K: V]` hold deeply immutable elements. Element modes admit `mut`, `^mut`, `ref`, `via`, or a static `Access` expression (`E0356`; `var` / `Slot` is forbidden on collection elements). Arrays also admit first-class length specifications (`[n]T`, `[mut; n]T`, `[1..]T`, `[..=n]T`, `[Nat]T`), requiring non-negative length bounds (`E0815` negative constant, `E0323` unproved non-negative; `[..hi]T` implies lower bound `0` and requires `hi >= 0`). Must-consume linear values (`ctl(...)` continuations, user-defined `[opaque] linear type`s, and composites transitively containing them) live in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) with destructive extraction (`match`, `let`, `recur` with `Array::pop`, `Array::pop_front`, `Array::remove`, `Map::replace`, `Map::remove`, `Map::pop_entry`) while forbidding `var` (`E0532`), member access modes (`E0356`), non-destructive indexing (`xs[i]`, `m?[k]`, `E0548`), `Array::clear`/`Map::clear` and `Map::insert` overwrite (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections additionally support linear-safe `Map::contains` / `Map::keys` and scoped `ref`/`mut` access inside `recur` loops.
+- **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `Has<m, k>`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. `Map::entries`, `Map::keys`, `Map::values`, `Map::each`, `Set::to_array`, and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
 - **Tuples (`E0312`)**: Zero-element `()` or $\ge 2$ elements `(A, B)`. `(T)` is grouping. Tuple slots are immutable.
 
 ```ebnf
-ArrayType             ::= "[" [ ElementAccessMode ] "]" TypeExpression
+ArrayTypePrefix       ::= "[" "]"
+                        | "[" ElementAccessMode "]"
+                        | "[" ElementAccessMode ";" ArrayLenSpec "]"
+                        | "[" ArrayLenSpec "]"
+ArrayLenSpec          ::= TypeRange | TypeStaticExpr
 ElementAccessMode     ::= "mut" | "^mut" | "ref" | "via" | StorageModeExpression
 StorageModeExpression ::= { "Super" "::" } { PathSegment "::" } ( PascalCase | ScreamingSnakeCase )
 MapType               ::= "[" TypeExpression ":" [ ElementAccessMode ] TypeExpression "]"
@@ -712,7 +745,7 @@ pub type Connected
 pub type UserId(int)
 pub type OrgId(int)
 pub type Point(int, int)
-pub type Port(int) |> Proof::Between<1, 65535>
+pub type Port(1..=65535)
 pub opaque type Conn<State>(.{ fd: int })
 
 pub fn open_raw() -> new Conn<Disconnected> { Conn::(.{ fd: -1 }) }
@@ -739,8 +772,8 @@ close_conn(dial(open_raw(), 3))
 -- opaque type BadEq = int             -- Error [E0120]: opaque type does not use '='
 -- type Empty()                        -- Error [E0120]: use 'type Empty' for unit nominal or 'type Unit(())' for unit payload
 -- type BadMode(mut []int)             -- Error [E0356]: single-element nominal/parenthesized type forbids member modes
--- type BadInv(.{ var n: int }) |> Proof::Positive -- Error [E0356]: type-level invariants require deeply immutable payloads
--- let _ = Port::(0)                   -- Error [E0323]: fails 'Port' static invariant 'Proof::Between<1, 65535>'
+-- type BadInv(.{ var n: int }) |> (\s -> s.n > 0) -- Error [E0356]: type-level invariants require deeply immutable payloads
+-- let _ = Port::(0)                   -- Error [E0323]: fails 'Port' static invariant '1..=65535'
 -- let _ = Conn.{ fd: 1 }              -- Error [E0338]: nominal record uses 'Conn::(.{ ... })', not 'Conn.{ ... }'
 -- type Cyc = Cyc                      -- Error [E0313]: cyclic transparent type alias
 -- type BadWrap(BadWrap)               -- Error [E0313]: cyclic nominal wrapper
@@ -749,10 +782,10 @@ close_conn(dial(open_raw(), 3))
 
 | Form | Syntax | Identity & representation |
 | :--- | :--- | :--- |
-| Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Orderable = int \| f64 \| str \| bytes` | Transparently equivalent to target (`E0313` cycles; forbids `meta(...)` `E0708` and defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }`. A top-level alias whose RHS is a closed type set (`A \| B`) names a compile-time generic domain usable only in generic bounds, quoted `<A \| B>` type values, and `meta match` patterns (`E0318` in storage, parameter, return, or compound-type positions) |
-| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Point(int, int)`<br>`type Port(int) \|> Proof::Between<1, 65535>`<br>`type Req(.{ k: str })` | Compile-time erased distinct type (`E0305` distinct identity; `E0313` direct cycles); inherits value vs. `SharedObject` classification from its payload (`Marker` erases to `()`). Unit nominals stand alone (`Marker::()` fails `E0338`); payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Point::(1, 2)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`). Postfix `::_` unwraps both values/places (`w::_`, `Marker::_`, `d::_.0 = 9`, `mut bag::_`) and types (`UserId::_`, `Box<T>::_`, `Derived<W>::_` -> `Derived<W::_>`) as the mode- and provenance-preserving inverse of `Name::(...)` (`E0308` on sealed `opaque`, `E0301` on non-nominals, `E0510` on binding a second unshared `let mut` alias). Optional trailing `\|> Proof` static proof invariants on non-linear payload nominals/opaques require deeply immutable payloads (`E0356`; forbidden on aliases, sums, units, and `linear` types, `E0120`), are verified at every `Name::(...)` construction (`E0323`), auto-seed into the static prover on consumption, forbid mutable `::_` (`mut x::_`/`^mut x::_`, `E0406`), support inline-closure `derive` with exit invariant re-verification (`E0323`; mid-closure draft coercion fails `E0536`), and disable defining-scope implicit coercion on `opaque` invariant types. Public non-opaque invariants are bidirectional (invariant) across `.rili` interfaces (`E0552`); `opaque` invariants stay sealed |
+| Type alias | `type Point = .{ x: f64, y: f64 }`<br>`type Method = "GET" \| "POST"`<br>`type Orderable = int \| f64 \| str \| bytes` | Transparently equivalent to target (`E0313` cycles; forbids `meta(...)` `E0708` and defaults `E0359`). Record aliases construct via `Point.{ x: 1.0, y: 2.0 }` and destructure via `.{ x, y }`. Homogeneous value literal unions (`"GET" \| "POST"`, `200 \| 404`) and range/refinement aliases (`type Nat = 0..`) are first-class runtime types. Heterogeneous closed type sets (`int \| f64 \| str \| bytes`) name compile-time generic domains usable only in generic bounds, quoted `<A \| B>` type values, and `meta match` patterns (`E0318` in storage, parameter, return, or compound-type positions) |
+| Nominal type | `type Marker`<br>`type UserId(int)`<br>`type Point(int, int)`<br>`type Port(1..=65535)`<br>`type Req(.{ k: str })` | Compile-time erased distinct type (`E0305` distinct identity; `E0313` direct cycles); inherits value vs. `SharedObject` classification from its payload (`Marker` erases to `()`). Unit nominals stand alone (`Marker::()` fails `E0338`); payload nominals wrap and destructure via tight `::(...)` (`UserId::(42)`, `Point::(1, 2)`, `Req::(.{ k: "a" })`, `let UserId::(n) = u`; bare payload nominal in value position fails `E0319`). Postfix `::_` unwraps both values/places (`w::_`, `Marker::_`, `d::_.0 = 9`, `mut bag::_`) and types (`UserId::_`, `Box<T>::_`, `Derived<W>::_` -> `Derived<W::_>`) as the mode- and provenance-preserving inverse of `Name::(...)` (`E0308` on sealed `opaque`, `E0301` on non-nominals, `E0510` on binding a second unshared `let mut` alias). Refinement payloads (`type Port(1..=65535)`) and optional trailing `\|> Pred` static invariants on non-linear payload nominals/opaques require deeply immutable payloads (`E0356`; forbidden on aliases, sums, units, and `linear` types, `E0120`), are verified at every `Name::(...)` construction (`E0323`), auto-seed into the static prover on consumption, forbid mutable `::_` (`mut x::_`/`^mut x::_`, `E0406`), support inline-closure `derive` with exit invariant re-verification (`E0323`; mid-closure draft coercion fails `E0536`), and disable defining-scope implicit coercion on `opaque` invariant types. Public non-opaque invariants are bidirectional (invariant) across `.rili` interfaces (`E0552`); `opaque` invariants stay sealed |
 | Opaque type | `opaque type Token(str)`<br>`opaque(pkg) type Conn(.{ fd: int })` | Erased wrapper interconvertible with its representation inside its transparent boundary (`<Token> != <str>`; implicit coercion disabled when the opaque type declares static invariants), sealed outside (`E0301`, `E0308`). Bare `opaque` is transparent only within its exact defining file or `sub` (sealed to parent/child `sub`s and sibling files); `opaque(pkg)` is transparent across the entire defining package (requiring representation types to be at least `pkg`-accessible, `E0910`) and completely sealed outside the package. Inherits value vs. `SharedObject` and must-consume status across interfaces; wrapping a must-consume payload requires `opaque[(pkg)] linear type` (`E0625`). Bodyless `opaque type` requires a registered built-in (`E0902`) and forbids `(pkg)` (`E0120`) |
-| Linear type | `linear type Ticket(int)`<br>`opaque linear type File(.{ fd: int, var pos: int })` | Contextual `linear` modifier (`[Visibility] ["opaque" ["(" "pkg" ")"]] ["linear"] "type"`; forbids `=` aliases and reversed `linear opaque type`, `E0120`) marks nominal wrappers, unit nominals, opaque types, and sums as **must-consume** (`E0625` if unconsumed, `E0549` on double/post-consume use). Admits pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters, `for ref`/`for mut` container traversal, and plain root consumption; forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`). Direct linear returns omit `-> new` (`-> File`); `SharedObject` wrappers over linear types keep `-> new` (`-> new !<File, IoErr>`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer must-consume status unless referenced by a variant payload |
+| Linear type | `linear type Ticket(int)`<br>`opaque linear type File(.{ fd: int, var pos: int })` | Contextual `linear` modifier (`[Visibility] ["opaque" ["(" "pkg" ")"]] ["linear"] "type"`; forbids `=` aliases and reversed `linear opaque type`, `E0120`) marks nominal wrappers, unit nominals, opaque types, and sums as **must-consume** (`E0625` if unconsumed, `E0549` on double/post-consume use). Admits pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters, 1:1 `recur` state threading, and plain root consumption; forbids `var` (`E0532`), `^mut` (`E0401`/`E0510`), `let ref` (`E0402`), `new` (`E0411`/`E0546`), `via` (`E0550`), member modes (`E0356`), `clone` (`E0301`), `derive` (`E0536`), `==`/`!=` (`E0327`), map/set keys (`E0328`), closure/`&up` capture (`E0625`), and `meta` export (`E0816`). Direct linear returns omit `-> new` (`-> File`); `SharedObject` wrappers over linear types keep `-> new` (`-> new !<File, IoErr>`). Phantom type parameters on sums (`type Marker<T> { Unit }`) do not confer must-consume status unless referenced by a variant payload |
 | Sum type | `type Res<T, E> { Ok(T); Err(E) }` | Closed variant type (`opaque` seals construction, widening, and matching outside defining scope, `E0308`; `opaque(pkg)` keeps them transparent within the defining package and sealed outside; `linear` marks every variant must-consume) |
 
 ```ebnf
@@ -765,6 +798,72 @@ LinearTypeHead  ::= { MetaAttr } [ Visibility ] "linear" "type" PascalCase [ Gen
 OpaqueTypeHead  ::= { MetaAttr } [ Visibility ] "opaque" [ "(" "pkg" ")" ] [ "linear" ] "type" PascalCase [ GenericParams ]
 LocalTypeDecl   ::= TypeDecl | NominalTypeDecl | OpaqueTypeDecl | SumTypeDecl
 ```
+
+### Dependent, Range, Sized-Array, and Literal Types
+
+All first-class refinement, range, sized-array, literal-union, and value-singleton types normalize to an erased refinement `Ref(Base, v. pred(v))` with zero runtime layout overhead:
+
+```ril
+pub type Method = "GET" | "POST" | "PUT" | "DELETE"
+pub type ValidSlice = \n: Nat, lo: int, hi: int -> 0 <= lo && lo <= hi && hi <= n
+
+-- Singleton bool returns narrow caller 'if'/'match' branches automatically:
+pub fn is_port(n: int) -> (1 <= n && n <= 65535) {
+    1 <= n && n <= 65535
+}
+pub fn can_slice(xs: [n]int, lo: int, hi: int) -> ValidSlice<n, lo, hi> {
+    0 <= lo && lo <= hi && hi <= len(xs)
+}
+
+-- Auto-implicit 0-quantity indices 'm', 'k', 'n' link dimensions without boilerplate:
+pub fn dot(a: [n]int, b: [n]int) -> int {
+    recur 0..len(a) as i..end, 0 as acc {
+        if i < end {
+            recur((i + 1)..end, acc + a[i] * b[i]) -- 'b[i]' proved in-bounds via shared 'n'
+        } else {
+            acc
+        }
+    }
+}
+
+fn parse_port(raw: int) -> 1..=65535 {
+    if is_port(raw) { raw } else { 8080 }
+}
+
+fn demo_dependent(raw: int, m: [str: int], key: str) -> int {
+    let port: 1..=65535 = parse_port(raw)
+    let hit = if Map::contains(m, key) { m[key] } else { 0 }
+    dot([1, 2, 3], [4, 5, 6]) + port + hit
+}
+assert(demo_dependent(443, ["k": 10], "k") == 485)
+```
+
+```ril
+-- Rejected dependent, literal, stability, invariance, and 0-quantity index forms:
+-- type BadFloat = 1.0 | 2.0                          -- Error [E0318]: f64 literal cannot be a singleton type
+-- let bad_hetero: int | str = 1                      -- Error [E0318]: heterogeneous union is not a runtime type
+-- fn bad_unsat(x: 5..2) -> int { x }                 -- Error [E0311]: globally unsatisfiable precondition
+-- fn bad_idx_only(x: 0..n, y: 0..n) -> int { x + y } -- Error [E0344]: implicit index 'n' lacks determining parameter
+-- fn bad_erased(a: [n]int) -> int { n }              -- Error [E0817]: erased 0-quantity index 'n' in runtime expression
+-- fn bad_mut_ret(mut xs: []int) -> 0..Len<xs> { 0 }  -- Error [E0363]: non-Stable 'mut' path in bare return type
+-- fn bad_mut_inv(mut xs: [3]int) -> () { let ^mut ys: []int = xs; Array::push(mut ys, 4) } -- Error [E0306]: mutable slot is invariant
+```
+
+1. **Inline Refinement Types (`A |> P`, `A |> (expr)`)**: Refines any well-formed type `A` by a `bool`-returning `type` function `P` or parenthesized static boolean expression `(expr)` (`Ref(Erase(A), v. pred_A(v) && P(v))`). Also applies to static type kinds (`Type |> Meta::RecordTarget`).
+2. **Range Types (`a..b`, `a..=b`, `a..`, `..b`, `..=b`)**: First-class integer interval types (`std/core` exports `Nat = 0..` and `Positive = 1..`). Bare `..` fails `E0120`; `..` does not scan across a newline for an upper bound; `..=` requires an upper bound. Symbolic empty ranges (e.g., `lo..hi` on a branch where `lo == hi`) are well-formed and do not subtype unrelated base types (`5..2 <: int`, `5..2 </: str`). A function whose entry assumptions are globally `unsat` fails `E0311`; containers over empty element types (`[](5..2)`, `?(5..2)`) remain satisfiable (implying `Len == 0` / `None`).
+3. **Sized and Range-Length Array Types (`[n]T`, `[mut; n]T`, `[1..]T`, `[..=n]T`, `[Nat]T`)**: `[e]T` requires `e >= 0` (`E0815` negative constant, `E0323` unproved); `[lo..hi]T` requires `lo >= 0`; `[..hi]T` implies lower bound `0` with `hi >= 0`. `[n]T` allows length-preserving `mut`/`^mut`/`ref` writes (`xs[i] = v`, `Array::swap`) and rejects resizing (`Array::push`/`pop`); exclusive `mut []T` supports flow-sensitive strong length updates and exiting-scope `new` promotion into `new [n]T`.
+4. **Homogeneous Value Literal Types, Literal Unions, and Singletons**: Value literal types (`42`, `-1`, `"GET"`, `bytes"OK"`, `true`) and homogeneous value literal unions (`"GET" | "POST"`, `200 | 404`) are restricted to `int`, `bool`, `str`, and `bytes` (`f64` literals and heterogeneous unions fail `E0318`). Homogeneous literal unions are zero-overhead runtime types that participate in `match` exhaustiveness. Synthesis widens literals (`let x = 1` synthesizes `int` while DBM retains `x == 1`); bidirectional checking narrows directly to expected literal/range/sized types. Any erased `int`/`bool`/`str`/`bytes` expression `e` in type position denotes the singleton type `Ref(B, v. v == e)`; singleton `bool` return types (`-> Has<m, k>`, `-> (1 <= n && n <= 65535)`) automatically inject `pred` in the `true` branch and `!pred` in the `false` branch at call sites.
+5. **Auto-Implicit `0`-Quantity Index Parameters (`E0344`, `E0817`)**: An undeclared `ValueName` identifier `n` in a function, `eff` op, or `CallableType` signature generalizes implicitly to an erased `0`-quantity `Nat` index when all four conditions hold:
+   - it does not shadow any outer visible value (`E0203`; `PascalCase` type parameters never auto-generalize);
+   - it stays local to its own signature (inner `CallableType` indices do not hoist outward);
+   - it occurs at least twice across parameter types, return type, and signature `where`; and
+   - it appears at least once in a determining parameter position (`[n]T`, `[n + c]T`, or singleton parameter `x: n`; otherwise `E0344`).
+   Inside bodies, an erased `0`-quantity index may appear only in erased positions (type annotations, local `where`, static `type`-function arguments; referencing it in a closure type adds no `&up`/`&capture`). Evaluating an erased index in a runtime expression or runtime refinement pattern fails `E0817` (bridge through a runtime `Stable` value such as `let n_rt = len(a)`).
+6. **Path Stability (`Stable(p)`, `E0363`), Mutable Invariance (`E0306`), Snapshots, and Closures**:
+   - **Path stability (`E0363`)**: Path `p = x.f...` is `Stable(p)` iff its root `x` is a non-reassignable value copy, deeply immutable `let` snapshot, `recur` state binding, constant, or `0`-quantity index (never `var`, `mut`, `^mut`, or `ref`). Every persistent dependent type (local annotations, `var`, record fields, collection elements, nominal invariants, `CallableType`, `ctl(...)`) requires `Stable` paths (`E0363`).
+   - **Mutable invariance (`E0306`)**: All writable/reassignable slots (`mut`/`^mut` bindings and parameters, `var`/`mut`/`^mut` fields, `[mut]T`/`[^mut]T` elements) are strictly invariant in refinements, lengths, and literals (`E0306` on weakening or narrowing across mutable boundaries); only plain `let` and read-only `ref` permit covariant refinement weakening (`[n]T <: []T`).
+   - **Return stability & `ref` call snapshots**: `mut`/`^mut` parameters cannot appear bare in return types (`E0363`; express post-state facts with `where ->` and `Pre<...>`). Pure read-only `ref` functions (no `^mut` parameters, no `&^mut`, no unhandled `@Eff`/open `@`/`&`) may reference `ref` parameters strictly in covariant data-return positions (never inside `fn(...)`/`ctl(...)`/mutable containers); at call sites the compiler instantiates a fresh snapshot symbol `s_fresh` tied to the entry length/state, invalidating transient facts on overlapping writes or effects (`E0310`/`E0533`) without corrupting the return type.
+   - **Closure entry clearing**: Entering any closure body (`\... -> ...`) drops all DBM facts depending on non-`Stable` paths, retaining only `Stable(p)` facts.
 
 ### Deep Immutability
 
@@ -806,8 +905,9 @@ let ok_cb: fn(int) @io -> int = \x -> x        -- OK: pure fn <: @io fn
 Subtyping $S <: T$ holds **only** for:
 1. **Type equivalence** ($S \equiv T$): expands transparent `type A = B` aliases, plus bidirectional `A` $\leftrightarrow$ `Rep` for `.ril` `opaque type A(Rep)` inside its exact defining `sub` or root file.
 2. **Bottom type**: `never <: T` for every well-formed `T`.
-3. **Covariant immutable wrappers**: `?S <: ?T` when $S <: T$; `!<S1, E1> <: !<S2, E2>` when $S_1 <: S_2 \land E_1 <: E_2$ (mutable/invariant containers require `S ≡ T`).
-4. **Callable subtyping** (via `MatchCallable`): accepts broader parameter types, returns a narrower result type, matches concrete access modes and return provenance, and stays within bounded effect/state sets.
+3. **Refinement, range, sized-array, and literal-union implication**: For plain immutable values and read-only `ref` views, `Ref(B, phi1) <: Ref(B, phi2)` when $C.\Phi \models \forall v.\; \phi_1(v) \Rightarrow \phi_2(v)$ (covering `0..n <: int`, `[n]T <: []T`, `"GET" <: "GET" | "POST" <: str`, and `A |> P <: A`). Mutable/writable slots (`mut`/`^mut`/`var`) are strictly invariant (`E0306`).
+4. **Covariant immutable wrappers**: `?S <: ?T` when $S <: T$; `!<S1, E1> <: !<S2, E2>` when $S_1 <: S_2 \land E_1 <: E_2$; immutable `[]S <: []T` when $S <: T$ (mutable/invariant containers require `S ≡ T`).
+5. **Callable subtyping** (via `MatchCallable`): accepts broader parameter types, returns a narrower result type, matches concrete access modes and return provenance, and stays within bounded effect/state sets.
 
 ### Complete Provenance and Required Annotations
 
@@ -893,7 +993,7 @@ assert(step_pair(mut c1, c2) == 12)
 
 #### Preserving Reception and Forwarding
 
-Within a `via` template, `let via` (and `if let via` / `while let via` / `for via` / `match via`) preserves the instantiated mode and `new`/existing provenance of a `via`-dependent expression (`E0550` on fixed-mode expressions or zero-binder patterns like `let via _ = ...`):
+Within a `via` template, `let via` (and `if let via` / `let ... else via` / `match via`) preserves the instantiated mode and `new`/existing provenance of a `via`-dependent expression (`E0550` on fixed-mode expressions or zero-binder patterns like `let via _ = ...`):
 
 ```ril
 type Box = .{ var v: int }
@@ -988,9 +1088,8 @@ fn add<T: int | f64>(a: T, b: T) -> T { a + b }
 fn min_ord<T: Orderable>(a: T, b: T) -> T { if a < b { a } else { b } }
 assert(add(2, 3) == 5 && add(1.5, 0.5) == 2.0 && min_ord("b", "a") == "a")
 
-proof type Positive = \n: int -> n > 0
-proof type AtLeast  = \n: int, lo: int -> n >= lo
-type Chunk<T = int, cap: int |> Proof::Positive |> Proof::AtLeast<1> = 64, A: Meta::Access = mut> = .{ A data: []T }
+type MinCap = \n: int, lo: int -> n >= lo
+type Chunk<T = int, cap: Positive |> MinCap<1> = 64, A: Meta::Access = mut> = .{ A data: []T }
 type DefaultChunk = Chunk<>
 type FrozenChunk  = Chunk<int, 1, Meta::Access::Immut> -- OK: 'Meta::Access::Immut' (or 'let') selects plain immutable member access
 ```
@@ -1003,7 +1102,7 @@ type Checked<n: int |> WrongCheck> = int
 -- type BadOrder<T = int, U> = (T, U)           -- Error [E0316]: non-trailing generic default
 -- fn bad_fn_def<T = int>(x: T) -> T { x }      -- Error [E0317]: generic defaults prohibited on functions
 -- type BadGenFwd<A = B, B = int> = (A, B)      -- Error [E0320]: forward generic default reference 'B'
--- type BadChunk = Chunk<int, 0>                -- Error [E0323]: fails static check 'Positive'
+-- type BadChunk = Chunk<int, 0>                -- Error [E0323]: fails static constraint 'Positive'
 -- type BadKind = Chunk<int, str>               -- Error [E0323]: type supplied to static value parameter
 -- let bad_union: Orderable = 1                 -- Error [E0318]: closed type set cannot be a runtime/storage type
 -- type BadArity = Option<int, str>             -- Error [E0340]: generic arity mismatch
@@ -1011,9 +1110,10 @@ type Checked<n: int |> WrongCheck> = int
 -- fn dyn_cap(n: int) -> () { let _: Chunk<int, n> = .{ data: [] } } -- Error [E0814]: non-static value argument
 ```
 
-- **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (`E0304` on redundant `_`). Closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using a closed type set in runtime storage, parameter, return, or compound-type positions fails `E0318`.
+- **Three static kinds (`K-KIND-STRATUM`, `E0306`)**: Every static-layer entity has one of three kinds: (1) `Type` (first-class data types such as `int`, `0..n`, `[n]T`, `int |> NonZero`, `"GET" | "POST"`), (2) `Erased(B)` for `B in {int, bool, str, bytes}` (pure erased scalars such as `n`, `42`, `Has<m, k>`, `Len<xs>`, which denote singleton types in type positions), or (3) unapplied/partially applied `type` functions `K_1 -> ... -> K_ret`. Writing an unapplied `type` function where `Type` is expected (e.g., `x: NonZero`) fails `E0306` (write `x: int |> NonZero`, `x |> NonZero`, or a `Type`-kind range alias such as `x: Positive`).
+- **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (`E0304` on redundant `_`). Heterogeneous closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using them in runtime storage, parameter, return, or compound-type positions fails `E0318` (homogeneous value literal unions such as `"GET" | "POST"` are first-class runtime types).
 - **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$) (`E0301`, `E0306`).
-- **Static value checks (`cap: int |> Proof::Positive`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `Meta::KeyOf<T>` (`val |> Meta::KeyOf<T>` $\equiv$ `Meta::KeyOf<val, T>`) validates field keys of `T`.
+- **Static value checks (`cap: int |> NonZero`, `cap: Positive |> MinCap<1>`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `Meta::KeyOf<T>` (`val |> Meta::KeyOf<T>` $\equiv$ `Meta::KeyOf<val, T>`) validates field keys of `T`.
 - **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; write `typeof e`). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
 
 ```ebnf
@@ -1022,10 +1122,8 @@ GenericParamDecl      ::= TypeParamDecl | StaticValueParamDecl | ModeParamDecl
 TypeParamDecl         ::= PascalCase [ TypeConstraint ] [ "=" TypeExpression ]
 TypeConstraint        ::= [ ":" TypeKind ] { "|>" PipelineConstraint }
 TypeKind              ::= TypeSetKind | TypeReference | "Type" | RecordConstraint
-TypeSetKind           ::= TypeSetMember "|" TypeSetMember { "|" TypeSetMember }
-TypeSetMember         ::= PrimitiveType | TypeReference | ResultType | "?" TypeSetMember
-                        | TupleType | ArrayType | MapType | RecordType
-PipelineConstraint    ::= QualifiedName [ GenericArgs ]
+TypeSetKind           ::= TypePrefix "|" TypePrefix { "|" TypePrefix }
+PipelineConstraint    ::= RefinementPred
 StaticValueParamDecl  ::= ValueName ( ":" TypeExpression { "|>" PipelineConstraint } | "|>" PipelineConstraint { "|>" PipelineConstraint } ) [ "=" Expression ]
 RecordConstraint      ::= ".{" RecordConstraintField { "," RecordConstraintField } "," RecordTail [ "," ] "}"
                         | ".{" RecordTail [ "," ] "}"
@@ -1089,7 +1187,7 @@ C |- e <= TypeResult ; J              type-producing result checking
 | `Gamma` | Value bindings, slot/access modes, callable/continuation signatures, confinement scope tags |
 | `Phi` | Declared generic constraints and static `match <T>` branch type facts |
 | `F` | Source sets, active `new` paths, aliasing/exclusivity, active `defer` / `with` LIFO stack, `Result` (`E0720`) and must-consume (`E0625`) obligations |
-| `q` | Phase: `TypeEval`, `MetaValue`, or `RunTime` |
+| `q` | Layer / exit: `TypeEval` (static Exit B: erased `type` functions, types, refinements, contracts), `MetaValue` (static Exit A: `meta fn`/`meta let` materialization), or `RunTime` (`fn`, closures) |
 
 ### Type Formation and Binding
 
@@ -1164,8 +1262,8 @@ assert(read_id(.{ id: 1, name: "a" }) + read_id(.{ id: 2, ok: true }) == 3)
 
 ### Structural Joins and Normal Completion
 
-- **K-JOIN**: Branches that never complete normally (`never` from `return`, `break`, `continue`, `panic`, `?`, `...`) contribute their prior side effects and obligations without constraining the join result type. Normally completing branches must join to a common type (`E0351` on incompatible types).
-- **K-TYPE-RESULT**: In `TypeFunctionExpr` bodies, different static branches may return `Type<A>` and `Type<B>` values for distinct well-formed types `A` and `B`; closed evaluation yields the selected branch's single concrete type value.
+- **K-JOIN**: Branches that never complete normally (`never` from `return`, `recur(...)`, `panic`, `?`, `...`) contribute their prior side effects and obligations without constraining the join result type. Normally completing branches must join to a common type (`E0351` on incompatible types).
+- **K-TYPE-RESULT**: In `TypeFunctionExpr` bodies, a `type` function returns either `Type<U>` (different static branches may return distinct well-formed types; under symbolic arguments, runtime symbols cannot switch the underlying erased base type `Erase(U)` across `if`/`match`, `E0814`) or an erased scalar `Erased(B)` (`int`, `bool`, `str`, `bytes`). Closed evaluation yields the selected branch's concrete result.
 
 ### Generic Type Facts and Definition Checking
 
@@ -1185,10 +1283,11 @@ assert(read_id(.{ id: 1, name: "a" }) + read_id(.{ id: 2, ok: true }) == 3)
 
 ### Phase Checking and Static Evaluation
 
-- **K-PHASE**:
-  - `TypeEval` and `MetaValue` run under the root step budget (`E0811` exhaustion; `E0830` failed `assert`; `E0831` `panic` or arithmetic defect).
-  - Runtime values and storage cannot hold `Type<T>` values (`E0816`). `meta fn` returns, `meta let` constants, and `meta(...)` attributes must be type-value-free (`E0812` / `E0816`), callable-free (`E0816`), and must-consume-resource-free (`E0816`) deeply immutable values (`E0813` on `@Eff` / `&State` on `meta fn`). `ctl` declarations, `ctl` operations, `ctl` handlers, and `unwind_ctl` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
-  - Runtime code enters compile-time evaluation explicitly via `meta expr` / `meta { ... }` (`E0810` on unprefixed runtime calls to `meta fn` or nested `meta` inside static phases; `E0814` on outer runtime locals or non-static arguments). A `meta` expression evaluates at compile time to a deeply immutable snapshot with `new` stripped (`E0520` on `let mut`; use `clone(...)` for a mutable copy), forbids escaping `Type<T>`, callables, must-consume resources, or live-mode containers (`E0816`), and acts as a control-transfer barrier (`E0707`). First-class runtime references to a `meta fn` fail `E0810`.
+- **K-PHASE** (Two-Layer, Two-Exit Static Model):
+  - **Exit A (`MetaValue`: `meta fn` / `meta let` -> materialized runtime values)** and **Exit B (`TypeEval`: erased `type` functions -> zero-runtime-cost types, refinements, singletons, and contracts)** run under the root step budget (`E0811` exhaustion; `E0830` failed `assert`; `E0831` `panic` or arithmetic defect). Any `E0811`/`E0830`/`E0831` hard-aborts compilation and never folds to `false`/`unsat`.
+  - **Strict layer isolation (`E0810`, `E0814`, `E0817`)**: Static-layer code never calls runtime `fn` (`E0810`); runtime code never calls erased `type` functions directly (`E0810`) and bridges into the static layer only via return types (`-> n`, `-> Has<m, k>`) and `where ->` postconditions. Inside symbolic `type` functions, calls to `meta fn` require compile-time constant arguments (`E0814`), recursion cycles (`E0313`) and `panic`/`assert` (`E0810`) are prohibited, and erased `0`-quantity indices cannot appear in runtime expressions or runtime refinement patterns (`E0817`).
+  - Runtime values and storage cannot hold `Type<T>` values (`E0816`). `meta fn` returns, `meta let` constants, and `meta(...)` attributes must be type-value-free (`E0812` / `E0816`), callable-free (`E0816`), erased-symbol-free (`E0816`), and must-consume-resource-free (`E0816`) deeply immutable values (`E0813` on `@Eff` / `&State` on `meta fn`). `ctl` declarations, `ctl` operations, `ctl` handlers, and `unwind_ctl` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
+  - Runtime code enters compile-time evaluation (Exit A) explicitly via `meta expr` / `meta { ... }` (`E0810` on unprefixed runtime calls to `meta fn` or nested `meta` inside static layers; `E0814` on outer runtime locals or non-static arguments). A `meta` expression evaluates at compile time to a deeply immutable snapshot with `new` stripped (`E0520` on `let mut`; use `clone(...)` for a mutable copy), forbids escaping `Type<T>`, callables, must-consume resources, or live-mode containers (`E0816`), and acts as a control-transfer barrier (`E0707`). First-class runtime references to a `meta fn` fail `E0810`.
   - `typeof expr` checks `expr` in an isolated shadow scope without evaluating it or running compile-time `meta fn` evaluation (carrying the baseline schema without `new` or source authority).
     - Internal `E0549` and statement `E0720` apply (root `Result` is exempt from `E0720`); outward `@Eff`, `&State`, `E0527` uses, and caller `E0549` endings are empty.
 
@@ -1228,7 +1327,7 @@ a.v = 9
 assert(len(out.first) == 0 && out.second.v == 2 && a.v == 9)
 ```
 
-- **Module interface (`K-IFACE`)**: Exports normalized parameter/return schemas, labels and defaults, `via` joint mode summaries, effect op kinds (`fn` vs. `ctl`), `no_ctl` constraints on open `@` callbacks invoked inside `defer` or `fn` handler arms, and value-vs-`SharedObject` / must-consume status across `opaque` boundaries (changing `pub opaque` between value and shared-object, or between ordinary and must-consume, fails `E0552`).
+- **Module interface (`K-IFACE`)**: Exports erased base `shape` signatures separately from normalized refinement/contract predicates (allowing contravariant plain/`ref` parameter and entry-`where` weakening, invariant `mut`/`^mut` parameter and `^mut` return matching, covariant return and exit-`where ->` tightening, bidirectional public `type` alias/invariant/predicate equivalence with `Decidable` preservation, and monotonic `@diverge` tightening under `E0552`), labels and defaults, `via` joint mode summaries, effect op kinds (`fn` vs. `ctl`), `no_ctl` constraints on open `@` callbacks invoked inside `defer` or `fn` handler arms, and value-vs-`SharedObject` / must-consume status across `opaque` boundaries (changing `pub opaque` between value and shared-object, or between ordinary and must-consume, fails `E0552`).
 - **Path-level contracts**: Return and storage metadata maps `new`/existing subgraphs, concrete effects/state of open `@`/`&`/`@&` callables, and callable snapshot contracts to nested member/element paths and branch alternatives across generics, storage, and module boundaries.
 - **Freeze-requirement tracking**: Freezing a `new` (or `via`-instantiated `new`) input records which call-entry subgraphs must be freezable; an edge definitely replaced before the freeze drops that entry requirement and checks the replacement at the freeze point.
 - **Callback propagation**: Passing or returning callables preserves their argument provenance and snapshot contracts across module boundaries and indirect calls, checked even when results are discarded.
@@ -1265,7 +1364,7 @@ ModePreservingBinding ::= "let" "via" UnmodifiedPattern [ ":" TypeExpression ] "
 #### Reachable Authority Use
 
 Every declared mutable slot, writable binding, shared-authority marker, and mutable parameter must have a statically reachable use after literal dead-branch pruning (`E0527: UnusedAuthorityError`).
-- Code after `never` transfers, literal `if false` / `while false`, `typeof(...)`, and circular recursive self-forwarding do not count; `meta let` platform branches remain checked.
+- Code after `never` transfers, literal `if false`, `typeof(...)`, and circular recursive self-forwarding do not count; `meta let` platform branches remain checked.
 
 | Declared authority | Required reachable use (`E0527` when absent) |
 | :--- | :--- |
@@ -1453,7 +1552,7 @@ assert(run_with_cleanup(\-> ()) == ["body", "cleanup"])
 -- defer { return 1 }                  -- Error [E0707]: control transfer cannot escape 'defer'
 -- defer Yield::emit(1)                -- Error [E0616]: unhandled 'ctl' prohibited inside 'defer'
 -- defer panic("fail")                 -- Error [E0627]: panicking operation prohibited inside 'defer'
--- fn bad_loop(k: ctl() -> int) -> () { for 0..2 as _ { defer unwind_ctl(k) } } -- Error [E0549]: outer linear 'k' in loop
+-- fn bad_loop(k: ctl() -> int) -> () { recur 0..2 as i..n { if i < n { defer unwind_ctl(k); recur((i + 1)..n) } } } -- Error [E0549]: outer linear 'k' in recur
 -- fn missing_io() -> () { let mut c = DbConn::(.{ open: true, log: [] }); defer close(mut c) } -- Error [E0612]
 ```
 
@@ -1461,9 +1560,9 @@ assert(run_with_cleanup(\-> ()) == ["body", "cleanup"])
 | :--- | :--- |
 | Syntax & type (`E0120`, `E0301`, `E0720`) | Statement only (not an expression); body checks against `()` and must inspect any `Result`. Nested `defer { ...; defer ... }` runs inner `defer`s LIFO when the outer `defer` finishes |
 | Registration & evaluation | Flow-sensitively armed when reached (early exits before `defer` skip it); evaluated lazily at exit (observing final `var` values) **after** any block/return/`?` result expression |
-| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`break`/`continue` (`E0707`), unhandled `ctl` (`E0616`; locally handled `with { ctl ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `unwind_ctl(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
+| Control flow, effects & panic ban (`E0707`, `E0616`, `E0612`, `E0627`) | Forbids outer `return`/`?`/`recur(...)` (`E0707`), unhandled `ctl` (`E0616`; locally handled `with { ctl ... }` is allowed), and any operation or callee with implicit `@panic` (`E0627: DeferPanicProhibitedError`, statically preventing double-panic abort). Synchronous `@io`, `fn` ops, and `unwind_ctl(k)` are charged at the `defer` site (`E0612`); invoking an open `@` callback constrains it to `no_ctl` (`E0616`) |
 | Provenance & LIFO checking (`E0549`, `E0535`, `E0532`, `E0604`, `E0527`) | Checked in reverse (LIFO) order at every exit edge. Does not lock sequential `ref`/`mut` uses in the body; `defer close(mut conn)` satisfies `E0527`. Once armed, the body and later `defer`s cannot consume a linear `ctl(...)` reserved by `defer` (`E0549`), freeze (`E0535`), escape (`E0604`), share via `^mut` (`E0510`/`E0604`), or reassign a `var mut` slot (`E0532`) |
-| Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `break`, `continue`, `?`, panic unwinding, and `unwind_ctl`. Because `E0627` bans panicking `defer` bodies, cleanup cannot trigger a double-panic abort |
+| Unwinding & `with` stacking | Shares one block LIFO stack with statement `with` (`with` above `defer` covers it). Runs once per reached registration on normal exit, `return`, `recur(...)` iteration tail jump (after evaluating next-iteration arguments and before binding the next state), `?`, panic unwinding, and `unwind_ctl`. Because `E0627` bans panicking `defer` bodies, cleanup cannot trigger a double-panic abort |
 
 ```ebnf
 DeferStatement ::= "defer" ( Block | Expression )
@@ -1536,7 +1635,7 @@ AssignmentExpr           ::= AssignTarget AssignmentOperator Expression
 AssignTarget             ::= ValueName | MemberExpr | IndexExpr
 AssignmentOperator       ::= "=" | "+=" | "-=" | "*=" | "/=" | "%="
                            | "&=" | "|=" | "^=" | "<<=" | ">>="
-FallbackExpr             ::= LogicalOrExpr [ "??" ( FallbackExpr | AnonFnExpr | AccessorExpr | ControlTransfer ) ]
+FallbackExpr             ::= LogicalOrExpr [ "??" ( FallbackExpr | AnonFnExpr | AccessorExpr ) ]
 LogicalOrExpr            ::= LogicalAndExpr { "||" LogicalAndExpr }
 LogicalAndExpr           ::= ComparisonExpr { "&&" ComparisonExpr }
 ComparisonExpr           ::= PipelineExpr [ RelOperator PipelineExpr ]
@@ -1544,7 +1643,6 @@ RelOperator              ::= "==" | "!=" | "<" | "<=" | ">" | ">="
 PipelineExpr             ::= BitwiseOrExpr { PipelineStep }
 PipelineStep             ::= "|>" [ ArgumentMode ] ( AnonFnExpr | AccessorExpr | PipelineTarget [ TrailingClosure ] ) [ "?" ]
                            | "as" TypeReference
-ForIterable              ::= RangeExpr { "|>" [ ArgumentMode ] ( AnonFnExpr | AccessorExpr | PipelineTarget [ TrailingClosure ] ) [ "?" ] }
 RangeExpr                ::= BitwiseOrExpr [ ( ".." | "..=" ) BitwiseOrExpr ]
 SliceRangeExpr           ::= [ BitwiseOrExpr ] ( ".." | "..=" ) [ BitwiseOrExpr ]
 BitwiseOrExpr            ::= BitwiseXorExpr { "|" BitwiseXorExpr }
@@ -1589,7 +1687,7 @@ AtomExpr                 ::= Literal
                            | ArrayExpr
                            | MapExpr
                            | TypeQuoteExpr
-                           | IfExpr | MatchExpr | WhileExpr | ForExpr | WithExpression
+                           | IfExpr | MatchExpr | RecurLoopExpr | RecurJumpExpr | WithExpression
                            | "(" Expression ")"
 WrapExpr                 ::= TypeReference "::(" [ ArgumentList ] ")"
 HoleExpr                 ::= "..."
@@ -1610,7 +1708,7 @@ Ril operators are strictly typed with no implicit numeric or string coercions:
 ```ril
 assert(7 / 3 == 2 && -7 / 3 == -2 && -7 % 3 == -1)
 assert((~0 == -1) && ((-8 >> 2) == -2) && ((1 << 100) > 0))
-fn safe_div_shift(a: int, d |> Proof::NonZero, k |> Proof::Nat) -> int { (a / d) >> k }
+fn safe_div_shift(a: int, d |> NonZero, k: Nat) -> int { (a / d) >> k }
 assert(safe_div_shift(40, 5, 1) == 4)
 ```
 
@@ -1626,11 +1724,11 @@ assert(safe_div_shift(40, 5, 1) == 4)
 - **Arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`)**:
   - Defined exclusively on `(int, int) -> int` and `(f64, f64) -> f64` (`E0327` on `str`, `bytes`, or `bool`; strings combine via interpolation `"{a}{b}"`).
   - Integer `/` truncates toward zero and `%` satisfies `(a / b) * b + (a % b) == a`.
-  - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, static proofs (`d |> Proof::NonZero`, `d |> Proof::Positive`), or `if`/`while`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`).
-  - Explicit numeric conversions, parsing, and proved integer helpers live in `Numeric`: `Numeric::to_f64(n: int) -> f64`, `Numeric::to_int_exact(x: f64) -> new ?int`, `Numeric::to_int_trunc(x: f64) -> new ?int`, `Numeric::parse_int(text: str) -> new ?int`, `Numeric::parse_f64(text: str) -> new ?f64`, `Numeric::cmp(a: int, b: int) -> new Ordering`, `Numeric::pow(base: int, exp: int |> Proof::Nat) -> int`, `Numeric::div_euclid(a: int, b: int |> Proof::NonZero) -> int`, `Numeric::rem_euclid(a: int, b: int |> Proof::NonZero) -> int |> Proof::Nat`, `Numeric::abs(x: int) -> int |> Proof::Nat`, `Numeric::min(a: int, b: int) -> int |> Proof::AtMost<a> |> Proof::AtMost<b>`, `Numeric::max(a: int, b: int) -> int |> Proof::AtLeast<a> |> Proof::AtLeast<b>`, and `Numeric::clamp(x: int, lo: int, hi: int |> Proof::AtLeast<lo>) -> int |> Proof::Between<lo, hi>`. Prelude `Math` provides `PI`, `EULER`, IEEE-754 `f64` math primitives (`floor`/`ceil`/`round`/`trunc`/`sqrt`/`pow`/`exp`/`ln`/`sin`/`cos`/`tan`/`atan2`), classification (`is_nan`/`is_infinite`/`is_finite`), `cmp`, and `f64`-specialized `abs`/`min`/`max`/`clamp`.
+  - Integer `/` and `%` require a static proof that the divisor is non-zero (`E0361: DivisionOrShiftDomainError` otherwise), satisfied by non-zero literals/`meta let` constants, refinement/range types (`d |> NonZero`, `d: Positive`), or `if`/`recur`/`match` narrowing (`d != 0`, `d > 0`, `d < 0`).
+  - Explicit numeric conversions, parsing, and proved integer helpers live in `Numeric`: `Numeric::to_f64(n: int) -> f64`, `Numeric::to_int_exact(x: f64) -> new ?int`, `Numeric::to_int_trunc(x: f64) -> new ?int`, `Numeric::parse_int(text: str) -> new ?int`, `Numeric::parse_f64(text: str) -> new ?f64`, `Numeric::cmp(a: int, b: int) -> new Ordering`, `Numeric::pow(base: int, exp |> Nat) -> int`, `Numeric::div_euclid(a: int, b |> NonZero) -> int`, `Numeric::rem_euclid(a: int, b |> NonZero) -> |> Nat`, `Numeric::abs(x: int) -> |> Nat`, `Numeric::min(a: int, b: int) -> |> AtMost<a> |> AtMost<b>`, `Numeric::max(a: int, b: int) -> |> AtLeast<a> |> AtLeast<b>`, and `Numeric::clamp(x: int, lo: int, hi |> AtLeast<lo>) -> |> Between<lo, hi>`. Prelude `Math` provides `PI`, `EULER`, IEEE-754 `f64` math primitives (`floor`/`ceil`/`round`/`trunc`/`sqrt`/`pow`/`exp`/`ln`/`sin`/`cos`/`tan`/`atan2`), classification (`is_nan`/`is_infinite`/`is_finite`), `cmp`, and `f64`-specialized `abs`/`min`/`max`/`clamp`.
 - **Bitwise & Shifts (`~`, `&`, `|`, `^`, `<<`, `>>`)**:
   - Defined exclusively on `int` (`E0327` elsewhere) with infinite-width two's-complement semantics (`~x == -x - 1`, `x >> k` arithmetic floor shift).
-  - Bit shifts `<<` and `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise), satisfied by non-negative literals/`meta let` constants, `k |> Proof::Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
+  - Bit shifts `<<` and `>>` require a static proof that the shift count is non-negative (`k >= 0`, `E0361` otherwise), satisfied by non-negative literals/`meta let` constants, `k: Nat`, `len(...)`, `Numeric::abs(...)`, or narrowing guards.
 - **Equality & Ordering (`==`, `!=`, `<`, `<=`, `>`, `>=`)**:
   - `==` / `!=` require same-type operands (`E0301`, `E0305` on distinct nominals) recursively excluding callables, `ctl(...)` continuations, and `Derived<T>` (`E0327`). Structural equality over cyclic shared-object graphs is coinductive and terminates.
   - `f64` follows IEEE-754 (`NaN != NaN`, `-0.0 == 0.0`); `?T == None` / `!= None` tests the option tag even when `T` lacks equality.
@@ -1667,10 +1765,10 @@ cells |> mut Array::push(Cell.{ v: 2 }) -- OK: 'elem' last use has ended
 -- let ref elem = cells[0]; cells |> mut Array::push(Cell.{ v: 2 }); assert(elem.v == 1) -- Error [E0537]
 ```
 
-- **Arrays `[M]T`, `bytes`, and Proof-by-Narrowing (`E0362`)**: Direct indexing `xs[i]` / `b[i]`, indexed assignment `xs[i] = v`, `Array::swap(mut xs, i, j)`, `Array::remove(mut xs, i)`, `String::scalar_at(text, i)`, and `Array::insert(mut xs, i, v)` require a static bounds proof (`0 <= i < Proof::len(xs)` via `Proof::InBounds<xs>`, or `0 <= i <= Proof::len(xs)` via `Proof::Between<0, Proof::len(xs)>` for `Array::insert`; `E0362: UnprovedBoundsError` otherwise). Boundary-checked alternatives require no proof: `xs?[i] -> ?T`, `b?[i] -> ?int`, `Array::first`, `Array::last`, `Array::pop`, and `Array::pop_front`. Single-element bracket indexing on `str` fails `E0352` (use `String::scalar_at` with a `Proof::InBounds` proof); dynamic bracket indexing on records fails `E0324`.
-- **Slicing (`s[a..b]`, `s[a..=b]`, `s?[a..b]`)**: Direct slicing `s[a..b]` requires static local bounds proof (`0 <= a <= b <= len(s)`, `E0362` otherwise); safe slicing `s?[a..b]` returns `?T`. The static prover tracks exact slice length conservation (`len(s[a..b]) == b - a`, `len(s[a..=b]) == b - a + 1`, `len(s[..k]) == k`, `len(s[..k]) + len(s[k..]) == len(s)`, including on `Some(part)` unwraps of `s?[a..b]`). Slicing produces a fresh `new`-qualified array on `[M]T` (preserving element modes; binding directly to `let ref` fails `E0543`), a Unicode-scalar sub-string on `str`, and a byte sub-sequence on `bytes`.
-- **Maps `[K: M V]`**: Direct map reads `m[k]` and compound assignments `m[k] += v` require a static key-membership proof (`k |> Proof::In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `for` over `m` / `Map::keys(m)`; `E0362` otherwise). Boundary lookup `m?[k] -> ?V` requires no proof; direct slot assignment `m[k] = v` inserts or updates key `k`.
-- **Container Element Holds (`E0537`, `E0526`)**: On live `[M]T` and `[K: M V]` containers, `xs[i]`, `xs?[i]`, and `m?[k]` establish scoped element holds bounded by the container; mutating or resizing the container while a `ref`/`mut` hold is active or during `for` iteration fails `E0537` / `E0526`.
+- **Arrays `[M]T`, `bytes`, and Proof-by-Narrowing (`E0362`)**: Direct indexing `xs[i]` / `b[i]`, indexed assignment `xs[i] = v`, `Array::swap(mut xs, i, j)`, `Array::remove(mut xs, i)`, `String::scalar_at(text, i)`, and `Array::insert(mut xs, i, v)` require a static bounds proof (`0 <= i < Len<xs>` via `0..Len<xs>`, `0..n`, or `InBounds<xs>`, or `0 <= i <= Len<xs>` via `WithinLen<xs>` for `Array::insert`; `E0362: UnprovedBoundsError` otherwise). Boundary-checked alternatives require no proof: `xs?[i] -> ?T`, `b?[i] -> ?int`, `Array::first`, `Array::last`, `Array::pop`, and `Array::pop_front`. Single-element bracket indexing on `str` fails `E0352` (use `String::scalar_at` with an `InBounds` proof); dynamic bracket indexing on records fails `E0324`.
+- **Slicing (`s[a..b]`, `s[a..=b]`, `s?[a..b]`)**: Direct slicing `s[a..b]` requires static local bounds proof (`0 <= a <= b <= Len<s>`, `E0362` otherwise); safe slicing `s?[a..b]` returns `?T`. The static prover tracks exact slice length conservation (`Len<s[a..b]> == b - a`, `Len<s[a..=b]> == b - a + 1`, `Len<s[..k]> == k`, `Len<s[..k]> + Len<s[k..]> == Len<s>`, including on `Some(part)` unwraps of `s?[a..b]`). Slicing produces a fresh `new`-qualified array on `[M]T` (preserving element modes; binding directly to `let ref` fails `E0543`), a Unicode-scalar sub-string on `str`, and a byte sub-sequence on `bytes`.
+- **Maps `[K: M V]`**: Direct map reads `m[k]` and compound assignments `m[k] += v` require a static key-membership proof (`k |> In<m>`, `Has<m, k>`, `if Map::contains(m, k)`, `if m?[k] != None`, or `m[k] = v`; `E0362` otherwise). Boundary lookup `m?[k] -> ?V` requires no proof; direct slot assignment `m[k] = v` inserts or updates key `k`.
+- **Container Element Holds (`E0537`)**: On live `[M]T` and `[K: M V]` containers, `xs[i]`, `xs?[i]`, and `m?[k]` establish scoped element holds bounded by the container; mutating or resizing the container while a `ref`/`mut` hold is active fails `E0537` (and overlapping writes during callback traversal fail `E0523`/`E0524`).
 - **Tuple & static field projection (`t.0`, `r.(key)`)**: `t.0` projects tuple elements (`E0312` out of bounds; `E0337` on sums, records, collections, or primitives). `r.(key)` projects an accessible record field or tuple slot using a compile-time `meta` key validated by `Meta::KeyOf<T>`.
 
 ### Text and Byte Operations
@@ -1691,8 +1789,8 @@ assert(String::decode_utf8(bytes"\xC0\xAF") == None)
 - **`String::repr<T>(via value: T) -> str`**: Pure dual-phase diagnostic formatter accepting plain values/snapshots or `ref` shared-object views (`E0401` on `ref` value types; `mut`/`^mut`/`new` markers rejected).
   - Formats primitives, escaped `str`/`bytes` literals, tuples, collections (`Set([...])` for `Set<T>`, deterministic insertion order for maps and sets), transparent records/sums, and accessible `.ril` nominals / in-scope `opaque` wrappers transparently as their underlying representation (rendering runtime reference cycles as `"..."`).
   - Formats sealed `opaque` types outside their defining scope, callables, `ctl(...)` continuations, and `Derived<T>` handles as `"<TypeName>"` (or `"<fn>"` / `"<ctl>"`).
-- **String helpers**: `String::join(via parts: []str, separator: str) -> str` joins parts in array order and returns an empty string for an empty array. `String::split(text: str, separator: str) -> new []str |> Proof::NonEmpty`, `String::starts_with(text: str, prefix: str) -> bool`, `String::ends_with(text: str, suffix: str) -> bool`, `String::scalar_at(text: str, index: int |> Proof::InBounds<text>) -> int`, `String::scalars(text: str) -> new []int |> Proof::SameLen<text>`, `String::from_scalars(via values: []int) -> new ?str`.
-- **UTF-8 & Bytes helpers**: `String::encode_utf8(text: str) -> bytes`, `String::decode_utf8(data: bytes) -> new ?str` (`None` on ill-formed UTF-8), `Bytes::to_array(data: bytes) -> new []int |> Proof::SameLen<data>`, `Bytes::from_array(via values: []int) -> new ?bytes` (`None` outside `0..=255`). Direct byte reads use proved `b[i] -> int` (`E0362`) or boundary `b?[i] -> ?int`.
+- **String helpers**: `String::join(via parts: []str, separator: str) -> str` joins parts in array order and returns an empty string for an empty array. `String::split(text: str, separator: str) -> new []str |> NonEmpty`, `String::starts_with(text: str, prefix: str) -> bool`, `String::ends_with(text: str, suffix: str) -> bool`, `String::scalar_at(text: str, index |> InBounds<text>) -> int`, `String::scalars(text: str) -> new []int |> SameLen<text>`, `String::from_scalars(via values: []int) -> new ?str`.
+- **UTF-8 & Bytes helpers**: `String::encode_utf8(text: str) -> bytes`, `String::decode_utf8(data: bytes) -> new ?str` (`None` on ill-formed UTF-8), `Bytes::to_array(data: bytes) -> new []int |> SameLen<data>`, `Bytes::from_array(via values: []int) -> new ?bytes` (`None` outside `0..=255`). Direct byte reads use proved `b[i] -> int` (`E0362`) or boundary `b?[i] -> ?int`.
 
 ### Pipeline and Fallible Operators
 
@@ -1721,10 +1819,10 @@ assert(load_port("80") == Ok(80) && load_port("x") == Err("bad"))
 -- let _ = 1 |> 2                       -- Error [E0338]: pipeline target is not callable
 -- let _ = 42?                          -- Error [E0712]: '?' requires Result or Option
 -- fn bad_prop() -> int { None? }       -- Error [E0713]: enclosing return type is not Option
--- let _ = 42 ?? 0                      -- Error [E0714]: '??' requires Option or Result
--- let _ = Ok(1) ?? 0                   -- Error [E0711]: Result '??' requires error handler 'fn(E) -> T'
+-- let _ = 42 ?? 0                      -- Error [E0714]: '??' requires Option '?T'
+-- let _ = Ok(1) ?? 0                   -- Error [E0714]: '??' applies strictly to Option '?T'
 -- let _ = 42?.host                     -- Error [E0715]: '?.' requires optional '?T' receiver
--- fn bad_fb(o: ?int) -> int { o ?? return 0 } -- Error [E0710]: control transfer inside '??' fallback
+-- fn bad_fb(o: ?int) -> int { o ?? return 0 } -- Error [E0120]: control transfer prohibited in '??'; use 'let ... else'
 ```
 
 - **Mode-Aware Pipelines (`x |> [mode] f(a) [\...] [?]`)**: Evaluates `x`, then `f` and remaining arguments left-to-right (`E0338` if `f` is non-callable), passing `x` as the first argument under `[mode]`. An optional trailing `?` propagates on that step's call result (`x |> f(a)?` ≡ `(f(x, a))?`):
@@ -1739,9 +1837,8 @@ assert(load_port("80") == Ok(80) && load_port("x") == Err("bad"))
 - **Error/Option Propagation (`expr?`)**: Valid inside ordinary functions or closures (`E0205` at module/`sub` top-level). Preserves the `Ok`/`Some` payload's own mode, `new` qualification, and contained sources (a `new` sum wrapper does not make an existing payload `new`):
   - On `!<T, E>` (`E0712` on non-`Result`/non-`Option`): unwraps `Ok(v)` to `v`, or returns `Err(e)` (widening `e` when $E \preceq_{\text{sum}} E_{\text{ret}}$; incompatible enclosing return types fail `E0713`).
   - On `?T`: unwraps `Some(v)` to `v`, or returns `None` when the enclosing callable returns `?U` (`E0713` otherwise).
-- **Right-Associative Fallback (`opt ?? b ?? c` / `res ?? \err -> fallback`)**:
-  - `?T ?? T`: evaluates right operand lazily only on `None` (`E0714` on invalid left operand).
-  - `!<T, E> ?? fn(E) @... -> T`: invokes the handler closure with `e` on `Err(e)`, satisfying `E0720` (`E0711` if right operand is not `fn(E) -> T`; outer `break`/`continue`/`return` across a fallback or closure boundary fails `E0707`/`E0710`).
+- **Right-Associative Option Fallback (`opt ?? b ?? c`)**:
+  - Strictly `?T ?? T` (`E0714` on non-`Option` left operand, including `Result`); evaluates the right operand lazily only on `None`. Control transfers (`return`, `recur(...)`) are prohibited as `??` fallback operands (`E0120`; use `let Pat = expr else { ... }` or `match`).
 - **Safe Navigation (`opt?.field`, `opt?[idx]`)**:
   - `?.` requires `?T` (`E0715`); `?[` accepts direct or `?`-wrapped `[M]T`, `[K: M V]`, `str` (slice), and `bytes` (slice) (`E0352` / `E0715`).
   - Within an unparenthesized postfix chain, `?.` / `?[` short-circuits `None` to the end of the chain and lifts the result once to `?R` without double-wrapping.
@@ -1758,7 +1855,7 @@ assert(a == 3 && b == 3)
 -- a = b = 3                           -- Error [E0701]: chained assignment is prohibited
 ```
 
-- **Record construction (`[Alias].{ [MemberMode] field: expr, shorthand }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate). Shorthand `.{ id, name }` desugars to `.{ id: id, name: name }`. On anonymous `.{ ... }`, `[ MemberMode ]` declares the field's mode (or a `ref expr` value synthesizes a `ref` field; `var` is never synthesized, `E0357`). On record aliases `Alias.{ ... }`, fields inherit `Alias`'s declared modes (written `[ MemberMode ]` must match, `E0357`; `ref` fields require a `ref`-mode expression). Nominal and opaque records wrap via `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`). Range syntax (`..` / `..=`) is valid strictly in `for` loop headers, slice indices (`xs[a..b]`, `xs?[..b]`), and match patterns (`E0120` as standalone value expressions).
+- **Record construction (`[Alias].{ [MemberMode] field: expr, shorthand }`)**: Must initialize every non-defaulted field (`E0307` missing, `E0302` unexpected, `E0210` duplicate). Shorthand `.{ id, name }` desugars to `.{ id: id, name: name }`. On anonymous `.{ ... }`, `[ MemberMode ]` declares the field's mode (or a `ref expr` value synthesizes a `ref` field; `var` is never synthesized, `E0357`). On record aliases `Alias.{ ... }`, fields inherit `Alias`'s declared modes (written `[ MemberMode ]` must match, `E0357`; `ref` fields require a `ref`-mode expression). Nominal and opaque records wrap via `Nominal::(.{ ... })` (`Nominal.{ ... }` fails `E0338`). Range syntax (`..` / `..=`) is valid strictly in `recur` loop initializers and jump arguments, slice indices (`xs[a..b]`, `xs?[..b]`), type expressions (`0..n`, `1..=65535`), and match patterns (`E0120` as standalone value expressions).
 - **Assignment Semantics (`target = expr`, `target += expr`, ...)**: Assignment is a `()`-typed expression and does not chain (`a = b = 1` fails `E0701`). Compound assignments evaluate `target`'s receiver/index expression exactly once.
 - **Valid `AssignTarget`**: Must be a `var` variable, a `var` record field on a `mut`/`^mut` path, an element of a `mut`/`^mut` array/map, or a field/tuple slot on a confined `mut Derived<T>` path.
   - Fails `E0501` on `let` or plain fields, `E0502` on pinned `let mut`/`let ref`, `E0503` on temporaries or non-`Derived` tuple slots, and `E0362` on unproved map compound assignment `m[k] += v`.
@@ -1822,56 +1919,77 @@ Separator         ::= ";" | Newline
 ### Conditional and Loop Expressions
 
 ```ril
-fn find_odd_sum() -> int {
-    var acc = 0
-    for 1..=10 as i {
-        if i % 2 == 0 { continue }
-        if i > 7 { break }
-        acc += i
-    }
-    while true {
-        return acc                         -- 'while true' with no targeting 'break' has type 'never'
+fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
+    recur 0..len(xs) as lo..hi {
+        match {
+            lo >= hi          -> None
+            xs[mid] == target -> Some(mid)
+            xs[mid] < target  -> recur((mid + 1)..hi)
+            else              -> recur(lo..mid)
+        where
+            let mid = lo + (hi - lo) / 2
+        }
     }
 }
-assert(find_odd_sum() == 16)
+
+fn find_odd_sum() -> int {
+    recur 1..=10 as i..=end, 0 as acc {
+        match {
+            i > 7 || i > end -> acc
+            i % 2 == 0       -> recur((i + 1)..=end, acc)
+            else             -> recur((i + 1)..=end, acc + i)
+        }
+    }
+}
+
+assert(find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1))
 ```
 
 ```ril
 -- Rejected control-flow forms:
--- if 1 { () }                         -- Error [E0350]: condition must be 'bool'
--- let _ = if true { 1 } else { "no" } -- Error [E0351]: incompatible branch types 'int' and 'str'
--- for 42 as x { () }                  -- Error [E0355]: 'int' is not iterable
--- break                               -- Error [E0707]: 'break' outside loop
+-- if 1 { () }                                         -- Error [E0350]: condition must be 'bool'
+-- let _ = if true { 1 } else { "no" }                 -- Error [E0351]: incompatible branch types 'int' and 'str'
+-- recur()                                             -- Error [E0707]: 'recur(...)' outside a 'recur' loop
+-- recur 0 as i { 1 + recur(i + 1) }                   -- Error [E0707]: 'recur(...)' must be in tail position
+-- recur 0..5 as lo..hi { if lo < hi { recur((lo - 1)..hi) } } -- Error [E0323]: range jump expands bounds
 ```
 
-- **Conditionals (`E0350`, `E0351`)**: `if cond { a } else { b }` requires `cond: bool` (`E0350`) and a common join type across normal branches (`E0351`). Without `else`, the `then` block must have type `()` or `never`. `if let [mode] pat = expr` matches a partial pattern.
-- **`while` & `while true` (`E0350`)**: `while cond { body }` (`cond: bool`) and `while let [mode] pat = expr { body }` check `body` against `()`. A bare `while true { ... }` with no `break` targeting that loop (ignoring `break`s inside nested loops) has type `never`; all other `while` loops have type `()`.
-- **`for` Loops (`E0355`, `E0345`, `E0526`)**: `for [mode] iter as pat { body }` iterates over `[]T`, `[K: V]` (yielding `(K, V)` in insertion order), `Set<T>` (in insertion order), or integer ranges `a..b` / `a..=b` (`E0355` otherwise), checks `body` against `()`, and requires an always-matching `pat` (`E0345`).
-  - Plain `for` / `for ref` holds a static read hold on live collections; `for mut` / `for ^mut` exposes element writes while forbidding structural resize/reallocation (`E0526`); `for via` preserves a `via`-dependent collection's instantiated mode.
-- **Control Transfers (`E0707`)**: `break` and `continue` target the innermost enclosing `while` or `for` in the same callable (`E0707` outside a loop, or escaping a closure, `defer`, or `ctl`-handling `with` boundary). `return` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
+- **Conditionals (`E0350`, `E0351`)**: `if cond { a } else { b }` requires `cond: bool` (`E0350`) and a common join type across normal branches (`E0351`). Without `else`, the `then` block must have type `()` or `never`. `if let [mode] pat [: T] = expr` matches a partial or decidable refinement pattern.
+- **`recur` Loops (`recur [inits] [LoopSpec] { ... }` and tight `recur(...)`)**:
+  - **Immutable state initializers**: Each initializer `expr as pat` evaluates left-to-right once on loop entry and binds strictly immutable `let` state variables (`mut`/`var` modifiers are prohibited). Zero-argument `recur { ... }` declares a stateless loop driven by tight `recur()`.
+  - **Range containment & non-expansion (`K-RECUR-RANGE`, `E0323`)**: A range initializer `a..b as lo..hi` (or `a..=b as lo..=hi`) imposes no entry `a <= b` requirement; it anchors immutable entry bounds `(a_0, b_0)` and maintains monotonic containment `a_0 <= lo && hi <= b_0`. Every tail jump `recur(lo'..hi', ...)` must statically prove non-expansion `lo <= lo' && hi' <= hi` (`E0323` otherwise; shrinking to empty `lo' >= hi'` is valid). Inside `lo < hi` (or `lo <= hi`), `a_0 <= lo < hi <= b_0` discharges indexing `xs[lo]`, `xs[hi - 1]`, and `xs[mid]` without extra annotations.
+  - **Strict tail position (`E0707`)**: Tight `recur(...)` (no intervening whitespace before `(`) has type `never`, must match the arity and types of the innermost enclosing `recur` initializers, and must occur in strict tail position of that innermost `recur`. Tail position passes through `if`/`match`/blocks, non-`ctl` `with`, statement-level `if cond { recur(...) }`, and diverging `let Pat = expr else { recur(...) }`. Non-tail expression positions, jumps outside any `recur`, and jumps crossing a closure, `defer`, `with ctl`, or targeting an outer `recur` fail `E0707`. Non-`recur(...)` exit branches determine the `recur` expression's value type via `K-JOIN` (a `recur` whose every path jumps or diverges has type `never`).
+  - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0720`)**: Every `recur(...)` jump evaluates next-iteration arguments first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), then binds the next state and jumps in constant stack space (never incurring `@abort` stack overflow). Must-consume linear values / `ctl(...)` may be threaded 1:1 as `recur` state parameters; consuming an outer linear value inside `recur` fails `E0549`, and uninspected `Result`s cannot be discarded across a jump (`E0720`).
+  - **Loop invariants & GC-cycle-safe automatic termination (SCT)**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred` and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Automatic size-change termination clears implicit `@diverge` when every back-edge strictly decreases either (1) a lower-bounded integer, range width, or collection length, or (2) a deeply immutable, strictly positive algebraic substructure (inductive acyclicity: no `var`/`mut`/`^mut` on the recursive spine, strictly positive recursive positions, not traversing unknown `opaque`). State transfers through `ref`/`mut`/`^mut` (which may contain GC cycles) or indirect callbacks conservatively retain `@diverge`.
+  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, each_indexed, build, map, filter, fold, ...}` (`std/array`), and `Map::{entries, each, ...}` (`std/map`) are implemented directly via `recur`.
+- **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
 ```ebnf
-IfExpr          ::= [ "meta" ] "if" ( Expression | "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression ) Block
+IfExpr          ::= [ "meta" ] "if" ( Expression | "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern [ ":" TypeExpression ] "=" Expression ) Block
                     [ "else" ( IfExpr | Block ) ]
-WhileExpr       ::= "while" ( Expression | "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression ) [ LoopSpec ] Block
-ForExpr         ::= "for" [ "ref" | "mut" | "^mut" | "via" ] ForIterable "as" Pattern [ LoopSpec ] Block
-LoopSpec        ::= { InlineExitProof } [ "where" LoopWhereList ]
+RecurLoopExpr   ::= "recur" [ RecurInitList ] [ LoopSpec ] Block
+RecurInitList   ::= RecurInit { "," RecurInit } [ "," ]
+RecurInit       ::= RecurArgExpr "as" SinglePattern
+RecurArgExpr    ::= RangeExpr | Expression
+LoopSpec        ::= { QualifiedName [ GenericArgs ] } [ "where" LoopWhereList ]
 LoopWhereList   ::= LoopWhereItem { Separator LoopWhereItem } [ Separator ]
-LoopWhereItem   ::= ProofRankItem | WhereProof | LocalTypeDecl | ProofFnDecl
+LoopWhereItem   ::= RefinementPred | LocalTypeDecl
+RecurJumpExpr   ::= "recur" "(" [ RecurArgExpr { "," RecurArgExpr } [ "," ] ] ")"
 ControlTransfer ::= "return" [ Expression ]
-                  | "break"
-                  | "continue"
 ```
 
 ### Let-Else Bindings
 
-`let Pat = expr else { ... }` unpacks a partial pattern on the happy path and requires the `else` block to diverge (`never`):
+`let Pat [: T] = expr else { ... }` unpacks a partial or decidable refinement pattern on the happy path and requires the `else` block to diverge (`never`):
 
 ```ril
-fn validate(header: ?str, check: fn(str) -> !<(), str>) -> new !<str, str> {
+pub type PortNum = 1..=65535
+
+fn validate(header: ?str, raw_port: int, check: fn(str) -> !<(), str>) -> new !<(str, PortNum), str> {
     let Some(str["Bearer ", ..token]) = header else { return Err("missing bearer") }
+    let port: PortNum = raw_port else { return Err("invalid port") }
     let Ok() = check(token) else { return Err("invalid token") }
-    Ok(token)
+    Ok((token, port))
 }
 ```
 
@@ -1882,19 +2000,20 @@ fn validate(header: ?str, check: fn(str) -> !<(), str>) -> new !<str, str> {
 -- let Some(y) = header else { () } -- Error [E0321]: 'else' block must diverge ('never')
 ```
 
-- **Diverging `else` (`E0321`)**: On pattern mismatch, `else` must diverge (`never` via `return`, `break`, `continue`, `panic`, or `?`; normal completion fails `E0321`). `let ... else` is exempt from `E0309`, allowing zero-binding assertions such as `let Ok() = check() else { ... }`.
+- **Diverging `else` (`E0321`)**: On pattern mismatch, `else` must diverge (`never` via `return`, `recur(...)`, `panic`, or `?`; normal completion fails `E0321`). `let ... else` is exempt from `E0309`, allowing zero-binding assertions such as `let Ok() = check() else { ... }`.
 - **Plain `let` (`E0345`, `E0309`)**: `let Pat = expr` without `else` requires an always-matching pattern (`E0345`) that binds at least one name (except explicit `let _ = expr`; `let () = f()` or `let Marker = m` fails `E0309`).
 
 ```ebnf
-LetElseStmt ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern "=" Expression "else" Block
+LetElseStmt ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern [ ":" TypeExpression ] "=" Expression "else" Block
 ```
 
 ### Pattern Matching
 
-Patterns mirror construction syntax across records, tuples, sum variants, nominal types (`::(...)`), arrays, integer ranges, and `str[...]` slices:
+Patterns mirror construction syntax across records, tuples, sum variants, nominal types (`::(...)`), arrays, integer ranges, `str[...]` slices, range-bind pairs (`lo..hi`), and decidable refinement patterns (`pat: T`), alongside scrutineeless guard `match { ... }`:
 
 ```ril
 type UserId(int)
+type PortNum = 1..=65535
 type Step { Resume(ctl() -> int); Empty }
 
 fn classify_packet(raw: str) -> str {
@@ -1902,6 +2021,19 @@ fn classify_packet(raw: str) -> str {
         str["{{", ..body, "}}"] -> "json:{body}" -- Non-overlapping: len(raw) >= 2 ("{" does not match)
         str["GET ", ..path]     -> "get:{path}"
         _                       -> "other"
+    }
+}
+
+fn check_idx(a: [n]int, raw: int) -> new ?(0..n) {
+    let n_rt = len(a)                              -- Bridge erased 0-quantity 'n' to Stable runtime value
+    let i: 0..n_rt = raw else { return None }      -- O(1) decidable refinement pattern
+    Some(i)
+}
+
+fn classify_port(raw: int) -> str {
+    match raw {
+        p: PortNum -> "port:{p}"
+        _          -> "invalid"
     }
 }
 
@@ -1916,6 +2048,7 @@ fn test_patterns() -> () {
     let UserId::(uid) = UserId::(42)
     let [head, ..tail] = [10, 20, 30] else { panic("empty") }
     assert(classify_packet(#"{ok}"#) == "json:ok" && classify_packet(#"{"#) == "other")
+    assert(check_idx([10, 20], 1) == Some(1) && classify_port(443) == "port:443")
     assert(uid == 42 && head == 10 && tail == [20, 30] && run_step(Step::Empty) == 0)
 }
 test_patterns()
@@ -1931,23 +2064,36 @@ test_patterns()
 -- match raw { str[..a, ..b] -> a; _ -> "" }      -- Error [E0349]: multiple '..' in str[...]
 -- let .{ mut fixed } = .{ fixed: [1, 2] }        -- Error [E0521]: cannot bind 'mut' from immutable record
 -- let (mut bad_slot, _) = ([1], [2])             -- Error [E0551]: tuple slot cannot decompose as 'mut'
+-- fn bad_dec(xs: []int, idxs: []int) -> bool { match idxs { _: []int |> AllInBounds<xs> -> true; _ -> false } } -- Error [E0364]: non-decidable O(N) scan
+-- fn bad_cap(a: [n]int, raw: int) -> new ?(0..n) { let i: 0..n = raw else { return None }; Some(i) } -- Error [E0817]: erased 0-quantity index 'n' in runtime refinement pattern
 ```
 
 | Pattern rule | Requirement |
 | :--- | :--- |
-| Construction symmetry (`E0120`, `E0314`, `E0349`) | Records and record aliases unpack via `.{ a, b }`; sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal/opaque types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation) |
-| Or-patterns, ranges & slices (`E0346`–`E0349`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Ranges `lo..hi` / `lo..=hi` must be non-empty (`E0348`). `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
-| Exhaustiveness & reachability (`E0303`, `E0304`) | `match` must cover every value (`E0303`; guarded arms do not contribute coverage). Unreachable arms fail `E0304` |
+| Construction symmetry (`E0120`, `E0314`, `E0349`) | Records and record aliases unpack via `.{ a, b }` (the first `:` inside `.{ ... }` is always the field separator; write `.{ port: p: PortNum }` to refine a field); sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal/opaque types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation) |
+| Scrutineeless guard `match` (`E0303`, `E0304`, `E0702`) | `match { cond -> e1; let pat = v -> e2; else -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303` / `E0304`) |
+| Decidable refinement patterns (`E0364`, `E0817`) | `pat: T` in `match`, `let ... else`, `if let`, and guard-`match` `let` arms tests a refinement type at runtime when `Erase(typeof(e)) equiv Erase(T)` (transparent refinement aliases match directly; nominal wrappers require `Name::(...)`). `Decidable(C; T)` admits only $O(1)$ panic-free checks: homogeneous literal/visible-singleton unions, runtime-bounded integer ranges (`0..n_rt`, `1..=65535`), top-level array length checks (`[n_rt]T`, `[1..]T`), and expandable pure side-effect-free refinements satisfying `E0361`. Predicates containing `Pre<...>`, requiring $O(N)$ element scans (such as `AllInBounds`), or opaque predicates fail `E0364`; referencing an erased `0`-quantity index fails `E0817` |
+| Or-patterns, ranges, range-binds & slices (`E0346`–`E0349`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Constant range patterns `lo..hi` / `lo..=hi` must be non-empty (`E0348`); range-bind patterns `lo..hi` / `lo..=hi` destructure range initializers in `recur`. `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
+| Exhaustiveness & reachability (`E0303`, `E0304`) | `match` must cover every value — including homogeneous value literal unions (`"GET" \| "POST"`) and DBM-proved residual `unsat` (`E0303`; guarded arms do not contribute coverage). Unreachable arms fail `E0304` |
 | Modes & linear decomposition (`E0402`, `E0521`, `E0551`, `E0549`) | Value and linear `ctl(...)` binders forbid `ref`/`mut`/`^mut` (`E0402`). Requesting `mut`/`^mut` from immutable/`ref` fails `E0521`; mutable decomposition of immutable tuple/fixed sub-slots fails `E0551`. Prefix mode applies to root and unmodified leaves (`E0412` on `via` without enclosing `via`). Matching or binding a linear `ctl(...)` container destructively consumes the scrutinee (`E0549`) and transfers the inner `ctl(...)` obligation to the pattern binders |
 
 ```ebnf
-MatchExpr            ::= [ "meta" ] "match" [ "mut" | "ref" | "^mut" | "via" ] Expression "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
+MatchExpr            ::= [ "meta" ] "match" GuardMatchBlock
+                       | [ "meta" ] "match" [ "mut" | "ref" | "^mut" | "via" ] Expression "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
+GuardMatchBlock      ::= "{" [ GuardArm { Separator GuardArm } [ Separator ] ] [ GuardWhereClause ] "}"
+GuardArm             ::= "else" "->" ( Expression | ControlTransfer )
+                       | "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern [ ":" TypeExpression ] "=" Expression "->" ( Expression | ControlTransfer )
+                       | Expression "->" ( Expression | ControlTransfer )
+GuardWhereClause     ::= "where" GuardWhereItem { Separator GuardWhereItem } [ Separator ]
+GuardWhereItem       ::= LetDecl | FunctionDecl | MetaFnDecl | LocalTypeDecl | EffectDecl
 MatchArm             ::= Pattern [ "if" Expression ] "->" ( Expression | ControlTransfer )
 Pattern              ::= OrPattern
 OrPattern            ::= SinglePattern { "|" SinglePattern }
 UnmodifiedPattern    ::= UnmodifiedSingle { "|" UnmodifiedSingle }
-SinglePattern        ::= UnmodifiedSingle
-                       | BindingModifier ValueName
+SinglePattern        ::= RangeBindPattern
+                       | UnmodifiedSingle [ ":" TypeExpression ]
+                       | BindingModifier ValueName [ ":" TypeExpression ]
+RangeBindPattern     ::= ( ValueName | "_" ) ( ".." | "..=" ) ( ValueName | "_" )
 UnmodifiedSingle     ::= SubsetPattern
                        | WrapPattern
                        | ConstructorPattern
@@ -1985,7 +2131,7 @@ RangePattern         ::= [ "-" ] IntLiteral ( ".." | "..=" ) [ "-" ] IntLiteral
 
 ### Flow-Sensitive Type Narrowing
 
-Conditions using `== None`, `!= None`, `!`, `&&`, `||`, and early-exit `if` / `while` checks narrow `?T` bindings and field paths in-place across subsequent guarded paths:
+Conditions using `== None`, `!= None`, `!`, `&&`, `||`, singleton `bool` return predicates (`-> Has<m, k>`, `-> (expr)`), decidable refinement patterns, and early-exit `if` / `recur` / guard `match` checks narrow `?T` bindings, field paths, and numeric/length/membership facts in-place across subsequent guarded paths:
 
 ```ril
 type Cell = .{ var val: ?int }
@@ -2021,7 +2167,7 @@ fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (),
 - **Contradictory test (`E0311`)**: Testing `== None` or `!= None` when disjoint from the active optional state of a single-layer `?T` fails `E0311: ContradictoryNarrowingError` (nested `??T` unwraps one layer at a time).
 - **Write invalidation (`E0310`)**: Immutable `let` paths through immutable fields narrow without depth limit. Reassigning `var`, writing an overlapping mutable path, or calling an `@Eff` whose enclosing `with` arm writes that path invalidates the narrowing (`E0310: InvalidatedNarrowingAccessError`).
 - **Unknown alias / handler hazard (`E0533`)**: Across an open-state (`&`, `@&`), open-effect (`@`), or unhandled `@Eff` / `ctl` call—or a `^mut` write not proved disjoint from a live path (`ref` does not prove independence; `clone` into `let` does)—reading the prior live narrowing fails `E0533: AliasedNarrowingHazardError`. An uncaptured local `var x: ?T` preserves its narrowing across one-shot `ctl` suspension, whereas captured `var` and live `mut`/`ref`/`^mut` paths invalidate (`E0310` / `E0533`).
-- **DBM value, bounds, membership & exhaustiveness prover (`E0361`, `E0362`, `E0323`)**: The flow-sensitive narrowing engine maintains a decidable Difference-Bound Matrix (DBM) over `int` values, nested field paths (`s.rows`), and collection/string/bytes lengths (`len(xs) >= 0`), augmented with canonical disequality propagation (`a - b != k`), key-membership tracking (`Proof::In<c>` for maps and `Set`s established by `Map::contains`/`Set::contains`, `m?[k] != None`, `m[k] = v`, `Map::insert`/`replace`, `Set::insert`, `for` over `m`/`Map::keys(m)`, or `Proof::In<c>` proofs), exact slice length conservation (`len(s[a..b]) == b - a`, `len(s[a..=b]) == b - a + 1`, `len(s[..k]) == k`, `len(s[..k]) + len(s[k..]) == len(s)`, including on `Some(part)` of `s?[a..b]`), automatic seeding of immutable nominal/opaque type-level invariants, $O(1)$ integer arithmetic and bitwise lemmas (convex midpoints `lo + (hi - lo) / k` and `(lo + hi) / 2`, non-negative modulo `a % b`, sliding-window `a + b <= c`, bitwise `&`/`|`/`^`/`>>` bounds, and `bytes[i]` `0..=255` bounds), `match` arm/guard narrowing with fallthrough negation, and a pure read-only Cousot-Cousot widening fixpoint for `while`/`for` loops. It discharges `/`, `%`, `<<`, `>>` (`E0361`), `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, `m[k]` reads and `m[k] += v`, `Array::{swap,insert,remove}`, `String::scalar_at` (`E0362`), DBM-proved exhaustiveness (`match` residual `unsat`, `if`/`else if` with `unsat` implicit `else`, `if`/`match` block-tail `unsat`, and irrefutable `let` narrowing), and user-defined Type-Function static proofs (`E0323`). Built-in transfer tracks exact `+1` (`Array::push`/`insert`), length preservation (`Array::swap`/`sort`, `xs[i] = v`, `clone`, `inner`), `-1` / `<= old` (`Array::pop`/`pop_front`/`remove`), `== 0` (`Array::clear`), and key invalidation (`Map::remove`/`pop_entry`/`clear`, `Set::remove`/`clear`); all other writes, container-resizing calls, active `defer` mutations before exit, and open-state/open-effect calls soundly invalidate affected facts (while preserving uncaptured confined `let mut` / value `var` locals).
+- **DBM value, bounds, membership & exhaustiveness prover (`E0361`, `E0362`, `E0323`)**: The flow-sensitive narrowing engine maintains a decidable Difference-Bound Matrix (DBM) over `int` values, nested field paths (`s.rows`), and collection/string/bytes lengths (`Len<xs> >= 0`), augmented with canonical disequality propagation (`a - b != k`), key-membership tracking (`Has<c, k>` / `In<c>` for maps and `Set`s established by `Map::contains`/`Set::contains`, `m?[k] != None`, `m[k] = v`, `Map::insert`/`replace`, `Set::insert`, or `In<c>` refinements), exact slice length conservation (`Len<s[a..b]> == b - a`, `Len<s[a..=b]> == b - a + 1`, `Len<s[..k]> == k`, `Len<s[..k]> + Len<s[k..]> == Len<s>`, including on `Some(part)` of `s?[a..b]`), singleton `bool` return narrowing (`-> Has<m, k>`, `-> (expr)`), automatic seeding of immutable nominal/opaque type-level invariants, $O(1)$ integer arithmetic and bitwise lemmas (convex midpoints `lo + (hi - lo) / k` and `(lo + hi) / 2`, non-negative modulo `a % b`, sliding-window `a + b <= c`, bitwise `&`/`|`/`^`/`>>` bounds, and `bytes[i]` `0..=255` bounds), `match` and guard-`match` arm narrowing with fallthrough negation, `K-RECUR-RANGE` monotonic containment, and a pure read-only Cousot-Cousot widening fixpoint for `recur` loops. Entering any closure clears all DBM facts referencing non-`Stable` paths (`K-CLOSURE-NO-LIVE-FACT`). The prover discharges `/`, `%`, `<<`, `>>` (`E0361`), `xs[i]`, `b[i]`, `xs[i] = v`, `s[a..b]`, `m[k]` reads and `m[k] += v`, `Array::{swap,insert,remove}`, `String::scalar_at` (`E0362`), DBM-proved exhaustiveness (`match` / guard-`match` residual `unsat`, `if`/`else if` with `unsat` implicit `else`, `if`/`match` block-tail `unsat`, and irrefutable `let` narrowing), and user-defined refinement predicates (`E0323`). Built-in transfer tracks exact `+1` (`Array::push`/`insert`), length preservation (`Array::swap`/`sort`, `xs[i] = v`, `clone`, `::_`), `-1` / `<= old` (`Array::pop`/`pop_front`/`remove`), `== 0` (`Array::clear`), and key invalidation (`Map::remove`/`pop_entry`/`clear`, `Set::remove`/`clear`); all other writes, container-resizing calls, active `defer` mutations before exit, and open-state/open-effect calls soundly invalidate affected facts (while preserving uncaptured confined `let mut` / value `var` locals).
 
 ---
 
@@ -2033,7 +2179,7 @@ fn check_narrowing(mut cell: Cell, via hook: fn() & -> (), eff_cb: fn() @ -> (),
 | :--- | :--- | :--- | :--- |
 | Ordinary `fn` | `fn f(...) [@Eff] [&State] -> T { ... }` | Runtime (dual-phase core ops in static eval) | Explicit `@Eff` & minimal `&State` (`E0510`, `E0529`, `E0612`, `E0626`) |
 | Compile-time `meta fn` | `meta fn f(...) -> T { ... }` | Static (`TypeEval`/`MetaValue`; entered from runtime via `meta expr`) | Pure only (`E0813`); type-value/callable/resource-free (`E0812`, `E0816`) |
-| Type function | `type F = \T -> <...>` | Static (`TypeEval`) | Pure only (`E0335`); returns single `Type<U>` value |
+| Type function | `type F = \... -> ...` | Static (Exit B, erased) | Pure only (`E0335`); returns `Type<U>` or erased scalar (`int`, `bool`, `str`, `bytes`) |
 | Built-in bodyless `fn` | Bodyless `fn` in `std/*` stdlib `.ril` | Per built-in specification | Must match registered primitive identity & signature (`E0902`, `E0909`) |
 
 #### Dual-Tier Where Invariants
@@ -2043,10 +2189,15 @@ A bodied `fn` or `meta fn` supports two braceless `where` tiers: a signature-lev
 ```ril
 pub fn map_fallible<T, R, E>(xs: []T, step: StepFn<T, R, E>) @io -> new !<[]R, E>
 where
-    type StepFn<In, Out, Fail> = fn(In) @io -> !<Out, Fail>
+    type StepFn<Input, Out, Fail> = fn(Input) @io -> !<Out, Fail>
 {
     let mut out: []R = []
-    for xs as item { Array::push(mut out, step(item)?) }
+    recur 0..len(xs) as i..n {
+        if i < n {
+            Array::push(mut out, step(xs[i])?)
+            recur((i + 1)..n)
+        }
+    }
     Ok(out)
 where
     fn _helper_tag() -> int { 1 }
@@ -2061,42 +2212,48 @@ where
 -- fn bad_sig_ref(cb: Cb) -> () { cb() where type Cb = fn() -> () }  -- Error [E0706]: signature references block 'where'
 ```
 
-- **`SignatureWhereClause` (`E0704`, `E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local declarations (`type`, `proof type`, `fn`, `meta fn`, `proof fn`; `eff`/`sub` fail `E0704`; value bindings fail `E0702`), scope-level static proofs (`Proof<args>` entry preconditions and `-> Proof<args>` exit postconditions), and `proof rank <expr>` termination measures. Bodyless functions and `eff` operations also admit scope-level `where` proofs. Visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
-- **Signature confinement (`E0706`, `E0315`)**: Types and static proofs in the signature must come from `SignatureWhereClause` or an enclosing scope (`E0706` on `BlockWhereClause` references). Non-transparent local `nominal`/`opaque`/sum declarations in `SignatureWhereClause` cannot escape in the signature (`E0315`).
+- **`SignatureWhereClause` (`E0704`, `E0702`, `E0120`)**: Braceless `where` list terminated by `{` on bodied functions (`where { ... }` and `pub`/`pkg` fail `E0120`). Admits local declarations (`type`, `fn`, `meta fn`; `eff`/`sub` fail `E0704`; value bindings fail `E0702`) and scope-level contract predicates (`RefinementPred` entry preconditions and `-> RefinementPred` exit postconditions, written as `Pred<args>` or `(expr)`). Bodyless functions and `eff` operations also admit scope-level `where` predicates. Visible across the signature (`PipelineConstraint`, `StaticProof`, types) and body.
+- **Signature confinement (`E0706`, `E0315`)**: Types and predicates in the signature must come from `SignatureWhereClause` or an enclosing scope (`E0706` on `BlockWhereClause` references). Non-transparent local `nominal`/`opaque`/sum declarations in `SignatureWhereClause` cannot escape in the signature (`E0315`).
 - **Downward isolation & uniqueness (`E0705`, `E0203`)**: `SignatureWhereClause` cannot reference `BlockWhereClause` (`E0705`); `BlockWhereClause` may reference `SignatureWhereClause`. Duplicate names across both tiers fail `E0203`.
 
 #### Static Proofs
 
-`StaticProof` (`|> QualifiedName [ GenericArgs ]`) attaches zero-cost compile-time proof obligations backed by `proof type` predicates (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Static proofs are erased in MIR/codegen and apply in five positions: generic parameters, `RegularParam` / `CallableType` parameters, named `FunctionDecl`/`MetaFnDecl` `ReturnSpec`s, immutable `let` bindings (`let x |> Proof::Nat = 5`), and non-linear deeply-immutable nominal/opaque type invariants (`type Port(int) |> Proof::Between<1, 65535>`).
+`StaticProof` (`|> RefinementPred`) and first-class refinement/range/sized-array/singleton types attach zero-cost compile-time verification obligations backed by erased `type` functions (returning `bool`) and parenthesized static boolean expressions `(expr)` (`true` accepts, `false` rejects with `E0323`; non-`bool` fails `E0306`). Verification metadata is completely erased in MIR/codegen and applies in type expressions, generic parameters, `RegularParam` / `CallableType` parameters, named `FunctionDecl`/`MetaFnDecl` `ReturnSpec`s, immutable `let` bindings (`let x |> NonZero = 5`), `recur` loop invariants, and non-linear deeply-immutable nominal/opaque type invariants (`type Port(1..=65535)`).
 
 ```ril
 pub type Span = .{ lo: int, hi: int }
-pub proof type NonEmptySpan = \s: Span -> s.lo < s.hi
-pub proof type Below = \x: int, hi: int -> 0 <= x && x < hi
-pub proof type MinLen = \xs: []int, n: int -> Proof::len(xs) >= n
+pub type NonEmptySpan = \s: Span -> s.lo < s.hi
+pub type Below = \x: int, hi: int -> 0 <= x && x < hi
+pub type MinLen = \xs: []int, n: int -> Len<xs> >= n
 
-pub fn make_span(lo |> Below<hi>, hi |> Proof::Positive) -> new |> NonEmptySpan {
+pub fn make_span(lo |> Below<hi>, hi: Positive) -> new |> NonEmptySpan {
     Span.{ lo, hi }
 }
 
-pub fn build_range(n |> Proof::Nat) -> new []int |> Proof::Len<n> {
+pub fn build_range(n: Nat) -> new [n]int {
     let mut out: []int = []
-    for 0..n as i Proof::Len<out, i> {
-        out |> mut Array::push(i)
+    recur 0..n as i..end
+    where
+        (Len<out> == i)
+        (i <= end)
+        (end == n)
+    {
+        if i < end {
+            out |> mut Array::push(i)
+            recur((i + 1)..end)
+        }
     }
     out
 }
 
-pub fn countdown(n |> Proof::Nat) -> int
-where
-    proof rank n
-{
+-- Automatic size-change termination (SCT) clears '@diverge':
+pub fn countdown(n: Nat) -> int {
     if n == 0 { 0 } else { countdown(n - 1) }
 }
 
 fn test_proofs() -> () {
-    let lo |> Proof::Nat = 2
-    let hi: int |> Proof::Positive = 5
+    let lo: Nat = 2
+    let hi: Positive = 5
     let span = make_span(lo, hi)
     let xs = build_range(3)
     assert(span.hi - span.lo == 3 && xs[2] == 2 && countdown(3) == 0)
@@ -2105,31 +2262,28 @@ test_proofs()
 ```
 
 ```ril
--- Rejected static proof forms:
--- fn bad_colon(n: Proof::Nat) -> int { n }                        -- Error [E0306]: use 'n |> Proof::Nat', not 'n: Proof::Nat'
--- fn bad_ret() -> Proof::Nat { 1 }                                -- Error [E0306]: use '-> |> Proof::Nat', not '-> Proof::Nat'
--- fn bad_let() -> int { let n |> Proof::Nat = -1; n }             -- Error [E0323]: fails static proof 'Proof::Nat'
--- fn bad_var() -> int { var n |> Proof::Nat = 5; n = 6; n }       -- Error [E0120]: 'let |> Proof' requires immutable 'let'
+-- Rejected static proof and refinement forms:
+-- fn bad_colon(n: NonZero) -> int { n }                           -- Error [E0306]: unapplied predicate 'NonZero' is not a Type; write 'n |> NonZero'
+-- fn bad_ret() -> NonZero { 1 }                                   -- Error [E0306]: use '-> |> NonZero' or '-> int |> NonZero'
+-- fn bad_let() -> int { let n: Nat = -1; n }                      -- Error [E0323]: fails refinement '0..'
+-- fn bad_var() -> int { var n |> NonZero = 5; n = 6; n }          -- Error [E0120]: 'let |> Pred' requires immutable 'let'
 -- fn bad_untyped(x) -> int { x }                                  -- Error [E0544]: missing parameter type or leading proof
 ```
 
-- **Strict separation of `:` / `->` vs. `|>` (`E0306`, `E0344`, `E0534`)**: `:` and `->` denote ordinary types; placing a `proof type` directly in any type position (`x: Proof::Nat`, `let x: Proof::Nat = 5`, `-> Proof::Nat`, `fn() -> Proof::Nat`) fails `E0306`. Always introduce static proofs with `|>`. Whenever the leading proof uniquely determines a concrete non-domain subject type, the base type may be omitted uniformly across all positions: generic value parameters (`<cap |> Proof::Positive = 64>`), type-function value parameters (`\n |> Proof::Positive -> ...`), function/`eff`/callable/closure parameters (`x |> Proof::Nat`, `k |> Proof::In<m>`, `fn(int, |> Proof::NonZero) -> |> Proof::Nat`), immutable `let` bindings (`let x |> Proof::Nat = 5`), and returns (`-> |> Proof::Nat`, `-> new |> NonEmptySpan`). When the subject parameter is an unconstrained/constrained generic or closed type set (e.g., `Proof::NonEmpty`, `Proof::SameLen`, `T: Orderable`), or a return wraps the subject in `?T`/`!<T, E>`, write the explicit base type (`xs: []int |> Proof::NonEmpty`, `-> new ?int |> Proof::WithinLen<xs>`); omitting an undetermined base type on a signature/generic parameter fails `E0344` (immutable `let xs |> Proof::NonEmpty = [1]` infers its type from the RHS).
-- **`proof` phase (`proof fn`, `proof type`, `proof rank`, `Proof::*`) & pure `<...>` arguments (`E0306`, `E0810`, `E0814`)**: `proof` is a reserved keyword defining the erased verification stage alongside `meta` and runtime `fn`. `proof type` declares `bool`-returning proof predicates (ordinary `type F = \...` produces types), `proof fn` declares pure symbolic proof-stage helpers (with `std/proof` primitives `Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, and `Proof::all_in_bounds`), and `proof rank <expr>` inside a function or loop `where` clause declares a well-founded termination measure (lexicographic tuple or non-negative integer expression) that strictly decreases on every back-edge / recursive call and clears `@diverge`. Call discipline is strict: `proof` calls only `proof` (`proof fn`, `proof type`, `Proof::*`) and `meta` with compile-time constant arguments (`E0814` on runtime args); calling runtime or dual-phase `fn` (such as `len`, `Map::contains`, `Set::contains`, `Math::is_finite`) inside `proof` fails `E0810`, and runtime `fn` / `meta` cannot call `proof` (`E0810`). Generic and proof `<...>` arguments accept pure expressions (arithmetic, `Proof::len`, `Proof::pre`, `meta fn`, and `proof fn` calls; parenthesize `>`/`>=`/`>>`).
-- **First-class pervasive proofs, loop invariants, & layered solver (`E0323`, `E0362`, `E0534`, `E0910`, `E0552`)**: Leading generic type parameters of a `proof type` are deduced automatically from the subject and arguments (`i |> Proof::InBounds<xs>`, `k |> Proof::In<m>`, `-> new []U |> Proof::SameLen<xs>`). All-constant calls run the static evaluator; symbolic runtime arguments lower to NNF predicates discharged by the layered pure-Rust solver (Layer 0 EUF congruence, Layer 1 sparse potential difference graph, Layer 2 lazy Dual Simplex LIA for `2 * i + 1`, `a + b <= c`, `lo + hi == 2 * mid`, Layer 3 targeted 2D stride bounds `h * stride <= Proof::len(buf)` and isolated IEEE-754 `f64` classification/interval domain `Proof::{NonNaN, Finite, NonZeroF, PositiveF, NonNegF, BetweenF, UnitInterval}`, plus container element proof `Proof::AllInBounds`). `CallableType` values, closures, function tables, and `ctl(...)` continuations carry contravariant preconditions and covariant postconditions matched under positional α-equivalence (`E0534` on incompatibility). `while` and `for` loops admit same-line inline invariants (`for 0..n as i Proof::Len<out, i> { ... }`) or a loop-private braceless `where` clause (`where proof type ...; Inv<...>; proof rank ...`) verified at loop entry and back-edges. Non-opaque (and defining-scope opaque) nominal invariant types support `derive(base, \mut d -> ...)` with an inline closure, re-verifying the invariant at closure exit (`E0323`) while forbidding mid-closure `ref`/`mut` draft coercion (`E0536`). Public signatures cannot leak private `proof type`s (`E0910`), `.rili` interfaces verify contravariant entry / covariant exit proof compatibility and bidirectional public type-invariant compatibility (`E0552`), failed obligations emit minimal zero-seeking counterexamples and context slices, and `ril inspect --include proofs` reports proved operations and terminating loops/functions.
-- **Immutable `let` proofs (`E0120`, `E0323`)**: `let x |> Proof = expr` and `let x: T |> Proof = expr` verify `Proof` on `expr` and seed the proved facts into the block's DBM environment. Static proofs on `var`, `let mut`, `let ^mut`, `let ref`, `let via`, and `let ... else` bindings are prohibited (`E0120`).
+- **Kind discipline & base-type omission (`E0306`, `E0344`, `E0534`)**: First-class range, refinement, sized-array, and literal-union aliases (such as `Nat = 0..`, `Positive = 1..`, `Port`) have kind `Type` and appear directly after `:` or `->`. Unapplied `bool`-returning `type` functions (such as `NonZero`, `Between`, `InBounds`) have function kind and are rejected in bare `Type` positions (`E0306`); introduce them with `|>`. Whenever a leading `|> Pred` uniquely determines a concrete non-domain subject type, the base type may be omitted across generic value parameters (`<cap |> NonZero = 64>`), type-function value parameters (`\n |> NonZero -> ...`), function/`eff`/callable/closure parameters (`x |> NonZero`, `k |> In<m>`, `fn(int, |> NonZero) -> |> Positive`), immutable `let` bindings (`let x |> NonZero = 5`), and returns (`-> |> NonZero`, `-> new |> NonEmptySpan`). When the subject parameter is generic or a closed type set (e.g., `NonEmpty`, `SameLen`, `T: Orderable`), or a return wraps the subject in `?T`/`!<T, E>`, write the explicit base type (`xs: []int |> NonEmpty`, `-> new ?(0..Len<xs>)`); omitting an undetermined base type on a signature/generic parameter fails `E0344` (immutable `let xs |> NonEmpty = [1]` infers its type from the RHS).
+- **Erased `std/core` built-in type functions & dual-mode static evaluation (`E0313`, `E0810`, `E0814`, `E0817`)**: `std/core` provides six irreducible erased built-in type functions — `Len<xs>`, `Pre<x>`, `Has<c, key>`, `IsNonNaN<x>`, `IsFinite<x>`, and `AllInBounds<idxs, target>` — plus standard erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `HasLen`, `SameLen`, `InBounds`, `WithinLen`, `In`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`). Calling erased `type` functions in runtime expressions fails `E0810`. With all-constant arguments (ground mode), `type` functions and called `meta fn`s evaluate concretely under `E0811` (and any `E0811`/`E0830`/`E0831` hard-aborts compilation, never folding to `false`/`unsat`). With runtime symbols or `0`-quantity indices (symbolic mode), `type` functions belong to the acyclic total fragment: recursion cycles fail `E0313`, `panic`/`assert` fail `E0810`, `/`/`%`/`<<`/`>>` require `E0361`, called `meta fn`s require compile-time constant arguments (`E0814`), and runtime symbols cannot switch erased base types across `if`/`match` (`E0814`). Generic and static `<...>` arguments accept pure static expressions (parenthesize `>`/`>=`/`>>`).
+- **Layered solver, `recur` invariants, stability & `.rili` variance (`E0323`, `E0362`, `E0363`, `E0534`, `E0910`, `E0552`)**: Leading generic type parameters of a predicate `type` function deduce automatically from the subject and arguments (`i |> InBounds<xs>`, `k |> In<m>`, `-> new []U |> SameLen<xs>`). Symbolic predicates lower to NNF discharged by the layered solver (Layer 0 EUF congruence, Layer 1 sparse potential difference graph, Layer 2 lazy Dual Simplex LIA for `2 * i + 1`, `a + b <= c`, `lo + hi == 2 * mid`, Layer 3 targeted 2D stride bounds `h * stride <= Len<buf>` and isolated IEEE-754 `f64` classification/interval domain `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, plus `AllInBounds`). `CallableType` values, closures, function tables, and `ctl(...)` continuations carry contravariant preconditions and covariant postconditions matched under positional α-equivalence (`E0534` on incompatibility). `recur` loops admit inline invariants and a loop-private `where` clause verified on entry and every `recur(...)` back-edge. Non-opaque (and defining-scope opaque) nominal invariant types support `derive(base, \mut d -> ...)` with an inline closure, re-verifying the invariant at closure exit (`E0323`) while forbidding mid-closure `ref`/`mut` draft coercion (`E0536`). Persistent dependent types require `Stable` paths (`E0363`), erased `0`-quantity indices cannot evaluate at runtime (`E0817`), public signatures cannot leak private `type` predicates (`E0910`), `.rili` interfaces verify variance compatibility on erased `shape` + contract metadata (`E0552`), failed obligations emit minimal zero-seeking counterexamples and context slices, and `ril inspect --include proofs` reports proved operations and terminating loops/functions.
+- **Immutable `let` proofs (`E0120`, `E0323`)**: `let x |> Pred = expr` and `let x: T |> Pred = expr` verify `Pred` on `expr` and seed the proved facts into the block's DBM environment. Trailing `|>` guards on `var`, `let mut`, `let ^mut`, `let ref`, and `let via` bindings are prohibited (`E0120`).
 - **Parameter type omission & `meta` callables (`E0544`, `E0344`, `E0810`)**: A `RegularParam`, `MetaParam`, `CallableType` parameter, `StaticValueParamDecl`, `TypeFnParam`, or `ReturnSpec` with a leading `StaticProof` / `PipelineConstraint` may omit its explicit type (`E0544` if neither type nor proof is written; `E0344` if the leading proof does not uniquely determine a concrete type). Callables declaring `MetaParam`s require compile-time static arguments at direct call sites (`E0814`) and cannot decay to runtime `CallableType` values (`E0810`).
 
 ```ebnf
 FunctionDecl         ::= { MetaAttr } [ Visibility ] "fn" ValueName [ GenericParams ]
                          "(" [ ParameterList ] ")" ReturnSpec
                          [ SignatureWhereClause ] [ Block ]
-ProofFnDecl          ::= { MetaAttr } [ Visibility ] "proof" "fn" ValueName [ GenericParams ]
-                         "(" [ ParameterList ] ")" ReturnSpec [ Block ]
 SignatureWhereClause ::= "where" SignatureWhereList
 SignatureWhereList   ::= SignatureWhereItem { Separator SignatureWhereItem } [ Separator ]
-SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl | ProofFnDecl | WhereProof | ProofRankItem
-WhereProof           ::= [ "->" ] QualifiedName [ GenericArgs ]
-ProofRankItem        ::= "proof" "rank" Expression
+SignatureWhereItem   ::= LocalTypeDecl | FunctionDecl | MetaFnDecl | WherePredicate
+WherePredicate       ::= [ "->" ] RefinementPred
 ParameterList        ::= Parameter { "," Parameter } [ "," ]
 Parameter            ::= RegularParam | MetaParam
 RegularParam         ::= [ ParameterMode ] ( ValueName | Wildcard )
@@ -2138,10 +2292,9 @@ RegularParam         ::= [ ParameterMode ] ( ValueName | Wildcard )
 MetaParam            ::= "meta" ( ValueName | Wildcard ) [ ":" TypeExpression ]
                          { "|>" PipelineConstraint } [ "=" Expression ]
 ParameterMode        ::= "mut" | "^mut" | "ref" | "new" | "via"
-ReturnSpec           ::= [ EffectAnnot ] [ StateAnnot ] "->" ReturnType { InlineExitProof }
-InlineExitProof      ::= QualifiedName [ GenericArgs ]
-StaticProof          ::= "|>" QualifiedName [ GenericArgs ]
-ReturnType           ::= [ ReturnMode ] ( TypeExpression { StaticProof } | StaticProof { StaticProof } )
+ReturnSpec           ::= [ EffectAnnot ] [ StateAnnot ] "->" ReturnType
+StaticProof          ::= "|>" RefinementPred
+ReturnType           ::= [ ReturnMode ] ( TypeExpression | StaticProof { StaticProof } )
 ReturnMode           ::= "new"
                        | "infer"
                        | ( "ref" | "^mut" ) "(" ReturnSources ")"
@@ -2270,8 +2423,8 @@ type Node = .{ var val: int }
 fn pick_ref(cond: bool, ref a: Node, ref b: Node) -> ref(a | b) Node {
     if cond { a } else { b }
 }
-fn make_nodes() -> new []Node |> Proof::Len<2> { [Node.{ val: 1 }, Node.{ val: 2 }] }
-fn make_staged() -> new []Node |> Proof::Len<2> {
+fn make_nodes() -> new [2]Node { [Node.{ val: 1 }, Node.{ val: 2 }] }
+fn make_staged() -> new [2]Node {
     let mut xs: []Node = [Node.{ val: 1 }]
     Array::push(mut xs, Node.{ val: 2 })
     xs
@@ -2288,9 +2441,9 @@ fn edit_factory(factory: fn() -> new []Node) -> int {
 
 fn test_returns() -> () {
     let snap: []Node = make_nodes()            -- Freezes graph as immutable []Node
-    let mut edit: [mut]Node = make_nodes()     -- Receives 'new' graph as [mut]Node
+    let mut edit: [mut; 2]Node = make_nodes()  -- Receives 'new' graph as [mut; 2]Node
     edit[0].val = 10
-    let mut shared: [^mut]Node = make_nodes()
+    let mut shared: [^mut; 2]Node = make_nodes()
     shared[0].val += 1
     assert(snap[0].val == 1 && edit[0].val == 10 && edit_factory(make_staged) == 2)
 }
@@ -2302,12 +2455,12 @@ test_returns()
 ```ril
 type Cell = .{ var value: int }
 type Shelf = .{ mut rows: [^mut]Cell }
-proof type HasRows = \s: Shelf -> Proof::len(s.rows) > 0
+type HasRows = \s: Shelf -> Len<s.rows> > 0
 
 fn shared_shelf(^mut cell: Cell) &^mut &return(^mut cell) -> new Shelf |> HasRows {
     Shelf.{ rows: [^mut cell] }
 }
-fn wrap_snapshot(cell: Cell) &return(cell) -> new []Cell |> Proof::Len<1> { [cell] }
+fn wrap_snapshot(cell: Cell) &return(cell) -> new [1]Cell { [cell] }
 fn wrap_view(ref cell: Cell) &return(ref cell) -> new [ref]Cell { [cell] }
 fn wrap_option(cell: Cell) &return(cell) -> new ?Cell { Some(cell) }
 fn id_new(new xs: []Cell) -> new []Cell { xs }
@@ -2320,7 +2473,7 @@ fn test_contained_sources() -> () {
 
     let snapshot = Cell.{ value: 5 }
     let wrapped = wrap_snapshot(snapshot)    -- OK: every existing boundary is deeply immutable
-    let mut copied: [mut]Cell = clone(wrapped)
+    let mut copied: [mut; 1]Cell = clone(wrapped)
     copied[0].value += 1
     assert(snapshot.value == 5 && len(id_new([Cell.{ value: 9 }])) == 1 && copied[0].value == 6)
 }
@@ -2542,10 +2695,13 @@ let global_factor = 3                  -- Pure module constant
 fn scale_all(xs: []int, offset: int) -> new []int {
     var total = 0
     let mut out: []int = []
-    for xs as x {
-        let scaled = transform(x)
-        add_total(scaled)
-        Array::push(mut out, scaled)
+    recur 0..len(xs) as i..n {
+        if i < n {
+            let scaled = transform(xs[i])
+            add_total(scaled)
+            Array::push(mut out, scaled)
+            recur((i + 1)..n)
+        }
     }
     assert(total == 17)
     out
@@ -2593,7 +2749,7 @@ fn swap_add(mut a: Box, mut b: Box) -> () { a.n += b.n; b.n += 1 }
 fn observe_mut(mut a: Box, ref b: Box) -> int { a.n += 1; b.n }
 fn bump(mut a: Box) -> () { a.n += 1 }
 fn bump_eff(mut a: Box) @Tick -> () { Tick::step(); a.n += 1 }
-fn pair_shared(^mut a: Box, ^mut b: Box) &^mut &return(^mut a, ^mut b) -> new [^mut]Box |> Proof::Len<2> {
+fn pair_shared(^mut a: Box, ^mut b: Box) &^mut &return(^mut a, ^mut b) -> new [^mut; 2]Box {
     bump(mut a)                            -- OK: nested 'mut' call has no overlapping live participants
     [^mut a, ^mut b]
 }
@@ -2628,7 +2784,6 @@ fn test_exclusivity() -> () {
     assert(len(ref left) == 2 && take_shared(mut x, [^mut y]) == 8 && y.n == 8)
     let mut items = [1, 2, 3]
     Array::push(mut items, 4)
-    -- for ref items as v { Array::push(mut items, v) } -- Error [E0526]: mutating 'items' during 'for' iteration
 }
 test_exclusivity()
 ```
@@ -2643,7 +2798,6 @@ test_exclusivity()
 | Upgrading existing immutable/`ref`/`^mut` container or sum constituents to unshared `[mut]`/`mut` modes | `E0522` |
 | Overlapping `mut` with `mut`, `^mut`, `new` (carrying `^mut` sources), or an active `with` write hold; or downgrading `^mut` to call-scoped `mut` across unhandled `ctl`, open `@`, or unhandled `@Eff` | `E0523` |
 | Overlapping `mut` with `ref`, plain observation, `new` (carrying `ref` sources), or an active `with` hold; or downgrading `^mut` to call-scoped `ref` across unhandled `ctl`, open `@`, or unhandled `@Eff` | `E0524` |
-| Mutating a collection during `for` iteration (directly or via an active `with` handler), or holding `for` / element holds on a `^mut` collection across unhandled `ctl` or open `@` | `E0526` |
 | Returning `mut` / `^mut` / `new` authority from immutable/`ref` or call-scoped `mut` sources | `E0528` |
 
 ---
@@ -2749,25 +2903,31 @@ fn step_fresh(work: fn() @Sched -> ()) -> new Step {
 fn run_fifo(entry: fn() @Sched -> ()) -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
-        while let Some(item) = Array::pop_front(mut ready) {
-            match item {
-                TaskItem::Cont(k)  -> unwind_ctl(k)
-                TaskItem::Fresh(_) -> ()
+        recur {
+            if let Some(item) = Array::pop_front(mut ready) {
+                match item {
+                    TaskItem::Cont(k)  -> unwind_ctl(k)
+                    TaskItem::Fresh(_) -> ()
+                }
+                recur()
             }
         }
     }
-    while let Some(item) = Array::pop_front(mut ready) {
-        let outcome = match item {
-            TaskItem::Fresh(f) -> step_fresh(f)
-            TaskItem::Cont(k)  -> k()
-        }
-        match outcome {
-            Step::Done -> ()
-            Step::Yielded(k) -> Array::push(mut ready, TaskItem::Cont(k))
-            Step::Spawned(.{ child, cont }) -> {
-                Array::push(mut ready, TaskItem::Cont(cont))
-                Array::push(mut ready, TaskItem::Fresh(child))
+    recur {
+        if let Some(item) = Array::pop_front(mut ready) {
+            let outcome = match item {
+                TaskItem::Fresh(f) -> step_fresh(f)
+                TaskItem::Cont(k)  -> k()
             }
+            match outcome {
+                Step::Done -> ()
+                Step::Yielded(k) -> Array::push(mut ready, TaskItem::Cont(k))
+                Step::Spawned(.{ child, cont }) -> {
+                    Array::push(mut ready, TaskItem::Cont(cont))
+                    Array::push(mut ready, TaskItem::Fresh(child))
+                }
+            }
+            recur()
         }
     }
 }
@@ -2820,11 +2980,11 @@ assert(ints == [1] && tags == ["a"])
 | `EffectOpDecl` limits (`E0412`, `E0538`, `E0547`, `E0401`, `E0546`) | Forbids `via`/`infer` (`E0412`), `&up(...)` (`E0538`), and bare open `@`/`@fn`/`&`/`@&` on parameter/return `CallableType`s (`E0547`; explicit effect row parameters `<@E>` declared on `eff` are allowed). `ctl` ops additionally forbid call-scoped `ref`/`mut` parameters and `ref(...)`/`^mut(...)` root returns (`E0401`/`E0546`) |
 | Dynamic stack dispatch | Closures and `where`-local `fn`s do not capture outer `with` handlers; all invoked `@Eff` effects remain in their signatures and dispatch dynamically along the active call stack. When `Eff::op(args)` matches handler frame `H`, `H`'s arm runs against `H`'s **parent** stack frame. For `ctl` ops, frames from `H` (inclusive, deep handler) to the `op` call site are captured in `k`; `k(v)` splices that slice onto the resumer's stack |
 | `ctl(...)` typing & `unwind_ctl` (`E0625`, `E0549`, `E0301`) | Within a `with` boundary of answer type `R` (`K-JOIN` of body and `ctl` arms), a `ctl` arm receives mode-free `k` as its final parameter of type `ctl() @E_res [&S_res] -> R` (when `OpRet ≡ ()`) or `ctl(OpRet) @E_res [&S_res] -> R`. Every `ctl(...)` is **must-consume (`E0625`)**, discharged by invoking `k(...)` once (`E0549` on reuse) or calling `unwind_ctl(k)`. A wildcard `_` continuation parameter runs `unwind_ctl(k)` before the arm body. `unwind_ctl(k)` (`E0301` on non-`ctl(...)`) is `no_ctl`, unwinds `k`'s armed `defer`s LIFO, returns `()`, and charges `k`'s residual `&State`, `@io`, and `fn`-op `@Eff` labels |
-| Control-flow & escape (`E0707`, `E0528`, `E0510`, `E0604`) | A `ctl`-bearing `with { ... }` or nested-block statement `with ctl` forbids outer `return`/`break`/`continue`/`?` (`E0707`). At a function's top-level block, `return e`/`?` under statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary with `e`. Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`/`E0526`). If `k` escapes the `with` boundary, outer captures are checked as escaping captures (forbidding unshared `let mut`, call-scoped `mut`, `var`, and `ref`) |
+| Control-flow & escape (`E0707`, `E0528`, `E0510`, `E0604`) | A `ctl`-bearing `with { ... }` or nested-block statement `with ctl` forbids outer `return`/`recur(...)`/`?` (`E0707`). At a function's top-level block, `return e`/`?` under statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary with `e`. Inside an arm, `k` participates in overlap checks (`E0523`/`E0524`). If `k` escapes the `with` boundary, outer captures are checked as escaping captures (forbidding unshared `let mut`, call-scoped `mut`, `var`, and `ref`) |
 | Arm compatibility (`E0407`, `E0534`, `E0616`) | Deep handler arms run 0..N times and reject `ctl(...)` (`E0534`/`E0549`). A `fn` arm checks against `fn(OpParams) @ &up [Op.StateAnnot] -> Op.ReturnType`, forbidding unhandled outer `ctl` (`E0616`) while keeping parameter modes (`E0407`), return mode, and parameter `&^mut`/`&return(...)` exact (`E0534`). Installing a handler charges its outward `@Eff`, `&^mut`, and `E0527` obligations |
 | Spreading & labels (`E0620`–`E0622`, `E0313`, `E0612`, `E0618`, `E0626`) | `..SubEff` splices an accessible `eff` into `SupEff` (`E0620` non-effect, `E0313` cycle, `E0622` conflict); `@SupEff` covers `@SubEff`, and spliced ops share identity (`E0622` if handled twice in one `with`). Generic instantiations (`Emit<int>` vs. `Emit<str>`) are distinct labels. Arms target declared `eff` ops (`E0621` on `fn` or `@io`) without duplicates (`E0622`). Uncovered effects fail `E0612` (block-local `eff` fails `E0618`); declared effects never exercised on any reachable path fail `E0626` |
 
-Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block-scoped read/write locks against freezing (`E0535`) and overlapping mutation (`E0523`/`E0524`/`E0526`/`E0537`):
+Leading `mut`/`ref`/`^mut` on an arm RHS parses as `ArgumentMode`, holding block-scoped read/write locks against freezing (`E0535`) and overlapping mutation (`E0523`/`E0524`/`E0537`):
 
 | Arm RHS form | Accepted callables | Active hold & escape rules |
 | :--- | :--- | :--- |
@@ -2839,7 +2999,7 @@ EffectDecl         ::= { MetaAttr } [ Visibility ] "eff" PascalCase [ GenericPar
 EffectMemberList   ::= EffectMember { Separator EffectMember } [ Separator ]
 EffectMember       ::= EffectSpread | EffectOpDecl
 EffectSpread       ::= ".." TypeReference
-EffectOpDecl       ::= { MetaAttr } ( "fn" | "ctl" ) ValueName "(" [ ParameterTypeList ] ")" [ StateAnnot ] "->" ReturnType { InlineExitProof } [ SignatureWhereClause ]
+EffectOpDecl       ::= { MetaAttr } ( "fn" | "ctl" ) ValueName "(" [ ParameterTypeList ] ")" [ StateAnnot ] "->" ReturnType [ SignatureWhereClause ]
 EffectAnnot        ::= EffectClause { EffectClause }
 EffectClause       ::= "@" ( SystemEffect | EffectIdentifier )
 SystemEffect       ::= "io"
@@ -2930,7 +3090,9 @@ TypeFnParam      ::= PascalCase [ TypeConstraint ] [ "=" TypeExpression ]
 
 ### Pure Type Functions and Result Restrictions
 
-Compile-time `type` functions, `meta fn`, and `meta let` run in a pure, deterministic static evaluator bounded by a compiler step budget:
+Ril's unified static layer runs pure, deterministic compile-time computation bounded by a compiler step budget (`E0811`) with two exits into runtime code:
+- **Exit A (`meta fn` / `meta let`)**: Materializes deeply immutable runtime values via `meta expr` / `meta if` / `meta match` (`E0812` forbids returning `Type<T>`, `E0816` forbids escaping callables, linear resources, or erased symbols).
+- **Exit B (Erased `type` functions)**: Returns either `Type<U>` (respecting `K-ERASE-INV`, `E0814`) or an erased scalar (`int`, `bool`, `str`, `bytes`), with zero runtime representation, built on the six erased `std/core` primitives (`Len`, `Pre`, `Has`, `IsNonNaN`, `IsFinite`, `AllInBounds`).
 
 ```ril
 meta fn align_up(n: int, align: int = 4096) -> int {
@@ -2939,6 +3101,11 @@ meta fn align_up(n: int, align: int = 4096) -> int {
 }
 meta let PAGE = align_up(3000)
 meta let _ = assert(PAGE == 4096)
+
+type PaddedBuf = \T, xs: []int -> {
+    let a = Len<xs> + 1
+    <[a]T>
+}
 ```
 
 ```ril
@@ -2952,11 +3119,11 @@ meta let _ = assert(PAGE == 4096)
 -- type Boom = Spin<int>                  -- Error [E0811]: compile-time evaluation budget exceeded
 ```
 
-- **Pure Static Domain (`E0335`, `E0813`)**: `TypeFunctionExpr`, `meta fn`, and `meta let` permit local `var`/`let mut`, confined closures, loops, and recursion, while forbidding `@Eff` / `&State` annotations (`E0335` on type functions, `E0813` on `meta fn`).
-- **Static Value & Storage Boundaries (`E0812`, `E0816`)**: `meta fn` returns and `meta(...)` attributes cannot expose `Type<T>` (`E0812`). `meta fn` returns, `meta let` constants, and `meta(...)` attributes cannot export callables, `ctl(...)` continuations, or must-consume resources, and runtime values, parameters, storage, and closures cannot hold `Type<T>` (`E0816`). `ctl` declarations, `ctl` operations, `ctl` handlers, and `unwind_ctl` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
-- **Compiler Root Evaluation Budget (`E0811`)**: Every compile-time root (`type` application, static check, `meta let`, `meta(...)`, static value argument, compile-time `meta fn` call) runs under a deterministic step budget (1 unit per call entry and loop iteration).
-  - Exhausting the budget fails compilation with uncatchable `E0811` (partial type previews in diagnostics are informational only).
-- **Static Defects (`E0830`, `E0831`)**: Failed static `assert` fails `E0830`; static `panic` or arithmetic defects fail `E0831`.
+- **Pure Static Domain (`E0335`, `E0813`)**: `TypeFunctionExpr`, `meta fn`, and `meta let` permit local `var`/`let mut`, confined closures, `recur` loops, and recursion in ground mode, while forbidding `@Eff` / `&State` annotations (`E0335` on type functions, `E0813` on `meta fn`).
+- **Static Value & Storage Boundaries (`E0812`, `E0816`)**: `meta fn` returns and `meta(...)` attributes cannot expose `Type<T>` (`E0812`). `meta fn` returns, `meta let` constants, and `meta(...)` attributes cannot export callables, `ctl(...)` continuations, erased symbols, or must-consume resources, and runtime values, parameters, storage, and closures cannot hold `Type<T>` (`E0816`). `ctl` declarations, `ctl` operations, `ctl` handlers, and `unwind_ctl` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
+- **Compiler Root Evaluation Budget (`E0811`)**: Every compile-time root (`type` application, refinement check, `meta let`, `meta(...)`, static value argument, compile-time `meta fn` call) runs under a deterministic step budget (1 unit per call entry and `recur` jump).
+  - Exhausting the budget hard-aborts compilation with uncatchable `E0811` (never folding to `false`/`unsat`; partial type previews in diagnostics are informational only).
+- **Static Defects (`E0830`, `E0831`)**: Failed static `assert` hard-aborts compilation with `E0830`; static `panic` or arithmetic defects hard-abort compilation with `E0831`.
 
 ```ebnf
 MetaLetDecl ::= [ Visibility ] "meta" "let" ( ScreamingSnakeCase | Wildcard ) [ ":" TypeExpression ] "=" Expression
@@ -2983,10 +3150,9 @@ assert(describe(7) == "int:7" && describe(true) == "true")
 
 | Evaluation context | Permitted calls (`E0810` otherwise) |
 | :--- | :--- |
-| `TypeEval` (type functions, static checks) | Type functions, `meta fn`, confined closures, `Meta::*` introspection, and dual-phase core ops (`len`, `clone`, `derive`, `assert`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
-| `MetaValue` (`meta fn`, `meta let`, `meta(...)`) | `meta fn`, confined closures, `Meta::*` introspection, and dual-phase core operations |
-| `Proof` (`proof type`, `proof fn`, `proof rank`, `WhereProof`) | `proof type`, `proof fn`, `Proof::*` primitives (`Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, `Proof::all_in_bounds`), and `meta fn` with compile-time constant arguments (`E0814` on runtime args); runtime/dual-phase `fn` prohibited (`E0810`) |
-| `RunTime` (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Compile-time evaluation and `meta fn` calls enter `MetaValue` explicitly via `meta expr` / `meta { ... }` (yielding immutable snapshots) |
+| `TypeEval` (Exit B: erased `type` functions, refinements, contracts) | `type` functions, `std/core` erased built-ins (`Len`, `Pre`, `Has`, `IsNonNaN`, `IsFinite`, `AllInBounds`), `meta fn` (with compile-time constant arguments in symbolic mode, `E0814`), confined closures, `Meta::*` introspection, and dual-phase core ops in ground mode (runtime `fn` prohibited, `E0810`) |
+| `MetaValue` (Exit A: `meta fn`, `meta let`, `meta(...)`) | `meta fn`, confined closures, `Meta::*` introspection, and dual-phase core operations (`len`, `clone`, `derive`, `assert`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
+| `RunTime` (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters `MetaValue` (Exit A) explicitly via `meta expr` / `meta if` / `meta match` (yielding immutable snapshots); cannot call erased `type` functions directly (`E0810`) and bridges to Exit B solely via return types and `where ->` postconditions |
 
 - **Explicit runtime-only `meta` expressions, `meta if`, and `meta match` (`E0810`, `E0814`, `E0816`)**:
   - `meta expr` / `meta { ... }`, `meta if`, and `meta match` are permitted **only** inside runtime functions and closures (`E0810` inside `meta fn`, `meta let`, `meta(...)`, `meta` expressions, or type functions, where code already executes at compile time). Calling a `meta fn` directly in runtime code outside a `meta` context fails `E0810`.
@@ -3000,8 +3166,35 @@ assert(describe(7) == "int:7" && describe(true) == "true")
 ### Static Introspection
 
 ```ril
+meta fn has_key(keys: []str, target: str) -> bool {
+    recur 0..len(keys) as i..n {
+        if i < n {
+            if keys[i] == target {
+                true
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
+        }
+    }
+}
+
+meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
+    let mut out: []Meta::Field = []
+    recur 0..len(fields) as i..n {
+        if i < n {
+            if has_key(keys, fields[i].key) {
+                Array::push(mut out, fields[i])
+            }
+            recur((i + 1)..n)
+        }
+    }
+    out
+}
+
 type Select = \T: .{ .. }, keys: []str -> {
-    let chosen = Meta::fields(<T>) |> Array::filter(\f -> Array::contains(keys, f.key))
+    let chosen = select_fields(Meta::fields(<T>), keys)
     <.{ f.slot f.access [chosen as f]: T.(f.key) }>
 }
 
@@ -3057,9 +3250,8 @@ meta let _ = assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
 - **Metadata & defaults (`Meta`)**: `Meta::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Meta::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Meta::sum_attrs<T |> SumTarget, A>(<T>, variant |> VariantOf<T>, <A>)`, self-hosted `Meta::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Meta::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
 
 ```ebnf
-TypeProjection            ::= ( PrimaryType | TupleType | RecordType | TypeProjection ) ( "." ( FieldLabel | PascalCase | TupleIndex | "(" Expression ")" ) | "::_" )
 MappedRecordType          ::= ".{" [ ModeModifier ] MappedComprehensionClause ":" TypeExpression "}"
-MappedComprehensionClause ::= "[" ForIterable "as" Pattern "]"
+MappedComprehensionClause ::= "[" Expression "as" Pattern "]"
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." FieldLabel | "::_" }
 ```
@@ -3124,6 +3316,9 @@ TypePatternField      ::= [ MemberMode ] FieldLabel ":" TypePatternInner
 TypeRestPattern       ::= ".." [ "let" PascalCase ]
 TypePatternAccessMode ::= "mut" | "^mut" | "ref" | "let" ( PascalCase | "_" ) | StorageModeExpression
 TypeArrayPattern      ::= "[" [ TypePatternAccessMode ] "]" TypePatternInner
+                        | "[" TypePatternAccessMode ";" TypePatternLen "]" TypePatternInner
+                        | "[" TypePatternLen "]" TypePatternInner
+TypePatternLen        ::= "let" ( ValueName | "_" ) | "_" | ArrayLenSpec
 TypeMapPattern        ::= "[" TypePatternInner ":" [ TypePatternAccessMode ] TypePatternInner "]"
 RigidNominalPattern   ::= { "Super" "::" } { RigidPatternSegment "::" } RigidPatternSegment
 RigidPatternSegment   ::= PascalCase [ "<" TypePatternArg { "," TypePatternArg } [ "," ] ">" ]
@@ -3205,7 +3400,7 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 -- use pkg/net/a_b                     -- Error [E0102]: derived 'AB' violates PascalCase acronym rule
 ```
 
-- **Package Roots & Dependency Acyclicity (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies (mount names `pkg` and `std` are prohibited; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`). Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0208` / `E0204`). Both cross-package dependency cycles and intra-package module (file) dependency cycles are prohibited (`E0208`), while mutually recursive declarations within the same module file remain allowed. Standard-library modules form a strict acyclic DAG (`std/core` -> `std/meta` -> `std/proof` -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
+- **Package Roots & Dependency Acyclicity (`E0208`, `E0209`)**: `pkg/...` resolves inside the current package, `std/...` resolves standard-library modules, and `<dep>/...` resolves mounted dependencies (mount names `pkg` and `std` are prohibited; missing modules or single-segment paths fail `E0208`; absent members fail `E0209`). Modules and inline `sub`s cannot import themselves (including `sub` importing its enclosing file by path or referencing its own module binding indirectly via the Prelude, `E0208` / `E0204`). Both cross-package dependency cycles and intra-package module (file) dependency cycles are prohibited (`E0208`), while mutually recursive declarations within the same module file remain allowed. Standard-library modules form a strict 5-layer acyclic DAG (`std/core` -> `std/meta` -> remaining `std/*` -> `std/prelude`) with no implicit Prelude injection.
 - **Default Module Binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case("http_server")`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
 - **Visibility Hierarchy & Local Imports (`E0201`)**: `private(scope) < pkg < pub`. Reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant`, `E0201`). Private `use` declarations may also appear inside function/expression blocks to import sum variants or items into the local block scope (e.g., `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface Consistency (`E0910`)**: Every type, non-opaque field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`pub opaque` internal representations remain private; `pub opaque(pkg)` internal representations must be at least `pkg`-accessible).
@@ -3243,19 +3438,19 @@ fn main() @io -> new !<(), str> {
 ### Prelude Scope
 
 The implicit prelude encloses every compilation unit and inline `sub`:
-- **Types & effects**: Primitive types, the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
-- **Static checks, proofs & type helpers**: `LenTarget` (ambient in Prelude), `Meta::SharedObject`, `Meta::InTarget`, `Meta::InKey`, `Meta::KeyOf`, and `Proof::*` (`Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, `Proof::all_in_bounds`, and standard `proof type` predicates).
-- **Core modules**: `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, `Proof`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `InKey`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
+- **Types & effects**: Primitive types, range aliases `Nat` (`0..`) and `Positive` (`1..`), the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
+- **Static checks & erased `std/core` type functions**: `LenTarget`, `InKey`, the six core erased built-in type functions (`Len`, `Pre`, `Has`, `IsNonNaN`, `IsFinite`, `AllInBounds`), standard erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `HasLen`, `SameLen`, `InBounds`, `WithinLen`, `In`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`), and `Meta::*` checks (`Meta::SharedObject`, `Meta::InTarget`, `Meta::KeyOf`).
+- **Core modules**: `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `InKey`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
 - **Explicit standard imports**: `use std/panic`, `use std/io`, `use std/file`, `use std/time`, and `use std/platform`.
 
 #### Built-in Foundational Operations
 
 | Built-in | Canonical signature | Phase & specification |
 | :--- | :--- | :--- |
-| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`; proof-stage equivalent is `Proof::len`) |
+| `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`; erased static-layer equivalent is `Len<xs>`) |
 | `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
 | `derive` | `pub fn derive<T \|> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0607`, `E0616`) |
-| `Proof::*` (`std/proof`) | `Proof::len`, `Proof::pre`, `Proof::has`, `Proof::is_finite`, `Proof::is_non_nan`, `Proof::all_in_bounds` | Proof phase only (`E0810` in runtime/meta): erased symbolic primitives for length, call-entry state, map/set membership, IEEE-754 classification, and container index bounds |
+| `Len` / `Pre` / `Has` / `IsNonNaN` / `IsFinite` / `AllInBounds` (`std/core`) | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pub type Has<c: C, key: InKey<C>, C> -> bool`<br>`pub type IsNonNaN<x: f64> -> bool`<br>`pub type IsFinite<x: f64> -> bool`<br>`pub type AllInBounds<idxs: []int, target: T, T \|> LenTarget> -> bool` | Static layer (Exit B, erased; `E0810` in runtime expressions): irreducible erased built-in type functions for symbolic length, call-entry state, map/set membership, IEEE-754 classification, and container index bounds |
 | `unwind_ctl` | `pub fn unwind_ctl<T>(k: T) -> ()` | Runtime: synchronously unwinds `ctl(...)` continuation `k`'s armed `defer` stack frames LIFO and returns `()` (`E0810` in static eval; `E0301` on non-`ctl(...)`; `no_ctl`, legal inside `defer`; charges residual `&S`, `@io`, and `fn`-op `@Eff` labels) |
 | `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
 | `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |
@@ -3284,7 +3479,10 @@ fn write_entry(line: str) @io -> new !<(), str> {
 }
 fn handle_log() @io -> new !<(), str> {
     write_entry("propagated")?            -- OK: propagated via '?'
-    write_entry("fallback") ?? \_e -> ()  -- OK: handled via '??'
+    match write_entry("matched") {        -- OK: handled via 'match'
+        Ok()   -> ()
+        Err(_) -> ()
+    }
     let r = write_entry("tested")
     assert(r == Ok())                     -- OK: reached comparison against 'Ok()' inspects Result
     let Ok() = write_entry("guarded") else { return Err("failed") }
@@ -3297,9 +3495,14 @@ fn handle_log() @io -> new !<(), str> {
 eff Pause { ctl yield_step() -> () }
 
 fn inspect_all(xs: []!<int, str>) -> int {
-    var sum = 0
-    for xs as r { sum += r ?? \_ -> 0 }       -- Exhaustive traversal discharges every element's Result
-    sum
+    recur 0..len(xs) as i..n, 0 as sum {
+        if i < n {
+            let v = match xs[i] { Ok(x) -> x; Err(_) -> 0 }
+            recur((i + 1)..n, sum + v)
+        } else {
+            sum
+        }
+    }
 }
 
 fn inspect_nested(opt: ?!<int, str>) -> int {
@@ -3338,15 +3541,14 @@ fn scoped_linear_demo() -> new !<str, str> {
 -- drop_any(write_entry("generic"))           -- Error [E0720]: unconstrained generic does not inspect Result
 -- let _ = Some(write_entry("wrap"))          -- Error [E0720]: wrapped Result discarded uninspected
 -- let a = write_entry("x"); let b = write_entry("y"); let _ = (a == b) -- Error [E0720]: non-constructor comparison
--- fn bad_break(xs: []!<int, str>) -> () { for xs as r { let _ = r ?? \_ -> 0; break } } -- Error [E0720]: unvisited Results
 -- fn bad_drop_k(_k: ctl() -> int) -> () {}   -- Error [E0625]: unconsumed 'ctl(...)' continuation
 -- fn bad_ctl_k(k: ctl() -> int) @Pause -> int { Pause::yield_step(); k() } -- Error [E0625]: live 'k' across unhandled 'ctl'
 ```
 
-- **Satisfies `E0720`**: Matching `Ok(...)`/`Err(...)` on a reached path, comparing `==`/`!=` against `Ok(...)`/`Err(...)`, propagating (`?`), handling (`??`), passing to an explicitly `!<T, E>`-typed parameter, or returning. Each `Result` in a composite or collection carries its own obligation (`break` leaves unvisited elements pending; `continue` keeps skipped elements pending; `?` requires other live Results to be inspected or returned).
+- **Satisfies `E0720`**: Matching `Ok(...)`/`Err(...)` on a reached path, comparing `==`/`!=` against `Ok(...)`/`Err(...)`, propagating (`?`), passing to an explicitly `!<T, E>`-typed parameter, or returning. Each `Result` in a composite or collection carries its own obligation (`?` and `recur(...)` jumps require all live `Result`s to be inspected or returned).
 - **Must-consume linear values (`E0625`)**: Mode-free `ctl(...)` continuations, user-defined `[opaque] linear type` declarations, and any composite, nominal, or `opaque` type transitively containing them (propagated across `opaque` boundaries and generic type parameters in `K-IFACE`):
   - Every normal and early-exit (`return`/`?`) path must consume every live linear binding via direct root consumption (`k(...)`, `unwind_ctl(k)`, plain consuming call `File::close(f)`), return, container/function transfer, destructuring (`let Wrap::(x) = w` / `match`), or an armed consuming `defer` (`E0625` on discard, `_`, `Map::insert` overwrite, `Array::clear`/`Map::clear`, slot overwrite, or unconsumed collection elements; `E0549` on double use, post-consume use, or returning a binding consumed by `defer`). Generic functions that drop, duplicate, conditionally skip, loop over, or suspend an unconstrained `T` across unhandled `ctl` automatically record linearity flags so passing a linear type fails `E0625`/`E0548`, while transparent generic identity (`fn id<T>(x: T) -> T { x }`) remains valid.
-  - **Scoped-Access Linear**: User-defined linear types allow pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters (including value-backed `opaque linear type Fd(int)`), and `for ref`/`for mut` traversal over `[]L`/`[K: L]` without consuming the binding; consuming or returning a linear value through call-scoped `ref`/`mut` access is rejected (`E0528`). `ctl(...)` continuations remain strictly mode-free (`E0401`/`E0402`).
+  - **Scoped-Access Linear**: User-defined linear types allow pinned `let`/`let mut` bindings, call-scoped `ref`/`mut` parameters (including value-backed `opaque linear type Fd(int)`), and 1:1 `recur` state threading without consuming the binding; consuming or returning a linear value through call-scoped `ref`/`mut` access is rejected (`E0528`). `ctl(...)` continuations remain strictly mode-free (`E0401`/`E0402`).
   - Across any unhandled `ctl` call, every live must-consume value must either be passed into that call or be managed by an armed consuming `defer` inside the same `ctl` boundary (`E0625`; a read-only `defer` does not arm).
   - Closures, named local `&up(...)` functions, top-level `let` bindings, and `meta` roots cannot capture or store must-consume linear values (`E0625` / `E0816`).
 
@@ -3414,7 +3616,7 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0315`** | [`EscapingLocalNominalTypeError`](#block-expressions-and-local-declarations) |
 | **`E0316`** | [`NonTrailingDefaultGenericParamError`](#generic-parameters-defaults-and-static-kinds) |
 | **`E0317`** | [`FunctionDefaultGenericProhibitedError`](#generic-parameters-defaults-and-static-kinds) |
-| **`E0318`** | [`UntaggedUnionOrLiteralTypeError`](#generic-parameters-defaults-and-static-kinds) |
+| **`E0318`** | [`UntaggedUnionTypeError`](#generic-parameters-defaults-and-static-kinds) |
 | **`E0319`** | [`BareTypeInExpressionContextError`](#static-type-values-and-type-quotation) |
 | **`E0320`** | [`ForwardTypeDefaultReferenceError`](#generic-parameters-defaults-and-static-kinds) |
 | **`E0321`** | [`NormallyCompletingElseError`](#let-else-bindings) |
@@ -3446,7 +3648,6 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0350`** | [`NonBooleanConditionError`](#conditional-and-loop-expressions) |
 | **`E0351`** | [`IncompatibleBranchTypesError`](#structural-joins-and-normal-completion) |
 | **`E0352`** | [`InvalidIndexTargetError`](#indexing-slicing-and-static-field-projection) |
-| **`E0355`** | [`NonIterableValueError`](#conditional-and-loop-expressions) |
 | **`E0356`** | [`InvalidMemberModeError`](#array-map-set-and-tuple-types) |
 | **`E0357`** | [`IncompatibleMemberModeError`](#record-types-and-open-record-tails); [Member Modes and Implicit Schema Parameters](#member-modes-and-implicit-schema-parameters) |
 | **`E0358`** | [`InvalidFieldsTargetError`](#static-introspection) |
@@ -3454,6 +3655,8 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0360`** | [`UnfinishedExpressionHoleError`](#expression-grammar-and-precedence) |
 | **`E0361`** | [`DivisionOrShiftDomainError`](#arithmetic-bitwise-relational-and-logical-operators) |
 | **`E0362`** | [`UnprovedBoundsError`](#indexing-slicing-and-static-field-projection) |
+| **`E0363`** | [`NonStableDependencyPathError`](#static-proofs) |
+| **`E0364`** | [`NonDecidableRefinementPatternError`](#pattern-matching) |
 
 ### Parameters, Argument Modes, and Defaults
 
@@ -3485,7 +3688,6 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0522`** | [`InvalidContainerElementModeError`](#exclusivity-and-authority-escalation-matrix) |
 | **`E0523`** | [`MutMutAliasingConflictError`](#exclusivity-and-authority-escalation-matrix) |
 | **`E0524`** | [`ReadMutAliasingHazardError`](#exclusivity-and-authority-escalation-matrix) |
-| **`E0526`** | [`CollectionMutationDuringIterationError`](#exclusivity-and-authority-escalation-matrix) |
 | **`E0527`** | [`UnusedAuthorityError`](#reachable-authority-use) |
 | **`E0528`** | [`InvalidReturnAuthorityError`](#exclusivity-and-authority-escalation-matrix) |
 | **`E0529`** | [`ExcessiveStateAnnotationError`](#local-state-containment-parameter-mutation-and-sharing) |
@@ -3540,8 +3742,6 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0706`** | [`SignatureTypeNotInSignatureWhereError`](#dual-tier-where-invariants) |
 | **`E0707`** | [`InvalidControlTransferContextError`](#conditional-and-loop-expressions) |
 | **`E0708`** | [`InvalidMetadataPlacementError`](#declaration-metadata-attributes) |
-| **`E0710`** | [`IllegalControlTransferInFallbackError`](#pipeline-and-fallible-operators) |
-| **`E0711`** | [`InvalidResultFallbackError`](#pipeline-and-fallible-operators) |
 | **`E0712`** | [`InvalidPropagationOperandError`](#pipeline-and-fallible-operators) |
 | **`E0713`** | [`IncompatiblePropagationTargetError`](#pipeline-and-fallible-operators) |
 | **`E0714`** | [`InvalidFallbackOperandError`](#pipeline-and-fallible-operators) |
@@ -3559,6 +3759,7 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0814`** | [`StaticValueRequiredError`](#generic-parameters-defaults-and-static-kinds) |
 | **`E0815`** | [`InvalidStaticValueError`](#disjoint-call-families-and-branch-pruning) |
 | **`E0816`** | [`RuntimeTypeValueProhibitedError`](#pure-type-functions-and-result-restrictions) |
+| **`E0817`** | [`ErasedIndexInRuntimeContextError`](#static-proofs) |
 | **`E0830`** | [`StaticAssertionFailedError`](#pure-type-functions-and-result-restrictions) |
 | **`E0831`** | [`StaticEvaluationPanicError`](#pure-type-functions-and-result-restrictions) |
 | **`E0832`** | [`CompileErrorDiagnostic`](#built-in-foundational-operations) |

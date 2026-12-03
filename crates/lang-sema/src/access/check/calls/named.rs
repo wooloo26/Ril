@@ -309,15 +309,25 @@ impl<'program> Analyzer<'program> {
                 .iter()
                 .find(|checked| checked.owner == fun.name.span)
                 .map(CallStorage::updates_of);
+            let is_checked = checked.is_some();
             let storage = checked.or_else(|| {
-                if !fun.is_meta {
+                let needs_recursive_storage = !fun.is_meta
+                    && sig.is_none_or(|s| {
+                        s.result_mode == Mode::Infer
+                            || !s.state.is_empty()
+                            || s.parameters
+                                .iter()
+                                .any(|p| p.mode != Mode::Plain || !self.program.is_value(&p.ty))
+                    });
+                if needs_recursive_storage {
                     self.recursive_calls.insert(fun.name.span);
                 }
                 self.recursive_storage.get(&fun.name.span).cloned()
             });
             if let Some(storage) = storage {
-                normal_exit =
-                    self.recursive_storage.is_empty() || fun.is_meta || storage.normal_exit;
+                normal_exit = (!is_checked && self.recursive_storage.is_empty())
+                    || fun.is_meta
+                    || storage.normal_exit;
                 modeled_stores = true;
                 if !storage.updates.is_empty() || storage.flow.is_some() {
                     let frozen = ledger.clone();
@@ -508,7 +518,7 @@ impl<'program> Analyzer<'program> {
             }
         }
         ledger.no_continuation |= !normal_exit;
-        if fun.is_meta || fun.is_proof {
+        if fun.is_meta {
             return self.snapshot_value(span);
         }
         if matches!(

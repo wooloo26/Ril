@@ -176,30 +176,6 @@ impl<'program> Analyzer<'program> {
         }
     }
 
-    pub(super) fn fallback_handler(
-        &mut self,
-        ctx: &mut Context,
-        ledger: &mut Ledger,
-        handler: ExprId,
-        span: Span,
-    ) -> Datum {
-        let node = self.ast(ctx.file).expr(handler);
-        let inline = matches!(node.value, Expr::Closure { .. });
-        let callable = if inline {
-            self.closure(ctx, ledger, handler, true)
-        } else {
-            self.expr(ctx, ledger, handler)
-        };
-        self.link_invocation(ctx, &callable);
-        self.charge_latent_effects(ctx, ledger, &callable, span);
-        if !inline && let Ty::Callable(signature) = self.ty(node.span) {
-            for effect in &signature.effects {
-                self.effect(ctx, ledger, effect, span);
-            }
-        }
-        self.snapshot_value(span)
-    }
-
     pub(super) fn call(
         &mut self,
         ctx: &mut Context,
@@ -216,7 +192,13 @@ impl<'program> Analyzer<'program> {
         if !id.is_some_and(|id| data_constructor(self.program.hir.definition(id))) {
             // The signature specifies the possible tags at a call boundary.
             result.forget_variants();
-            if ctx.reachable && !ledger.no_continuation {
+            if ctx.reachable
+                && !ledger.no_continuation
+                && !id.is_some_and(|id| {
+                    self.program.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapEntries)
+                        && !result.results().is_empty()
+                })
+            {
                 let ty = self
                     .program
                     .propagation_inputs

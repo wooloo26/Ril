@@ -40,25 +40,31 @@ fn step_fresh(work: fn() @Sched @io -> ()) @io -> new Step {
 fn run_fifo(entry: fn() @Sched @io -> ()) @io -> () {
     let mut ready: []TaskItem = [TaskItem::Fresh(entry)]
     defer {
-        while let Some(item) = Array::pop_front(mut ready) {
-            match item {
-                TaskItem::Cont(k) -> unwind_ctl(k)
-                TaskItem::Fresh(_) -> ()
+        recur {
+            if let Some(item) = Array::pop_front(mut ready) {
+                match item {
+                    TaskItem::Cont(k) -> unwind_ctl(k)
+                    TaskItem::Fresh(_) -> ()
+                }
+                recur()
             }
         }
     }
-    while let Some(item) = Array::pop_front(mut ready) {
-        let outcome = match item {
-            TaskItem::Fresh(f) -> step_fresh(f)
-            TaskItem::Cont(k) -> k()
-        }
-        match outcome {
-            Step::Done -> ()
-            Step::Yielded(k) -> Array::push(mut ready, TaskItem::Cont(k))
-            Step::Spawned(.{ child, cont }) -> {
-                Array::push(mut ready, TaskItem::Cont(cont))
-                Array::push(mut ready, TaskItem::Fresh(child))
+    recur {
+        if let Some(item) = Array::pop_front(mut ready) {
+            let outcome = match item {
+                TaskItem::Fresh(f) -> step_fresh(f)
+                TaskItem::Cont(k) -> k()
             }
+            match outcome {
+                Step::Done -> ()
+                Step::Yielded(k) -> Array::push(mut ready, TaskItem::Cont(k))
+                Step::Spawned(.{ child, cont }) -> {
+                    Array::push(mut ready, TaskItem::Cont(cont))
+                    Array::push(mut ready, TaskItem::Fresh(child))
+                }
+            }
+            recur()
         }
     }
 }
@@ -237,11 +243,15 @@ eff Tick {
 }
 
 fn main() @io -> () {
-    var total = 0
-    for 0..100 as i {
-        total += with {
-            ctl Tick::step = \v, k -> k(v)
-            Tick::step(i)
+    let total = recur 0..100 as i..end, 0 as total {
+        if i < end {
+            let step = with {
+                ctl Tick::step = \v, k -> k(v)
+                Tick::step(i)
+            }
+            recur((i + 1)..end, total + step)
+        } else {
+            total
         }
     }
     Io::println("{total}")
@@ -281,8 +291,11 @@ fn start(work: fn() @Yield @io -> ()) @io -> new Step {
 fn main() @io -> () {
     let mut suspended: [int: Step] = [:]
     defer {
-        while let Some((_, step)) = Map::pop_entry(mut suspended) {
-            unwind_step(step)
+        recur {
+            if let Some((_, step)) = Map::pop_entry(mut suspended) {
+                unwind_step(step)
+                recur()
+            }
         }
     }
     let s1 = start(\-> {

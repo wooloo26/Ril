@@ -201,7 +201,7 @@ fn collect_in_items(
                     ));
                     valid = false;
                 }
-                if fun.is_meta || fun.is_proof {
+                if fun.is_meta {
                     diagnostics.push(Diagnostic::error(
                         Code::E0904,
                         fun.name.span,

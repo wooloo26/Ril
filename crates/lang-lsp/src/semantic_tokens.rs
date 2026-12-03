@@ -446,7 +446,7 @@ fn collect_ast_roles(
         }
     }
 
-    // Track ALL mutable/shared/var pattern bindings (bindings, destructuring, for, if let, match).
+    // Track ALL mutable/shared/var pattern bindings (bindings, destructuring, recur, if let, match).
     for pat in file.ast.patterns() {
         match &pat.value {
             Pattern::Binding(storage, name) => {

@@ -13,28 +13,31 @@ use pkg/model
 use pkg/runner
 
 fn find_root(start: str) @io -> str {
-    var cur = match Fs::canonicalize(start) {
+    let initial = match Fs::canonicalize(start) {
         Ok(c) -> c
         Err(_) -> start
     }
-    var depth = 0
-    while depth < 16 {
-        if Fs::is_file(Path::join(cur, "doc/SPEC.md")) &&
-            Fs::is_dir(Path::join(cur, "conformance")) {
-            return cur
-        }
-        match Path::parent(cur) {
-            Some(p) -> {
-                if p == cur || p == "" {
-                    break
+    recur 0..16 as depth..limit, initial as cur {
+        if depth < limit {
+            if Fs::is_file(Path::join(cur, "doc/SPEC.md")) &&
+                Fs::is_dir(Path::join(cur, "conformance")) {
+                cur
+            } else {
+                match Path::parent(cur) {
+                    Some(p) -> {
+                        if p == cur || p == "" {
+                            start
+                        } else {
+                            recur((depth + 1)..limit, p)
+                        }
+                    }
+                    None -> start
                 }
-                cur = p
             }
-            None -> break
+        } else {
+            start
         }
-        depth += 1
     }
-    start
 }
 
 fn default_ril_bin(root: str) @io -> str {
@@ -71,27 +74,38 @@ fn run_for_cut(
             let discovered = Model::discover_behavior(root)?
             let selected: []Model::BehaviorCase = {
                 let mut xs: []Model::BehaviorCase = []
-                for discovered as c {
-                    if Model::tier_allowed(c.tier, max_tier) &&
-                        (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
-                        Array::push(mut xs, c)
+                recur 0..len(discovered) as i..n {
+                    if i < n {
+                        let c = discovered[i]
+                        if Model::tier_allowed(c.tier, max_tier) &&
+                            (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
+                            Array::push(mut xs, c)
+                        }
+                        recur((i + 1)..n)
                     }
                 }
                 xs
             }
             let res = Runner::run_behavior_cases(ril_bin, profile, selected, opt_stack_promote)
-            for res as o {
-                Array::push(mut all, o)
+            recur 0..len(res) as i..n {
+                if i < n {
+                    Array::push(mut all, res[i])
+                    recur((i + 1)..n)
+                }
             }
         }
         if subset_enabled(only, "compile-fail") {
             let discovered = Model::discover_compile_fail(root)?
             let selected: []Model::CompileFailCase = {
                 let mut xs: []Model::CompileFailCase = []
-                for discovered as c {
-                    if Model::tier_allowed(c.tier, max_tier) &&
-                        (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
-                        Array::push(mut xs, c)
+                recur 0..len(discovered) as i..n {
+                    if i < n {
+                        let c = discovered[i]
+                        if Model::tier_allowed(c.tier, max_tier) &&
+                            (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
+                            Array::push(mut xs, c)
+                        }
+                        recur((i + 1)..n)
                     }
                 }
                 xs
@@ -103,25 +117,35 @@ fn run_for_cut(
                 jobs,
                 opt_stack_promote,
             )
-            for res as o {
-                Array::push(mut all, o)
+            recur 0..len(res) as i..n {
+                if i < n {
+                    Array::push(mut all, res[i])
+                    recur((i + 1)..n)
+                }
             }
         }
         if subset_enabled(only, "cases") {
             let discovered = Model::discover_cases(root)?
             let selected: []Model::StandaloneCase = {
                 let mut xs: []Model::StandaloneCase = []
-                for discovered as c {
-                    if Model::tier_allowed(c.tier, max_tier) &&
-                        (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
-                        Array::push(mut xs, c)
+                recur 0..len(discovered) as i..n {
+                    if i < n {
+                        let c = discovered[i]
+                        if Model::tier_allowed(c.tier, max_tier) &&
+                            (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
+                            Array::push(mut xs, c)
+                        }
+                        recur((i + 1)..n)
                     }
                 }
                 xs
             }
             let res = Runner::run_standalone_cases(ril_bin, profile, selected)
-            for res as o {
-                Array::push(mut all, o)
+            recur 0..len(res) as i..n {
+                if i < n {
+                    Array::push(mut all, res[i])
+                    recur((i + 1)..n)
+                }
             }
         }
         all
@@ -135,20 +159,22 @@ fn print_summary(
     outcomes: []Model::Outcome,
     elapsed_ms: int,
 ) @io -> int {
-    var pass_c = 0
-    var fail_c = 0
-    var skip_c = 0
     let mut verified: Set<str> = Set::empty<str>()
-    for outcomes as o {
-        if o.status == "pass" {
-            pass_c += 1
-            if o.verified_code != "" {
-                Set::insert(mut verified, o.verified_code)
+    let (pass_c, fail_c, skip_c) = recur 0..len(outcomes) as i..n, 0 as p, 0 as f, 0 as s {
+        if i < n {
+            let o = outcomes[i]
+            if o.status == "pass" {
+                if o.verified_code != "" {
+                    Set::insert(mut verified, o.verified_code)
+                }
+                recur((i + 1)..n, p + 1, f, s)
+            } else if o.status == "fail" {
+                recur((i + 1)..n, p, f + 1, s)
+            } else {
+                recur((i + 1)..n, p, f, s + 1)
             }
-        } else if o.status == "fail" {
-            fail_c += 1
         } else {
-            skip_c += 1
+            (p, f, s)
         }
     }
     let code_n = len(Set::to_array(ref verified))
@@ -157,31 +183,43 @@ fn print_summary(
     )
     let tiers: []str = ["T0", "T1", "T2", "T3", "T4", "T5", "T6", "T7"]
     Io::println("Tier breakdown:")
-    for tiers as tier {
-        var tp = 0
-        var tf = 0
-        var ts = 0
-        for outcomes as o {
-            if o.tier == tier {
-                if o.status == "pass" {
-                    tp += 1
-                } else if o.status == "fail" {
-                    tf += 1
+    recur 0..len(tiers) as ti..tn {
+        if ti < tn {
+            let tier = tiers[ti]
+            let (tp, tf, ts) = recur 0..len(outcomes) as oi..on, 0 as p, 0 as f, 0 as s {
+                if oi < on {
+                    let o = outcomes[oi]
+                    if o.tier == tier {
+                        if o.status == "pass" {
+                            recur((oi + 1)..on, p + 1, f, s)
+                        } else if o.status == "fail" {
+                            recur((oi + 1)..on, p, f + 1, s)
+                        } else {
+                            recur((oi + 1)..on, p, f, s + 1)
+                        }
+                    } else {
+                        recur((oi + 1)..on, p, f, s)
+                    }
                 } else {
-                    ts += 1
+                    (p, f, s)
                 }
             }
-        }
-        let tot = tp + tf + ts
-        if tot > 0 {
-            Io::println("  {tier}: {tp}/{tot} pass, {tf} fail, {ts} skip")
+            let tot = tp + tf + ts
+            if tot > 0 {
+                Io::println("  {tier}: {tp}/{tot} pass, {tf} fail, {ts} skip")
+            }
+            recur((ti + 1)..tn)
         }
     }
     if fail_c > 0 {
         Io::eprintln("\nFailures:")
-        for outcomes as o {
-            if o.status == "fail" {
-                Io::eprintln("  FAIL [{o.tier}] {o.case_id}: {o.reason}")
+        recur 0..len(outcomes) as i..n {
+            if i < n {
+                let o = outcomes[i]
+                if o.status == "fail" {
+                    Io::eprintln("  FAIL [{o.tier}] {o.case_id}: {o.reason}")
+                }
+                recur((i + 1)..n)
             }
         }
     }
@@ -190,23 +228,31 @@ fn print_summary(
 
 fn diff_outcomes(cut: []Model::Outcome, ref_out: []Model::Outcome) -> new []str {
     let mut ref_map: [str: Model::Outcome] = [:]
-    for ref_out as r {
-        ref_map[r.case_id] = r
+    recur 0..len(ref_out) as i..n {
+        if i < n {
+            let r = ref_out[i]
+            ref_map[r.case_id] = r
+            recur((i + 1)..n)
+        }
     }
     let mut diffs: []str = []
-    for cut as c {
-        match ref_map?[c.case_id] {
-            Some(r) -> {
-                if c.status != r.status {
-                    Array::push(
-                        mut diffs,
-                        "{c.case_id}: status mismatch (CUT={c.status}, REF={r.status})",
-                    )
-                } else if c.status == "pass" && c.stdout_text != r.stdout_text {
-                    Array::push(mut diffs, "{c.case_id}: stdout mismatch between CUT and REF")
+    recur 0..len(cut) as i..n {
+        if i < n {
+            let c = cut[i]
+            match ref_map?[c.case_id] {
+                Some(r) -> {
+                    if c.status != r.status {
+                        Array::push(
+                            mut diffs,
+                            "{c.case_id}: status mismatch (CUT={c.status}, REF={r.status})",
+                        )
+                    } else if c.status == "pass" && c.stdout_text != r.stdout_text {
+                        Array::push(mut diffs, "{c.case_id}: stdout mismatch between CUT and REF")
+                    }
                 }
+                None -> Array::push(mut diffs, "{c.case_id}: missing in REF report")
             }
-            None -> Array::push(mut diffs, "{c.case_id}: missing in REF report")
+            recur((i + 1)..n)
         }
     }
     diffs
@@ -217,10 +263,11 @@ fn main() @io -> () {
     let raw_args = Env::args()
     let argv: []str = if len(raw_args) > 1 {
         let mut rest: []str = []
-        var i = 1
-        while i >= 1 && i < len(raw_args) {
-            Array::push(mut rest, raw_args[i])
-            i += 1
+        recur 1..len(raw_args) as i..n {
+            if i < n {
+                Array::push(mut rest, raw_args[i])
+                recur((i + 1)..n)
+            }
         }
         rest
     } else {
@@ -279,10 +326,14 @@ fn main() @io -> () {
     let only_str = Cli::get_opt(ref parsed, "only") ?? "conformance"
     let only_set: Set<str> = {
         let mut s: Set<str> = Set::empty<str>()
-        for String::split(only_str, ",") as part {
-            let clean = String::trim(part)
-            if clean != "" {
-                Set::insert(mut s, clean)
+        let parts = String::split(only_str, ",")
+        recur 0..len(parts) as i..n {
+            if i < n {
+                let clean = String::trim(parts[i])
+                if clean != "" {
+                    Set::insert(mut s, clean)
+                }
+                recur((i + 1)..n)
             }
         }
         s
@@ -346,8 +397,12 @@ fn main() @io -> () {
         let diffs = diff_outcomes(outcomes, ref_outcomes)
         if len(diffs) > 0 {
             Io::eprintln("\nDifferential mismatches ({len(diffs)}):")
-            for diffs as d {
-                Io::eprintln("  DIFF: {d}")
+            recur 0..len(diffs) as i..n {
+                if i < n {
+                    let d = diffs[i]
+                    Io::eprintln("  DIFF: {d}")
+                    recur((i + 1)..n)
+                }
             }
             fail_count += len(diffs)
         } else {

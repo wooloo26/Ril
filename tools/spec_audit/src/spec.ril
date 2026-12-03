@@ -50,19 +50,19 @@ pub fn scan_codes(text: str) -> new []str {
     let n = len(data)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    var i = 0
-    while i >= 0 && i + 5 <= n {
-        if data[i] == 69 && data[i + 1] == 48 {
-            if let Some(code) = code_at(data, i) {
-                if !Set::contains(ref seen, code) {
-                    Set::insert(mut seen, code)
-                    Array::push(mut out, code)
+    recur 0..n as i..end_n {
+        if i + 5 <= end_n {
+            if data[i] == 69 && data[i + 1] == 48 {
+                if let Some(code) = code_at(data, i) {
+                    if !Set::contains(ref seen, code) {
+                        Set::insert(mut seen, code)
+                        Array::push(mut out, code)
+                    }
+                    recur((i + 5)..end_n)
                 }
-                i += 5
-                continue
             }
+            recur((i + 1)..end_n)
         }
-        i += 1
     }
     out
 }
@@ -72,16 +72,19 @@ pub fn extract_rust_codes(src: str) -> new []str {
     let lines = String::lines(src)
     let mut seen: Set<str> = Set::empty<str>()
     let mut out: []str = []
-    for lines as raw {
-        let line = String::trim(raw)
-        if String::starts_with(line, "(E0") {
-            let data = String::encode_utf8(line)
-            if let Some(code) = code_at(data, 1) {
-                if !Set::contains(ref seen, code) {
-                    Set::insert(mut seen, code)
-                    Array::push(mut out, code)
+    recur 0..len(lines) as i..n {
+        if i < n {
+            let line = String::trim(lines[i])
+            if String::starts_with(line, "(E0") {
+                let data = String::encode_utf8(line)
+                if let Some(code) = code_at(data, 1) {
+                    if !Set::contains(ref seen, code) {
+                        Set::insert(mut seen, code)
+                        Array::push(mut out, code)
+                    }
                 }
             }
+            recur((i + 1)..n)
         }
     }
     out
@@ -93,67 +96,99 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
     let mut codes: []str = []
     let mut code_seen: Set<str> = Set::empty<str>()
     let mut errors: []str = []
-    var in_fence = false
-    var fence_ticks = 0
-    var fence_open_line = 0
-    var code_fences = 0
-    var ebnf_fences = 0
-    var line_no = 0
 
-    for lines as raw {
-        line_no += 1
-        let trimmed = String::trim_start(raw)
-        if String::starts_with(trimmed, "```") {
-            let data = String::encode_utf8(trimmed)
-            var ticks = 0
-            while ticks >= 0 && ticks < len(data) && data[ticks] == 96 {
-                ticks += 1
-            }
-            let info = match data?[ticks..len(data)] {
-                Some(rest) -> String::trim(String::decode_utf8(rest) ?? "")
-                None -> ""
-            }
-            if !in_fence {
-                in_fence = true
-                fence_ticks = ticks
-                fence_open_line = line_no
-                if info == "" {
-                    Array::push(
-                        mut errors,
-                        "doc/SPEC.md:{line_no}: code fence missing language tag",
-                    )
-                } else {
-                    let lang = match String::split_once(info, " ") {
-                        Some((first, _)) -> first
-                        None -> info
-                    }
-                    if lang == "ril" {
-                        code_fences += 1
-                    } else if lang == "ebnf" {
-                        ebnf_fences += 1
+    let (
+        in_fence,
+        fence_open_line,
+        code_fences,
+        ebnf_fences,
+    ) = recur 0..len(
+        lines,
+    ) as li..ln, false as in_fence, 0 as fence_ticks, 0 as fence_open_line, 0 as code_fences, 0 as ebnf_fences {
+        if li < ln {
+            let raw = lines[li]
+            let line_no = li + 1
+            let trimmed = String::trim_start(raw)
+            if String::starts_with(trimmed, "```") {
+                let data = String::encode_utf8(trimmed)
+                let ticks = recur 0..len(data) as t..tn {
+                    if t < tn && data[t] == 96 {
+                        recur((t + 1)..tn)
+                    } else {
+                        t
                     }
                 }
-            } else if ticks >= fence_ticks && info == "" {
-                in_fence = false
-                fence_ticks = 0
-            }
-            continue
-        }
-        if in_fence {
-            continue
-        }
-        if String::starts_with(trimmed, "| **`E0") {
-            if let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
-                if Set::contains(ref code_seen, code) {
-                    Array::push(
-                        mut errors,
-                        "doc/SPEC.md:{line_no}: duplicate diagnostic code {code}",
-                    )
+                let info = match data?[ticks..len(data)] {
+                    Some(rest) -> String::trim(String::decode_utf8(rest) ?? "")
+                    None -> ""
+                }
+                if !in_fence {
+                    let (next_cf, next_ef) = if info == "" {
+                        Array::push(
+                            mut errors,
+                            "doc/SPEC.md:{line_no}: code fence missing language tag",
+                        )
+                        (code_fences, ebnf_fences)
+                    } else {
+                        let lang = match String::split_once(info, " ") {
+                            Some((first, _)) -> first
+                            None -> info
+                        }
+                        if lang == "ril" {
+                            (code_fences + 1, ebnf_fences)
+                        } else if lang == "ebnf" {
+                            (code_fences, ebnf_fences + 1)
+                        } else {
+                            (code_fences, ebnf_fences)
+                        }
+                    }
+                    recur((li + 1)..ln, true, ticks, line_no, next_cf, next_ef)
+                } else if ticks >= fence_ticks && info == "" {
+                    recur((li + 1)..ln, false, 0, fence_open_line, code_fences, ebnf_fences)
                 } else {
-                    Set::insert(mut code_seen, code)
-                    Array::push(mut codes, code)
+                    recur(
+                        (li + 1)..ln,
+                        in_fence,
+                        fence_ticks,
+                        fence_open_line,
+                        code_fences,
+                        ebnf_fences,
+                    )
                 }
             }
+            if in_fence {
+                recur(
+                    (li + 1)..ln,
+                    in_fence,
+                    fence_ticks,
+                    fence_open_line,
+                    code_fences,
+                    ebnf_fences,
+                )
+            }
+            if String::starts_with(trimmed, "| **`E0") {
+                if let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
+                    if Set::contains(ref code_seen, code) {
+                        Array::push(
+                            mut errors,
+                            "doc/SPEC.md:{line_no}: duplicate diagnostic code {code}",
+                        )
+                    } else {
+                        Set::insert(mut code_seen, code)
+                        Array::push(mut codes, code)
+                    }
+                }
+            }
+            recur(
+                (li + 1)..ln,
+                in_fence,
+                fence_ticks,
+                fence_open_line,
+                code_fences,
+                ebnf_fences,
+            )
+        } else {
+            (in_fence, fence_open_line, code_fences, ebnf_fences)
         }
     }
 
@@ -168,34 +203,32 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
 pub fn audit_std_docs(path: str, src: str) -> new []str {
     let lines = String::lines(src)
     let mut errors: []str = []
-    var prev_is_doc = false
-    var line_no = 0
-    for lines as raw {
-        line_no += 1
-        let trimmed = String::trim(raw)
-        if String::starts_with(trimmed, "--") {
-            prev_is_doc = true
-            continue
+    recur 0..len(lines) as li..ln, false as prev_is_doc {
+        if li < ln {
+            let raw = lines[li]
+            let line_no = li + 1
+            let trimmed = String::trim(raw)
+            if String::starts_with(trimmed, "--") {
+                recur((li + 1)..ln, true)
+            }
+            if String::starts_with(trimmed, "@") {
+                recur((li + 1)..ln, prev_is_doc)
+            }
+            let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
+                String::starts_with(trimmed, "pub meta fn ") ||
+                String::starts_with(trimmed, "pub type ") ||
+                String::starts_with(trimmed, "pub opaque ") ||
+                String::starts_with(trimmed, "pub linear ") ||
+                String::starts_with(trimmed, "pub eff ") ||
+                String::starts_with(trimmed, "pub let ")
+            if is_pub_decl && !prev_is_doc {
+                Array::push(
+                    mut errors,
+                    "{path}:{line_no}: public stdlib item missing leading '--' doc comment",
+                )
+            }
+            recur((li + 1)..ln, false)
         }
-        if String::starts_with(trimmed, "@") {
-            continue
-        }
-        let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
-            String::starts_with(trimmed, "pub meta fn ") ||
-            String::starts_with(trimmed, "pub proof fn ") ||
-            String::starts_with(trimmed, "pub type ") ||
-            String::starts_with(trimmed, "pub proof type ") ||
-            String::starts_with(trimmed, "pub opaque ") ||
-            String::starts_with(trimmed, "pub linear ") ||
-            String::starts_with(trimmed, "pub eff ") ||
-            String::starts_with(trimmed, "pub let ")
-        if is_pub_decl && !prev_is_doc {
-            Array::push(
-                mut errors,
-                "{path}:{line_no}: public stdlib item missing leading '--' doc comment",
-            )
-        }
-        prev_is_doc = false
     }
     errors
 }

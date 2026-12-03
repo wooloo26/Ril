@@ -265,12 +265,12 @@ impl Checker<'_> {
                         self.error(Code::E0406, arg_span, "len accepts plain or ref access");
                     }
                 }
-                let len_target = match &first {
-                    Ty::Draft(inner) => inner.as_ref(),
+                let len_target = match first.erased_base() {
+                    Ty::Draft(inner) => inner.erased_base(),
                     other => other,
                 };
                 if !matches!(
-                    len_target,
+                    &len_target,
                     Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..) | Ty::Unknown | Ty::Param(_)
                 ) && !len_target.is_set(self.hir)
                 {

@@ -13,8 +13,10 @@ use lang_syntax::{
 };
 
 use crate::ty::{
-    Adt, AdtKind, Callable, GenericValue, Member, Parameter, Ty, Value,
+    Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, GenericValue, Member, Parameter, Ty,
+    TypeRefinement, Value, ValueUnionMember,
     check::{Checker, Env, Phase, unknown_callable},
+    dbm::Place,
 };
 
 impl Checker<'_> {
@@ -45,6 +47,37 @@ impl Checker<'_> {
                 out
             }
             Type::Array(mode, item) => {
+                // If `[Name]T` has a `mode_path` resolving to a range type alias (e.g. `[Nat]T`, `[Positive]T`),
+                // dispatch it as a range-length array `[lo..hi]T` instead of a storage-mode array!
+                if let Some(mpath) = &mode.mode_path
+                    && !mode.bind_mode
+                    && let Some(mid) = self.resolve(mpath.span)
+                    && self.hir.definition(mid).kind == DefinitionKind::Type
+                {
+                    let len_ty = self.named_type(env, mpath);
+                    if let Ty::Refined(base, refs) = &len_ty
+                        && **base == Ty::Int
+                        && let Some(TypeRefinement::IntRange { lo, hi, inclusive }) = refs.first()
+                    {
+                        let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                        let elem = self.type_expr(env, *item);
+                        env.allow_domain = prev_domain;
+                        return Ty::Refined(
+                            Box::new(Ty::Array(Box::new(Member {
+                                ty: elem,
+                                mode: crate::ty::MemberMode {
+                                    variable: false,
+                                    mode: Mode::Plain,
+                                },
+                            }))),
+                            vec![TypeRefinement::ArrayLen {
+                                lo: lo.clone(),
+                                hi: hi.clone(),
+                                inclusive: *inclusive,
+                            }],
+                        );
+                    }
+                }
                 let prev_domain = std::mem::replace(&mut env.allow_domain, false);
                 let member = self.member(env, mode, *item);
                 env.allow_domain = prev_domain;
@@ -201,19 +234,162 @@ impl Checker<'_> {
                 self.unwrap_raw_ty(env, &ty, node.span)
             }
             Type::TypeSet(members) => {
-                if !env.allow_domain {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, true);
+                let evaluated: Vec<Ty> = members.iter().map(|&m| self.type_expr(env, m)).collect();
+                env.allow_domain = prev_domain;
+                if let Some((base, union_members)) = Self::try_homogeneous_value_union(&evaluated) {
+                    Ty::Refined(
+                        Box::new(base),
+                        vec![TypeRefinement::ValueUnion(union_members)],
+                    )
+                } else if !env.allow_domain {
                     self.error(
                         Code::E0318,
                         node.span,
-                        "closed type set is only valid as a generic domain bound or compile-time type value",
+                        "untagged union is only valid for homogeneous value literals/ranges or generic domain bounds",
                     );
                     Ty::Unknown
                 } else {
-                    let evaluated: Vec<Ty> =
-                        members.iter().map(|&m| self.type_expr(env, m)).collect();
                     Ty::make_domain(self.hir, evaluated)
                 }
             }
+            Type::Refined(base_id, preds) => {
+                let base_ty = self.type_expr(env, *base_id);
+                let mut refinements = Vec::new();
+                for pred in preds {
+                    match pred {
+                        syntax::RefinementPred::Named(path) => {
+                            if let Some(tf_id) = self.hir.resolve_static_proof_guard(path) {
+                                if matches!(base_ty, Ty::TypeValue(_)) {
+                                    // Kind-level refinement `Type |> Check`
+                                    let _ = tf_id;
+                                    continue;
+                                }
+                                let angle_args = path
+                                    .segments
+                                    .last()
+                                    .map(|s| s.arguments.as_slice())
+                                    .unwrap_or(&[]);
+                                self.check_static_proof_args(
+                                    env, tf_id, angle_args, path.span, &base_ty,
+                                );
+                                let value_args = self
+                                    .extract_static_proof_angle_args(tf_id, angle_args)
+                                    .unwrap_or_default();
+                                refinements.push(TypeRefinement::NamedGuard {
+                                    tf_id,
+                                    file: env.file,
+                                    value_args,
+                                    span: path.span,
+                                });
+                            } else {
+                                self.error(
+                                    Code::E0306,
+                                    path.span,
+                                    "refinement predicate must be a boolean type function",
+                                );
+                            }
+                        }
+                        syntax::RefinementPred::Expr(expr) => {
+                            let mut pred_env = env.clone();
+                            pred_env.phase = Phase::TypeEval;
+                            pred_env.shadow = true;
+                            let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
+                            refinements.push(TypeRefinement::ExprGuard {
+                                file: env.file,
+                                expr: *expr,
+                                span: self.ast(env.file).expr(*expr).span,
+                            });
+                        }
+                    }
+                }
+                Ty::with_refinements(base_ty, refinements)
+            }
+            Type::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                Ty::Refined(
+                    Box::new(Ty::Int),
+                    vec![TypeRefinement::IntRange {
+                        lo,
+                        hi,
+                        inclusive: *inclusive,
+                    }],
+                )
+            }
+            Type::SizedArray { storage, len, elem } => {
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let member = self.member(env, storage, *elem);
+                env.allow_domain = prev_domain;
+                if member.mode.variable {
+                    self.error(Code::E0356, node.span, "array elements cannot be var");
+                }
+                let array_base = Ty::Array(Box::new(member));
+                match len {
+                    syntax::ArrayLen::Expr(e) => {
+                        let bound = self.resolve_bound_expr(env, *e);
+                        if let BoundExpr::Const(c) = &bound
+                            && *c < 0
+                        {
+                            self.error(
+                                Code::E0323,
+                                self.ast(env.file).expr(*e).span,
+                                "array length must be non-negative",
+                            );
+                        }
+                        Ty::Refined(
+                            Box::new(array_base),
+                            vec![TypeRefinement::ArrayLen {
+                                lo: Some(bound.clone()),
+                                hi: Some(bound),
+                                inclusive: true,
+                            }],
+                        )
+                    }
+                    syntax::ArrayLen::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } => {
+                        let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                        let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                        Ty::Refined(
+                            Box::new(array_base),
+                            vec![TypeRefinement::ArrayLen {
+                                lo,
+                                hi,
+                                inclusive: *inclusive,
+                            }],
+                        )
+                    }
+                    syntax::ArrayLen::PatternBinding(_) | syntax::ArrayLen::PatternWildcard => {
+                        array_base
+                    }
+                }
+            }
+            Type::Literal(lit) => match super::super::literal(lit) {
+                Ok(val)
+                    if matches!(
+                        val,
+                        Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Bytes(_)
+                    ) =>
+                {
+                    Ty::Literal(val)
+                }
+                _ => {
+                    self.error(
+                        Code::E0318,
+                        node.span,
+                        "only bool, int, str, and bytes literals are valid singleton types",
+                    );
+                    Ty::Unknown
+                }
+            },
+            Type::StaticExpr(expr) => self.resolve_static_expr_type(env, *expr, node.span),
             Type::Mapped {
                 storage,
                 pattern,
@@ -400,11 +576,20 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
-                    StdType::KeyOf => {
+                    StdType::KeyOf
+                    | StdType::Len
+                    | StdType::Pre
+                    | StdType::Has
+                    | StdType::IsNonNaN
+                    | StdType::IsFinite
+                    | StdType::AllInBounds => {
                         self.error(
                             Code::E0306,
                             path.span,
-                            "KeyOf is only valid as a static proof/check guard",
+                            format!(
+                                "{} is an erased static type function, not a data type",
+                                last.name.value
+                            ),
                         );
                         return Ty::Unknown;
                     }
@@ -427,6 +612,15 @@ impl Checker<'_> {
         };
         let def = self.hir.definition(id);
         if def.kind == DefinitionKind::Generic {
+            if self.hir.is_erased_index(id) {
+                return Ty::Refined(
+                    Box::new(Ty::Int),
+                    vec![TypeRefinement::SingletonExpr(BoundExpr::Place(
+                        Place::local(id),
+                        0,
+                    ))],
+                );
+            }
             return env
                 .generics
                 .get(&id)
@@ -435,6 +629,40 @@ impl Checker<'_> {
                     _ => None,
                 })
                 .unwrap_or(Ty::Param(id));
+        }
+        if matches!(def.kind, DefinitionKind::Local | DefinitionKind::Constant) {
+            if let Some(val) = self.static_constant_value(id).cloned()
+                && matches!(
+                    val,
+                    Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Bytes(_)
+                )
+            {
+                return Ty::Literal(val);
+            }
+            let local_ty = self
+                .bindings
+                .get(&id)
+                .map(|t| self.normalize(t).erased_base())
+                .unwrap_or(Ty::Int);
+            if matches!(local_ty, Ty::Int) {
+                return Ty::Refined(
+                    Box::new(Ty::Int),
+                    vec![TypeRefinement::SingletonExpr(BoundExpr::Place(
+                        Place::local(id),
+                        0,
+                    ))],
+                );
+            }
+            if matches!(local_ty, Ty::Bool) {
+                return Ty::Refined(
+                    Box::new(Ty::Bool),
+                    vec![TypeRefinement::SingletonExpr(BoundExpr::Place(
+                        Place::local(id),
+                        0,
+                    ))],
+                );
+            }
+            return local_ty;
         }
         let Some(stmt) = def.stmt else {
             return Ty::Unknown;
@@ -447,7 +675,49 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         };
-        if matches!(decl.definition, TypeDefinition::Function(_, _)) && self.is_bool_proof_tf(id) {
+        if matches!(
+            decl.definition,
+            TypeDefinition::Function(_, _) | TypeDefinition::BuiltinFunction(_, _)
+        ) && self.is_value_type_fn(id)
+        {
+            let value_param_count = match &decl.definition {
+                TypeDefinition::Function(ps, _) | TypeDefinition::BuiltinFunction(ps, _) => ps
+                    .iter()
+                    .filter(|p| !p.bound.is_empty() || !p.guards.is_empty())
+                    .count(),
+                _ => 0,
+            };
+            let supplied_args = last.arguments.len();
+            if supplied_args >= value_param_count && value_param_count > 0 {
+                let mut eval_env = env.clone();
+                eval_env.phase = Phase::TypeEval;
+                eval_env.shadow = true;
+                let ret_ty = self.check_inline_value_tf_call(&mut eval_env, id, path);
+                let ret_norm = self.normalize(&ret_ty);
+                if matches!(ret_norm, Ty::Bool) {
+                    let pred = self.build_bool_singleton_pred(env, id, &last.arguments);
+                    return Ty::Refined(
+                        Box::new(Ty::Bool),
+                        vec![TypeRefinement::BoolSingleton {
+                            file: env.file,
+                            pred,
+                        }],
+                    );
+                }
+                if matches!(ret_norm, Ty::Int) {
+                    if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ProofLen)
+                        && let [syntax::GenericArg::Value(arg_e)] = last.arguments.as_slice()
+                        && let Some(place) = self.resolve_place(env, *arg_e)
+                    {
+                        return Ty::Refined(
+                            Box::new(Ty::Int),
+                            vec![TypeRefinement::SingletonExpr(BoundExpr::Len(place, 0))],
+                        );
+                    }
+                    return Ty::Int;
+                }
+                return ret_norm;
+            }
             let full_name = path
                 .segments
                 .iter()
@@ -695,5 +965,276 @@ impl Checker<'_> {
             }
         }
         Ty::Unknown
+    }
+
+    fn try_homogeneous_value_union(members: &[Ty]) -> Option<(Ty, Vec<ValueUnionMember>)> {
+        if members.is_empty() {
+            return None;
+        }
+        let mut base: Option<Ty> = None;
+        let mut out = Vec::new();
+        for ty in members {
+            match ty {
+                Ty::Literal(val) => {
+                    let b = Ty::literal_base(val);
+                    if !matches!(b, Ty::Bool | Ty::Int | Ty::Str | Ty::Bytes) {
+                        return None;
+                    }
+                    if let Some(prev) = &base {
+                        if *prev != b {
+                            return None;
+                        }
+                    } else {
+                        base = Some(b);
+                    }
+                    out.push(ValueUnionMember::Literal(val.clone()));
+                }
+                Ty::Refined(inner, refs)
+                    if **inner == Ty::Int
+                        && refs.len() == 1
+                        && let Some(TypeRefinement::IntRange { lo, hi, inclusive }) =
+                            refs.first() =>
+                {
+                    if let Some(prev) = &base {
+                        if *prev != Ty::Int {
+                            return None;
+                        }
+                    } else {
+                        base = Some(Ty::Int);
+                    }
+                    out.push(ValueUnionMember::IntRange {
+                        lo: lo.clone(),
+                        hi: hi.clone(),
+                        inclusive: *inclusive,
+                    });
+                }
+                Ty::Refined(inner, refs)
+                    if refs.len() == 1
+                        && let Some(TypeRefinement::ValueUnion(sub)) = refs.first() =>
+                {
+                    if let Some(prev) = &base {
+                        if *prev != **inner {
+                            return None;
+                        }
+                    } else {
+                        base = Some((**inner).clone());
+                    }
+                    out.extend(sub.iter().cloned());
+                }
+                _ => return None,
+            }
+        }
+        base.map(|b| (b, out))
+    }
+
+    pub(in crate::ty) fn resolve_bound_expr(
+        &mut self,
+        env: &Env,
+        expr: syntax::ExprId,
+    ) -> BoundExpr {
+        let mut check_env = env.clone();
+        check_env.phase = Phase::TypeEval;
+        check_env.shadow = true;
+        let _ = self.expect(&mut check_env, expr, &Ty::Int);
+        self.lower_bound_expr(env, expr)
+    }
+
+    pub(in crate::ty) fn lower_bound_expr(&self, env: &Env, expr: syntax::ExprId) -> BoundExpr {
+        use num_traits::ToPrimitive;
+        let ast = self.ast(env.file);
+        let node = ast.expr(expr);
+        if let Some(Value::Int(n)) = self.static_values.get(&node.span)
+            && let Some(c) = n.to_i128()
+        {
+            return BoundExpr::Const(c);
+        }
+        match &node.value {
+            syntax::Expr::Literal(lit) => {
+                if let Ok(Value::Int(n)) = super::super::literal(lit)
+                    && let Some(c) = n.to_i128()
+                {
+                    return BoundExpr::Const(c);
+                }
+            }
+            syntax::Expr::Unary { op, value } if op.value == "-" => {
+                if let BoundExpr::Const(c) = self.lower_bound_expr(env, *value)
+                    && let Some(neg) = c.checked_neg()
+                {
+                    return BoundExpr::Const(neg);
+                }
+            }
+            syntax::Expr::Path(path) => {
+                if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+                    && let Some(place) = self.resolve_place(env, inner_arg)
+                {
+                    return BoundExpr::EntryLen(place, 0);
+                }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                    if intr == lang_hir::Intrinsic::ProofLen
+                        && let [arg] = val_args.as_slice()
+                        && let Some(place) = self.resolve_place(env, *arg)
+                    {
+                        return BoundExpr::Len(place, 0);
+                    }
+                    if intr == lang_hir::Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                        && let Some(place) = self.resolve_place(env, *arg)
+                    {
+                        return BoundExpr::EntryVal(place, 0);
+                    }
+                }
+                if let Some(id) = self.resolve(path.span) {
+                    if let Some(Value::Int(n)) = self.static_constant_value(id)
+                        && let Some(c) = n.to_i128()
+                    {
+                        return BoundExpr::Const(c);
+                    }
+                    if matches!(
+                        self.hir.definition(id).kind,
+                        DefinitionKind::Local | DefinitionKind::Generic
+                    ) {
+                        return BoundExpr::Place(Place::local(id), 0);
+                    }
+                }
+            }
+            syntax::Expr::Member { safe: false, .. } => {
+                if let Some(place) = self.resolve_place(env, expr) {
+                    return BoundExpr::Place(place, 0);
+                }
+            }
+            syntax::Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.lower_bound_expr(env, *left);
+                let r = self.lower_bound_expr(env, *right);
+                match (op.value.as_str(), l, r) {
+                    ("+", BoundExpr::Const(a), BoundExpr::Const(b)) => {
+                        if let Some(s) = a.checked_add(b) {
+                            return BoundExpr::Const(s);
+                        }
+                    }
+                    ("-", BoundExpr::Const(a), BoundExpr::Const(b)) => {
+                        if let Some(s) = a.checked_sub(b) {
+                            return BoundExpr::Const(s);
+                        }
+                    }
+                    ("+", BoundExpr::Place(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::Place(p, o)) => {
+                        if let Some(s) = o.checked_add(c) {
+                            return BoundExpr::Place(p, s);
+                        }
+                    }
+                    ("-", BoundExpr::Place(p, o), BoundExpr::Const(c)) => {
+                        if let Some(s) = o.checked_sub(c) {
+                            return BoundExpr::Place(p, s);
+                        }
+                    }
+                    ("+", BoundExpr::Len(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::Len(p, o)) => {
+                        if let Some(s) = o.checked_add(c) {
+                            return BoundExpr::Len(p, s);
+                        }
+                    }
+                    ("-", BoundExpr::Len(p, o), BoundExpr::Const(c)) => {
+                        if let Some(s) = o.checked_sub(c) {
+                            return BoundExpr::Len(p, s);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        BoundExpr::Expr(env.file, expr)
+    }
+
+    fn resolve_static_expr_type(&mut self, env: &Env, expr: syntax::ExprId, span: Span) -> Ty {
+        let mut eval_env = env.clone();
+        eval_env.phase = Phase::TypeEval;
+        eval_env.shadow = true;
+        let expr_ty = self.expr(&mut eval_env, expr, None);
+        let norm = self.normalize(&expr_ty).erased_base();
+        match norm {
+            Ty::Int => {
+                let bound = self.lower_bound_expr(env, expr);
+                if let BoundExpr::Const(c) = bound {
+                    Ty::Literal(Value::Int(c.into()))
+                } else {
+                    Ty::Refined(
+                        Box::new(Ty::Int),
+                        vec![TypeRefinement::SingletonExpr(bound)],
+                    )
+                }
+            }
+            Ty::Bool => Ty::Refined(
+                Box::new(Ty::Bool),
+                vec![TypeRefinement::BoolSingleton {
+                    file: env.file,
+                    pred: BoolSingletonPred::Expr(expr),
+                }],
+            ),
+            Ty::Str | Ty::Bytes => {
+                if let Some(val) = self.eval_root(&eval_env, expr, false)
+                    && matches!(val, Value::Str(_) | Value::Bytes(_))
+                {
+                    Ty::Literal(val)
+                } else {
+                    norm
+                }
+            }
+            Ty::Unknown => Ty::Unknown,
+            _ => {
+                self.error(
+                    Code::E0318,
+                    span,
+                    "parenthesized static expression type must evaluate to int, bool, str, or bytes",
+                );
+                Ty::Unknown
+            }
+        }
+    }
+
+    fn build_bool_singleton_pred(
+        &self,
+        env: &Env,
+        tf_id: DefinitionId,
+        angle_args: &[syntax::GenericArg],
+    ) -> BoolSingletonPred {
+        match self.hir.intrinsic(tf_id) {
+            Some(lang_hir::Intrinsic::HasKey) => {
+                if let [
+                    syntax::GenericArg::Value(c_e),
+                    syntax::GenericArg::Value(k_e),
+                ] = angle_args
+                    && let Some(c_place) = self.resolve_place(env, *c_e)
+                {
+                    return BoolSingletonPred::Has {
+                        container: c_place,
+                        key: *k_e,
+                    };
+                }
+            }
+            Some(lang_hir::Intrinsic::FloatIsFinite) => {
+                if let [syntax::GenericArg::Value(x_e)] = angle_args
+                    && let Some(x_place) = self.resolve_place(env, *x_e)
+                {
+                    return BoolSingletonPred::IsFinite(x_place);
+                }
+            }
+            Some(lang_hir::Intrinsic::FloatIsNonNaN) => {
+                if let [syntax::GenericArg::Value(x_e)] = angle_args
+                    && let Some(x_place) = self.resolve_place(env, *x_e)
+                {
+                    return BoolSingletonPred::IsNonNaN(x_place);
+                }
+            }
+            _ => {}
+        }
+        let value_args = angle_args
+            .iter()
+            .map(|a| match a {
+                syntax::GenericArg::Value(e) => Some(*e),
+                _ => None,
+            })
+            .collect();
+        BoolSingletonPred::Named { tf_id, value_args }
     }
 }

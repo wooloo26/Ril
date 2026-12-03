@@ -8,8 +8,11 @@ eff Emit {
 }
 
 fn emit_squares(nums: []int) @Emit -> () {
-    for nums as n {
-        Emit::emit(Calc::square(n))
+    recur 0..len(nums) as i..end {
+        if i < end {
+            Emit::emit(Calc::square(nums[i]))
+            recur((i + 1)..end)
+        }
     }
 }
 

@@ -119,10 +119,6 @@ where
     type Lower = ()
 }
 
--- @case fallback_transfer_rejected_in_hir compile-fail E0710
-fn test(x: ?int) -> int { x ?? return 0 }
--- ^ E0710
-
 -- @case missing_main compile-fail E0903 unit=bin
 fn helper() -> int { 1 }
 

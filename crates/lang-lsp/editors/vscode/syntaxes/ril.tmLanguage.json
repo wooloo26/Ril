@@ -144,7 +144,7 @@
       "patterns": [
         {
           "name": "keyword.control.ril",
-          "match": "\\b(?:as|break|continue|defer|else|for|if|match|return|typeof|use|where|while|with)\\b"
+          "match": "\\b(?:as|defer|else|if|match|recur|return|typeof|use|where|with)\\b"
         },
         {
           "name": "storage.type.ril",
@@ -152,7 +152,7 @@
         },
         {
           "name": "storage.modifier.ril",
-          "match": "\\^mut\\b|&(?:\\^mut|capture|return|up)\\b|\\b(?:infer|meta|mut|new|pkg|proof|pub|ref|via)\\b|\\b(?:opaque|linear)\\b(?=\\s+(?:linear\\s+)?type\\b)"
+          "match": "\\^mut\\b|&(?:\\^mut|capture|return|up)\\b|\\b(?:infer|meta|mut|new|pkg|pub|ref|via)\\b|\\b(?:opaque|linear)\\b(?=\\s+(?:linear\\s+)?type\\b)"
         },
         {
           "name": "constant.language.boolean.ril",

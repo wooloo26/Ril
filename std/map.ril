@@ -1,8 +1,7 @@
 -- Standard Map module: minimal map primitives plus self-hosted Ril operations.
 
 use std/array
-use std/core::Some
-use std/proof::SameLen
+use std/core::(Len, SameLen, Some, len)
 
 -- Inserts or overwrites the entry for `key` with `value` in `map`.
 pub fn insert<K, V>(mut map: [K: via V], key: K, via value: V) -> () {
@@ -18,7 +17,7 @@ pub fn replace<K, V>(mut map: [K: via V], key: K, via value: V) -> new ?V
 pub fn remove<K, V>(mut map: [K: via V], key: K) -> new ?V
 
 -- Removes and returns the last inserted `(key, value)` entry from `map`, or `None` if empty.
--- Supports draining maps holding must-consume values in a `while let` loop.
+-- Supports draining maps holding must-consume values in a `recur` loop.
 pub fn pop_entry<K, V>(mut map: [K: via V]) -> new ?(K, V)
 
 -- Reports whether `map` contains an entry for `key`.
@@ -29,20 +28,25 @@ pub fn contains<K, V>(via map: [K: via V], key: K) -> bool
 -- Supports maps holding must-consume values without copying or projecting entries.
 pub fn keys<K, V>(via map: [K: via V]) &return(map) -> new []K |> SameLen<map>
 
+-- Returns a new array of all `(key, value)` entries in `map` in insertion order.
+pub fn entries<K, V>(via map: [K: V]) &return(map) -> new [](K, V) |> SameLen<map>
+
 -- Returns a new array of all values in `map` in insertion order.
 pub fn values<K, V>(via map: [K: V]) &return(map) -> new []V |> SameLen<map> {
+    let es = entries(map)
     let mut out: []V = []
-    for map as (_, v) {
-        Array::push(mut out, v)
-    }
-    out
-}
-
--- Returns a new array of all `(key, value)` entries in `map` in insertion order.
-pub fn entries<K, V>(via map: [K: V]) &return(map) -> new [](K, V) |> SameLen<map> {
-    let mut out: [](K, V) = []
-    for map as (k, v) {
-        Array::push(mut out, (k, v))
+    recur 0..len(es) as i..n
+    where
+        (Len<out> == i)
+        (i <= n)
+        (n == Len<map>)
+    {
+        if i < n {
+            let (k, fallback_v) = es[i]
+            let v = map?[k] ?? fallback_v
+            Array::push(mut out, v)
+            recur((i + 1)..n)
+        }
     }
     out
 }
@@ -50,27 +54,42 @@ pub fn entries<K, V>(via map: [K: V]) &return(map) -> new [](K, V) |> SameLen<ma
 -- Builds a new map from an array of `(key, value)` pairs (later duplicates overwrite earlier ones).
 pub fn from_entries<K, V>(via pairs: [](K, V)) &return(pairs) -> new [K: V] {
     let mut out: [K: V] = [:]
-    for pairs as (k, v) {
-        out[k] = v
+    recur 0..len(pairs) as i..n {
+        if i < n {
+            let (k, v) = pairs[i]
+            out[k] = v
+            recur((i + 1)..n)
+        }
     }
     out
 }
 
 -- Returns a new map with the same keys and each value transformed by `f`.
 pub fn map_values<K, V, U>(via map: [K: V], via f: fn(V) @& -> U) -> new [K: U] {
+    let es = entries(map)
     let mut out: [K: U] = [:]
-    for map as (k, v) {
-        out[k] = f(v)
+    recur 0..len(es) as i..n {
+        if i < n {
+            let (k, v) = es[i]
+            out[k] = f(v)
+            recur((i + 1)..n)
+        }
     }
     out
 }
 
 -- Returns a new map containing only entries for which `pred(k, v)` returns `true`.
 pub fn filter<K, V>(via map: [K: V], via pred: fn(K, V) @& -> bool) &return(map) -> new [K: V] {
+    let es = entries(map)
     let mut out: [K: V] = [:]
-    for map as (k, v) {
-        if pred(k, v) {
-            out[k] = v
+    recur 0..len(es) as i..n {
+        if i < n {
+            let (k, fallback_v) = es[i]
+            let v = map?[k] ?? fallback_v
+            if pred(k, v) {
+                out[k] = v
+            }
+            recur((i + 1)..n)
         }
     }
     out
@@ -79,21 +98,49 @@ pub fn filter<K, V>(via map: [K: V], via pred: fn(K, V) @& -> bool) &return(map)
 -- Returns a new map combining `base` and `overrides`, with `overrides` taking precedence on shared keys.
 pub fn merge<K, V>(via base: [K: V], via overrides: [K: V]) &return(base, overrides) -> new [K: V] {
     let mut out: [K: V] = [:]
-    for base as (k, v) {
-        out[k] = v
+    let base_entries = entries(base)
+    recur 0..len(base_entries) as i..n {
+        if i < n {
+            let (k, fallback_v) = base_entries[i]
+            let v = base?[k] ?? fallback_v
+            out[k] = v
+            recur((i + 1)..n)
+        }
     }
-    for overrides as (k, v) {
-        out[k] = v
+    let override_entries = entries(overrides)
+    recur 0..len(override_entries) as i..n {
+        if i < n {
+            let (k, fallback_v) = override_entries[i]
+            let v = overrides?[k] ?? fallback_v
+            out[k] = v
+            recur((i + 1)..n)
+        }
     }
     out
 }
 
 -- Removes every entry from `map` in place without allocating an intermediate key array.
 pub fn clear<K, V>(mut map: [K: via V]) -> () {
-    while let Some(_) = pop_entry(mut map) {}
+    recur {
+        if let Some(_) = pop_entry(mut map) {
+            recur()
+        }
+    }
 }
 
 -- Returns the value stored under `key` in `map`, or `fallback` if absent.
 pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V) &return(map, fallback) -> infer V {
     map?[key] ?? fallback
+}
+
+-- Calls `f(k, v)` for each entry of `map` in insertion order.
+pub fn each<K, V>(map: [K: V], via f: fn(K, V) @& -> ()) -> () {
+    let es = entries(map)
+    recur 0..len(es) as i..n {
+        if i < n {
+            let (k, v) = es[i]
+            f(k, v)
+            recur((i + 1)..n)
+        }
+    }
 }

@@ -10,12 +10,18 @@ use std/string
 use pkg/model
 
 fn has_backend(profile: Model::Profile, name: str) -> bool {
-    for profile.backends as b {
-        if b == name {
-            return true
+    let backends = profile.backends
+    recur 0..len(backends) as i..n {
+        if i < n {
+            if backends[i] == name {
+                true
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
         }
     }
-    false
 }
 
 fn contains_code(text: str, code: str) -> bool {
@@ -74,103 +80,113 @@ fn run_compile_fail_wave(
     let total = len(cases)
     let mut active_children: []Process::Child = []
     defer {
-        while let Some(child) = Array::pop(mut active_children) {
-            Process::cleanup_child(child)
+        recur {
+            if let Some(child) = Array::pop(mut active_children) {
+                Process::cleanup_child(child)
+                recur()
+            }
         }
     }
     let mut wave_cases: []Model::CompileFailCase = []
-    var cursor = start
-    var spawned = 0
-    while cursor >= 0 && cursor < total && spawned < max_workers {
-        let c = cases[cursor]
-        cursor += 1
-        let fname = Path::join(tmp_root, "cf_{cursor}.ril")
-        match Fs::write_text(fname, c.code) {
-            Ok() -> ()
-            Err(e) -> {
-                Array::push(
-                    mut outcomes,
-                    make_outcome(c.case_id, c.tier, "fail", "write failed: {e}"),
-                )
-                continue
+    let cursor = recur start as cursor, 0 as spawned {
+        if cursor >= 0 && cursor < total && spawned < max_workers {
+            let c = cases[cursor]
+            let next_cursor = cursor + 1
+            let fname = Path::join(tmp_root, "cf_{next_cursor}.ril")
+            match Fs::write_text(fname, c.code) {
+                Ok() -> {
+                    let args: []str = {
+                        let mut a: []str = ["check", "--unit", c.unit]
+                        if c.stage != "" && profile.stages {
+                            Array::push(mut a, "--stage")
+                            Array::push(mut a, c.stage)
+                        }
+                        if opt_stack_promote && profile.stack_promote {
+                            Array::push(mut a, "--opt-stack-promote")
+                        }
+                        Array::push(mut a, fname)
+                        a
+                    }
+                    let cmd = Process::Command::(
+                        .{
+                            program: ril_bin,
+                            args,
+                            timeout_ms: Some(15000),
+                        },
+                    )
+                    match Process::spawn(cmd) {
+                        Ok(child) -> {
+                            Array::push(mut active_children, child)
+                            Array::push(mut wave_cases, c)
+                            recur(next_cursor, spawned + 1)
+                        }
+                        Err(e) -> {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(c.case_id, c.tier, "fail", "spawn failed: {e}"),
+                            )
+                            recur(next_cursor, spawned)
+                        }
+                    }
+                }
+                Err(e) -> {
+                    Array::push(
+                        mut outcomes,
+                        make_outcome(c.case_id, c.tier, "fail", "write failed: {e}"),
+                    )
+                    recur(next_cursor, spawned)
+                }
             }
-        }
-        let args: []str = {
-            let mut a: []str = ["check", "--unit", c.unit]
-            if c.stage != "" && profile.stages {
-                Array::push(mut a, "--stage")
-                Array::push(mut a, c.stage)
-            }
-            if opt_stack_promote && profile.stack_promote {
-                Array::push(mut a, "--opt-stack-promote")
-            }
-            Array::push(mut a, fname)
-            a
-        }
-        let cmd = Process::Command::(
-            .{
-                program: ril_bin,
-                args,
-                timeout_ms: Some(15000),
-            },
-        )
-        match Process::spawn(cmd) {
-            Ok(child) -> {
-                Array::push(mut active_children, child)
-                Array::push(mut wave_cases, c)
-                spawned += 1
-            }
-            Err(e) -> {
-                Array::push(
-                    mut outcomes,
-                    make_outcome(c.case_id, c.tier, "fail", "spawn failed: {e}"),
-                )
-            }
+        } else {
+            cursor
         }
     }
     -- Drain every spawned linear `Child` handle via `Array::pop` (statically proved zero leaks).
-    while let Some(child) = Array::pop(mut active_children) {
-        match Array::pop(mut wave_cases) {
-            Some(c) -> {
-                match Process::wait(child, Some(15000)) {
-                    Ok(out) -> {
-                        let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
-                        if out.status == 0 {
+    recur {
+        if let Some(child) = Array::pop(mut active_children) {
+            match Array::pop(mut wave_cases) {
+                Some(c) -> {
+                    match Process::wait(child, Some(15000)) {
+                        Ok(out) -> {
+                            let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
+                            if out.status == 0 {
+                                Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "expected compile failure {c.expect_code}, but check succeeded",
+                                    ),
+                                )
+                            } else if !contains_code(combined, c.expect_code) {
+                                Array::push(
+                                    mut outcomes,
+                                    make_outcome(
+                                        c.case_id,
+                                        c.tier,
+                                        "fail",
+                                        "expected diagnostic {c.expect_code} not found in output",
+                                    ),
+                                )
+                            } else {
+                                Array::push(
+                                    mut outcomes,
+                                    make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
+                                )
+                            }
+                        }
+                        Err(e) -> {
                             Array::push(
                                 mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "expected compile failure {c.expect_code}, but check succeeded",
-                                ),
-                            )
-                        } else if !contains_code(combined, c.expect_code) {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "expected diagnostic {c.expect_code} not found in output",
-                                ),
-                            )
-                        } else {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
+                                make_outcome(c.case_id, c.tier, "fail", "wait failed: {e}"),
                             )
                         }
                     }
-                    Err(e) -> {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(c.case_id, c.tier, "fail", "wait failed: {e}"),
-                        )
-                    }
                 }
+                None -> Process::cleanup_child(child)
             }
-            None -> Process::cleanup_child(child)
+            recur()
         }
     }
     cursor
@@ -193,12 +209,11 @@ pub fn run_compile_fail_batch(
 
     let max_workers = if jobs < 1 { 1 } else { jobs }
     let mut outcomes: []Model::Outcome = []
-    var cursor = 0
     let total = len(cases)
 
-    while cursor >= 0 && cursor < total {
-        cursor =
-            run_compile_fail_wave(
+    recur 0 as cursor {
+        if cursor >= 0 && cursor < total {
+            let next = run_compile_fail_wave(
                 ril_bin,
                 profile,
                 cases,
@@ -208,6 +223,8 @@ pub fn run_compile_fail_batch(
                 opt_stack_promote,
                 mut outcomes,
             )
+            recur(next)
+        }
     }
     outcomes
 }
@@ -220,60 +237,71 @@ pub fn run_behavior_cases(
     opt_stack_promote: bool,
 ) @io -> new []Model::Outcome {
     let mut outcomes: []Model::Outcome = []
-    for cases as c {
-        let backends: []str = {
-            let mut bs: []str = []
-            if has_backend(profile, "jit") {
-                Array::push(mut bs, "jit")
-            }
-            if has_backend(profile, "aot") {
-                Array::push(mut bs, "aot")
-            }
-            bs
-        }
-        var first_stdout = ""
-        var failed_reason = ""
-        for backends as backend {
-            let args: []str = {
-                let mut a: []str = ["run", "--backend", backend]
-                if opt_stack_promote && profile.stack_promote {
-                    Array::push(mut a, "--opt-stack-promote")
+    recur 0..len(cases) as ci..cn {
+        if ci < cn {
+            let c = cases[ci]
+            let backends: []str = {
+                let mut bs: []str = []
+                if has_backend(profile, "jit") {
+                    Array::push(mut bs, "jit")
                 }
-                Array::push(mut a, c.path)
-                a
-            }
-            match run_cmd(ril_bin, args, None, c.gc_stress && profile.gc_stress) {
-                Ok(out) -> {
-                    let stdout_s = normalize_newlines(Process::stdout_text(ref out))
-                    if out.status != 0 {
-                        let err_s = Process::stderr_text(ref out)
-                        failed_reason = "{backend} exited with {out.status}: {String::trim(err_s)}"
-                        break
-                    }
-                    if c.expect_stdout != "" && !String::contains(stdout_s, c.expect_stdout) {
-                        failed_reason = "{backend} stdout missing expected '{c.expect_stdout}'"
-                        break
-                    }
-                    if first_stdout == "" {
-                        first_stdout = stdout_s
-                    } else if stdout_s != first_stdout {
-                        failed_reason = "JIT/AOT stdout divergence on {c.case_id}"
-                        break
-                    }
+                if has_backend(profile, "aot") {
+                    Array::push(mut bs, "aot")
                 }
-                Err(e) -> {
-                    failed_reason = "{backend} invocation failed: {e}"
-                    break
+                bs
+            }
+            let (
+                first_stdout,
+                failed_reason,
+            ) = recur 0..len(backends) as bi..bn, "" as first_stdout {
+                if bi < bn {
+                    let backend = backends[bi]
+                    let args: []str = {
+                        let mut a: []str = ["run", "--backend", backend]
+                        if opt_stack_promote && profile.stack_promote {
+                            Array::push(mut a, "--opt-stack-promote")
+                        }
+                        Array::push(mut a, c.path)
+                        a
+                    }
+                    match run_cmd(ril_bin, args, None, c.gc_stress && profile.gc_stress) {
+                        Ok(out) -> {
+                            let stdout_s = normalize_newlines(Process::stdout_text(ref out))
+                            if out.status != 0 {
+                                let err_s = Process::stderr_text(ref out)
+                                (
+                                    first_stdout,
+                                    "{backend} exited with {out.status}: {String::trim(err_s)}",
+                                )
+                            } else if c.expect_stdout != "" &&
+                                !String::contains(stdout_s, c.expect_stdout) {
+                                (
+                                    first_stdout,
+                                    "{backend} stdout missing expected '{c.expect_stdout}'",
+                                )
+                            } else if first_stdout == "" {
+                                recur((bi + 1)..bn, stdout_s)
+                            } else if stdout_s != first_stdout {
+                                (first_stdout, "JIT/AOT stdout divergence on {c.case_id}")
+                            } else {
+                                recur((bi + 1)..bn, first_stdout)
+                            }
+                        }
+                        Err(e) -> (first_stdout, "{backend} invocation failed: {e}")
+                    }
+                } else {
+                    (first_stdout, "")
                 }
             }
-        }
-        if failed_reason == "" {
-            Array::push(
-                mut outcomes,
-                make_outcome(c.case_id, c.tier, "pass", "", "", first_stdout),
-            )
-        } else {
-            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", failed_reason))
+            if failed_reason == "" {
+                Array::push(
+                    mut outcomes,
+                    make_outcome(c.case_id, c.tier, "pass", "", "", first_stdout),
+                )
+            } else {
+                Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", failed_reason))
+            }
+            recur((ci + 1)..cn)
         }
     }
     outcomes
@@ -342,43 +370,53 @@ fn run_inspect_case(
         }
         None -> return make_outcome(c.case_id, c.tier, "fail", "inspect JSON missing 'symbols'")
     }
-    for c.inspect_checks as expect {
-        var found = false
-        for items as item {
-            let sym_name = match Json::get(item, "sym") {
-                Some(v) -> Json::as_str(v) ?? ""
-                None -> match Json::get(item, "name") {
-                    Some(v2) -> Json::as_str(v2) ?? ""
-                    None -> ""
+    let checks = c.inspect_checks
+    recur 0..len(checks) as ci..cn {
+        if ci < cn {
+            let expect = checks[ci]
+            let found = recur 0..len(items) as ii..item_n {
+                if ii < item_n {
+                    let item = items[ii]
+                    let sym_name = match Json::get(item, "sym") {
+                        Some(v) -> Json::as_str(v) ?? ""
+                        None -> match Json::get(item, "name") {
+                            Some(v2) -> Json::as_str(v2) ?? ""
+                            None -> ""
+                        }
+                    }
+                    if sym_name == expect.symbol {
+                        if let Some(m) = check_bool_field(item, "pure", expect.pure) {
+                            return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                        }
+                        if let Some(m) = check_bool_field(item, "total", expect.total) {
+                            return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                        }
+                        if let Some(m) = check_bool_field(item, "may_panic", expect.may_panic) {
+                            return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                        }
+                        if let Some(m) = check_bool_field(item, "may_abort", expect.may_abort) {
+                            return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                        }
+                        if let Some(m) = check_bool_field(item, "may_diverge", expect.may_diverge) {
+                            return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                        }
+                        true
+                    } else {
+                        recur((ii + 1)..item_n)
+                    }
+                } else {
+                    false
                 }
             }
-            if sym_name == expect.symbol {
-                found = true
-                if let Some(m) = check_bool_field(item, "pure", expect.pure) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "total", expect.total) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "may_panic", expect.may_panic) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "may_abort", expect.may_abort) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "may_diverge", expect.may_diverge) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                break
+            if !found {
+                return make_outcome(
+                    c.case_id,
+                    c.tier,
+                    "fail",
+                    "inspect output missing symbol '{expect.symbol}'",
+                )
             }
-        }
-        if !found {
-            return make_outcome(
-                c.case_id,
-                c.tier,
-                "fail",
-                "inspect output missing symbol '{expect.symbol}'",
-            )
+            recur((ci + 1)..cn)
         }
     }
     make_outcome(c.case_id, c.tier, "pass", "")
@@ -468,43 +506,54 @@ fn run_interface_equiv_case(
     }
 
     -- 2. Emit `.rili` interfaces for each provider module and remove the `.ril` sources.
-    for c.provider_modules as rel_mod {
-        let mod_path = Path::join(work, rel_mod)
-        let rili_path = if let Some(stem) = String::strip_suffix(mod_path, ".ril") {
-            "{stem}.rili"
-        } else {
-            "{mod_path}.rili"
-        }
-        let emit_out = match run_cmd(
-            ril_bin,
-            [
-                "check",
-                "--unit",
-                "lib",
-                "--message-format",
-                "json",
-                "--emit-interface",
-                rili_path,
-                mod_path,
-            ],
-        ) {
-            Ok(o) -> o
-            Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "emit-interface failed: {e}")
-        }
-        if emit_out.status != 0 || !Fs::exists(rili_path) {
-            return make_outcome(
-                c.case_id,
-                c.tier,
-                "fail",
-                "emit-interface exited {emit_out.status} on {rel_mod}",
-            )
+    let provider_modules = c.provider_modules
+    recur 0..len(provider_modules) as i..n {
+        if i < n {
+            let rel_mod = provider_modules[i]
+            let mod_path = Path::join(work, rel_mod)
+            let rili_path = if let Some(stem) = String::strip_suffix(mod_path, ".ril") {
+                "{stem}.rili"
+            } else {
+                "{mod_path}.rili"
+            }
+            let emit_out = match run_cmd(
+                ril_bin,
+                [
+                    "check",
+                    "--unit",
+                    "lib",
+                    "--message-format",
+                    "json",
+                    "--emit-interface",
+                    rili_path,
+                    mod_path,
+                ],
+            ) {
+                Ok(o) -> o
+                Err(e) ->
+                    return make_outcome(c.case_id, c.tier, "fail", "emit-interface failed: {e}")
+            }
+            if emit_out.status != 0 || !Fs::exists(rili_path) {
+                return make_outcome(
+                    c.case_id,
+                    c.tier,
+                    "fail",
+                    "emit-interface exited {emit_out.status} on {rel_mod}",
+                )
+            }
+            recur((i + 1)..n)
         }
     }
-    for c.provider_modules as rel_mod {
-        let mod_path = Path::join(work, rel_mod)
-        match Fs::remove_file(mod_path) {
-            Ok() -> ()
-            Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "remove {rel_mod} failed: {e}")
+    recur 0..len(provider_modules) as i..n {
+        if i < n {
+            let rel_mod = provider_modules[i]
+            let mod_path = Path::join(work, rel_mod)
+            match Fs::remove_file(mod_path) {
+                Ok() -> ()
+                Err(e) ->
+                    return make_outcome(c.case_id, c.tier, "fail", "remove {rel_mod} failed: {e}")
+            }
+            recur((i + 1)..n)
         }
     }
 
@@ -526,172 +575,177 @@ pub fn run_standalone_cases(
     cases: []Model::StandaloneCase,
 ) @io -> new []Model::Outcome {
     let mut outcomes: []Model::Outcome = []
-    for cases as c {
-        if c.kind == "inspect-check" {
-            Array::push(mut outcomes, run_inspect_case(ril_bin, profile, c))
-            continue
-        }
-        if c.kind == "interface-equiv" {
-            Array::push(mut outcomes, run_interface_equiv_case(ril_bin, profile, c))
-            continue
-        }
-        let target = Path::join(c.dir, c.entry)
-        if c.kind == "compile-pass" {
-            let args: []str = {
-                let mut a: []str = ["check"]
-                if c.unit != "" {
-                    Array::push(mut a, "--unit")
-                    Array::push(mut a, c.unit)
-                }
-                Array::push(mut a, target)
-                a
+    recur 0..len(cases) as i..n {
+        if i < n {
+            let c = cases[i]
+            if c.kind == "inspect-check" {
+                Array::push(mut outcomes, run_inspect_case(ril_bin, profile, c))
+                recur((i + 1)..n)
             }
-            match run_cmd(ril_bin, args) {
-                Ok(out) -> {
-                    if out.status == 0 {
-                        Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "pass", ""))
-                    } else {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
-                            ),
-                        )
+            if c.kind == "interface-equiv" {
+                Array::push(mut outcomes, run_interface_equiv_case(ril_bin, profile, c))
+                recur((i + 1)..n)
+            }
+            let target = Path::join(c.dir, c.entry)
+            if c.kind == "compile-pass" {
+                let args: []str = {
+                    let mut a: []str = ["check"]
+                    if c.unit != "" {
+                        Array::push(mut a, "--unit")
+                        Array::push(mut a, c.unit)
                     }
+                    Array::push(mut a, target)
+                    a
                 }
-                Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
-            }
-        } else if c.kind == "compile-fail" {
-            let args: []str = {
-                let mut a: []str = ["check"]
-                if c.unit != "" {
-                    Array::push(mut a, "--unit")
-                    Array::push(mut a, c.unit)
-                }
-                Array::push(mut a, target)
-                a
-            }
-            match run_cmd(ril_bin, args) {
-                Ok(out) -> {
-                    let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
-                    if out.status == 0 {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(c.case_id, c.tier, "fail", "expected compile failure"),
-                        )
-                    } else if c.expect_code != "" && !contains_code(combined, c.expect_code) {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "missing expected code {c.expect_code}",
-                            ),
-                        )
-                    } else {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
-                        )
+                match run_cmd(ril_bin, args) {
+                    Ok(out) -> {
+                        if out.status == 0 {
+                            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "pass", ""))
+                        } else {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
+                                ),
+                            )
+                        }
                     }
+                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
                 }
-                Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
-            }
-        } else if c.kind == "run-pass" {
-            match run_cmd(ril_bin, ["run", target]) {
-                Ok(out) -> {
-                    let stdout_s = normalize_newlines(Process::stdout_text(ref out))
-                    if out.status != c.expect_exit {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "exit {out.status} != {c.expect_exit}: {String::trim(Process::stderr_text(ref out))}",
-                            ),
-                        )
-                    } else if c.expect_stdout != "" && stdout_s != c.expect_stdout {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "stdout '{stdout_s}' != '{c.expect_stdout}'",
-                            ),
-                        )
-                    } else {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
-                        )
+            } else if c.kind == "compile-fail" {
+                let args: []str = {
+                    let mut a: []str = ["check"]
+                    if c.unit != "" {
+                        Array::push(mut a, "--unit")
+                        Array::push(mut a, c.unit)
                     }
+                    Array::push(mut a, target)
+                    a
                 }
-                Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
-            }
-        } else if c.kind == "run-panic" {
-            match run_cmd(ril_bin, ["run", target]) {
-                Ok(out) -> {
-                    let stderr_s = Process::stderr_text(ref out)
-                    let stdout_s = normalize_newlines(Process::stdout_text(ref out))
-                    let panic_matched = match Regex::compile(profile.panic_regex) {
-                        Ok(re) -> Regex::is_match(re, stderr_s)
-                        Err(_) -> String::contains(stderr_s, "PANIC")
+                match run_cmd(ril_bin, args) {
+                    Ok(out) -> {
+                        let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
+                        if out.status == 0 {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(c.case_id, c.tier, "fail", "expected compile failure"),
+                            )
+                        } else if c.expect_code != "" && !contains_code(combined, c.expect_code) {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "missing expected code {c.expect_code}",
+                                ),
+                            )
+                        } else {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
+                            )
+                        }
                     }
-                    if out.status == 0 {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(c.case_id, c.tier, "fail", "expected panic, exited 0"),
-                        )
-                    } else if !panic_matched {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "stderr did not match panic regex: {String::trim(stderr_s)}",
-                            ),
-                        )
-                    } else if c.expect_panic != "" && !String::contains(stderr_s, c.expect_panic) {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "panic stderr missing '{c.expect_panic}'",
-                            ),
-                        )
-                    } else if c.expect_stdout != "" && stdout_s != c.expect_stdout {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(
-                                c.case_id,
-                                c.tier,
-                                "fail",
-                                "panic stdout '{stdout_s}' != '{c.expect_stdout}'",
-                            ),
-                        )
-                    } else {
-                        Array::push(
-                            mut outcomes,
-                            make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
-                        )
-                    }
+                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
                 }
-                Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+            } else if c.kind == "run-pass" {
+                match run_cmd(ril_bin, ["run", target]) {
+                    Ok(out) -> {
+                        let stdout_s = normalize_newlines(Process::stdout_text(ref out))
+                        if out.status != c.expect_exit {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "exit {out.status} != {c.expect_exit}: {String::trim(Process::stderr_text(ref out))}",
+                                ),
+                            )
+                        } else if c.expect_stdout != "" && stdout_s != c.expect_stdout {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "stdout '{stdout_s}' != '{c.expect_stdout}'",
+                                ),
+                            )
+                        } else {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
+                            )
+                        }
+                    }
+                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                }
+            } else if c.kind == "run-panic" {
+                match run_cmd(ril_bin, ["run", target]) {
+                    Ok(out) -> {
+                        let stderr_s = Process::stderr_text(ref out)
+                        let stdout_s = normalize_newlines(Process::stdout_text(ref out))
+                        let panic_matched = match Regex::compile(profile.panic_regex) {
+                            Ok(re) -> Regex::is_match(re, stderr_s)
+                            Err(_) -> String::contains(stderr_s, "PANIC")
+                        }
+                        if out.status == 0 {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(c.case_id, c.tier, "fail", "expected panic, exited 0"),
+                            )
+                        } else if !panic_matched {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "stderr did not match panic regex: {String::trim(stderr_s)}",
+                                ),
+                            )
+                        } else if c.expect_panic != "" &&
+                            !String::contains(stderr_s, c.expect_panic) {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "panic stderr missing '{c.expect_panic}'",
+                                ),
+                            )
+                        } else if c.expect_stdout != "" && stdout_s != c.expect_stdout {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(
+                                    c.case_id,
+                                    c.tier,
+                                    "fail",
+                                    "panic stdout '{stdout_s}' != '{c.expect_stdout}'",
+                                ),
+                            )
+                        } else {
+                            Array::push(
+                                mut outcomes,
+                                make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
+                            )
+                        }
+                    }
+                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                }
+            } else {
+                Array::push(
+                    mut outcomes,
+                    make_outcome(c.case_id, c.tier, "skip", "unsupported kind {c.kind}"),
+                )
             }
-        } else {
-            Array::push(
-                mut outcomes,
-                make_outcome(c.case_id, c.tier, "skip", "unsupported kind {c.kind}"),
-            )
+            recur((i + 1)..n)
         }
     }
     outcomes
@@ -703,20 +757,22 @@ pub fn build_scorecard_json(
     outcomes: []Model::Outcome,
     duration_ms: int,
 ) -> str {
-    var pass_c = 0
-    var fail_c = 0
-    var skip_c = 0
     let mut verified: Set<str> = Set::empty<str>()
-    for outcomes as o {
-        if o.status == "pass" {
-            pass_c += 1
-            if o.verified_code != "" {
-                Set::insert(mut verified, o.verified_code)
+    let (pass_c, fail_c, skip_c) = recur 0..len(outcomes) as i..n, 0 as p, 0 as f, 0 as s {
+        if i < n {
+            let o = outcomes[i]
+            if o.status == "pass" {
+                if o.verified_code != "" {
+                    Set::insert(mut verified, o.verified_code)
+                }
+                recur((i + 1)..n, p + 1, f, s)
+            } else if o.status == "fail" {
+                recur((i + 1)..n, p, f + 1, s)
+            } else {
+                recur((i + 1)..n, p, f, s + 1)
             }
-        } else if o.status == "fail" {
-            fail_c += 1
         } else {
-            skip_c += 1
+            (p, f, s)
         }
     }
     let summary: [str: Json::Value] = {

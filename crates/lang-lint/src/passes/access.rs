@@ -217,20 +217,19 @@ fn walk_expr(
                 walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false);
             }
         }
-        Expr::While {
-            condition, body, ..
-        } => {
-            match condition {
-                lang_syntax::syntax::Condition::Expr(c)
-                | lang_syntax::syntax::Condition::Binding { value: c, .. } => {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, *c, true);
-                }
+        Expr::RecurLoop { inits, spec, body } => {
+            for init in inits {
+                walk_expr(ctx, typed, analysis, file_id, ast, src, init.value, in_loop);
+            }
+            for &h in &spec.helpers {
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, true);
             }
             walk_expr(ctx, typed, analysis, file_id, ast, src, *body, true);
         }
-        Expr::For { iterable, body, .. } => {
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *iterable, in_loop);
-            walk_expr(ctx, typed, analysis, file_id, ast, src, *body, true);
+        Expr::RecurJump { args } => {
+            for &arg in args {
+                walk_expr(ctx, typed, analysis, file_id, ast, src, arg, in_loop);
+            }
         }
         Expr::Call { callee, args } => {
             // `clone_in_loop`
@@ -334,6 +333,26 @@ fn walk_expr(
                     walk_expr(ctx, typed, analysis, file_id, ast, src, g, in_loop);
                 }
                 walk_expr(ctx, typed, analysis, file_id, ast, src, arm.body, in_loop);
+            }
+        }
+        Expr::GuardMatch { arms, helpers, .. } => {
+            for &h in helpers {
+                walk_stmt(ctx, typed, analysis, file_id, ast, src, h, in_loop);
+            }
+            for arm in arms {
+                match arm {
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, *condition, in_loop);
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+                    }
+                    lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, *value, in_loop);
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+                    }
+                    lang_syntax::syntax::GuardArm::Else(body) => {
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, *body, in_loop);
+                    }
+                }
             }
         }
         Expr::Closure { body, .. } => {

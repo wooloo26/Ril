@@ -152,13 +152,17 @@ fn collect_var_pattern_defs(
                 }
             }
         }
-        Pattern::Subset { binding, .. } => {
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => {
             collect_var_pattern_defs(hir, ast, *binding, inherited_var, out);
         }
         Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Literal(_)
         | Pattern::Range { .. }
+        | Pattern::RangeBind { .. }
         | Pattern::Rest(None)
         | Pattern::Constructor(_, None)
         | Pattern::Type(_)
@@ -201,7 +205,24 @@ fn collect_pattern_defs(hir: &Program, ast: &Ast, pat: PatternId, out: &mut Hash
                 }
             }
         }
-        Pattern::Subset { binding, .. } => collect_pattern_defs(hir, ast, *binding, out),
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => {
+            collect_pattern_defs(hir, ast, *binding, out);
+        }
+        Pattern::RangeBind { lo, hi, .. } => {
+            if let Some(name) = lo
+                && let Some(Resolution::Definition(id)) = hir.resolve(name.span)
+            {
+                out.insert(id);
+            }
+            if let Some(name) = hi
+                && let Some(Resolution::Definition(id)) = hir.resolve(name.span)
+            {
+                out.insert(id);
+            }
+        }
         Pattern::Wildcard
         | Pattern::Unit
         | Pattern::Literal(_)
@@ -810,31 +831,43 @@ fn walk_expr(
                 walk_expr(hir, ast, *no, all_var_defs, fn_up_captures, boxed, refs);
             }
         }
-        Expr::While {
-            condition, body, ..
-        } => {
-            walk_condition(
-                hir,
-                ast,
-                condition,
-                all_var_defs,
-                fn_up_captures,
-                boxed,
-                refs.as_deref_mut(),
-            );
+        Expr::RecurLoop { inits, spec, body } => {
+            for init in inits {
+                walk_expr(
+                    hir,
+                    ast,
+                    init.value,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+            for &h in &spec.helpers {
+                walk_stmt(
+                    hir,
+                    ast,
+                    h,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
             walk_expr(hir, ast, *body, all_var_defs, fn_up_captures, boxed, refs);
         }
-        Expr::For { iterable, body, .. } => {
-            walk_expr(
-                hir,
-                ast,
-                *iterable,
-                all_var_defs,
-                fn_up_captures,
-                boxed,
-                refs.as_deref_mut(),
-            );
-            walk_expr(hir, ast, *body, all_var_defs, fn_up_captures, boxed, refs);
+        Expr::RecurJump { args } => {
+            for &arg in args {
+                walk_expr(
+                    hir,
+                    ast,
+                    arg,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
         }
         Expr::Match { value, arms, .. } => {
             walk_expr(
@@ -867,6 +900,81 @@ fn walk_expr(
                     boxed,
                     refs.as_deref_mut(),
                 );
+            }
+        }
+        Expr::GuardMatch { arms, helpers, .. } => {
+            for &helper in helpers {
+                walk_stmt(
+                    hir,
+                    ast,
+                    helper,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+            for arm in arms {
+                match arm {
+                    lang_syntax::syntax::GuardArm::Else(body) => {
+                        walk_expr(
+                            hir,
+                            ast,
+                            *body,
+                            all_var_defs,
+                            fn_up_captures,
+                            boxed,
+                            refs.as_deref_mut(),
+                        );
+                    }
+                    lang_syntax::syntax::GuardArm::Let {
+                        pattern,
+                        value,
+                        body,
+                        ..
+                    } => {
+                        walk_expr(
+                            hir,
+                            ast,
+                            *value,
+                            all_var_defs,
+                            fn_up_captures,
+                            boxed,
+                            refs.as_deref_mut(),
+                        );
+                        let mut pat_vars = HashSet::new();
+                        collect_pattern_defs(hir, ast, *pattern, &mut pat_vars);
+                        walk_expr(
+                            hir,
+                            ast,
+                            *body,
+                            all_var_defs,
+                            fn_up_captures,
+                            boxed,
+                            refs.as_deref_mut(),
+                        );
+                    }
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        walk_expr(
+                            hir,
+                            ast,
+                            *condition,
+                            all_var_defs,
+                            fn_up_captures,
+                            boxed,
+                            refs.as_deref_mut(),
+                        );
+                        walk_expr(
+                            hir,
+                            ast,
+                            *body,
+                            all_var_defs,
+                            fn_up_captures,
+                            boxed,
+                            refs.as_deref_mut(),
+                        );
+                    }
+                }
             }
         }
         Expr::Transfer { value: Some(v), .. } => {

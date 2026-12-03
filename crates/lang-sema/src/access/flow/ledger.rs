@@ -1,13 +1,14 @@
 use super::*;
 
 impl Ledger {
-    pub(in crate::access) fn loop_backedge(
+    pub(in crate::access) fn loop_backedge_with_datums(
         &mut self,
         owner: Span,
         repeated: Span,
         entry: &Self,
         local_data: impl Fn(Span) -> bool + Copy,
         repeated_storage: bool,
+        extra_datums: &mut [Datum],
     ) {
         let local = |span: Span| {
             span.file == repeated.file && span.start >= repeated.start && span.end <= repeated.end
@@ -25,18 +26,13 @@ impl Ledger {
                 .map(|(key, arm)| (age(key), arm))
                 .collect();
         };
-        self.iteration.truncate(entry.iteration.len());
         self.holds.truncate(entry.holds.len());
         self.slots.retain(|id, _| entry.slots.contains_key(id));
         self.array_extents.retain(|region, _| !local(region.source));
         let carried = self.rebase_results(local, age_choices);
         self.choices
             .retain(|key, _| key.span != owner && !local(key.span));
-        for value in self
-            .iteration
-            .iter_mut()
-            .chain(self.holds.iter_mut().map(|(_, value)| value))
-        {
+        for (_, value) in &mut self.holds {
             value.remap_results(&carried, age_choices);
             value.age_linear(age_choices);
         }
@@ -57,6 +53,10 @@ impl Ledger {
         for slot in self.slots.values_mut() {
             age_value(&mut slot.value);
             slot.value.fold_old_allocations(&mut self.loop_members);
+        }
+        for datum in extra_datums {
+            age_value(datum);
+            datum.fold_old_allocations(&mut self.loop_members);
         }
         for (mut slot, mut member) in std::mem::take(&mut self.loop_members) {
             slot.age_allocation(local(slot.source));

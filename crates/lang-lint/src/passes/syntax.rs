@@ -244,6 +244,9 @@ fn walk_stmt(
                     }
                 }
             }
+            lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, ret) => {
+                walk_type(ctx, file_id, ast, src, *ret);
+            }
             lang_syntax::syntax::TypeDefinition::Opaque => {}
         },
         StmtKind::Effect { operations, .. } => {
@@ -503,7 +506,12 @@ fn walk_pattern(
                 walk_pattern(ctx, file_id, ast, _src, p);
             }
         }
-        Pattern::Subset { binding, .. } => walk_pattern(ctx, file_id, ast, _src, *binding),
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => {
+            walk_pattern(ctx, file_id, ast, _src, *binding);
+        }
         _ => {}
     }
 }
@@ -580,9 +588,7 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, *n, n_nest);
             }
         }
-        Expr::While {
-            condition, body, ..
-        } => {
+        Expr::RecurLoop { inits, spec, body } => {
             let next_nesting = nesting + 1;
             if next_nesting > ctx.config.options.max_nesting
                 && ctx.may_fire(&registry::DEEP_NESTING)
@@ -596,30 +602,19 @@ fn walk_expr(
                     ),
                 );
             }
-            if let Condition::Expr(c) = condition {
-                check_redundant_parens_on(ctx, file_id, ast, src, *c, "while condition");
-                walk_expr(ctx, file_id, ast, tokens, src, *c, nesting);
-            } else if let Condition::Binding { value, .. } = condition {
-                walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
+            for init in inits {
+                walk_expr(ctx, file_id, ast, tokens, src, init.value, nesting);
+                walk_pattern(ctx, file_id, ast, src, init.pattern);
+            }
+            for &h in &spec.helpers {
+                walk_stmt(ctx, file_id, ast, tokens, src, h, false, next_nesting);
             }
             walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
         }
-        Expr::For { iterable, body, .. } => {
-            let next_nesting = nesting + 1;
-            if next_nesting > ctx.config.options.max_nesting
-                && ctx.may_fire(&registry::DEEP_NESTING)
-            {
-                ctx.report(
-                    &registry::DEEP_NESTING,
-                    span,
-                    format!(
-                        "control-flow nesting depth {next_nesting} exceeds max {}",
-                        ctx.config.options.max_nesting
-                    ),
-                );
+        Expr::RecurJump { args } => {
+            for &arg in args {
+                walk_expr(ctx, file_id, ast, tokens, src, arg, nesting);
             }
-            walk_expr(ctx, file_id, ast, tokens, src, *iterable, nesting);
-            walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
         }
         Expr::Match { value, arms, .. } => {
             let next_nesting = nesting + 1;
@@ -645,17 +640,50 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, arm.body, next_nesting);
             }
         }
+        Expr::GuardMatch { arms, helpers, .. } => {
+            let next_nesting = nesting + 1;
+            if next_nesting > ctx.config.options.max_nesting
+                && ctx.may_fire(&registry::DEEP_NESTING)
+            {
+                ctx.report(
+                    &registry::DEEP_NESTING,
+                    span,
+                    format!(
+                        "control-flow nesting depth {next_nesting} exceeds max {}",
+                        ctx.config.options.max_nesting
+                    ),
+                );
+            }
+            for &h in helpers {
+                walk_stmt(ctx, file_id, ast, tokens, src, h, false, next_nesting);
+            }
+            for arm in arms {
+                match arm {
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        walk_expr(ctx, file_id, ast, tokens, src, *condition, next_nesting);
+                        walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
+                    }
+                    lang_syntax::syntax::GuardArm::Let {
+                        pattern,
+                        value,
+                        body,
+                        ..
+                    } => {
+                        walk_expr(ctx, file_id, ast, tokens, src, *value, next_nesting);
+                        walk_pattern(ctx, file_id, ast, src, *pattern);
+                        walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
+                    }
+                    lang_syntax::syntax::GuardArm::Else(body) => {
+                        walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
+                    }
+                }
+            }
+        }
         Expr::Transfer {
-            kind,
+            kind: lang_syntax::syntax::Transfer::Return,
             value: Some(v),
-            ..
         } => {
-            let label = match kind {
-                lang_syntax::syntax::Transfer::Return => "return expression",
-                lang_syntax::syntax::Transfer::Break => "break expression",
-                lang_syntax::syntax::Transfer::Continue => "continue expression",
-            };
-            check_redundant_parens_on(ctx, file_id, ast, src, *v, label);
+            check_redundant_parens_on(ctx, file_id, ast, src, *v, "return expression");
             walk_expr(ctx, file_id, ast, tokens, src, *v, nesting);
         }
         Expr::Record { fields, .. } => {

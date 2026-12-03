@@ -121,9 +121,9 @@ expect_stdout = "cleanup-2\ncleanup-1\n"
 Cases are tagged with tiers `T0` through `T7` to guide bring-up of a new or self-hosted compiler:
 
 - `T0`: Source UTF-8, lexer, parser, casing rules, minimal `fn main() -> ()`, JSON diagnostic output.
-- `T1`: Core value types (`bool`, `int` BigInt, `f64`, `str`, `bytes`, `()`), evaluation order, control flow, patterns, closures.
+- `T1`: Core value types (`bool`, `int` BigInt, `f64`, `str`, `bytes`, `()`), evaluation order, `recur` loops and control flow, patterns, closures.
 - `T2`: `SharedObject`, records/tuples/collections/sums, `ref`/`mut`/`^mut`, `new`, `via`/`infer`, `derive`, `clone`, provenance clauses.
-- `T3`: `proof` phase isolation, `|> Proof<...>`, `where` clauses, `proof rank`, loop invariants, layered solver & invalidation/restoration.
+- `T3`: First-class refinement types (`T |> Pred`), `where` clauses, `recur` loop invariants and structural/range termination, layered solver & invalidation/restoration.
 - `T4`: Algebraic `eff` (`fn` & one-shot `ctl`), `with`, `defer` LIFO unwinding, `Panic::recover`, `!<T, E>` inspection, `linear` types.
 - `T5`: Compile-time `meta` evaluation, `Type<T>`, `<T>`/`<tv>`, `typeof`, `Meta::*` reflection.
 - `T6`: Packages (`ril.toml`), acyclic module DAG, `sub`/`Super::`, `opaque`/`opaque(pkg)`, separate compilation via `.rili`.

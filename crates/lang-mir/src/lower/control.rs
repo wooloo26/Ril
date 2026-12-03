@@ -1,13 +1,13 @@
 use lang_sema::{
     hir::DefinitionId,
-    syntax::{Condition, Expr, ExprId, MatchArm, Name, Pattern, PatternId, Transfer},
-    ty::{self, Ty, Value},
+    syntax::{Condition, Expr, ExprId, GuardArm, MatchArm, Name, Pattern, PatternId, StmtId},
+    ty::{self, CheckOperand, DecidableCheck, Ty, Value},
 };
 use lang_source::span::Span;
 
 use super::{
-    BlockId, Builder, DraftOp, Instruction, IntBinOp, IntLowering, Loop, ManagedInt, Register,
-    Result, Terminator,
+    BlockId, Builder, DraftOp, Instruction, IntBinOp, IntLowering, ManagedInt, Register, Result,
+    Terminator,
 };
 
 impl Builder<'_, '_> {
@@ -130,14 +130,6 @@ impl Builder<'_, '_> {
                 Ok(self.boolean(value))
             };
         }
-        let left_span = self.ast().expr(left).span;
-        let result_fallback = op == "??"
-            && self
-                .global
-                .typed
-                .types
-                .get(&left_span)
-                .is_some_and(|ty| ty.is_result(&self.global.typed.hir));
         let value = self.expr(left)?;
         let names: Vec<_> = self.locals.keys().copied().collect();
         let rhs = self.block(0);
@@ -145,7 +137,7 @@ impl Builder<'_, '_> {
         let join = self.block(1 + names.len());
         let (condition, yes, no) = match op {
             "??" => {
-                let tag = self.string(if result_fallback { "Err" } else { "None" });
+                let tag = self.string("None");
                 (self.runtime("lrt_is_tag", vec![value, tag]), rhs, early)
             }
             "&&" => (value, rhs, early),
@@ -161,12 +153,7 @@ impl Builder<'_, '_> {
         };
         self.join_with(join, &names, early_value);
         self.current = Some(rhs);
-        let mut right = self.expr(right)?;
-        if result_fallback {
-            let zero = self.integer("0");
-            let error = self.runtime("lrt_load", vec![value, zero]);
-            right = self.invoke_closure(right, vec![error]);
-        }
+        let right = self.expr(right)?;
         self.join_with(join, &names, right);
         Ok(self.join_result(join, &names))
     }
@@ -417,180 +404,130 @@ impl Builder<'_, '_> {
         }
     }
 
-    pub(super) fn while_loop(&mut self, condition: &Condition, body: ExprId) -> Result<Register> {
-        if let Condition::Expr(test) = condition
-            && self.static_expr(*test) == Some(Value::Bool(false))
-        {
-            return Ok(self.unit());
-        }
-        let before = self.locals.clone();
-        let names: Vec<_> = before.keys().copied().collect();
-        let header = self.block(names.len());
-        let body_start = self.block(0);
-        let exit_source = self.block(0);
-        let exit = self.block(names.len());
-        let prior_scopes = self.scopes.clone();
-        let scopes = prior_scopes.len();
-        self.terminate(Terminator::Jump(header, before.values().copied().collect()));
-        self.current = Some(header);
-        for (&name, param) in names.iter().zip(self.params(header)) {
-            self.locals.insert(name, param);
-        }
-        let args = names
-            .iter()
-            .filter_map(|id| self.locals.get(id).copied())
-            .collect();
-        self.term_at(exit_source, Terminator::Jump(exit, args));
-        let binding = self.condition(condition, body_start, exit_source)?;
-        self.loops.push(Loop {
-            header,
-            exit,
-            names: names.clone(),
-            scopes,
-            counter: None,
-        });
-        self.current = Some(body_start);
-        if let Some((pattern, value)) = binding {
-            self.bind(pattern, value)?;
-        }
-        self.expr(body)?;
-        self.loop_transfer(Transfer::Continue, self.ast().expr(body).span)?;
-        self.loops.pop();
-        self.scopes = prior_scopes;
-        self.locals = before;
-        self.current = Some(exit);
-        for (name, param) in names.into_iter().zip(self.params(exit)) {
-            self.locals.insert(name, param);
-        }
-        Ok(self.unit())
-    }
-
-    pub(super) fn for_loop(
+    pub(super) fn recur_loop(
         &mut self,
-        iterable: ExprId,
-        pattern: PatternId,
+        inits: &[lang_syntax::syntax::RecurInit],
         body: ExprId,
     ) -> Result<Register> {
-        let is_set = self
-            .global
-            .typed
-            .types
-            .get(&self.ast().expr(iterable).span)
-            .map(|ty| self.concrete(ty))
-            .is_some_and(|ty| match ty {
-                Ty::Draft(inner) => inner.is_set(&self.global.typed.hir),
-                other => other.is_set(&self.global.typed.hir),
-            });
-        let (start, end, collection, inclusive) = match self.ast().expr(iterable).value {
-            Expr::Range {
+        let mut init_regs = Vec::with_capacity(inits.len());
+        let mut slot_is_range = Vec::with_capacity(inits.len());
+        for init in inits {
+            if matches!(
+                self.ast().pattern(init.pattern).value,
+                Pattern::RangeBind { .. }
+            ) && let Expr::Range {
                 start: Some(start),
                 end: Some(end),
-                inclusive,
-            } => (self.expr(start)?, self.expr(end)?, None, inclusive),
-            _ => {
-                let value = self.collection(iterable)?;
-                let len = self.runtime("lrt_len", vec![value]);
-                (self.integer("0"), len, Some(value), false)
+                ..
+            } = self.ast().expr(init.value).value
+            {
+                let lo = self.expr(start)?;
+                let hi = self.expr(end)?;
+                init_regs.push(lo);
+                init_regs.push(hi);
+                slot_is_range.push(true);
+            } else {
+                let val = self.expr(init.value)?;
+                init_regs.push(val);
+                slot_is_range.push(false);
             }
-        };
+        }
         let before = self.locals.clone();
         let names: Vec<_> = before.keys().copied().collect();
-        let header = self.block(names.len() + 1);
-        let body_start = self.block(0);
-        let exit_source = self.block(0);
-        let exit = self.block(names.len());
+        let state_count = init_regs.len();
+        let header = self.block(state_count + names.len());
         let prior_scopes = self.scopes.clone();
         let scopes = prior_scopes.len();
         self.terminate(Terminator::Jump(
             header,
-            std::iter::once(start)
+            init_regs
+                .into_iter()
                 .chain(before.values().copied())
                 .collect(),
         ));
         self.current = Some(header);
         let mut incoming = self.params(header).into_iter();
-        let current = incoming
-            .next()
-            .unwrap_or_else(|| lang_source::ice!("missing range counter"));
+        let state_params: Vec<Register> = incoming.by_ref().take(state_count).collect();
         for (&name, value) in names.iter().zip(incoming) {
             self.locals.insert(name, value);
         }
-        let exits = names
-            .iter()
-            .filter_map(|id| self.locals.get(id).copied())
-            .collect();
-        self.term_at(exit_source, Terminator::Jump(exit, exits));
-        let cond = self.runtime(
-            if inclusive { "lrt_le" } else { "lrt_lt" },
-            vec![current, end],
-        );
-        self.terminate(Terminator::Branch {
-            condition: cond,
-            yes: body_start,
-            no: exit_source,
-        });
-        self.loops.push(Loop {
+        let mut state_iter = state_params.into_iter();
+        for (init, is_range) in inits.iter().zip(slot_is_range) {
+            if is_range {
+                let Some(lo_reg) = state_iter.next() else {
+                    break;
+                };
+                let Some(hi_reg) = state_iter.next() else {
+                    break;
+                };
+                if let Pattern::RangeBind { lo, hi, .. } = &self.ast().pattern(init.pattern).value {
+                    if let Some(lo_name) = lo
+                        && let Some(def) = self.global.resolve(lo_name.span)
+                    {
+                        self.locals.insert(def, lo_reg);
+                    }
+                    if let Some(hi_name) = hi
+                        && let Some(def) = self.global.resolve(hi_name.span)
+                    {
+                        self.locals.insert(def, hi_reg);
+                    }
+                }
+            } else if let Some(reg) = state_iter.next() {
+                self.bind(init.pattern, reg)?;
+            }
+        }
+        self.recurs.push(super::RecurFrame {
             header,
-            exit,
             names: names.clone(),
             scopes,
-            counter: Some(current),
         });
-        self.current = Some(body_start);
-        let element = if let Some(collection) = collection {
-            let item = self.runtime("lrt_iter_at", vec![collection, current]);
-            if is_set {
-                let zero = self.integer("0");
-                self.runtime("lrt_load", vec![item, zero])
-            } else {
-                item
-            }
+        let result = self.expr(body)?;
+        self.recurs.pop();
+        if self.current.is_none() {
+            self.scopes = prior_scopes;
+            self.locals = before;
         } else {
-            current
-        };
-        self.bind(pattern, element)?;
-        self.expr(body)?;
-        self.loop_transfer(Transfer::Continue, self.ast().expr(body).span)?;
-        self.loops.pop();
-        self.scopes = prior_scopes;
-        self.locals = before;
-        self.current = Some(exit);
-        for (name, value) in names.into_iter().zip(self.params(exit)) {
-            self.locals.insert(name, value);
+            self.locals.retain(|k, _| before.contains_key(k));
         }
-        Ok(self.unit())
+        Ok(result)
     }
 
-    pub(super) fn loop_transfer(&mut self, transfer: Transfer, span: Span) -> Result<()> {
+    pub(super) fn recur_jump(&mut self, args: &[ExprId], span: Span) -> Result<()> {
+        let Some(target) = self.recurs.last().cloned() else {
+            return Err(self.unsupported(span, "recur jump without target"));
+        };
         if self.current.is_none() {
             return Ok(());
         }
-        let target = self
-            .loops
-            .last()
-            .cloned()
-            .ok_or_else(|| self.unsupported(span, "loop control outside a loop"))?;
-        self.unwind_scopes_to(target.scopes);
-        let mut args = Vec::new();
-        if transfer == Transfer::Continue
-            && let Some(counter) = target.counter
-        {
-            let one = self.integer("1");
-            let next = self.runtime("lrt_int_add", vec![counter, one]);
-            args.push(next);
+        let mut next_regs = Vec::with_capacity(args.len());
+        for &arg in args {
+            if let Expr::Range {
+                start: Some(start),
+                end: Some(end),
+                ..
+            } = self.ast().expr(arg).value
+            {
+                let lo = self.expr(start)?;
+                let hi = self.expr(end)?;
+                next_regs.push(lo);
+                next_regs.push(hi);
+            } else {
+                let val = self.expr(arg)?;
+                next_regs.push(val);
+            }
         }
-        args.extend(
+        if self.current.is_none() {
+            return Ok(());
+        }
+        self.unwind_scopes_to(target.scopes);
+        let mut jump_args = next_regs;
+        jump_args.extend(
             target
                 .names
                 .iter()
                 .filter_map(|id| self.locals.get(id).copied()),
         );
-        let label = if transfer == Transfer::Break {
-            target.exit
-        } else {
-            target.header
-        };
-        self.terminate(Terminator::Jump(label, args));
+        self.terminate(Terminator::Jump(target.header, jump_args));
         Ok(())
     }
 
@@ -684,6 +621,246 @@ impl Builder<'_, '_> {
         } else {
             Ok(self.register())
         }
+    }
+
+    pub(super) fn guard_match(
+        &mut self,
+        _is_meta: bool,
+        arms: &[GuardArm],
+        helpers: &[StmtId],
+        _span: Span,
+    ) -> Result<Register> {
+        let outer_keys: Vec<_> = self.locals.keys().copied().collect();
+        for &helper in helpers {
+            self.statement(helper)?;
+        }
+        let saved = self.locals.clone();
+        let names: Vec<_> = saved.keys().copied().collect();
+        let scopes = self.scopes.clone();
+        let end = self.block(names.len() + 1);
+        let mut active = false;
+        for arm in arms {
+            match arm {
+                GuardArm::Else(body) => {
+                    let result = self.expr(*body)?;
+                    active |= self.current.is_some();
+                    self.join_with(end, &names, result);
+                    self.locals.clone_from(&saved);
+                    self.scopes.clone_from(&scopes);
+                    break;
+                }
+                GuardArm::Cond { condition, body } => {
+                    let cond = self.expr(*condition)?;
+                    let success = self.block(0);
+                    let failure = self.block(0);
+                    self.terminate(Terminator::Branch {
+                        condition: cond,
+                        yes: success,
+                        no: failure,
+                    });
+                    self.current = Some(success);
+                    let result = self.expr(*body)?;
+                    active |= self.current.is_some();
+                    self.join_with(end, &names, result);
+                    self.locals.clone_from(&saved);
+                    self.scopes.clone_from(&scopes);
+                    self.current = Some(failure);
+                }
+                GuardArm::Let {
+                    pattern,
+                    value,
+                    body,
+                    ..
+                } => {
+                    let val = self.expr(*value)?;
+                    let success = self.block(0);
+                    let failure = self.block(0);
+                    self.test_pattern(*pattern, val, success, failure)?;
+                    self.current = Some(success);
+                    self.bind(*pattern, val)?;
+                    let result = self.expr(*body)?;
+                    active |= self.current.is_some();
+                    self.join_with(end, &names, result);
+                    self.locals.clone_from(&saved);
+                    self.scopes.clone_from(&scopes);
+                    self.current = Some(failure);
+                }
+            }
+        }
+        if self.current.is_some() {
+            let message = self.string("non-exhaustive match reached");
+            self.runtime("lrt_panic", vec![message]);
+            self.terminate(Terminator::Unreachable);
+        }
+        self.scopes = scopes;
+        if active {
+            self.current = Some(end);
+            for (id, register) in names.into_iter().zip(self.params(end).into_iter().skip(1)) {
+                self.locals.insert(id, register);
+            }
+            self.locals.retain(|k, _| outer_keys.contains(k));
+            Ok(self.result_param(end))
+        } else {
+            Ok(self.register())
+        }
+    }
+
+    fn eval_check_operand(&mut self, op: &CheckOperand, span: Span) -> Result<Register> {
+        match op {
+            CheckOperand::Const(c) => Ok(self.integer(&c.to_string())),
+            CheckOperand::Local(id, off) => {
+                let mut v = self.read(*id, span)?;
+                if *off != 0 {
+                    let delta = self.integer(&off.to_string());
+                    v = self.runtime("lrt_int_add", vec![v, delta]);
+                }
+                Ok(v)
+            }
+            CheckOperand::LenLocal(id, off) => {
+                let base = self.read(*id, span)?;
+                let mut len = self.runtime("lrt_len", vec![base]);
+                if *off != 0 {
+                    let delta = self.integer(&off.to_string());
+                    len = self.runtime("lrt_int_add", vec![len, delta]);
+                }
+                Ok(len)
+            }
+            CheckOperand::Expr(file, expr_id) => {
+                let prev_file = std::mem::replace(&mut self.file, *file);
+                let res = self.expr(*expr_id);
+                self.file = prev_file;
+                res
+            }
+        }
+    }
+
+    pub(super) fn test_decidable_check(
+        &mut self,
+        check: &DecidableCheck,
+        value: Register,
+        yes: BlockId,
+        no: BlockId,
+        span: Span,
+    ) -> Result<()> {
+        match check {
+            DecidableCheck::True => {
+                self.terminate(Terminator::Jump(yes, Vec::new()));
+            }
+            DecidableCheck::False => {
+                self.terminate(Terminator::Jump(no, Vec::new()));
+            }
+            DecidableCheck::EqLit(lit) => {
+                let expected = self.constant(lit, span)?;
+                let cond = self.runtime("lrt_equal", vec![value, expected]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::IntGe(op) => {
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_ge", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::IntLe(op) => {
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_le", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::IntLt(op) => {
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_lt", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::IntGt(op) => {
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_gt", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::LenEq(op) => {
+                let len = self.runtime("lrt_len", vec![value]);
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_equal", vec![len, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::LenGe(op) => {
+                let len = self.runtime("lrt_len", vec![value]);
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_ge", vec![len, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::LenLe(op) => {
+                let len = self.runtime("lrt_len", vec![value]);
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_le", vec![len, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::LenLt(op) => {
+                let len = self.runtime("lrt_len", vec![value]);
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_lt", vec![len, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::Not(inner) => {
+                self.test_decidable_check(inner, value, no, yes, span)?;
+            }
+            DecidableCheck::And(items) => {
+                for item in items {
+                    let next = self.block(0);
+                    self.test_decidable_check(item, value, next, no, span)?;
+                    self.current = Some(next);
+                }
+                self.terminate(Terminator::Jump(yes, Vec::new()));
+            }
+            DecidableCheck::Or(items) => {
+                if items.is_empty() {
+                    self.terminate(Terminator::Jump(no, Vec::new()));
+                    return Ok(());
+                }
+                for (index, item) in items.iter().enumerate() {
+                    let last = index + 1 == items.len();
+                    let next = if last { no } else { self.block(0) };
+                    self.test_decidable_check(item, value, yes, next, span)?;
+                    if !last {
+                        self.current = Some(next);
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn test_subset_tags(
@@ -805,6 +982,14 @@ impl Builder<'_, '_> {
                 }
             }
             Pattern::Subset { .. } => self.test_subset_tags(node.span, value, yes, no)?,
+            Pattern::Typed { pattern, .. } => {
+                if let Some(check) = self.global.typed.pattern_checks.get(&node.span).cloned() {
+                    let mid = self.block(0);
+                    self.test_decidable_check(&check, value, mid, no, node.span)?;
+                    self.current = Some(mid);
+                }
+                self.test_pattern(*pattern, value, yes, no)?;
+            }
             Pattern::Range {
                 low,
                 high,

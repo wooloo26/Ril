@@ -69,8 +69,14 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         let mut base = self.normalize(&base);
+        while let Ty::Refined(inner, _) = base {
+            base = self.normalize(&inner);
+        }
         if let Ty::Draft(inner) = base {
-            base = *inner;
+            base = self.normalize(&inner);
+        }
+        while let Ty::Refined(inner, _) = base {
+            base = self.normalize(&inner);
         }
         let is_record = match &base {
             Ty::Record(..) => true,
@@ -145,14 +151,14 @@ impl Checker<'_> {
                     self.error(
                         Code::E0362,
                         span,
-                        "map key is not statically proved present; use '?[k]', 'if Map::contains(m, k)', 'if m?[k] != None', or require '|> Proof::In<m>'",
+                        "map key is not statically proved present; use '?[k]', 'if Map::contains(m, k)', 'if m?[k] != None', or require '|> In<m>'",
                     );
                 }
             }
             if !safe
                 && !env.shadow
                 && matches!(base, Ty::Array(_) | Ty::Bytes)
-                && index_ty == Ty::Int
+                && index_ty.erased_base() == Ty::Int
             {
                 if self.is_proved_index(env, base_expr, index) {
                     self.proved_ops.insert(span);
@@ -160,7 +166,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0362,
                         span,
-                        "index is not statically proved in bounds; use '?[i]', 'for 0..len(xs) as i', '|> Proof::InBounds<xs>', or guard '0 <= i && i < len(xs)'",
+                        "index is not statically proved in bounds; use '?[i]', '|> InBounds<xs>', or guard '0 <= i && i < len(xs)'",
                     );
                 }
             }
@@ -253,6 +259,20 @@ impl Checker<'_> {
             let ty = self.field_expr(env, field, found.as_ref().map(|m| &m.ty));
             if let Some(found) = found {
                 let fits = self.require(env, field.name.span, &ty, &found.ty);
+                if fits
+                    && !env.shadow
+                    && let Some(val_expr) = field.value
+                    && matches!(self.normalize(&found.ty), Ty::Refined(..) | Ty::Literal(_))
+                {
+                    let val_span = self.ast(env.file).expr(val_expr).span;
+                    self.verify_ty_refinements(
+                        env,
+                        val_expr,
+                        &found.ty,
+                        val_span,
+                        "field value does not satisfy refined type",
+                    );
+                }
                 if fits && !named_schema && found.ty.has_via_members() && ty != Ty::Never {
                     found.ty = ty;
                 }
@@ -350,6 +370,16 @@ impl Checker<'_> {
         member: &mut Member,
     ) {
         let actual = self.expect(env, element, &member.ty);
+        if !env.shadow && matches!(self.normalize(&member.ty), Ty::Refined(..) | Ty::Literal(_)) {
+            let elem_span = self.ast(env.file).expr(element).span;
+            self.verify_ty_refinements(
+                env,
+                element,
+                &member.ty,
+                elem_span,
+                "element does not satisfy refined type",
+            );
+        }
         if member.ty.has_via_members() && actual != Ty::Never {
             member.ty = actual;
         }

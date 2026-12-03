@@ -243,6 +243,7 @@ fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         registers: reg_types.len(),
         reg_types,
         stack_slots: 0,
+        inline_always: false,
         blocks,
     }
 }
@@ -709,6 +710,23 @@ impl<'a> Lowering<'a> {
         };
         let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
         let source_loc = self.record_source_loc(fn_span);
+        let inline_always = matches!(kind_tag, "closure" | "ctl_arm")
+            || matches!(
+                name.as_str(),
+                "std/core.ril::Range::each"
+                    | "std/core.ril::Range::each_inclusive"
+                    | "std/core.ril::Range::fold"
+                    | "std/array.ril::each"
+                    | "std/array.ril::each_indexed"
+                    | "std/array.ril::build"
+                    | "std/array.ril::map"
+                    | "std/array.ril::filter"
+                    | "std/array.ril::fold"
+                    | "std/array.ril::any"
+                    | "std/array.ril::all"
+                    | "std/array.ril::find"
+                    | "std/map.ril::each"
+            );
         let mut builder = Builder {
             global: self,
             file,
@@ -720,6 +738,7 @@ impl<'a> Lowering<'a> {
                 registers: 0,
                 reg_types: Vec::new(),
                 stack_slots: 0,
+                inline_always,
                 blocks: Vec::new(),
             },
             current: None,
@@ -727,7 +746,7 @@ impl<'a> Lowering<'a> {
             scopes: Vec::new(),
             pads: HashMap::new(),
             traps: Vec::new(),
-            loops: Vec::new(),
+            recurs: Vec::new(),
             types,
             statics,
             tail_resume_k,
@@ -808,12 +827,10 @@ pub(super) enum ScopeAction {
 }
 
 #[derive(Clone)]
-struct Loop {
+struct RecurFrame {
     header: BlockId,
-    exit: BlockId,
     names: Vec<DefinitionId>,
     scopes: usize,
-    counter: Option<Register>,
 }
 
 struct Builder<'b, 'a> {
@@ -825,7 +842,7 @@ struct Builder<'b, 'a> {
     scopes: Vec<ScopeAction>,
     pads: HashMap<(BlockId, Vec<ScopeAction>), BlockId>,
     traps: Vec<(usize, BlockId)>,
-    loops: Vec<Loop>,
+    recurs: Vec<RecurFrame>,
     types: BTreeMap<DefinitionId, Ty>,
     statics: BTreeMap<DefinitionId, Value>,
     tail_resume_k: Option<DefinitionId>,
@@ -1207,33 +1224,32 @@ impl<'a> Builder<'_, 'a> {
                 yes,
                 no,
             } => self.conditional(*is_meta, condition, *yes, *no, span),
-            Expr::While {
-                condition, body, ..
-            } => self.while_loop(condition, *body),
-            Expr::For {
-                iterable,
-                pattern,
-                body,
-                ..
-            } => self.for_loop(*iterable, *pattern, *body),
+            Expr::RecurLoop { inits, body, .. } => self.recur_loop(inits, *body),
+            Expr::RecurJump { args } => {
+                self.recur_jump(args, span)?;
+                Ok(self.register())
+            }
             Expr::Match {
                 is_meta,
                 value,
                 arms,
                 ..
             } => self.match_expr(*is_meta, *value, arms, span),
-            Expr::Transfer { kind, value } => {
-                match kind {
-                    Transfer::Return => {
-                        let value = if let Some(value) = value {
-                            self.expr(*value)?
-                        } else {
-                            self.unit()
-                        };
-                        self.return_value(value)?;
-                    }
-                    Transfer::Continue | Transfer::Break => self.loop_transfer(*kind, span)?,
-                }
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => self.guard_match(*is_meta, arms, helpers, span),
+            Expr::Transfer {
+                kind: Transfer::Return,
+                value,
+            } => {
+                let value = if let Some(value) = value {
+                    self.expr(*value)?
+                } else {
+                    self.unit()
+                };
+                self.return_value(value)?;
                 Ok(self.register())
             }
             Expr::Record { name, fields } => {
@@ -1602,6 +1618,11 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(fallback) = fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
+                    if let Some(check) = self.global.typed.pattern_checks.get(&node.span).cloned() {
+                        let mid = self.block(0);
+                        self.test_decidable_check(&check, value, mid, bad, node.span)?;
+                        self.current = Some(mid);
+                    }
                     self.test_pattern(*pattern, value, good, bad)?;
                     let prior = self.locals.clone();
                     let scopes = self.scopes.clone();
@@ -1914,7 +1935,10 @@ impl<'a> Builder<'_, 'a> {
                     }
                 }
             }
-            Pattern::Subset { binding, .. } => {
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => {
                 self.bind(*binding, value)?;
             }
             Pattern::Wildcard

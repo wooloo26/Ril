@@ -2,7 +2,8 @@
 -- structural introspection, declaration metadata, and static diagnostics.
 -- Layer 1 of the standard library DAG.
 
-use std/core::(Derived, Set, compile_error_code)
+use std/core::(Derived, Set, compile_error_code, len)
+pub use std/core::InKey
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {
@@ -10,12 +11,17 @@ pub meta fn compile_error(message: str) -> never {
 }
 
 meta fn str_contains(xs: []str, target: str) -> bool {
-    for xs as item {
-        if item == target {
-            return true
+    recur 0..len(xs) as i..n {
+        if i < n {
+            if xs[i] == target {
+                true
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
         }
     }
-    false
 }
 
 -- Value access mode of a collection element or record field.
@@ -124,14 +130,6 @@ pub type SharedObject = \T ->
     } else {
         compile_error_code("E0301", "type does not satisfy SharedObject")
     }
-
--- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
-pub type InKey = \C -> match <C> {
-    <Derived<let Payload>> -> <InKey<Payload>>
-    <[let Key: _]> -> <Key>
-    <Set<let Elem>> -> <Elem>
-    _ -> compile_error_code("E0301", "In requires a map or Set")
-}
 
 -- Static check accepting types that support `In`: maps, `Set<T>`, and `Derived<T>` wrapping any of them.
 pub type InTarget = \C, K -> match <C> {
@@ -258,7 +256,7 @@ pub type FieldKey = \T -> match <T> {
 
 -- Static value check verifying that `key` is a valid field label (`str`) or tuple index
 -- (`int`) of accessible record or tuple `T` (`E0323`). Enables `T.(key)` and `x.(key)`.
-pub proof type KeyOf = \key: FieldKey<T>, T -> match <T> {
+pub type KeyOf = \key: FieldKey<T>, T -> match <T> {
     <.{ .. }> -> str_contains(field_keys(<T>), key)
     <(..)> -> key >= 0 && key < tuple_len(<T>)
     <_::(let Payload)> -> KeyOf<key, Payload>
@@ -302,7 +300,7 @@ pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
 pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str
 
 -- Static value check verifying that `variant` is a declared variant tag of sum type `T` (`E0323`).
-pub proof type VariantOf = \variant: str, T |> SumTarget -> str_contains(sum_tags(<T>), variant)
+pub type VariantOf = \variant: str, T |> SumTarget -> str_contains(sum_tags(<T>), variant)
 
 -- Returns all type-level metadata attributes of type `A` attached to declared type `target`
 -- in source order.
@@ -355,12 +353,19 @@ pub meta fn has_default<
     target: Type<T>,
     meta key: str |> KeyOf<T>,
 ) -> bool {
-    for fields(target) as f {
-        if f.key == key {
-            return f.has_default
+    let fs = fields(target)
+    recur 0..len(fs) as i..n {
+        if i < n {
+            let f = fs[i]
+            if f.key == key {
+                f.has_default
+            } else {
+                recur((i + 1)..n)
+            }
+        } else {
+            false
         }
     }
-    false
 }
 
 -- Evaluates and returns the static default value of root field `key` on nominal/opaque record
