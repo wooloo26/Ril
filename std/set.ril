@@ -1,11 +1,11 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
-use std/core::(HasLen, None, SameLen, len)
+use std/core::(LenEq, None, SameLen, len)
 pub use std/core::Set
 use std/map
 
 -- Creates a new empty `Set<T>`.
-pub fn empty<T>() -> new Set<T> |> HasLen<0> {
+pub fn empty<T>() -> new Set<T> |> LenEq<0> {
     Set::([:])
 }
 

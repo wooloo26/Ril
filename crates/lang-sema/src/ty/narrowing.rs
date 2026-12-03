@@ -709,31 +709,18 @@ impl Checker<'_> {
                 }
             }
             Expr::Path(_) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, test) {
-                    if intr == Intrinsic::HasKey
-                        && let [c_arg, k_arg] = val_args.as_slice()
-                        && let Some(c_place) = self.resolve_place(env, *c_arg)
-                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
-                    {
-                        if truth {
-                            dbm.add_contains(Atom::Val(c_place), k_atom);
-                        } else {
-                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
-                        }
-                        return;
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, test)
+                    && intr == Intrinsic::HasKey
+                    && let [k_arg, c_arg] = val_args.as_slice()
+                    && let Some(c_place) = self.resolve_place(env, *c_arg)
+                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
+                {
+                    if truth {
+                        dbm.add_contains(Atom::Val(c_place), k_atom);
+                    } else {
+                        dbm.add_not_contains(Atom::Val(c_place), k_atom);
                     }
-                    if matches!(intr, Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
-                        && let [x_arg] = val_args.as_slice()
-                        && let Some(x_place) = self.resolve_place(env, *x_arg)
-                    {
-                        let constraint = if intr == Intrinsic::FloatIsFinite {
-                            FloatConstraint::Finite
-                        } else {
-                            FloatConstraint::NonNaN
-                        };
-                        dbm.add_float_bound(Atom::Val(x_place), constraint, None, !truth);
-                        return;
-                    }
+                    return;
                 }
                 let span = ast.expr(test).span;
                 let is_bool = self
@@ -818,18 +805,28 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && (matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::HasKey | Intrinsic::MapContains)
-                    ) || self.is_set_stdlib_callee(id, "contains"))
-                    && let [c_arg, k_arg] = args.as_slice()
-                    && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
                 {
-                    if truth {
-                        dbm.add_contains(Atom::Val(c_place), k_atom);
-                    } else {
-                        dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                    if self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
+                        && let [k_arg, c_arg] = args.as_slice()
+                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
+                    {
+                        if truth {
+                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        } else {
+                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                        }
+                    } else if (self.hir.intrinsic(id) == Some(Intrinsic::MapContains)
+                        || self.is_set_stdlib_callee(id, "contains"))
+                        && let [c_arg, k_arg] = args.as_slice()
+                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
+                    {
+                        if truth {
+                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        } else {
+                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                        }
                     }
                 }
                 if let Expr::Path(path) = &ast.expr(*callee).value
@@ -970,7 +967,7 @@ impl Checker<'_> {
             let span = ast.expr(e).span;
             self.types
                 .get(&span)
-                .is_some_and(|t| matches!(self.normalize(t), Ty::F64))
+                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
                 || matches!(
                     &ast.expr(e).value,
                     Expr::Literal(lit) if matches!(super::literal(lit), Ok(Value::F64(_)))
@@ -979,16 +976,52 @@ impl Checker<'_> {
         if !is_f64(left) && !is_f64(right) {
             return;
         }
-        // `x == x` when `truth` proves `NonNaN(x)`.
-        if op == "=="
-            && truth
+        // `(x - x) == 0.0` (or `0.0 == (x - x)`) proves `Finite(x)` (IEEE-754 identity).
+        if matches!(op, "==" | "!=") {
+            let is_zero = |e: ExprId, dbm: &mut Dbm| -> bool {
+                matches!(
+                    self.key_expr_to_atom(env, dbm, e),
+                    Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                )
+            };
+            let self_sub_place = |e: ExprId| -> Option<Place> {
+                if let Expr::Binary {
+                    op: sub_op,
+                    left: sl,
+                    right: sr,
+                } = &ast.expr(e).value
+                    && sub_op.value == "-"
+                    && let (Some(lp), Some(rp)) =
+                        (self.resolve_place(env, *sl), self.resolve_place(env, *sr))
+                    && lp == rp
+                {
+                    return Some(lp);
+                }
+                None
+            };
+            let finite_place = if is_zero(right, dbm) {
+                self_sub_place(left)
+            } else if is_zero(left, dbm) {
+                self_sub_place(right)
+            } else {
+                None
+            };
+            if let Some(fp) = finite_place {
+                let holds = if op == "==" { truth } else { !truth };
+                dbm.add_float_bound(Atom::Val(fp), FloatConstraint::Finite, None, !holds);
+                return;
+            }
+        }
+        // `x == x` / `x != x` proves `NonNaN(x)` (or its negation).
+        if matches!(op, "==" | "!=")
             && let (Some(lp), Some(rp)) = (
                 self.resolve_place(env, left),
                 self.resolve_place(env, right),
             )
             && lp == rp
         {
-            dbm.add_float_bound(Atom::Val(lp), FloatConstraint::NonNaN, None, false);
+            let holds = if op == "==" { truth } else { !truth };
+            dbm.add_float_bound(Atom::Val(lp), FloatConstraint::NonNaN, None, !holds);
             return;
         }
         // Only narrow when `truth == true` (false branch of IEEE-754 `<`/`<=`/`>`/`>=` could be NaN!).
@@ -1157,33 +1190,17 @@ impl Checker<'_> {
                     dbm.add_le(Atom::Zero, target.clone(), 0);
                     dbm.add_le(target.clone(), Atom::Zero, 255);
                 }
-                if let Some(base_place) = self.resolve_place(env, *base) {
-                    for tgt in dbm.all_in_bounds_targets(&Atom::Val(base_place)) {
-                        dbm.add_le(Atom::Zero, target.clone(), 0);
-                        if let Atom::Val(tp) = tgt {
-                            dbm.add_le(target.clone(), Atom::Len(tp), -1);
-                        }
-                    }
-                }
+            }
+            if let Some(expr_ty) = self.types.get(&self.ast(env.file).expr(expr).span).cloned() {
+                self.constrain_atom_from_ty(env, dbm, target, &expr_ty);
             }
             return;
         }
-        // Also handle non-place `idxs[i]` indexing (e.g., `verts[idxs[i]]`) for `AllInBounds`!
-        if let Expr::Index {
-            base, safe: false, ..
-        } = &self.ast(env.file).expr(expr).value
-            && let Some(base_place) = self.resolve_place(env, *base)
+        // Seed first-class refinement bounds from the expression's static type (e.g., `idxs[i]` where `idxs: [](0..Len<verts>)`).
+        if let Some(expr_ty) = self.types.get(&self.ast(env.file).expr(expr).span).cloned()
+            && matches!(self.normalize(&expr_ty), Ty::Refined(..) | Ty::Literal(_))
         {
-            let targets = dbm.all_in_bounds_targets(&Atom::Val(base_place));
-            if !targets.is_empty() {
-                for tgt in targets {
-                    dbm.add_le(Atom::Zero, target.clone(), 0);
-                    if let Atom::Val(tp) = tgt {
-                        dbm.add_le(target.clone(), Atom::Len(tp), -1);
-                    }
-                }
-                return;
-            }
+            self.constrain_atom_from_ty(env, dbm, target, &expr_ty);
         }
         let ast = self.ast(env.file);
         match &ast.expr(expr).value {
@@ -1789,6 +1806,46 @@ impl Checker<'_> {
                 }
             }
             _ => None,
+        }
+    }
+
+    fn constrain_atom_from_ty(&self, env: &Env, dbm: &mut Dbm, target: &Atom, ty: &Ty) {
+        use num_traits::ToPrimitive;
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(c) = n.to_i128() {
+                    dbm.add_eq(target.clone(), Atom::Zero, c);
+                }
+            }
+            Ty::Refined(base, refs) => {
+                self.constrain_atom_from_ty(env, dbm, target, base);
+                let subj = LinExpr::Pos {
+                    atom: target.clone(),
+                    offset: 0,
+                };
+                for r in refs {
+                    if let super::TypeRefinement::IntRange { lo, hi, inclusive } = r {
+                        if let Some(lo_b) = lo
+                            && let Some(lo_lin) = self.bound_expr_to_lin(env, dbm, lo_b)
+                            && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                        {
+                            dbm.assume(&pred);
+                        }
+                        if let Some(hi_b) = hi
+                            && let Some(hi_lin) = self.bound_expr_to_lin(env, dbm, hi_b)
+                            && let Some(pred) = LinExpr::compare(
+                                if *inclusive { "<=" } else { "<" },
+                                subj.clone(),
+                                hi_lin,
+                            )
+                        {
+                            dbm.assume(&pred);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 

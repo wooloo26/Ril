@@ -238,7 +238,7 @@ impl Checker<'_> {
         }
         let first = types.first().cloned().unwrap_or(Ty::Unknown);
         let arity = match name {
-            "len" | "clone" | "fields" | "sum_tags" | "recover" | "unwind_ctl" => Some(1..=1),
+            "len" | "clone" | "fields" | "sum_tags" | "recover" | "unwind" => Some(1..=1),
             "derive" => Some(2..=2),
             _ => None,
         };
@@ -286,14 +286,14 @@ impl Checker<'_> {
                 self.check_clone(env, &first, span, true);
                 first
             }
-            "unwind_ctl" => {
+            "unwind" => {
                 if let Some(arg) = args.first() {
                     let arg_span = self.ast(env.file).expr(arg.value).span;
                     if arg.mode != Mode::Plain {
                         self.error(
                             Code::E0406,
                             arg_span,
-                            "unwind_ctl takes a plain ctl(...) continuation without an access mode",
+                            "unwind takes a plain ctl(...) continuation without an access mode",
                         );
                     }
                     let norm = self.normalize(&first);
@@ -303,7 +303,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0301,
                             arg_span,
-                            "unwind_ctl requires a ctl(...) continuation",
+                            "unwind requires a ctl(...) continuation",
                         );
                     }
                 }

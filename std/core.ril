@@ -54,8 +54,8 @@ pub type LenTarget = \T -> match <T> {
 }
 
 -- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
-pub type InKey = \C -> match <C> {
-    <Derived<let Payload>> -> <InKey<Payload>>
+pub type KeyType = \C -> match <C> {
+    <Derived<let Payload>> -> <KeyType<Payload>>
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
     _ -> compile_error_code("E0301", "In requires a map or Set")
@@ -67,17 +67,8 @@ pub type Len<xs: T, T |> LenTarget> -> int
 -- Erased static-layer operator referring to a parameter's call-entry state in postconditions.
 pub type Pre<x: T, T> -> T
 
--- Erased static-layer membership predicate for maps and `Set<T>`.
-pub type Has<c: C, key: InKey<C>, C> -> bool
-
--- Erased static-layer predicate asserting `x` is not IEEE-754 NaN.
-pub type IsNonNaN<x: f64> -> bool
-
--- Erased static-layer predicate asserting `x` is finite (neither NaN nor ±Infinity).
-pub type IsFinite<x: f64> -> bool
-
--- Erased static-layer predicate asserting every element `i` of `idxs` satisfies `0 <= i && i < Len<target>`.
-pub type AllInBounds<idxs: []int, target: T, T |> LenTarget> -> bool
+-- Erased static-layer membership predicate asserting `key` is a present member of map or `Set<T>` `c`.
+pub type In<key: KeyType<C>, c: C, C> -> bool
 
 -- Static predicate that `n != 0`.
 pub type NonZero = \n: int -> n != 0
@@ -101,7 +92,7 @@ pub type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
 pub type NonEmpty = \xs: T, T |> LenTarget -> Len<xs> > 0
 
 -- Static predicate that `Len<xs> == n`.
-pub type HasLen = \xs: T, n: int, T |> LenTarget -> Len<xs> == n
+pub type LenEq = \xs: T, n: int, T |> LenTarget -> Len<xs> == n
 
 -- Static predicate that `Len<xs> == Len<ys>`.
 pub type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> Len<xs> == Len<ys>
@@ -112,26 +103,23 @@ pub type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < Len<xs>
 -- Static predicate that `0 <= i && i <= Len<xs>`.
 pub type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= Len<xs>
 
--- Static predicate that `key` is a present member of map or `Set` `c`.
-pub type In = \key: InKey<C>, c: C, C -> Has<c, key>
+-- Static predicate that `x` is not IEEE-754 NaN (`x == x`).
+pub type NonNaN = \x: f64 -> x == x
 
--- Static predicate that `x` is not IEEE-754 NaN.
-pub type NonNaN = \x: f64 -> IsNonNaN<x>
-
--- Static predicate that `x` is finite (neither NaN nor ±Infinity).
-pub type Finite = \x: f64 -> IsFinite<x>
+-- Static predicate that `x` is finite, i.e. neither NaN nor ±Infinity (`(x - x) == 0.0`).
+pub type Finite = \x: f64 -> (x - x) == 0.0
 
 -- Static predicate that `x` is non-NaN and non-zero.
-pub type NonZeroF = \x: f64 -> IsNonNaN<x> && x != 0.0
+pub type NonZeroF = \x: f64 -> NonNaN<x> && x != 0.0
 
 -- Static predicate that `x` is finite and strictly positive (`x > 0.0`).
-pub type PositiveF = \x: f64 -> IsFinite<x> && x > 0.0
+pub type PositiveF = \x: f64 -> Finite<x> && x > 0.0
 
 -- Static predicate that `x` is finite and non-negative (`x >= 0.0`).
-pub type NonNegF = \x: f64 -> IsFinite<x> && x >= 0.0
+pub type NonNegF = \x: f64 -> Finite<x> && x >= 0.0
 
 -- Static predicate that `x` is finite and satisfies `lo <= x && x <= hi`.
-pub type BetweenF = \x: f64, lo: f64, hi: f64 -> IsFinite<x> && x >= lo && x <= hi
+pub type BetweenF = \x: f64, lo: f64, hi: f64 -> Finite<x> && x >= lo && x <= hi
 
 -- Static predicate that `x` is finite and in the unit interval `[0.0, 1.0]`.
 pub type UnitInterval = \x: f64 -> BetweenF<x, 0.0, 1.0>
@@ -155,14 +143,14 @@ pub fn len<T |> LenTarget>(via item: T) -> int
 -- eff Pause { ctl pause() -> () }
 -- fn run() -> str {
 --     with ctl Pause::pause = \k -> {
---         unwind_ctl(k)
+--         unwind(k)
 --         "aborted"
 --     }
 --     Pause::pause()
 --     "done"
 -- }
 -- ```
-pub fn unwind_ctl<T>(k: T) -> ()
+pub fn unwind<T>(k: T) -> ()
 
 -- Dual-phase defect trap that unwinds active `defer` cleanups (or fails static evaluation
 -- with `E0831`) and never completes normally.

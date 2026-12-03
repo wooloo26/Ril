@@ -438,9 +438,9 @@ eff Yield { ctl step() -> () }
 fn work() -> () {
     with {
         ctl Yield::step = \k -> {
-            defer unwind_ctl(k)
+            defer unwind(k)
             -- ^ E0549
-            unwind_ctl(k)
+            unwind(k)
         }
         Yield::step()
     }
@@ -453,7 +453,7 @@ fn work() -> () {
         ctl Yield::step = \k -> {
             defer k()
             -- ^ E0549
-            defer unwind_ctl(k)
+            defer unwind(k)
         }
         Yield::step()
     }
@@ -1184,7 +1184,7 @@ fn map_indexed<T, R>(
     let mut out: []R = []
     recur 0..len(xs) as i..end
     where
-        HasLen<out, i>
+        LenEq<out, i>
         (i <= end)
         (end == Len<xs>)
     {
@@ -1209,7 +1209,7 @@ fn bad_hof(xs: []int, f: fn(i |> InBounds<xs>) -> int) -> int {
 -- @case exact_slice_length_conservation compile-pass
 type DiffLen = \s: []int, a: int, b: int -> Len<s> == b - a
 
-fn takes_len(xs: []int, n: int, s: []int |> HasLen<n>) -> int {
+fn takes_len(xs: []int, n: int, s: []int |> LenEq<n>) -> int {
     len(xs) + len(s)
 }
 
@@ -1395,7 +1395,7 @@ fn bad() -> () {
 }
 
 -- @case soundness_map_insert_updates_length compile-fail E0323
-fn needs_len1(m: [str: int] |> HasLen<1>) -> int { len(m) }
+fn needs_len1(m: [str: int] |> LenEq<1>) -> int { len(m) }
 fn bad() -> int {
     let mut m: [str: int] = ["a": 1]
     m["b"] = 2
@@ -1808,7 +1808,7 @@ fn get_int(arr: []int, idx |> InBounds<arr>) -> int { arr[idx] }
 
 fn push_twice(mut xs: []int, a: int, b: int) -> ()
 where
-    -> HasLen<xs, Len<Pre<xs>> + 2>
+    -> LenEq<xs, Len<Pre<xs>> + 2>
 {
     Array::push(mut xs, a)
     Array::push(mut xs, b)
@@ -1995,9 +1995,9 @@ fn run_callable_where() -> int {
 }
 
 -- @case loop_inline_invariant_compile_pass compile-pass
-fn build_doubled(n |> Nat) -> new []int |> HasLen<n> {
+fn build_doubled(n |> Nat) -> new []int |> LenEq<n> {
     let mut out: []int = []
-    recur 0..n as i..end HasLen<out, i>
+    recur 0..n as i..end LenEq<out, i>
     where
         (i <= end)
         (end == n)
@@ -2027,7 +2027,7 @@ fn sum_with_inv(xs: []int) -> int {
 -- @case loop_invariant_entry_violation_is_e0323 compile-fail E0323
 fn bad_entry(n |> Nat) -> () {
     let mut out = [1]
-    recur 0..n as i..end HasLen<out, i> {
+    recur 0..n as i..end LenEq<out, i> {
         -- ^ E0323
         if i < end {
             Array::push(mut out, i)
@@ -2098,15 +2098,21 @@ where
     }
 }
 
-fn rasterize_mesh(verts: []f64, idxs: []int |> AllInBounds<verts>) -> f64 {
-    recur 0..len(idxs) as i..end, 0.0 as sum {
-        if i < end {
-            let v = idxs[i]
-            recur((i + 1)..end, sum + verts[v])
-        } else {
-            sum
-        }
+fn rasterize_mesh(verts: []f64, idxs: [](0..Len<verts>)) -> f64 {
+    recur 0..len(idxs) as i, 0.0 as sum {
+        recur(i + 1, sum + verts[idxs[i]])
+    } else {
+        sum
     }
+}
+
+fn build_mesh_indices(verts: []f64) -> new [](0..Len<verts>) {
+    let mut out: [](0..Len<verts>) = []
+    recur 0..len(verts) as i {
+        Array::push(mut out, i)
+        recur(i + 1)
+    }
+    out
 }
 
 fn lerp(a |> Finite, b |> Finite, t |> UnitInterval) -> f64 {
@@ -2299,8 +2305,8 @@ fn take_slice(xs: []int, lo: int, hi: int) -> new []int {
 
 -- @case phase2_non_decidable_refinement_pattern_is_e0364 compile-fail E0364
 fn bad_non_decidable(raw: []int, target: []int) -> int {
-    let _ = target
-    let checked: []int |> AllInBounds<target> = raw else {
+    let n = len(target)
+    let checked: [](0..n) = raw else {
         --       ^ E0364
         return 0
     }

@@ -119,27 +119,9 @@ impl Checker<'_> {
             }
             ("panic", _) => Err(defect(span, "static evaluation panicked")),
             ("pre", [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
-            ("has", [Value::Map(entries), key]) => Ok(Value::Bool(
+            ("in", [key, Value::Map(entries)]) => Ok(Value::Bool(
                 entries.iter().any(|(stored, _)| ieee_equal(stored, key)),
             )),
-            ("is_non_nan", [Value::F64(bits)]) => Ok(Value::Bool(!f64::from_bits(*bits).is_nan())),
-            ("is_finite", [Value::F64(bits)]) => Ok(Value::Bool(f64::from_bits(*bits).is_finite())),
-            ("all_in_bounds", [Value::Array(idxs), target]) => {
-                let target_len = match target {
-                    Value::Array(items) => items.len(),
-                    Value::Map(items) => items.len(),
-                    Value::Str(s) => s.chars().count(),
-                    Value::Bytes(b) => b.len(),
-                    _ => return Err(nonstatic(span)),
-                };
-                let ok = idxs.iter().all(|v| match v {
-                    Value::Int(n) => {
-                        num_traits::ToPrimitive::to_usize(n).is_some_and(|i| i < target_len)
-                    }
-                    _ => false,
-                });
-                Ok(Value::Bool(ok))
-            }
             ("len", [Value::Array(items)]) => Ok(integer(items.len())),
             ("len", [Value::Map(items)]) => Ok(integer(items.len())),
             ("len", [Value::Str(str)]) => Ok(integer(str.chars().count())),
@@ -160,7 +142,6 @@ impl Checker<'_> {
                 "clone requires a clonable shared object",
             )),
             ("type_name", [Value::Type(ty)]) => Ok(Value::Str(ty.display(self.hir).to_string())),
-            ("field_keys", [Value::Type(ty)]) => self.eval_field_keys(env, ty, span),
             ("fields", [Value::Type(ty)]) => self.eval_fields(env, ty, span),
             ("tuple_len", [Value::Type(ty)]) => self.eval_tuple_len(env, ty, span),
             ("is_opaque", [Value::Type(ty)]) => {
@@ -422,20 +403,6 @@ impl Checker<'_> {
             cur = self.normalize(&rep);
         }
         Ok((original, cur))
-    }
-
-    fn eval_field_keys(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
-        let (_, cur) = self.unwrap_accessible_target(env, ty, span)?;
-        match &cur {
-            Ty::Record(fields, _) => Ok(Value::Array(
-                fields.keys().cloned().map(Value::Str).collect(),
-            )),
-            _ => Err(Signal::Error(
-                Code::E0358,
-                span,
-                "field_keys requires an accessible record type",
-            )),
-        }
     }
 
     fn eval_fields(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {

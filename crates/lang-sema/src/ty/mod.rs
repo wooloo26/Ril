@@ -72,8 +72,6 @@ pub enum BoolSingletonPred {
         container: dbm::Place,
         key: lang_syntax::syntax::ExprId,
     },
-    IsFinite(dbm::Place),
-    IsNonNaN(dbm::Place),
     Named {
         tf_id: DefinitionId,
         value_args: Vec<Option<lang_syntax::syntax::ExprId>>,

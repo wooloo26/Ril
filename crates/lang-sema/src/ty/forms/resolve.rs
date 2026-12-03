@@ -576,13 +576,7 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
-                    StdType::KeyOf
-                    | StdType::Len
-                    | StdType::Pre
-                    | StdType::Has
-                    | StdType::IsNonNaN
-                    | StdType::IsFinite
-                    | StdType::AllInBounds => {
+                    StdType::KeyOf | StdType::Len | StdType::Pre | StdType::In => {
                         self.error(
                             Code::E0306,
                             path.span,
@@ -1198,35 +1192,17 @@ impl Checker<'_> {
         tf_id: DefinitionId,
         angle_args: &[syntax::GenericArg],
     ) -> BoolSingletonPred {
-        match self.hir.intrinsic(tf_id) {
-            Some(lang_hir::Intrinsic::HasKey) => {
-                if let [
-                    syntax::GenericArg::Value(c_e),
-                    syntax::GenericArg::Value(k_e),
-                ] = angle_args
-                    && let Some(c_place) = self.resolve_place(env, *c_e)
-                {
-                    return BoolSingletonPred::Has {
-                        container: c_place,
-                        key: *k_e,
-                    };
-                }
-            }
-            Some(lang_hir::Intrinsic::FloatIsFinite) => {
-                if let [syntax::GenericArg::Value(x_e)] = angle_args
-                    && let Some(x_place) = self.resolve_place(env, *x_e)
-                {
-                    return BoolSingletonPred::IsFinite(x_place);
-                }
-            }
-            Some(lang_hir::Intrinsic::FloatIsNonNaN) => {
-                if let [syntax::GenericArg::Value(x_e)] = angle_args
-                    && let Some(x_place) = self.resolve_place(env, *x_e)
-                {
-                    return BoolSingletonPred::IsNonNaN(x_place);
-                }
-            }
-            _ => {}
+        if self.hir.intrinsic(tf_id) == Some(lang_hir::Intrinsic::HasKey)
+            && let [
+                syntax::GenericArg::Value(k_e),
+                syntax::GenericArg::Value(c_e),
+            ] = angle_args
+            && let Some(c_place) = self.resolve_place(env, *c_e)
+        {
+            return BoolSingletonPred::Has {
+                container: c_place,
+                key: *k_e,
+            };
         }
         let value_args = angle_args
             .iter()

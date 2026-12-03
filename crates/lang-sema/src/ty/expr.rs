@@ -208,7 +208,13 @@ impl Checker<'_> {
                 self.record(env, name.as_ref(), fields, expected, span)
             }
             Expr::Array(items) => {
-                let expected_base = expected.map(|t| self.normalize(t).erased_base());
+                let expected_base = expected.map(|t| {
+                    let mut cur = self.normalize(t);
+                    while let Ty::Refined(base, _) = cur {
+                        cur = self.normalize(&base);
+                    }
+                    cur
+                });
                 let mut member = if let Some(Ty::Array(member)) = &expected_base {
                     self.literal_element(env, items.first().copied(), member)
                 } else {
@@ -227,7 +233,13 @@ impl Checker<'_> {
                 Ty::Array(Box::new(member))
             }
             Expr::Tuple(items) => {
-                let expected_base = expected.map(|t| self.normalize(t).erased_base());
+                let expected_base = expected.map(|t| {
+                    let mut cur = self.normalize(t);
+                    while let Ty::Refined(base, _) = cur {
+                        cur = self.normalize(&base);
+                    }
+                    cur
+                });
                 let mut members = Vec::new();
                 for (position, &item) in items.iter().enumerate() {
                     let member = match &expected_base {
@@ -258,7 +270,13 @@ impl Checker<'_> {
                 Ty::Tuple(members)
             }
             Expr::Map(items) => {
-                let expected_base = expected.map(|t| self.normalize(t).erased_base());
+                let expected_base = expected.map(|t| {
+                    let mut cur = self.normalize(t);
+                    while let Ty::Refined(base, _) = cur {
+                        cur = self.normalize(&base);
+                    }
+                    cur
+                });
                 let (key, mut member) = match &expected_base {
                     Some(Ty::Map(key, value)) => (
                         (**key).clone(),

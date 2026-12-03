@@ -1171,7 +1171,7 @@ pub opaque linear type Token(.{ k: ctl() -> () })
 pub fn make_token(k: ctl() -> ()) -> Token { Token::(.{ k }) }
 pub fn consume_token(t: Token) -> () {
     let Token::(.{ k }) = t
-    unwind_ctl(k)
+    unwind(k)
 }
 pub fn with_defer(cb: fn() @fn -> ()) -> () {
     defer cb()

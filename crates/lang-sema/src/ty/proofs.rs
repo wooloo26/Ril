@@ -645,45 +645,12 @@ impl Checker<'_> {
                 let pred = match self.hir.intrinsic(tf_id) {
                     Some(Intrinsic::HasKey) if param_count >= 2 => ProofPred::Contains {
                         container: ProofAtom::Val(ProofPlace {
-                            param_idx: 0,
+                            param_idx: 1,
                             path: Vec::new(),
                             is_entry: false,
                         }),
                         key: ProofAtom::Val(ProofPlace {
-                            param_idx: 1,
-                            path: Vec::new(),
-                            is_entry: false,
-                        }),
-                        negated: false,
-                    },
-                    Some(Intrinsic::FloatIsNonNaN) if param_count >= 1 => ProofPred::FloatBound {
-                        atom: ProofAtom::Val(ProofPlace {
                             param_idx: 0,
-                            path: Vec::new(),
-                            is_entry: false,
-                        }),
-                        constraint: FloatConstraint::NonNaN,
-                        rhs: None,
-                        negated: false,
-                    },
-                    Some(Intrinsic::FloatIsFinite) if param_count >= 1 => ProofPred::FloatBound {
-                        atom: ProofAtom::Val(ProofPlace {
-                            param_idx: 0,
-                            path: Vec::new(),
-                            is_entry: false,
-                        }),
-                        constraint: FloatConstraint::Finite,
-                        rhs: None,
-                        negated: false,
-                    },
-                    Some(Intrinsic::AllInBounds) if param_count >= 2 => ProofPred::AllInBounds {
-                        elems: ProofAtom::Val(ProofPlace {
-                            param_idx: 0,
-                            path: Vec::new(),
-                            is_entry: false,
-                        }),
-                        target: ProofAtom::Val(ProofPlace {
-                            param_idx: 1,
                             path: Vec::new(),
                             is_entry: false,
                         }),
@@ -1160,45 +1127,17 @@ impl Checker<'_> {
                             ProofPred::False
                         });
                     }
-                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr) {
-                        if intr == Intrinsic::HasKey
-                            && let [c_arg, k_arg] = val_args.as_slice()
-                            && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
-                            && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
-                        {
-                            return Ok(ProofPred::Contains {
-                                container: ProofAtom::Val(c_place),
-                                key: k_atom,
-                                negated: false,
-                            });
-                        }
-                        if matches!(intr, Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
-                            && let [x_arg] = val_args.as_slice()
-                            && let Some(x_place) = self.lower_tf_place(file, *x_arg, locals)
-                        {
-                            let constraint = if intr == Intrinsic::FloatIsFinite {
-                                FloatConstraint::Finite
-                            } else {
-                                FloatConstraint::NonNaN
-                            };
-                            return Ok(ProofPred::FloatBound {
-                                atom: ProofAtom::Val(x_place),
-                                constraint,
-                                rhs: None,
-                                negated: false,
-                            });
-                        }
-                        if intr == Intrinsic::AllInBounds
-                            && let [e_arg, t_arg] = val_args.as_slice()
-                            && let Some(e_place) = self.lower_tf_place(file, *e_arg, locals)
-                            && let Some(t_place) = self.lower_tf_place(file, *t_arg, locals)
-                        {
-                            return Ok(ProofPred::AllInBounds {
-                                elems: ProofAtom::Val(e_place),
-                                target: ProofAtom::Val(t_place),
-                                negated: false,
-                            });
-                        }
+                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr)
+                        && intr == Intrinsic::HasKey
+                        && let [k_arg, c_arg] = val_args.as_slice()
+                        && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
+                        && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
+                    {
+                        return Ok(ProofPred::Contains {
+                            container: ProofAtom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
                     }
                     if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
                         && let Some(stmt) = self.hir.definition(id).stmt
@@ -1315,6 +1254,61 @@ impl Checker<'_> {
                             });
                         }
                     }
+                    // Isolated IEEE-754 `f64` identities:
+                    // `(x - x) == 0.0` (or `0.0 == (x - x)`) <-> `Finite(x)`,
+                    // `x == x` <-> `NonNaN(x)`.
+                    if matches!(op.value.as_str(), "==" | "!=") {
+                        let is_f64_zero = |e: ExprId| -> bool {
+                            matches!(
+                                self.lower_tf_key_atom(file, e, locals),
+                                Some(ProofAtom::Const(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                            )
+                        };
+                        let self_sub_place = |e: ExprId| -> Option<ProofPlace> {
+                            if let Expr::Binary {
+                                op: sub_op,
+                                left: sl,
+                                right: sr,
+                            } = &self.ast(file).expr(e).value
+                                && sub_op.value == "-"
+                                && let (Some(lp), Some(rp)) = (
+                                    self.lower_tf_place(file, *sl, locals),
+                                    self.lower_tf_place(file, *sr, locals),
+                                )
+                                && lp == rp
+                            {
+                                return Some(lp);
+                            }
+                            None
+                        };
+                        let finite_place = if is_f64_zero(*right) {
+                            self_sub_place(*left)
+                        } else if is_f64_zero(*left) {
+                            self_sub_place(*right)
+                        } else {
+                            None
+                        };
+                        if let Some(fp) = finite_place {
+                            return Ok(ProofPred::FloatBound {
+                                atom: ProofAtom::Val(fp),
+                                constraint: FloatConstraint::Finite,
+                                rhs: None,
+                                negated: op.value == "!=",
+                            });
+                        }
+                        if let (Some(lp), Some(rp)) = (
+                            self.lower_tf_place(file, *left, locals),
+                            self.lower_tf_place(file, *right, locals),
+                        ) && lp == rp
+                        {
+                            return Ok(ProofPred::FloatBound {
+                                atom: ProofAtom::Val(lp),
+                                constraint: FloatConstraint::NonNaN,
+                                rhs: None,
+                                negated: op.value == "!=",
+                            });
+                        }
+                    }
                     // Isolated IEEE-754 `f64` comparison (`x != 0.0`, `x >= lo`, `x > lo`, `x <= hi`, `x < hi`).
                     if let Some(p) = self.lower_tf_place(file, *left, locals)
                         && let Some(rhs_atom) = self.lower_tf_key_atom(file, *right, locals)
@@ -1380,48 +1374,16 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
+                    && let [k_arg, c_arg] = args.as_slice()
+                    && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
+                    && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
-                        && let [c_arg, k_arg] = args.as_slice()
-                        && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
-                        && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
-                    {
-                        return Ok(ProofPred::Contains {
-                            container: ProofAtom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
-                    }
-                    if matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
-                    ) && let [x_arg] = args.as_slice()
-                        && let Some(x_place) = self.lower_tf_place(file, x_arg.value, locals)
-                    {
-                        let constraint = if self.hir.intrinsic(id) == Some(Intrinsic::FloatIsFinite)
-                        {
-                            FloatConstraint::Finite
-                        } else {
-                            FloatConstraint::NonNaN
-                        };
-                        return Ok(ProofPred::FloatBound {
-                            atom: ProofAtom::Val(x_place),
-                            constraint,
-                            rhs: None,
-                            negated: false,
-                        });
-                    }
-                    if self.hir.intrinsic(id) == Some(Intrinsic::AllInBounds)
-                        && let [e_arg, t_arg] = args.as_slice()
-                        && let Some(e_place) = self.lower_tf_place(file, e_arg.value, locals)
-                        && let Some(t_place) = self.lower_tf_place(file, t_arg.value, locals)
-                    {
-                        return Ok(ProofPred::AllInBounds {
-                            elems: ProofAtom::Val(e_place),
-                            target: ProofAtom::Val(t_place),
-                            negated: false,
-                        });
-                    }
+                    return Ok(ProofPred::Contains {
+                        container: ProofAtom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    });
                 }
                 Err(LowerError {
                     span,
@@ -1486,12 +1448,7 @@ impl Checker<'_> {
         let intr = self.hir.intrinsic(id)?;
         if !matches!(
             intr,
-            Intrinsic::ProofLen
-                | Intrinsic::Pre
-                | Intrinsic::HasKey
-                | Intrinsic::FloatIsNonNaN
-                | Intrinsic::FloatIsFinite
-                | Intrinsic::AllInBounds
+            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::HasKey
         ) {
             return None;
         }
@@ -3133,10 +3090,7 @@ impl Checker<'_> {
         }
         if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _)) {
             let prim_name = match self.hir.intrinsic(tf_id) {
-                Some(Intrinsic::HasKey) => "has",
-                Some(Intrinsic::FloatIsNonNaN) => "is_non_nan",
-                Some(Intrinsic::FloatIsFinite) => "is_finite",
-                Some(Intrinsic::AllInBounds) => "all_in_bounds",
+                Some(Intrinsic::HasKey) => "in",
                 _ => return true,
             };
             return match self.eval_primitive(env, prim_name, const_values, report_span) {
@@ -3346,15 +3300,6 @@ impl Checker<'_> {
                 },
                 negated: *negated,
             },
-            ProofPred::AllInBounds {
-                elems,
-                target,
-                negated,
-            } => ProofPred::AllInBounds {
-                elems: self.resolve_proof_membership_atom(env, dbm, elems, arg_vals)?,
-                target: self.resolve_proof_membership_atom(env, dbm, target, arg_vals)?,
-                negated: *negated,
-            },
             ProofPred::And(ps) => {
                 let mut out = Vec::with_capacity(ps.len());
                 for p in ps {
@@ -3498,6 +3443,60 @@ impl Checker<'_> {
                     ) {
                         return LinExpr::compare(&op.value, l, r);
                     }
+                    if matches!(op.value.as_str(), "==" | "!=") {
+                        let is_f64_zero = |e: ExprId, dbm: &mut Dbm| -> bool {
+                            matches!(
+                                self.key_expr_to_atom(env, dbm, e),
+                                Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                            )
+                        };
+                        let self_sub_place = |e: ExprId| -> Option<Place> {
+                            if let Expr::Binary {
+                                op: sub_op,
+                                left: sl,
+                                right: sr,
+                            } = &ast.expr(e).value
+                                && sub_op.value == "-"
+                                && let (Some(lp), Some(rp)) =
+                                    (self.resolve_place(env, *sl), self.resolve_place(env, *sr))
+                                && lp == rp
+                            {
+                                return Some(lp);
+                            }
+                            None
+                        };
+                        let finite_place = if is_f64_zero(*right, dbm) {
+                            self_sub_place(*left)
+                        } else if is_f64_zero(*left, dbm) {
+                            self_sub_place(*right)
+                        } else {
+                            None
+                        };
+                        if let Some(fp) = finite_place {
+                            return Some(ProofPred::FloatBound {
+                                atom: Atom::Val(fp),
+                                constraint: FloatConstraint::Finite,
+                                rhs: None,
+                                negated: op.value == "!=",
+                            });
+                        }
+                        if let (Some(lp), Some(rp)) = (
+                            self.resolve_place(env, *left),
+                            self.resolve_place(env, *right),
+                        ) && lp == rp
+                            && self
+                                .types
+                                .get(&ast.expr(*left).span)
+                                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
+                        {
+                            return Some(ProofPred::FloatBound {
+                                atom: Atom::Val(lp),
+                                constraint: FloatConstraint::NonNaN,
+                                rhs: None,
+                                negated: op.value == "!=",
+                            });
+                        }
+                    }
                     if matches!(op.value.as_str(), "==" | "!=")
                         && let (Some(l), Some(r)) = (
                             self.lower_expr_to_pred(env, dbm, *left),
@@ -3523,28 +3522,11 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && (matches!(
-                        self.hir.intrinsic(id),
-                        Some(Intrinsic::HasKey | Intrinsic::MapContains)
-                    ) || self.is_set_stdlib_callee(id, "contains"))
-                    && let [c_arg, k_arg] = args.as_slice()
-                    && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
                 {
-                    return Some(ProofPred::Contains {
-                        container: Atom::Val(c_place),
-                        key: k_atom,
-                        negated: false,
-                    });
-                }
-                None
-            }
-            Expr::Path(path) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
-                    if intr == Intrinsic::HasKey
-                        && let [c_arg, k_arg] = val_args.as_slice()
-                        && let Some(c_place) = self.resolve_place(env, *c_arg)
-                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
+                    if self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
+                        && let [k_arg, c_arg] = args.as_slice()
+                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
                     {
                         return Some(ProofPred::Contains {
                             container: Atom::Val(c_place),
@@ -3552,32 +3534,33 @@ impl Checker<'_> {
                             negated: false,
                         });
                     }
-                    if matches!(intr, Intrinsic::FloatIsNonNaN | Intrinsic::FloatIsFinite)
-                        && let [x_arg] = val_args.as_slice()
-                        && let Some(x_place) = self.resolve_place(env, *x_arg)
+                    if (self.hir.intrinsic(id) == Some(Intrinsic::MapContains)
+                        || self.is_set_stdlib_callee(id, "contains"))
+                        && let [c_arg, k_arg] = args.as_slice()
+                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
                     {
-                        return Some(ProofPred::FloatBound {
-                            atom: Atom::Val(x_place),
-                            constraint: if intr == Intrinsic::FloatIsFinite {
-                                FloatConstraint::Finite
-                            } else {
-                                FloatConstraint::NonNaN
-                            },
-                            rhs: None,
+                        return Some(ProofPred::Contains {
+                            container: Atom::Val(c_place),
+                            key: k_atom,
                             negated: false,
                         });
                     }
-                    if intr == Intrinsic::AllInBounds
-                        && let [e_arg, t_arg] = val_args.as_slice()
-                        && let Some(e_place) = self.resolve_place(env, *e_arg)
-                        && let Some(t_place) = self.resolve_place(env, *t_arg)
-                    {
-                        return Some(ProofPred::AllInBounds {
-                            elems: Atom::Val(e_place),
-                            target: Atom::Val(t_place),
-                            negated: false,
-                        });
-                    }
+                }
+                None
+            }
+            Expr::Path(path) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr)
+                    && intr == Intrinsic::HasKey
+                    && let [k_arg, c_arg] = val_args.as_slice()
+                    && let Some(c_place) = self.resolve_place(env, *c_arg)
+                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
+                {
+                    return Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    });
                 }
                 if let Some(id) = self.resolve(path.span)
                     && let Some(Value::Bool(b)) = self.static_constant_value(id)
@@ -4874,15 +4857,6 @@ fn instantiate_return_proof_pred(
             },
             negated: *negated,
         },
-        ProofPred::AllInBounds {
-            elems,
-            target,
-            negated,
-        } => ProofPred::AllInBounds {
-            elems: map_atom(dbm, elems, extra_resolved)?,
-            target: map_atom(dbm, target, extra_resolved)?,
-            negated: *negated,
-        },
         ProofPred::And(ps) => {
             let mut out = Vec::with_capacity(ps.len());
             for p in ps {
@@ -5099,15 +5073,6 @@ fn substitute_tf_pred(
                 Some(r) => Some(subst_raw_atom(r, args)?),
                 None => None,
             },
-            negated: *negated,
-        },
-        ProofPred::AllInBounds {
-            elems,
-            target,
-            negated,
-        } => ProofPred::AllInBounds {
-            elems: subst_raw_atom(elems, args)?,
-            target: subst_raw_atom(target, args)?,
             negated: *negated,
         },
         ProofPred::And(ps) => {
@@ -6766,7 +6731,10 @@ impl Checker<'_> {
             Ty::Literal(v) => Ok(super::DecidableCheck::EqLit(v.clone())),
             Ty::Refined(base, refs) => {
                 let mut checks = Vec::new();
-                if matches!(base.as_ref(), Ty::Literal(_) | Ty::Refined(..)) {
+                if matches!(
+                    base.as_ref(),
+                    Ty::Literal(_) | Ty::Refined(..) | Ty::Array(_)
+                ) {
                     checks.push(self.lower_ty_to_decidable_check(env, base, span)?);
                 }
                 for r in refs {
@@ -6855,6 +6823,11 @@ impl Checker<'_> {
                 } else {
                     super::DecidableCheck::And(checks)
                 })
+            }
+            Ty::Array(item)
+                if matches!(self.normalize(&item.ty), Ty::Refined(..) | Ty::Literal(_)) =>
+            {
+                Err(Code::E0364)
             }
             Ty::Adt(adt)
                 if matches!(adt.kind, super::AdtKind::Nominal | super::AdtKind::Opaque) =>
@@ -7448,28 +7421,6 @@ impl Checker<'_> {
                                         })
                                     })
                                 }
-                                super::BoolSingletonPred::IsFinite(place) => {
-                                    formal_to_caller.get(&place.root).and_then(|&ce| {
-                                        let cplace = self.resolve_place(env, ce)?;
-                                        Some(ProofPred::FloatBound {
-                                            atom: Atom::Val(cplace),
-                                            constraint: FloatConstraint::Finite,
-                                            rhs: None,
-                                            negated: false,
-                                        })
-                                    })
-                                }
-                                super::BoolSingletonPred::IsNonNaN(place) => {
-                                    formal_to_caller.get(&place.root).and_then(|&ce| {
-                                        let cplace = self.resolve_place(env, ce)?;
-                                        Some(ProofPred::FloatBound {
-                                            atom: Atom::Val(cplace),
-                                            constraint: FloatConstraint::NonNaN,
-                                            rhs: None,
-                                            negated: false,
-                                        })
-                                    })
-                                }
                                 super::BoolSingletonPred::Expr(expr_id) => {
                                     let mut scratch = env.refinements.dbm.clone();
                                     self.lower_callee_expr_pred(
@@ -7823,7 +7774,6 @@ impl Checker<'_> {
 
 fn lowered_pred_has_non_decidable(pred: &ProofPred<ProofAtom>) -> bool {
     match pred {
-        ProofPred::AllInBounds { .. } => true,
         ProofPred::DiffLe { lhs, rhs, .. } | ProofPred::DiffNe { lhs, rhs, .. } => {
             matches!(
                 lhs,

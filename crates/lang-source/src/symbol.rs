@@ -88,7 +88,7 @@ pub const PREINTERNED: &[&str] = &[
     "len",
     "assert",
     "panic",
-    "unwind_ctl",
+    "unwind",
     "inspect",
 ];
 

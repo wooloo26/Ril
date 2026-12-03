@@ -828,11 +828,8 @@ impl Checker<'_> {
             }
             let prim_name = match self.hir.intrinsic(id) {
                 Some(lang_hir::Intrinsic::ProofLen) => "len",
-                Some(lang_hir::Intrinsic::HasKey) => "has",
+                Some(lang_hir::Intrinsic::HasKey) => "in",
                 Some(lang_hir::Intrinsic::Pre) => "pre",
-                Some(lang_hir::Intrinsic::FloatIsNonNaN) => "is_non_nan",
-                Some(lang_hir::Intrinsic::FloatIsFinite) => "is_finite",
-                Some(lang_hir::Intrinsic::AllInBounds) => "all_in_bounds",
                 _ => return Err(nonstatic(path.span)),
             };
             return self.eval_primitive(env, prim_name, vals, path.span);

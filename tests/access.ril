@@ -3370,7 +3370,7 @@ fn bad() -> () {
     with ctl Yield::pause = \k -> {
         let ref _r = k
         -- ^ E0402
-        unwind_ctl(k)
+        unwind(k)
     }
     Yield::pause()
 }
@@ -3381,7 +3381,7 @@ fn bad() -> () {
     with ctl Yield::pause = \k -> {
         var holder = k
         -- ^ E0532
-        unwind_ctl(holder)
+        unwind(holder)
     }
     Yield::pause()
 }
@@ -3406,7 +3406,7 @@ fn bad() -> () {
     }
     recur {
         if let Some(k) = Array::pop_front(mut ready) {
-            unwind_ctl(k)
+            unwind(k)
             recur()
         }
     }
@@ -3446,7 +3446,7 @@ fn bad() -> () {
         -- ^ E0625
     }
     if let Some(k) = Map::remove(mut m, 1) {
-        unwind_ctl(k)
+        unwind(k)
     }
 }
 
@@ -3464,7 +3464,7 @@ fn store_and_replace() -> new [int: ctl() -> new Step] {
         Step::Done -> ()
         Step::Yielded(k) -> {
             if let Some(old) = Map::replace(mut m, 1, k) {
-                unwind_ctl(old)
+                unwind(old)
             }
         }
     }
@@ -3472,7 +3472,7 @@ fn store_and_replace() -> new [int: ctl() -> new Step] {
         Step::Done -> ()
         Step::Yielded(k) -> {
             if let Some(old) = Map::replace(mut m, 1, k) {
-                unwind_ctl(old)
+                unwind(old)
             }
         }
     }

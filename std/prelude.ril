@@ -4,7 +4,6 @@
 pub use std/array
 pub use std/bytes
 pub use std/core::(
-    AllInBounds,
     AtLeast,
     AtLeastLen,
     AtMost,
@@ -13,14 +12,11 @@ pub use std/core::(
     Derived,
     Err,
     Finite,
-    Has,
-    HasLen,
     In,
     InBounds,
-    InKey,
-    IsFinite,
-    IsNonNaN,
+    KeyType,
     Len,
+    LenEq,
     LenTarget,
     Nat,
     NonEmpty,
@@ -46,7 +42,7 @@ pub use std/core::(
     assert,
     len,
     panic,
-    unwind_ctl,
+    unwind,
 )
 pub use std/map
 pub use std/math

@@ -59,9 +59,6 @@ pub enum Intrinsic {
     HasKey,
     Pre,
     ProofLen,
-    FloatIsNonNaN,
-    FloatIsFinite,
-    AllInBounds,
     Panic,
     Print,
     Eprint,
@@ -122,7 +119,6 @@ pub enum Intrinsic {
     StringEncodeUtf8,
     StringDecodeUtf8,
     BytesFromArray,
-    ReflectFieldKeys,
     ReflectTupleLen,
     ReflectTypeAttrs,
     ReflectFieldAttrs,
@@ -149,14 +145,10 @@ impl Intrinsic {
                 | HasKey
                 | Pre
                 | ProofLen
-                | FloatIsNonNaN
-                | FloatIsFinite
-                | AllInBounds
                 | CompileErrorCode
                 | TypeName
                 | Fields
                 | SumTags
-                | ReflectFieldKeys
                 | ReflectTupleLen
                 | StringRepr
                 | Print
@@ -247,10 +239,7 @@ pub enum StdType {
     PanicError,
     Len,
     Pre,
-    Has,
-    IsNonNaN,
-    IsFinite,
-    AllInBounds,
+    In,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -563,10 +552,7 @@ impl Program {
         match self.std_type(id)? {
             StdType::Len => Some(Intrinsic::ProofLen),
             StdType::Pre => Some(Intrinsic::Pre),
-            StdType::Has => Some(Intrinsic::HasKey),
-            StdType::IsNonNaN => Some(Intrinsic::FloatIsNonNaN),
-            StdType::IsFinite => Some(Intrinsic::FloatIsFinite),
-            StdType::AllInBounds => Some(Intrinsic::AllInBounds),
+            StdType::In => Some(Intrinsic::HasKey),
             _ => None,
         }
     }

@@ -564,7 +564,7 @@ impl Checker<'_> {
                                 Code::E0810,
                                 callee.span,
                                 if env.phase == Phase::TypeEval {
-                                    "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function (e.g. 'Len<...>', 'Has<...>')"
+                                    "runtime fn cannot be called inside a type function; use a 'meta fn' or erased 'type' function (e.g. 'Len<...>', 'In<...>')"
                                 } else {
                                     "runtime primitive called in static computation"
                                 },

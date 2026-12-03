@@ -47,7 +47,7 @@ impl Analyzer<'_> {
                 }
                 self.publish_at_exit(ctx, ledger, false);
             }
-            "unwind_ctl" => {
+            "unwind" => {
                 if let Some(k) = first {
                     self.link_invocation(ctx, k);
                     ledger.consume_datum_linear(k);

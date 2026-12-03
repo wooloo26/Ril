@@ -82,7 +82,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 continue;
             }
             // Conservative exclusion: suppress if governed scope calls any open-`@` callback,
-            // `unwind_ctl`, or references the handler effect in a pruned `meta if` branch.
+            // `unwind`, or references the handler effect in a pruned `meta if` branch.
             let file = typed.hir.file(site.scope.file);
             if scope_may_dispatch_dynamically(typed, &file.ast, site.scope) {
                 continue;

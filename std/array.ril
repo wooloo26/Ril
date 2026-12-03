@@ -4,8 +4,8 @@ use std/core
 use std/core::(
     AtMost,
     Err,
-    HasLen,
     InBounds,
+    LenEq,
     Nat,
     None,
     Ok,
@@ -63,7 +63,7 @@ pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
 }
 
 -- Returns a new array containing `count` copies of `value`.
-pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> HasLen<count> {
+pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> LenEq<count> {
     let mut out: []T = []
     recur 0..count as i
     where

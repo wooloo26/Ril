@@ -337,7 +337,7 @@ impl Checker<'_> {
         }
 
         // Bind subject type (if it depends on an uninferred trailing type param via a
-        // type function like `InKey<C>`, `subject_param_ty` evaluates to `Ty::Unknown` here
+        // type function like `KeyType<C>`, `subject_param_ty` evaluates to `Ty::Unknown` here
         // and will be re-evaluated once trailing arguments resolve `tf_env.generics`).
         let subject_param_ty = self
             .value_generic_param_type(&mut tf_env, subject_param)
@@ -1508,7 +1508,7 @@ impl Checker<'_> {
                 type_param_ids.push(pid);
             }
             // Match trailing value arguments (e.g., `m` in `In<m>` or `xs` in `InBounds<xs>`)
-            // so trailing type parameters like `C` in `In = \key: InKey<C>, c: C, C` can be deduced.
+            // so trailing type parameters like `C` in `In<key: KeyType<C>, c: C, C>` can be deduced.
             for (idx, param) in trailing_params.iter().enumerate() {
                 if let Some(GenericArg::Value(arg_expr)) = angle_args.get(idx) {
                     let param_ty = self

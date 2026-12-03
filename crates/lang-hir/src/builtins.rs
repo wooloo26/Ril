@@ -77,10 +77,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Core", "Set", Set, None),
         ptype("Core", "Len", Len, None),
         ptype("Core", "Pre", Pre, None),
-        ptype("Core", "Has", Has, None),
-        ptype("Core", "IsNonNaN", IsNonNaN, None),
-        ptype("Core", "IsFinite", IsFinite, None),
-        ptype("Core", "AllInBounds", AllInBounds, None),
+        ptype("Core", "In", In, None),
     ]
 };
 
@@ -98,7 +95,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Prelude", "derive", Both, None, Some(Derive)),
         prim(
             "Core",
-            "unwind_ctl",
+            "unwind",
             Runtime,
             Some("lrt_abort_ctl"),
             Some(UnwindCtl),
@@ -468,7 +465,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         // Meta
         prim("Meta", "type_name", Static, None, Some(TypeName)),
-        prim("Meta", "field_keys", Static, None, Some(ReflectFieldKeys)),
         prim("Meta", "fields", Static, None, Some(Fields)),
         prim("Meta", "tuple_len", Static, None, Some(ReflectTupleLen)),
         prim("Meta", "sum_tags", Static, None, Some(SumTags)),

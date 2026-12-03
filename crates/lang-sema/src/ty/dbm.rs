@@ -130,13 +130,6 @@ pub(crate) enum ProofPred<A> {
         #[serde(default)]
         negated: bool,
     },
-    /// Container element proof: every element `i` of `elems` satisfies `0 <= i < len(target)`.
-    AllInBounds {
-        elems: A,
-        target: A,
-        #[serde(default)]
-        negated: bool,
-    },
     /// Propositional boolean atom (`atom == true` when `!negated`, `atom == false` when `negated`).
     Bool {
         atom: A,
@@ -305,15 +298,6 @@ impl<A: Clone + Eq> ProofPred<A> {
                 rhs: rhs.clone(),
                 negated: !negated,
             },
-            Self::AllInBounds {
-                elems,
-                target,
-                negated,
-            } => Self::AllInBounds {
-                elems: elems.clone(),
-                target: target.clone(),
-                negated: !negated,
-            },
             Self::LinLe { terms, bound } => {
                 let mut neg_terms = Vec::with_capacity(terms.len());
                 for (a, c) in terms {
@@ -410,15 +394,6 @@ impl<A: Clone + Eq> ProofPred<A> {
                 },
                 negated: *negated,
             },
-            Self::AllInBounds {
-                elems,
-                target,
-                negated,
-            } => ProofPred::AllInBounds {
-                elems: f(elems)?,
-                target: f(target)?,
-                negated: *negated,
-            },
             Self::LinLe { terms, bound } => {
                 let mut mapped = Vec::with_capacity(terms.len());
                 for (a, c) in terms {
@@ -460,7 +435,6 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::Bool { atom, .. } => f(atom),
             Self::MulLe { a, b, rhs, .. } => f(a) || f(b) || f(rhs),
             Self::FloatBound { atom, rhs, .. } => f(atom) || rhs.as_ref().is_some_and(f),
-            Self::AllInBounds { elems, target, .. } => f(elems) || f(target),
             Self::LinLe { terms, .. } => terms.iter().any(|(a, _)| f(a)),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_atom(f)),
         }
@@ -703,8 +677,6 @@ pub(super) struct Dbm {
     prod_eq: HashMap<Atom, (Atom, Atom)>,
     /// Isolated IEEE-754 `f64` classification / interval facts per atom.
     float_facts: HashMap<Atom, FloatFacts>,
-    /// Container element proofs `(elems_atom, target_atom)`: every element `i` of `elems` has `0 <= i < len(target)`.
-    all_in_bounds: HashSet<(Atom, Atom)>,
     pub(super) unsat: bool,
     next_temp: u32,
 }
@@ -736,7 +708,6 @@ impl Dbm {
             mul_le: HashSet::new(),
             prod_eq: HashMap::new(),
             float_facts: HashMap::new(),
-            all_in_bounds: HashSet::new(),
             unsat: false,
             next_temp: 0,
         }
@@ -1227,17 +1198,6 @@ impl Dbm {
             } => {
                 self.add_float_bound(atom.clone(), *constraint, rhs.as_ref(), *negated);
             }
-            ProofPred::AllInBounds {
-                elems,
-                target,
-                negated,
-            } => {
-                if !*negated {
-                    self.add_all_in_bounds(elems.clone(), target.clone());
-                } else if self.entails_all_in_bounds(elems, target) {
-                    self.unsat = true;
-                }
-            }
             ProofPred::And(ps) => {
                 for p in ps {
                     self.assume(p);
@@ -1322,17 +1282,6 @@ impl Dbm {
                 rhs,
                 negated,
             } => self.entails_float_bound(atom, *constraint, rhs.as_ref(), *negated),
-            ProofPred::AllInBounds {
-                elems,
-                target,
-                negated,
-            } => {
-                if *negated {
-                    false
-                } else {
-                    self.entails_all_in_bounds(elems, target)
-                }
-            }
             ProofPred::And(ps) => ps.iter().all(|p| self.entails(p)),
             ProofPred::Or(ps) => {
                 if ps.iter().any(|p| self.entails(p)) {
@@ -1373,8 +1322,7 @@ impl Dbm {
             | ProofPred::Bool { .. }
             | ProofPred::LinLe { .. }
             | ProofPred::MulLe { .. }
-            | ProofPred::FloatBound { .. }
-            | ProofPred::AllInBounds { .. } => {
+            | ProofPred::FloatBound { .. } => {
                 *budget -= 1;
                 let mut copy = self.clone();
                 copy.assume(neg_pred);
@@ -1851,11 +1799,6 @@ impl Dbm {
                 if joined != FloatFacts::default() {
                     out.float_facts.insert(at.clone(), joined);
                 }
-            }
-        }
-        for (e, t) in &a.all_in_bounds {
-            if b.entails_all_in_bounds(e, t) {
-                out.all_in_bounds.insert((e.clone(), t.clone()));
             }
         }
         for (k, v) in &a.prod_eq {
@@ -2396,7 +2339,6 @@ impl Dbm {
         self.prod_eq
             .retain(|k, (a, b)| k != atom && a != atom && b != atom);
         self.float_facts.remove(atom);
-        self.all_in_bounds.retain(|(e, t)| e != atom && t != atom);
         let Some(idx) = self.atom_idx(atom) else {
             return;
         };
@@ -2431,7 +2373,6 @@ impl Dbm {
         self.prod_eq
             .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
         self.float_facts.retain(|a, _| !pred(a));
-        self.all_in_bounds.retain(|(e, t)| !pred(e) && !pred(t));
         let mut remove_indices = Vec::new();
         let mut keep = Vec::new();
         for (i, atom) in self.atoms.iter().enumerate() {
@@ -2594,7 +2535,6 @@ impl Dbm {
         self.prod_eq
             .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
         self.float_facts.retain(|a, _| !pred(a));
-        self.all_in_bounds.retain(|(e, t)| !pred(e) && !pred(t));
         let targets: Vec<Atom> = self
             .atoms
             .iter()
@@ -2954,37 +2894,6 @@ impl Dbm {
         }
     }
 
-    pub(super) fn add_all_in_bounds(&mut self, elems: Atom, target: Atom) {
-        if !self.unsat {
-            self.all_in_bounds.insert((elems, target));
-        }
-    }
-
-    pub(super) fn entails_all_in_bounds(&self, elems: &Atom, target: &Atom) -> bool {
-        if self.unsat {
-            return true;
-        }
-        if self
-            .all_in_bounds
-            .contains(&(elems.clone(), target.clone()))
-        {
-            return true;
-        }
-        // If `elems` is empty (`len(elems) == 0`), vacuous truth!
-        if Self::len_atom_for_container(elems).is_some_and(|la| self.ub(&la) == Some(0)) {
-            return true;
-        }
-        false
-    }
-
-    pub(super) fn all_in_bounds_targets(&self, elems: &Atom) -> Vec<Atom> {
-        self.all_in_bounds
-            .iter()
-            .filter(|(e, _)| e == elems)
-            .map(|(_, t)| t.clone())
-            .collect()
-    }
-
     /// Returns true if the solver reached its internal atom capacity cap.
     pub(super) fn at_atom_budget(&self) -> bool {
         self.atoms.len() >= MAX_DBM_ATOMS
@@ -3270,18 +3179,6 @@ fn preds_entail_rec(
             } => {
                 dbm.add_float_bound(atom, constraint, rhs.as_ref(), negated);
                 if dbm.unsat {
-                    return true;
-                }
-            }
-            ProofPred::AllInBounds {
-                elems,
-                target,
-                negated,
-            } => {
-                if !negated {
-                    dbm.add_all_in_bounds(elems, target);
-                } else if dbm.entails_all_in_bounds(&elems, &target) {
-                    dbm.unsat = true;
                     return true;
                 }
             }

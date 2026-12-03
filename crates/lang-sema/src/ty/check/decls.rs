@@ -555,6 +555,14 @@ impl Checker<'_> {
                     let norm_ty = self.normalize(ty);
                     match &norm_ty {
                         Ty::Refined(..) | Ty::Literal(_) => Some(norm_ty),
+                        Ty::Array(item)
+                            if matches!(
+                                self.normalize(&item.ty),
+                                Ty::Refined(..) | Ty::Literal(_)
+                            ) =>
+                        {
+                            Some(norm_ty)
+                        }
                         Ty::Adt(adt)
                             if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque)
                                 && self.has_type_invariants(adt.definition) =>

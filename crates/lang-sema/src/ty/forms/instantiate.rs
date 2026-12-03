@@ -243,7 +243,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0318,
                             span,
-                            "f64 literal types are not allowed; use f64 with a refinement such as `f64 |> IsFinite`",
+                            "f64 literal types are not allowed; use f64 with a refinement such as `f64 |> Finite`",
                         );
                         return Ty::Unknown;
                     }

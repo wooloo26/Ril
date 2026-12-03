@@ -2,8 +2,9 @@
 -- structural introspection, declaration metadata, and static diagnostics.
 -- Layer 1 of the standard library DAG.
 
+use std/array
 use std/core::(Derived, Set, compile_error_code, len)
-pub use std/core::InKey
+pub use std/core::KeyType
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
 pub meta fn compile_error(message: str) -> never {
@@ -266,14 +267,22 @@ pub type KeyOf = \key: FieldKey<T>, T -> match <T> {
 -- Returns the canonical display name of `target` as a compile-time `str`.
 pub meta fn type_name<T>(target: Type<T>) -> str
 
--- Enumerates the field names of an accessible record type in UTF-8 byte order without
--- allocating `Field` descriptors.
+-- Enumerates the field names of an accessible record type in UTF-8 byte order.
+-- Purely self-hosted over `Meta::fields`.
 --
 -- ```ril
 -- type Point(.{ x: int, var y: int })
 -- meta let KEYS = Meta::field_keys(<Point>) -- ["x", "y"]
 -- ```
-pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str
+pub meta fn field_keys<T |> RecordTarget>(target: Type<T>) -> []str {
+    let fs = fields(target)
+    let mut out: []str = []
+    recur 0..len(fs) as i {
+        Array::push(mut out, fs[i].key)
+        recur(i + 1)
+    }
+    out
+}
 
 -- Enumerates `Field` descriptors (`key`, `slot`, `access`, `has_default`) for an accessible
 -- record type in UTF-8 byte order.
