@@ -543,6 +543,19 @@ pub enum Transfer {
     Return,
 }
 
+impl Expr {
+    pub fn is_wildcard(&self) -> bool {
+        matches!(
+            self,
+            Self::Path(path)
+                if matches!(
+                    path.segments.as_slice(),
+                    [seg] if seg.name.value == "_" && seg.arguments.is_empty()
+                )
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum StringPart {
     Text(String),
@@ -574,7 +587,17 @@ pub enum GuardArm {
 #[derive(Clone, Debug)]
 pub struct RecurInit {
     pub value: ExprId,
+    pub mode: Mode,
+    pub mode_span: Option<Span>,
     pub pattern: PatternId,
+}
+
+#[derive(Clone, Debug)]
+pub struct RecurArg {
+    pub name: Option<Name>,
+    pub mode: Mode,
+    pub mode_span: Option<Span>,
+    pub value: ExprId,
 }
 
 #[derive(Clone, Debug)]
@@ -673,9 +696,10 @@ pub enum Expr {
         inits: Vec<RecurInit>,
         spec: LoopSpec,
         body: ExprId,
+        exit: Option<ExprId>,
     },
     RecurJump {
-        args: Vec<ExprId>,
+        args: Vec<RecurArg>,
     },
     Match {
         is_meta: bool,

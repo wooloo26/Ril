@@ -1924,8 +1924,8 @@ fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
         match {
             lo >= hi          -> None
             xs[mid] == target -> Some(mid)
-            xs[mid] < target  -> recur((mid + 1)..hi)
-            else              -> recur(lo..mid)
+            xs[mid] < target  -> recur(lo: mid + 1)
+            else              -> recur(hi: mid)
         where
             let mid = lo + (hi - lo) / 2
         }
@@ -1933,12 +1933,14 @@ fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
 }
 
 fn find_odd_sum() -> int {
-    recur 1..=10 as i..=end, 0 as acc {
+    recur 1..=10 as i, 0 as acc {
         match {
-            i > 7 || i > end -> acc
-            i % 2 == 0       -> recur((i + 1)..=end, acc)
-            else             -> recur((i + 1)..=end, acc + i)
+            i > 7      -> acc
+            i % 2 == 0 -> recur(i: i + 1)
+            else       -> recur(i + 1, acc + i)
         }
+    } else {
+        acc
     }
 }
 
@@ -1951,30 +1953,38 @@ assert(find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1))
 -- let _ = if true { 1 } else { "no" }                 -- Error [E0351]: incompatible branch types 'int' and 'str'
 -- recur()                                             -- Error [E0707]: 'recur(...)' outside a 'recur' loop
 -- recur 0 as i { 1 + recur(i + 1) }                   -- Error [E0707]: 'recur(...)' must be in tail position
+-- recur 0..5 as i { if i == 2 { recur(i + 1) } }      -- Error [E0707]: single-cursor recur without 'else' must diverge on every body path
 -- recur 0..5 as lo..hi { if lo < hi { recur((lo - 1)..hi) } } -- Error [E0323]: range jump expands bounds
+-- recur 0 as i, 1 as acc { recur(i: i + 1, i: i + 2) } -- Error [E0210]: duplicate named recur argument
+-- recur 0 as i { recur(nope: i + 1) }                 -- Error [E0204]: unknown named recur slot
+-- recur 0 as i, 0 as acc { let acc = 1; recur(i: i + 1) } -- Error [E0203]: omitted slot 'acc' shadowed by local binding
 ```
 
 - **Conditionals (`E0350`, `E0351`)**: `if cond { a } else { b }` requires `cond: bool` (`E0350`) and a common join type across normal branches (`E0351`). Without `else`, the `then` block must have type `()` or `never`. `if let [mode] pat [: T] = expr` matches a partial or decidable refinement pattern.
-- **`recur` Loops (`recur [inits] [LoopSpec] { ... }` and tight `recur(...)`)**:
-  - **Immutable state initializers**: Each initializer `expr as pat` evaluates left-to-right once on loop entry and binds strictly immutable `let` state variables (`mut`/`var` modifiers are prohibited). Zero-argument `recur { ... }` declares a stateless loop driven by tight `recur()`.
-  - **Range containment & non-expansion (`K-RECUR-RANGE`, `E0323`)**: A range initializer `a..b as lo..hi` (or `a..=b as lo..=hi`) imposes no entry `a <= b` requirement; it anchors immutable entry bounds `(a_0, b_0)` and maintains monotonic containment `a_0 <= lo && hi <= b_0`. Every tail jump `recur(lo'..hi', ...)` must statically prove non-expansion `lo <= lo' && hi' <= hi` (`E0323` otherwise; shrinking to empty `lo' >= hi'` is valid). Inside `lo < hi` (or `lo <= hi`), `a_0 <= lo < hi <= b_0` discharges indexing `xs[lo]`, `xs[hi - 1]`, and `xs[mid]` without extra annotations.
-  - **Strict tail position (`E0707`)**: Tight `recur(...)` (no intervening whitespace before `(`) has type `never`, must match the arity and types of the innermost enclosing `recur` initializers, and must occur in strict tail position of that innermost `recur`. Tail position passes through `if`/`match`/blocks, non-`ctl` `with`, statement-level `if cond { recur(...) }`, and diverging `let Pat = expr else { recur(...) }`. Non-tail expression positions, jumps outside any `recur`, and jumps crossing a closure, `defer`, `with ctl`, or targeting an outer `recur` fail `E0707`. Non-`recur(...)` exit branches determine the `recur` expression's value type via `K-JOIN` (a `recur` whose every path jumps or diverges has type `never`).
-  - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0720`)**: Every `recur(...)` jump evaluates next-iteration arguments first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), then binds the next state and jumps in constant stack space (never incurring `@abort` stack overflow). Must-consume linear values / `ctl(...)` may be threaded 1:1 as `recur` state parameters; consuming an outer linear value inside `recur` fails `E0549`, and uninspected `Result`s cannot be discarded across a jump (`E0720`).
-  - **Loop invariants & GC-cycle-safe automatic termination (SCT)**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred` and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Automatic size-change termination clears implicit `@diverge` when every back-edge strictly decreases either (1) a lower-bounded integer, range width, or collection length, or (2) a deeply immutable, strictly positive algebraic substructure (inductive acyclicity: no `var`/`mut`/`^mut` on the recursive spine, strictly positive recursive positions, not traversing unknown `opaque`). State transfers through `ref`/`mut`/`^mut` (which may contain GC cycles) or indirect callbacks conservatively retain `@diverge`.
-  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, each_indexed, build, map, filter, fold, ...}` (`std/array`), and `Map::{entries, each, ...}` (`std/map`) are implemented directly via `recur`.
+- **`recur` Loops (`recur [inits] [LoopSpec] { ... } [else { ... }]` and tight `recur(...)`)**:
+  - **State initializers & access modes (`E0120`, `E0410`, `E0510`)**: Each initializer `[mode] expr as pat` evaluates left-to-right once on loop entry. Plain slots bind deeply immutable snapshots (`let`); shared-object slots additionally admit `ref`, `^mut`, `via`, and `new`-only `mut` modes (`var` is prohibited, `E0120`; `mut` rejects already-bound outer sources, `E0510`; value types reject access modes, `E0410`). Zero-argument `recur { ... }` declares a stateless loop driven by tight `recur()`.
+  - **Single-cursor & dual-endpoint ranges (`K-RECUR-RANGE`, `E0323`, `E0707`, `E0120`)**:
+    - Single-cursor `a..b as i` (or `a..=b as i`) snapshots entry bounds `(a_0, b_0)` once, checks `i < b_0` (or `i <= b_0`) before each iteration (seeding `a_0 <= i < b_0` inside the body), and requires every jump to satisfy `i <= i'` (`E0323` if moving backward). Without `else`, the loop returns `()` and requires every body path to end in `recur(...)`, `return`, `?`, or `panic` (`E0707` otherwise); with `else { ... }`, the loop joins normal body exits with the `else` block (where loop state bindings remain in scope, `b_0 <= i` holds, and `recur(...)` targets any enclosing outer `recur`). An `else` block without a single-cursor initializer fails `E0120`.
+    - Dual-endpoint `a..b as lo..hi` (or `a..=b as lo..=hi`) imposes no entry `a <= b` requirement; it anchors `(a_0, b_0)`, maintains monotonic containment `a_0 <= lo && hi <= b_0`, and checks non-expansion `lo <= lo' && hi' <= hi` on every jump (`E0323`; shrinking to empty `lo' >= hi'` is valid). Inside `lo < hi` (or `lo <= hi`), `a_0 <= lo < hi <= b_0` discharges indexing `xs[lo]`, `xs[hi - 1]`, and `xs[mid]` without extra annotations. When the loop body resizes an outer collection `xs`, `b_0 == Len<xs>` is soundly dropped so stale upper bounds cannot discharge `xs[i]`.
+  - **Named partial updates & `_` carry-through (`E0203`, `E0204`, `E0210`, `E0314`)**: Tight `recur(...)` (no intervening whitespace before `(`) accepts either positional arguments (matching slot arity; `_` carries an unchanged slot forward, and `(i + 1).._` / `_..hi` carries an unchanged range endpoint forward) or named partial updates `recur(slot: expr, ...)` listing only changed slots (including `lo`/`hi` endpoints of a `lo..hi` pattern; omitted slots carry forward unchanged). Mixing positional and named arguments or passing empty `recur()` to a stateful loop fails `E0314`; duplicate labels fail `E0210`; unknown labels fail `E0204`; omitting a state slot shadowed by an inner local binding fails `E0203`.
+  - **Strict tail position (`E0707`)**: Tight `recur(...)` has type `never`, must match the types and modes of the innermost enclosing `recur` initializers, and must occur in strict tail position of that innermost `recur`. Tail position passes through `if`/`match`/blocks, non-`ctl` `with`, statement-level `if cond { recur(...) }`, and diverging `let Pat = expr else { recur(...) }`. Non-tail expression positions, jumps outside any `recur`, and jumps crossing a closure, `defer`, `with ctl`, or targeting an outer `recur` fail `E0707`. Non-`recur(...)` exit branches (plus any `else` block) determine the `recur` expression's value type via `K-JOIN` (a `recur` whose every path jumps or diverges has type `never`).
+  - **Iteration-end `defer`, `linear`, and `Result` (`E0549`, `E0625`, `E0720`)**: Every `recur(...)` jump evaluates next-iteration arguments first, runs armed iteration-local `defer` cleanups LIFO (and pops iteration-local non-`ctl` `with` handlers), then binds the next state and jumps in constant stack space (never incurring `@abort` stack overflow). Must-consume linear values / `ctl(...)` may be threaded 1:1 as `recur` state parameters (including unchanged carry-through); consuming an outer linear value inside `recur` fails `E0549`, draining a linear container until the solver proves `Len<xs> == 0` on loop exit satisfies `E0625`, and uninspected `Result`s cannot be discarded across a jump (`E0720`).
+  - **Loop invariants & GC-cycle-safe automatic termination (SCT)**: `recur` admits optional inline named predicates and a braceless `where` clause (`RefinementPred` and local `type` declarations; `->` exit syntax is forbidden, `E0120`) verified on entry and every `recur(...)` back-edge (`E0323`). Automatic Lee-Jones-Ben-Amram size-change termination (closed under matrix composition across all back-edges, supporting lexicographic decreases while rejecting multi-jump ping-pong cycles) clears implicit `@diverge` when every idempotent cycle strictly decreases either (1) a lower-bounded integer, loop-invariant upper-bounded counter, range width, or collection length, or (2) a deeply immutable, strictly positive algebraic substructure (inductive acyclicity: no `var`/`mut`/`^mut` on the recursive spine, strictly positive recursive positions, not traversing unknown `opaque`). State transfers through `ref`/`mut`/`^mut` (which may contain GC cycles) or indirect callbacks conservatively retain `@diverge`.
+  - **Standard traversal combinators**: `Range::{each, each_inclusive, fold}` (`std/core`), `Array::{each, try_each, each_indexed, build, map, filter, fold, ...}` (`std/array`), and `Map::{entries, each, ...}` (`std/map`) are implemented directly via `recur`.
 - **Control Transfers (`E0707`)**: `return [expr]` exits the innermost enclosing `fn` or `\... ->` closure (`return` ≡ `return ()`; escaping a `defer` or nested `ctl`-handling `with` boundary fails `E0707`, while top-level `return`/`?` under a function-level statement `with ctl` completes the innermost enclosing top-level `with ctl` boundary).
 
 ```ebnf
 IfExpr          ::= [ "meta" ] "if" ( Expression | "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern [ ":" TypeExpression ] "=" Expression ) Block
                     [ "else" ( IfExpr | Block ) ]
-RecurLoopExpr   ::= "recur" [ RecurInitList ] [ LoopSpec ] Block
+RecurLoopExpr   ::= "recur" [ RecurInitList ] [ LoopSpec ] Block [ "else" Block ]
 RecurInitList   ::= RecurInit { "," RecurInit } [ "," ]
-RecurInit       ::= RecurArgExpr "as" SinglePattern
+RecurInit       ::= [ "mut" | "ref" | "^mut" ] RecurArgExpr "as" SinglePattern
 RecurArgExpr    ::= RangeExpr | Expression
 LoopSpec        ::= { QualifiedName [ GenericArgs ] } [ "where" LoopWhereList ]
 LoopWhereList   ::= LoopWhereItem { Separator LoopWhereItem } [ Separator ]
 LoopWhereItem   ::= RefinementPred | LocalTypeDecl
-RecurJumpExpr   ::= "recur" "(" [ RecurArgExpr { "," RecurArgExpr } [ "," ] ] ")"
+RecurJumpExpr   ::= "recur" "(" [ RecurJumpArg { "," RecurJumpArg } [ "," ] ] ")"
+RecurJumpArg    ::= [ ValueName ":" ] [ "mut" | "ref" | "^mut" ] ( "_" | ( BitwiseOrExpr | "_" ) ( ".." | "..=" ) ( BitwiseOrExpr | "_" ) | RecurArgExpr )
 ControlTransfer ::= "return" [ Expression ]
 ```
 
@@ -3440,7 +3450,7 @@ fn main() @io -> new !<(), str> {
 The implicit prelude encloses every compilation unit and inline `sub`:
 - **Types & effects**: Primitive types, range aliases `Nat` (`0..`) and `Positive` (`1..`), the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
 - **Static checks & erased `std/core` type functions**: `LenTarget`, `InKey`, the six core erased built-in type functions (`Len`, `Pre`, `Has`, `IsNonNaN`, `IsFinite`, `AllInBounds`), standard erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `HasLen`, `SameLen`, `InBounds`, `WithinLen`, `In`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`), and `Meta::*` checks (`Meta::SharedObject`, `Meta::InTarget`, `Meta::KeyOf`).
-- **Core modules**: `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `InKey`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
+- **Core modules**: `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::try_each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `InKey`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
 - **Explicit standard imports**: `use std/panic`, `use std/io`, `use std/file`, `use std/time`, and `use std/platform`.
 
 #### Built-in Foundational Operations

@@ -21,7 +21,8 @@ pub(in crate::ty) type Eval<T = Value> = Result<T, Signal>;
 
 pub(in crate::ty) enum RecurEvalArg {
     Value(Value),
-    Range(Value, Value),
+    Range(Option<Value>, Option<Value>),
+    Carry,
 }
 
 pub(in crate::ty) enum Signal {
@@ -33,7 +34,7 @@ pub(in crate::ty) enum Signal {
         message: String,
     },
     Return(Value),
-    Recur(Vec<RecurEvalArg>),
+    Recur(Vec<(Option<String>, RecurEvalArg)>),
 }
 
 #[derive(Default)]

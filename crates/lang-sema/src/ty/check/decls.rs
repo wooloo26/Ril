@@ -353,16 +353,24 @@ impl Checker<'_> {
                     self.collect_captured_locals(file, *n);
                 }
             }
-            syntax::Expr::RecurLoop { inits, spec, body } => {
+            syntax::Expr::RecurLoop {
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
                 for init in inits {
                     self.collect_captured_locals(file, init.value);
                 }
                 self.collect_captured_block(file, &[], &spec.helpers);
                 self.collect_captured_locals(file, *body);
+                if let Some(exit) = exit {
+                    self.collect_captured_locals(file, *exit);
+                }
             }
             syntax::Expr::RecurJump { args } => {
-                for &arg in args {
-                    self.collect_captured_locals(file, arg);
+                for arg in args {
+                    self.collect_captured_locals(file, arg.value);
                 }
             }
             syntax::Expr::Match { value, arms, .. } => {

@@ -489,3 +489,95 @@ fn main() -> () {
         "non-decreasing int recur must still never emit stack_overflow: {unbounded}"
     );
 }
+
+#[test]
+fn recur_ljba_sct_and_soundness_regressions() {
+    let src = r#"
+fn ping_pong(a0: Nat, b0: Nat) -> int {
+    recur a0 as a, b0 as b {
+        if a <= 0 || b <= 0 {
+            0
+        } else if a > b {
+            recur(a - 1, b + 100)
+        } else {
+            recur(a + 100, b - 1)
+        }
+    }
+}
+
+fn lex_decrease(a0: Nat, b0: Nat) -> int {
+    recur a0 as a, b0 as b {
+        if a <= 0 {
+            0
+        } else if b > 0 {
+            recur(a, b - 1)
+        } else {
+            recur(a - 1, 100)
+        }
+    }
+}
+
+fn moving_upper_bound() -> int {
+    var limit = 10
+    recur 0 as i {
+        if i < limit {
+            limit += 2
+            recur(i + 1)
+        } else {
+            i
+        }
+    }
+}
+
+fn zero_jump_alloc() -> new []int {
+    recur 0 as i {
+        [i, i + 1]
+    }
+}
+
+fn main() -> () {
+    let _ = ping_pong(1, 1)
+    let _ = lex_decrease(2, 2)
+    let _ = moving_upper_bound()
+    let _ = zero_jump_alloc()
+}
+"#;
+    let out = inspect_src(src, Unit::Bin, &InspectQuery::default());
+    assert_eq!(out["ok"], true, "unexpected diagnostics: {out}");
+
+    let syms = out["symbols"].as_array().expect("symbols");
+    let find = |name: &str| {
+        syms.iter()
+            .find(|s| s["sym"] == name)
+            .expect("missing inspected symbol")
+    };
+
+    // 1. Ping-pong multi-jump cycle is NOT terminating under LJBA SCT.
+    let ping_pong = find("ping_pong");
+    assert_eq!(
+        ping_pong["may_diverge"][0]["cause"], "loop",
+        "ping-pong multi-jump recur must retain may_diverge: {ping_pong}"
+    );
+
+    // 2. Lexicographic decrease IS proved terminating under LJBA SCT.
+    let lex_decrease = find("lex_decrease");
+    assert_eq!(lex_decrease["total"], true);
+    assert!(
+        lex_decrease.get("may_diverge").is_none(),
+        "lexicographic multi-jump recur must clear may_diverge: {lex_decrease}"
+    );
+
+    // 3. Counter racing against a mutated outer upper bound is NOT terminating.
+    let moving_upper_bound = find("moving_upper_bound");
+    assert_eq!(
+        moving_upper_bound["may_diverge"][0]["cause"], "loop",
+        "mutated outer upper bound must retain may_diverge: {moving_upper_bound}"
+    );
+
+    // 4. Zero-jump recur executes once and must not report loop_alloc may_abort.
+    let zero_jump_alloc = find("zero_jump_alloc");
+    assert!(
+        zero_jump_alloc.get("may_abort").is_none(),
+        "zero-jump recur must not emit loop_alloc may_abort: {zero_jump_alloc}"
+    );
+}

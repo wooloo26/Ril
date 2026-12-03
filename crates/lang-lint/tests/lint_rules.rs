@@ -469,3 +469,90 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn recur_lint_rules_cover_all_four_checks_without_false_positives() -> Result<(), String> {
+    let src = concat!(
+        "pub fn missing_recur(n: int) -> () {\n",
+        "    let mut out: []int = []\n",
+        "    recur 0 as i {\n",
+        "        if i < n {\n",
+        "            if i % 2 == 0 {\n",
+        "                Array::push(mut out, i)\n",
+        "                recur(i + 1)\n",
+        "            } else {\n",
+        "                Array::push(mut out, -i)\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn ok_else_if_and_explicit_unit(n: int, m: int) -> () {\n",
+        "    let mut out: []int = []\n",
+        "    recur 0 as a, 0 as b {\n",
+        "        if a < n {\n",
+        "            Array::push(mut out, a)\n",
+        "            recur(a + 1, b)\n",
+        "        } else if b < m {\n",
+        "            Array::push(mut out, b)\n",
+        "            recur(a, b + 1)\n",
+        "        }\n",
+        "    }\n",
+        "    recur 0 as i {\n",
+        "        if i < n {\n",
+        "            if i == 3 {\n",
+        "                Array::push(mut out, i)\n",
+        "                ()\n",
+        "            } else {\n",
+        "                recur(i + 1)\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn trivial_loop() -> int {\n",
+        "    recur 0 as i {\n",
+        "        i + 1\n",
+        "    }\n",
+        "}\n",
+        "pub fn invariant_slot(n: int) -> int {\n",
+        "    recur 0 as i, 42 as k {\n",
+        "        if i < n {\n",
+        "            recur(i + 1, k)\n",
+        "        } else {\n",
+        "            k\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "pub fn arg_dup_swap(n: int) -> int {\n",
+        "    recur n as a, 1 as b {\n",
+        "        if a <= 0 {\n",
+        "            b\n",
+        "        } else {\n",
+        "            recur(a, a)\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let rules: Vec<&str> = report.diagnostics.iter().map(|d| d.rule.as_str()).collect();
+    assert_eq!(
+        rules
+            .iter()
+            .filter(|&&r| r == "missing_recur_in_unit_branch")
+            .count(),
+        1,
+        "expected exactly 1 missing_recur_in_unit_branch (none on else-if or explicit unit), got: {rules:?}"
+    );
+    assert!(
+        rules.contains(&"trivial_non_recurring_loop"),
+        "expected trivial_non_recurring_loop, got: {rules:?}"
+    );
+    assert!(
+        rules.contains(&"recur_invariant_slot"),
+        "expected recur_invariant_slot, got: {rules:?}"
+    );
+    assert!(
+        rules.contains(&"recur_arg_swap"),
+        "expected recur_arg_swap, got: {rules:?}"
+    );
+    Ok(())
+}

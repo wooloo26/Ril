@@ -717,6 +717,7 @@ impl<'a> Lowering<'a> {
                     | "std/core.ril::Range::each_inclusive"
                     | "std/core.ril::Range::fold"
                     | "std/array.ril::each"
+                    | "std/array.ril::try_each"
                     | "std/array.ril::each_indexed"
                     | "std/array.ril::build"
                     | "std/array.ril::map"
@@ -827,8 +828,27 @@ pub(super) enum ScopeAction {
 }
 
 #[derive(Clone)]
+pub(super) enum RecurSlotKind {
+    Value {
+        name: Option<String>,
+        reg: Register,
+    },
+    Tuple {
+        regs: Vec<Register>,
+    },
+    Range {
+        single_cursor: bool,
+        lo_name: Option<String>,
+        hi_name: Option<String>,
+        lo_reg: Register,
+        hi_reg: Register,
+    },
+}
+
+#[derive(Clone)]
 struct RecurFrame {
     header: BlockId,
+    slots: Vec<RecurSlotKind>,
     names: Vec<DefinitionId>,
     scopes: usize,
 }
@@ -1224,7 +1244,9 @@ impl<'a> Builder<'_, 'a> {
                 yes,
                 no,
             } => self.conditional(*is_meta, condition, *yes, *no, span),
-            Expr::RecurLoop { inits, body, .. } => self.recur_loop(inits, *body),
+            Expr::RecurLoop {
+                inits, body, exit, ..
+            } => self.recur_loop(inits, *body, *exit),
             Expr::RecurJump { args } => {
                 self.recur_jump(args, span)?;
                 Ok(self.register())

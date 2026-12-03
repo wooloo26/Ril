@@ -908,7 +908,12 @@ fn walk_expr(
                 walk_expr(ctx, hir, file_id, ast, src, *n, referenced_defs, outer_live);
             }
         }
-        Expr::RecurLoop { inits, spec, body } => {
+        Expr::RecurLoop {
+            inits,
+            spec,
+            body,
+            exit,
+        } => {
             for init in inits {
                 walk_expr(
                     ctx,
@@ -959,16 +964,28 @@ fn walk_expr(
                 referenced_defs,
                 &body_live,
             );
-        }
-        Expr::RecurJump { args } => {
-            for &arg in args {
+            if let Some(exit) = exit {
                 walk_expr(
                     ctx,
                     hir,
                     file_id,
                     ast,
                     src,
-                    arg,
+                    *exit,
+                    referenced_defs,
+                    &body_live,
+                );
+            }
+        }
+        Expr::RecurJump { args } => {
+            for arg in args {
+                walk_expr(
+                    ctx,
+                    hir,
+                    file_id,
+                    ast,
+                    src,
+                    arg.value,
                     referenced_defs,
                     outer_live,
                 );

@@ -2024,13 +2024,22 @@ impl<'src, 'a> Printer<'src, 'a> {
                 yes,
                 no,
             } => self.print_if(is_meta, &condition, yes, no),
-            Expr::RecurLoop { inits, spec, body } => {
+            Expr::RecurLoop {
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
                 let mut parts = vec![self.arena.text("recur")];
                 if !inits.is_empty() {
                     parts.push(self.arena.text(" "));
                     for (idx, init) in inits.iter().enumerate() {
                         if idx > 0 {
                             parts.push(self.arena.text(", "));
+                        }
+                        if let Some(m) = init.mode.as_str() {
+                            parts.push(self.arena.text(m));
+                            parts.push(self.arena.text(" "));
                         }
                         parts.push(self.print_expr(init.value));
                         parts.push(self.arena.text(" as "));
@@ -2045,13 +2054,36 @@ impl<'src, 'a> Printer<'src, 'a> {
                     self.arena.text(" ")
                 });
                 parts.push(self.print_block(body, true));
+                if let Some(exit) = exit {
+                    parts.push(self.arena.text(" else "));
+                    parts.push(self.print_block(exit, true));
+                }
                 self.arena.concat(&parts)
             }
             Expr::RecurJump { args } => {
                 let kw = self.arena.text("recur");
                 let docs: Vec<(Span, DocId)> = args
                     .iter()
-                    .map(|&e| (self.ast.expr(e).span, self.print_expr(e)))
+                    .map(|arg| {
+                        let start_span = arg
+                            .name
+                            .as_ref()
+                            .map(|n| n.span)
+                            .or(arg.mode_span)
+                            .unwrap_or_else(|| self.ast.expr(arg.value).span);
+                        let end_span = self.ast.expr(arg.value).span;
+                        let mut parts = Vec::new();
+                        if let Some(name) = &arg.name {
+                            parts.push(self.arena.owned(name.value.clone()));
+                            parts.push(self.arena.text(": "));
+                        }
+                        if let Some(m) = arg.mode.as_str() {
+                            parts.push(self.arena.text(m));
+                            parts.push(self.arena.text(" "));
+                        }
+                        parts.push(self.print_expr(arg.value));
+                        (start_span.join(end_span), self.arena.concat(&parts))
+                    })
                     .collect();
                 let list = self.print_delimited_list("(", ")", docs, span.start, span.end, false);
                 self.arena.concat(&[kw, list])

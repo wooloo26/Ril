@@ -1969,3 +1969,125 @@ fn main() -> () {
     })
     assert(map_sum == 30)
 }
+
+-- @case recur_refinements_runtime run-pass
+type BoxVal = .{ var v: int }
+
+meta fn meta_named_and_wildcard(n: int) -> int {
+    recur 0..n as i, 0 as acc, 10 as bias {
+        if i % 2 == 0 {
+            recur(i: i + 1, acc: acc + i + bias)
+        } else {
+            recur(i + 1, _, _)
+        }
+    } else {
+        acc
+    }
+}
+
+fn sum_single_cursor_else(xs: []int) -> int {
+    recur 0..len(xs) as i, 0 as acc {
+        recur(i + 1, acc + xs[i])
+    } else {
+        acc
+    }
+}
+
+fn nested_outer_recur_from_else(rows: [][]int) -> int {
+    recur 0..len(rows) as r, 0 as total {
+        let row = rows[r]
+        recur 0..len(row) as c, total as acc {
+            recur(c + 1, acc + row[c])
+        } else {
+            recur(r: r + 1, total: acc)
+        }
+    } else {
+        total
+    }
+}
+
+fn tuple_flattened_fib(n: int) -> int {
+    recur 0..n as i, (0, 1) as (a, b) {
+        recur(i + 1, (b, a + b))
+    } else {
+        a
+    }
+}
+
+fn moded_slot_runtime() -> int {
+    let a = BoxVal.{ v: 10 }
+    let b = BoxVal.{ v: 20 }
+    let r = recur 0..2 as i, ref a as ref cur {
+        if i == 0 {
+            recur(i: i + 1, cur: ref b)
+        } else {
+            cur.v
+        }
+    } else {
+        0
+    }
+    let m = recur 0..4 as i, mut BoxVal.{ v: 0 } as mut acc {
+        acc.v += i
+        recur(i: i + 1)
+    } else {
+        acc.v
+    }
+    let mut sa0 = BoxVal.{ v: 1 }
+    let mut sb0 = BoxVal.{ v: 2 }
+    let ^mut sa = sa0
+    let ^mut sb = sb0
+    let s = recur 0..2 as i, ^mut sa as ^mut cur {
+        cur.v += 5
+        if i == 0 {
+            recur(i: i + 1, cur: ^mut sb)
+        } else {
+            recur(i: i + 1)
+        }
+    } else {
+        cur.v
+    }
+    r + m + s + sa0.v + sb0.v
+}
+
+fn main() -> () {
+    assert(meta meta_named_and_wildcard(5) == (0 + 10) + (2 + 10) + (4 + 10))
+    assert(sum_single_cursor_else([]) == 0)
+    assert(sum_single_cursor_else([3, 4, 5]) == 12)
+    assert(nested_outer_recur_from_else([[1, 2], [], [3, 4, 5]]) == 15)
+    assert(tuple_flattened_fib(10) == 55)
+    assert(moded_slot_runtime() == 20 + 6 + 7 + 6 + 7)
+
+    -- Verify inclusive single-cursor range and empty range skipping straight to else:
+    let inc_sum = recur 1..=4 as k, 0 as s {
+        recur(k + 1, s + k)
+    } else {
+        s
+    }
+    assert(inc_sum == 10)
+
+    let empty_else = recur 5..2 as k, 99 as s {
+        recur(k + 1, s + k)
+    } else {
+        s
+    }
+    assert(empty_else == 99)
+
+    -- Verify Array::try_each (success and short-circuit error):
+    var seen = 0
+    let ok_res: !<(), str> = Array::try_each([1, 2, 3], \x -> {
+        seen += x
+        Ok(())
+    })
+    assert(ok_res == Ok(()) && seen == 6)
+
+    var partial = 0
+    let err_res = Array::try_each([1, 2, 3, 4], \x -> {
+        if x == 3 {
+            Err("stopped")
+        } else {
+            partial += x
+            Ok(())
+        }
+    })
+    assert(err_res == Err("stopped") && partial == 3)
+}

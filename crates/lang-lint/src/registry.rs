@@ -542,6 +542,43 @@ pub const PROOF_PLACEMENT: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
 };
 
+pub const MISSING_RECUR_IN_UNIT_BRANCH: LintDescriptor = LintDescriptor {
+    id: "missing_recur_in_unit_branch",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Branch in `()`-typed `recur` loop omits `recur(...)` while sibling branch recurs, silently exiting the loop",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const TRIVIAL_NON_RECURRING_LOOP: LintDescriptor = LintDescriptor {
+    id: "trivial_non_recurring_loop",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`recur` loop contains no reachable `recur(...)` jump targeting it",
+    fix_safety: None,
+    tags: UNNECESSARY,
+};
+pub const RECUR_INVARIANT_SLOT: LintDescriptor = LintDescriptor {
+    id: "recur_invariant_slot",
+    category: LintCategory::Unused,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`recur` state slot is passed unchanged on every jump and can be hoisted to an outer `let`",
+    fix_safety: None,
+    tags: UNNECESSARY,
+};
+pub const RECUR_ARG_SWAP: LintDescriptor = LintDescriptor {
+    id: "recur_arg_swap",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Positional `recur(...)` passes the same state binding verbatim into multiple distinct state slots",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
     &UNKNOWN_LINT_RULE,
@@ -599,6 +636,10 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &UNEXPECTED_BEHAVIOR_IN_PUB,
     &REDUNDANT_PROOF_BASE_TYPE,
     &PROOF_PLACEMENT,
+    &MISSING_RECUR_IN_UNIT_BRANCH,
+    &TRIVIAL_NON_RECURRING_LOOP,
+    &RECUR_INVARIANT_SLOT,
+    &RECUR_ARG_SWAP,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

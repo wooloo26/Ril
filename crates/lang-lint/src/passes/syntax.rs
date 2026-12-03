@@ -588,7 +588,12 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, *n, n_nest);
             }
         }
-        Expr::RecurLoop { inits, spec, body } => {
+        Expr::RecurLoop {
+            inits,
+            spec,
+            body,
+            exit,
+        } => {
             let next_nesting = nesting + 1;
             if next_nesting > ctx.config.options.max_nesting
                 && ctx.may_fire(&registry::DEEP_NESTING)
@@ -610,10 +615,13 @@ fn walk_expr(
                 walk_stmt(ctx, file_id, ast, tokens, src, h, false, next_nesting);
             }
             walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
+            if let Some(exit) = exit {
+                walk_expr(ctx, file_id, ast, tokens, src, *exit, next_nesting);
+            }
         }
         Expr::RecurJump { args } => {
-            for &arg in args {
-                walk_expr(ctx, file_id, ast, tokens, src, arg, nesting);
+            for arg in args {
+                walk_expr(ctx, file_id, ast, tokens, src, arg.value, nesting);
             }
         }
         Expr::Match { value, arms, .. } => {

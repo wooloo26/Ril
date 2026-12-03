@@ -217,7 +217,12 @@ fn walk_expr(
                 walk_stmt(ctx, typed, analysis, file_id, ast, src, h, false);
             }
         }
-        Expr::RecurLoop { inits, spec, body } => {
+        Expr::RecurLoop {
+            inits,
+            spec,
+            body,
+            exit,
+        } => {
             for init in inits {
                 walk_expr(ctx, typed, analysis, file_id, ast, src, init.value, in_loop);
             }
@@ -225,10 +230,13 @@ fn walk_expr(
                 walk_stmt(ctx, typed, analysis, file_id, ast, src, h, true);
             }
             walk_expr(ctx, typed, analysis, file_id, ast, src, *body, true);
+            if let Some(exit) = exit {
+                walk_expr(ctx, typed, analysis, file_id, ast, src, *exit, in_loop);
+            }
         }
         Expr::RecurJump { args } => {
-            for &arg in args {
-                walk_expr(ctx, typed, analysis, file_id, ast, src, arg, in_loop);
+            for arg in args {
+                walk_expr(ctx, typed, analysis, file_id, ast, src, arg.value, in_loop);
             }
         }
         Expr::Call { callee, args } => {

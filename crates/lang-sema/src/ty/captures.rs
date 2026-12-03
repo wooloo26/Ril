@@ -831,7 +831,12 @@ fn walk_expr(
                 walk_expr(hir, ast, *no, all_var_defs, fn_up_captures, boxed, refs);
             }
         }
-        Expr::RecurLoop { inits, spec, body } => {
+        Expr::RecurLoop {
+            inits,
+            spec,
+            body,
+            exit,
+        } => {
             for init in inits {
                 walk_expr(
                     hir,
@@ -854,14 +859,25 @@ fn walk_expr(
                     refs.as_deref_mut(),
                 );
             }
-            walk_expr(hir, ast, *body, all_var_defs, fn_up_captures, boxed, refs);
+            walk_expr(
+                hir,
+                ast,
+                *body,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs.as_deref_mut(),
+            );
+            if let Some(exit) = exit {
+                walk_expr(hir, ast, *exit, all_var_defs, fn_up_captures, boxed, refs);
+            }
         }
         Expr::RecurJump { args } => {
-            for &arg in args {
+            for arg in args {
                 walk_expr(
                     hir,
                     ast,
-                    arg,
+                    arg.value,
                     all_var_defs,
                     fn_up_captures,
                     boxed,

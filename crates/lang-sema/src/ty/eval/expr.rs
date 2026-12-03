@@ -193,32 +193,95 @@ impl Checker<'_> {
                     Ok(Value::Unit)
                 }
             }
-            Expr::RecurLoop { inits, body, .. } => {
-                let mut current_args = Vec::with_capacity(inits.len());
+            Expr::RecurLoop {
+                inits, body, exit, ..
+            } => {
+                #[derive(Clone)]
+                enum SlotState {
+                    Value {
+                        name: Option<String>,
+                        val: Value,
+                    },
+                    Range {
+                        lo_name: Option<String>,
+                        hi_name: Option<String>,
+                        inclusive: bool,
+                        single_cursor: bool,
+                        lo: Value,
+                        hi: Value,
+                    },
+                }
+                let mut current: Vec<SlotState> = Vec::with_capacity(inits.len());
                 for init in inits {
+                    let pat = match &ast.pattern(init.pattern).value {
+                        lang_syntax::syntax::Pattern::Typed { pattern, .. } => {
+                            &ast.pattern(*pattern).value
+                        }
+                        other => other,
+                    };
                     if let Expr::Range {
                         start: Some(start),
                         end: Some(end),
-                        ..
+                        inclusive,
                     } = ast.expr(init.value).value
                     {
                         let lo = self.evaluate(env, slots, start, fuel)?;
                         let hi = self.evaluate(env, slots, end, fuel)?;
-                        current_args.push(super::RecurEvalArg::Range(lo, hi));
+                        match pat {
+                            lang_syntax::syntax::Pattern::RangeBind {
+                                lo: lp,
+                                hi: hp,
+                                inclusive: pat_inc,
+                            } => {
+                                current.push(SlotState::Range {
+                                    lo_name: lp.as_ref().map(|n| n.value.clone()),
+                                    hi_name: hp.as_ref().map(|n| n.value.clone()),
+                                    inclusive: *pat_inc,
+                                    single_cursor: false,
+                                    lo,
+                                    hi,
+                                });
+                            }
+                            lang_syntax::syntax::Pattern::Binding(_, name) => {
+                                current.push(SlotState::Range {
+                                    lo_name: Some(name.value.clone()),
+                                    hi_name: None,
+                                    inclusive,
+                                    single_cursor: true,
+                                    lo,
+                                    hi,
+                                });
+                            }
+                            _ => return Err(defect(span, "invalid recur range binding")),
+                        }
                     } else {
                         let val = self.evaluate(env, slots, init.value, fuel)?;
-                        current_args.push(super::RecurEvalArg::Value(val));
+                        let name = if let lang_syntax::syntax::Pattern::Binding(_, n) = pat {
+                            Some(n.value.clone())
+                        } else {
+                            None
+                        };
+                        current.push(SlotState::Value { name, val });
                     }
                 }
                 loop {
                     fuel.step(span)?;
                     let mut iter_env = env.clone();
                     let saved_locals = slots.locals.clone();
-                    for (init, arg) in inits.iter().zip(current_args.iter()) {
-                        match (&ast.pattern(init.pattern).value, arg) {
+                    let mut guard_failed = false;
+                    for (init, state) in inits.iter().zip(current.iter()) {
+                        let pat_id = match &ast.pattern(init.pattern).value {
+                            lang_syntax::syntax::Pattern::Typed { pattern, .. } => *pattern,
+                            _ => init.pattern,
+                        };
+                        match (&ast.pattern(pat_id).value, state) {
                             (
                                 lang_syntax::syntax::Pattern::RangeBind { lo, hi, .. },
-                                super::RecurEvalArg::Range(lo_val, hi_val),
+                                SlotState::Range {
+                                    lo: lo_val,
+                                    hi: hi_val,
+                                    ..
+                                },
                             ) => {
                                 if let Some(name) = lo
                                     && let Some(id) = self.resolve(name.span)
@@ -231,7 +294,30 @@ impl Checker<'_> {
                                     slots.locals.insert(id, hi_val.clone());
                                 }
                             }
-                            (_, super::RecurEvalArg::Value(val)) => {
+                            (
+                                lang_syntax::syntax::Pattern::Binding(_, name),
+                                SlotState::Range {
+                                    single_cursor: true,
+                                    inclusive,
+                                    lo: lo_val,
+                                    hi: hi_val,
+                                    ..
+                                },
+                            ) => {
+                                if let Some(id) = self.resolve(name.span) {
+                                    slots.locals.insert(id, lo_val.clone());
+                                }
+                                match (lo_val, hi_val) {
+                                    (Value::Int(a), Value::Int(b)) => {
+                                        let ok = if *inclusive { a <= b } else { a < b };
+                                        if !ok {
+                                            guard_failed = true;
+                                        }
+                                    }
+                                    _ => return Err(defect(span, "non-integer recur range")),
+                                }
+                            }
+                            (_, SlotState::Value { val, .. }) => {
                                 let subject = (val.clone(), None);
                                 let _ = self.bind_pattern_value(
                                     &mut iter_env,
@@ -244,14 +330,94 @@ impl Checker<'_> {
                             _ => return Err(defect(span, "invalid recur state binding")),
                         }
                     }
+                    if guard_failed {
+                        let res = if let Some(exit_expr) = exit {
+                            self.evaluate(&mut iter_env, slots, *exit_expr, fuel)
+                        } else {
+                            Ok(Value::Unit)
+                        };
+                        for (k, v) in saved_locals {
+                            slots.locals.entry(k).or_insert(v);
+                        }
+                        return res;
+                    }
                     let outcome = self.evaluate(&mut iter_env, slots, *body, fuel);
                     for (k, v) in saved_locals {
                         slots.locals.entry(k).or_insert(v);
                     }
                     match outcome {
                         Ok(result) => return Ok(result),
-                        Err(Signal::Recur(next)) => {
-                            current_args = next;
+                        Err(Signal::Recur(updates)) => {
+                            let is_named = updates.iter().any(|(n, _)| n.is_some());
+                            if is_named {
+                                for (opt_name, arg_val) in updates {
+                                    let Some(name) = opt_name else { continue };
+                                    for state in &mut current {
+                                        match state {
+                                            SlotState::Value {
+                                                name: Some(sn),
+                                                val,
+                                            } if *sn == name => {
+                                                if let super::RecurEvalArg::Value(v) = arg_val {
+                                                    *val = v;
+                                                }
+                                                break;
+                                            }
+                                            SlotState::Range {
+                                                lo_name,
+                                                hi_name,
+                                                lo,
+                                                hi,
+                                                ..
+                                            } => {
+                                                if lo_name.as_deref() == Some(name.as_str()) {
+                                                    if let super::RecurEvalArg::Value(v) = arg_val {
+                                                        *lo = v;
+                                                    }
+                                                    break;
+                                                }
+                                                if hi_name.as_deref() == Some(name.as_str()) {
+                                                    if let super::RecurEvalArg::Value(v) = arg_val {
+                                                        *hi = v;
+                                                    }
+                                                    break;
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            } else {
+                                for (state, (_, arg_val)) in current.iter_mut().zip(updates) {
+                                    match (state, arg_val) {
+                                        (_, super::RecurEvalArg::Carry) => {}
+                                        (
+                                            SlotState::Value { val, .. },
+                                            super::RecurEvalArg::Value(v),
+                                        ) => *val = v,
+                                        (
+                                            SlotState::Range {
+                                                single_cursor: true,
+                                                lo,
+                                                ..
+                                            },
+                                            super::RecurEvalArg::Value(v),
+                                        ) => *lo = v,
+                                        (
+                                            SlotState::Range { lo, hi, .. },
+                                            super::RecurEvalArg::Range(new_lo, new_hi),
+                                        ) => {
+                                            if let Some(v) = new_lo {
+                                                *lo = v;
+                                            }
+                                            if let Some(v) = new_hi {
+                                                *hi = v;
+                                            }
+                                        }
+                                        _ => return Err(defect(span, "invalid recur update")),
+                                    }
+                                }
+                            }
                         }
                         Err(other) => return Err(other),
                     }
@@ -259,20 +425,32 @@ impl Checker<'_> {
             }
             Expr::RecurJump { args } => {
                 let mut next = Vec::with_capacity(args.len());
-                for &arg in args {
-                    if let Expr::Range {
+                for arg in args {
+                    let arg_name = arg.name.as_ref().map(|n| n.value.clone());
+                    let eval_arg = if ast.expr(arg.value).value.is_wildcard() {
+                        super::RecurEvalArg::Carry
+                    } else if let Expr::Range {
                         start: Some(start),
                         end: Some(end),
                         ..
-                    } = ast.expr(arg).value
+                    } = ast.expr(arg.value).value
                     {
-                        let lo = self.evaluate(env, slots, start, fuel)?;
-                        let hi = self.evaluate(env, slots, end, fuel)?;
-                        next.push(super::RecurEvalArg::Range(lo, hi));
+                        let lo = if ast.expr(start).value.is_wildcard() {
+                            None
+                        } else {
+                            Some(self.evaluate(env, slots, start, fuel)?)
+                        };
+                        let hi = if ast.expr(end).value.is_wildcard() {
+                            None
+                        } else {
+                            Some(self.evaluate(env, slots, end, fuel)?)
+                        };
+                        super::RecurEvalArg::Range(lo, hi)
                     } else {
-                        let val = self.evaluate(env, slots, arg, fuel)?;
-                        next.push(super::RecurEvalArg::Value(val));
-                    }
+                        let val = self.evaluate(env, slots, arg.value, fuel)?;
+                        super::RecurEvalArg::Value(val)
+                    };
+                    next.push((arg_name, eval_arg));
                 }
                 Err(Signal::Recur(next))
             }

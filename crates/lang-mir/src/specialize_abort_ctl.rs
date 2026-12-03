@@ -15,13 +15,21 @@ use super::{
 /// each matching `lrt_perform_ctl` to a direct MIR `Jump` (running any active LIFO `defer` /
 /// `DraftAbort` unwind chain first via a cloned cleanup pad).
 pub(crate) fn specialize_program(program: &mut Program) -> bool {
-    let performs = compute_transitive_ctl_performs(program);
-    let mut changed = false;
-    let count = program.functions.len();
-    for caller_idx in 0..count {
-        changed |= specialize_function(program, FunctionId(caller_idx), &performs);
+    let mut any_changed = false;
+    // Iterate bottom-up so inner `with ctl` thunks specialize first, unblocking outer ones.
+    for _ in 0..4 {
+        let performs = compute_transitive_ctl_performs(program);
+        let mut round_changed = false;
+        let count = program.functions.len();
+        for caller_idx in (0..count).rev() {
+            round_changed |= specialize_function(program, FunctionId(caller_idx), &performs);
+        }
+        any_changed |= round_changed;
+        if !round_changed {
+            break;
+        }
     }
-    changed
+    any_changed
 }
 
 /// Computes for each function `Some(op_ids)` if we know the exact set of `ctl` op IDs it may

@@ -1357,7 +1357,12 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *no_expr, all_fns);
                 }
             }
-            Expr::RecurLoop { inits, spec, body } => {
+            Expr::RecurLoop {
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
                 for init in inits {
                     self.walk_expr(ctx, init.value, all_fns);
                 }
@@ -1376,13 +1381,18 @@ impl<'a> Collector<'a> {
                 }
                 self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
                 let prev_loop = ctx.in_loop;
-                ctx.in_loop = true;
+                if !self.program.zero_jump_loops.contains(&span) {
+                    ctx.in_loop = true;
+                }
                 self.walk_expr(ctx, *body, all_fns);
                 ctx.in_loop = prev_loop;
+                if let Some(exit) = exit {
+                    self.walk_expr(ctx, *exit, all_fns);
+                }
             }
             Expr::RecurJump { args } => {
-                for &arg in args {
-                    self.walk_expr(ctx, arg, all_fns);
+                for arg in args {
+                    self.walk_expr(ctx, arg.value, all_fns);
                 }
             }
             Expr::Match {

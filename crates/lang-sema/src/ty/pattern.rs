@@ -774,6 +774,21 @@ impl Checker<'_> {
                 prior.push(shape);
                 self.negate_pattern_proofs(&mut remaining_env, arm.pattern, value);
             }
+            if let Some(coll_place) = self.pop_callee_collection_place(env, value)
+                && let Pattern::Constructor(path, _) =
+                    &self.ast(env.file).pattern(arm.pattern).value
+                && path.segments.last().is_some_and(|s| s.name.value == "None")
+            {
+                local.refinements.dbm.add_eq(
+                    super::dbm::Atom::Len(coll_place),
+                    super::dbm::Atom::Zero,
+                    0,
+                );
+            }
+            self.record_drained_containers(
+                &local.refinements.dbm,
+                self.ast(env.file).expr(arm.body).span,
+            );
             if check_tail {
                 local.checking_fn_tail = true;
             }

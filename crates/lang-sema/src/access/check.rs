@@ -108,12 +108,26 @@ struct DeferredAction {
 #[derive(Clone)]
 struct RecurCollectionTraversal {
     slot_index: usize,
+    single_cursor: bool,
     coll_decl: Span,
     lo_decl: Span,
-    hi_decl: Span,
-    guard_if_span: Span,
+    hi_decl: Option<Span>,
+    lo_name: String,
+    guard_if_span: Option<Span>,
     covered: Vec<ResultOccurrence>,
     collections: BTreeSet<ResultOccurrence>,
+}
+
+#[derive(Clone)]
+struct RecurSlotAccess {
+    is_range: bool,
+    single_cursor: bool,
+    mode: Mode,
+    name: Option<String>,
+    lo_name: Option<String>,
+    hi_name: Option<String>,
+    decl: Option<Span>,
+    is_must_consume: bool,
 }
 
 #[derive(Clone)]
@@ -141,6 +155,7 @@ struct Context {
     return_values: Vec<Datum>,
     return_guards: Vec<lang_syntax::syntax::Path>,
     recur_owner: Option<Span>,
+    recur_slots: Vec<RecurSlotAccess>,
     recur_traversal: Option<RecurCollectionTraversal>,
     reachable: bool,
     shadow: bool,
@@ -174,6 +189,7 @@ impl Context {
             return_values: Vec::new(),
             return_guards: Vec::new(),
             recur_owner: None,
+            recur_slots: Vec::new(),
             recur_traversal: None,
             reachable: true,
             shadow: false,

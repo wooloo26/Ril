@@ -507,6 +507,9 @@ pub(super) enum Atom {
     KeyConst(KeyConst),
     Proof(ProofAtom),
     Temp(u32),
+    /// Loop-scoped immutable snapshot of a `recur` range endpoint (survives `forget_temps`,
+    /// projected out when the owning `recur` loop exits).
+    LoopBound(u32),
 }
 
 /// Isolated IEEE-754 `f64` classification and constant-interval abstract domain per atom.
@@ -900,6 +903,11 @@ impl Dbm {
 
     pub(super) fn fresh_temp(&mut self) -> Atom {
         Atom::Temp(self.fresh_temp_id())
+    }
+
+    pub(super) fn fresh_loop_bound(&mut self) -> (u32, Atom) {
+        let id = self.fresh_temp_id();
+        (id, Atom::LoopBound(id))
     }
 
     pub(super) fn ensure_atom(&mut self, atom: Atom) -> Option<usize> {
@@ -1452,7 +1460,7 @@ impl Dbm {
                 continue;
             }
             let invariant = match atom {
-                Atom::Zero | Atom::EntryVal(_) | Atom::EntryLen(_) => true,
+                Atom::Zero | Atom::EntryVal(_) | Atom::EntryLen(_) | Atom::LoopBound(_) => true,
                 Atom::Val(p) | Atom::Len(p) => !varying_roots.contains(&p.root),
                 _ => false,
             };
@@ -1461,6 +1469,24 @@ impl Dbm {
             }
         }
         false
+    }
+
+    /// Returns local root definitions whose `Atom::Len(Place::local(root))` is proved `<= 0`
+    /// (i.e. empty collection) in this DBM state.
+    pub(super) fn zero_len_roots(&self) -> Vec<DefinitionId> {
+        if self.unsat {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (idx, atom) in self.atoms.iter().enumerate() {
+            if let Atom::Len(place) = atom
+                && place.path.is_empty()
+                && self.get(idx, 0).is_some_and(|c| c <= 0)
+            {
+                out.push(place.root);
+            }
+        }
+        out
     }
 
     pub(super) fn entails_ne(&self, lhs: &Atom, rhs: &Atom, offset: i128) -> bool {

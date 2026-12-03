@@ -2410,3 +2410,277 @@ fn sum_some(xs: []?int) -> int {
         }
     }
 }
+
+-- @case recur_single_cursor_and_else_compile_pass compile-pass
+fn build_doubled(xs: []int) -> new []int |> SameLen<xs> {
+    let n = len(xs)
+    let mut out: []int = []
+    recur 0..n as i
+    where
+        (Len<out> == i)
+        (i <= n)
+    {
+        Array::push(mut out, xs[i] * 2)
+        recur(i + 1)
+    }
+    out
+}
+
+fn find_first_pos(xs: []int) -> new ?(0..Len<xs>) {
+    recur 0..len(xs) as i {
+        if xs[i] > 0 {
+            Some(i)
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        None
+    }
+}
+
+fn inspect_results_single_cursor(xs: []!<int, str>) -> int {
+    recur 0..len(xs) as i, 0 as sum {
+        let v = match xs[i] {
+            Ok(x) -> x
+            Err(_) -> 0
+        }
+        recur(i + 1, sum + v)
+    } else {
+        sum
+    }
+}
+
+-- @case recur_single_cursor_without_else_non_never_is_e0707 compile-fail E0707
+fn bad_single_cursor_fallthrough() -> () {
+    recur 0..5 as i {
+        --          ^ E0707
+        if i == 2 {
+            recur(i + 1)
+        }
+    }
+}
+
+-- @case recur_else_without_single_cursor_is_e0120 compile-fail E0120
+fn bad_else_without_single_cursor() -> int {
+    recur 0 as i {
+        if i < 5 {
+            recur(i + 1)
+        } else {
+            i
+        }
+    } else {
+        -- ^ E0120
+        0
+    }
+}
+
+-- @case recur_single_cursor_backward_is_e0323 compile-fail E0323
+fn bad_single_cursor_backward() -> () {
+    recur 0..5 as i {
+        recur(i - 1)
+        --    ^ E0323
+    }
+}
+
+-- @case recur_named_partial_and_wildcard_compile_pass compile-pass
+fn binary_named(xs: [n]int, target: int) -> new ?(0..n) {
+    recur 0..len(xs) as lo..hi {
+        match {
+            lo >= hi -> None
+            xs[mid] == target -> Some(mid)
+            xs[mid] < target -> recur(lo: mid + 1)
+            else -> recur(hi: mid)
+        where
+            let mid = lo + (hi - lo) / 2
+        }
+    }
+}
+
+fn wildcard_carry(xs: []int) -> int {
+    recur 0..len(xs) as i..n, 0 as acc {
+        if i < n {
+            if xs[i] > 0 {
+                recur((i + 1).._, acc + xs[i])
+            } else {
+                recur((i + 1).._, _)
+            }
+        } else {
+            acc
+        }
+    }
+}
+
+-- @case recur_named_duplicate_is_e0210 compile-fail E0210
+fn bad_named_dup() -> int {
+    recur 0 as i, 0 as acc {
+        if i > 5 {
+            acc
+        } else {
+            recur(i: i + 1, i: i + 2)
+            -- ^ E0210
+        }
+    }
+}
+
+-- @case recur_named_unknown_is_e0204 compile-fail E0204
+fn bad_named_unknown() -> int {
+    recur 0 as i {
+        if i > 5 {
+            i
+        } else {
+            recur(nope: i + 1)
+            -- ^ E0204
+        }
+    }
+}
+
+-- @case recur_named_mixed_is_e0314 compile-fail E0314
+fn bad_named_mixed() -> int {
+    recur 0 as i, 0 as acc {
+        if i > 5 {
+            acc
+        } else {
+            recur(i + 1, acc: acc + 1)
+            -- ^ E0314
+        }
+    }
+}
+
+-- @case recur_named_shadowed_omitted_slot_is_e0203 compile-fail E0203
+fn bad_named_shadowed() -> int {
+    recur 0 as i, 0 as acc {
+        if i > 5 {
+            acc
+        } else {
+            let acc = 99
+            recur(i: i + 1)
+            -- ^ E0203
+        }
+    }
+}
+
+-- @case recur_moded_slots_compile_pass compile-pass
+type Cell = .{ var v: int }
+
+fn walk_ref_slot(ref a: Cell, ref b: Cell) -> int {
+    recur 0..2 as i, ref a as ref cur {
+        if i == 0 {
+            recur(i: i + 1, cur: ref b)
+        } else {
+            cur.v
+        }
+    } else {
+        0
+    }
+}
+
+fn walk_new_mut_slot() -> int {
+    recur 0..3 as i, mut Cell.{ v: 0 } as mut c {
+        c.v += i
+        recur(i: i + 1)
+    } else {
+        c.v
+    }
+}
+
+fn walk_shared_mut_slot() -> int {
+    let mut a0 = Cell.{ v: 1 }
+    let mut b0 = Cell.{ v: 2 }
+    let ^mut a = a0
+    let ^mut b = b0
+    let res = recur 0..2 as i, ^mut a as ^mut cur {
+        cur.v += 1
+        if i == 0 {
+            recur(i: i + 1, cur: ^mut b)
+        } else {
+            recur(i: i + 1)
+        }
+    } else {
+        cur.v
+    }
+    res + a0.v + b0.v
+}
+
+fn walk_via_slot(via a: Cell) -> int {
+    recur 0..2 as i, a as via cur {
+        recur(i: i + 1)
+    } else {
+        cur.v
+    }
+}
+
+-- @case recur_var_slot_is_e0120 compile-fail E0120
+fn bad_var_slot() -> int {
+    recur 0 as var i {
+        -- ^ E0120
+        i
+    }
+}
+
+-- @case recur_mut_slot_non_new_is_e0510 compile-fail E0510
+type Box = .{ var v: int }
+
+fn bad_non_new_mut_slot() -> int {
+    let mut b = Box.{ v: 1 }
+    recur mut b as mut cur {
+        -- ^ E0510
+        cur.v += 1
+        cur.v
+    }
+}
+
+-- @case recur_dbm_linear_drain_compile_pass compile-pass
+linear type Ticket(int)
+
+fn close_ticket(t: Ticket) -> int {
+    let Ticket::(id) = t
+    id
+}
+
+fn drain_via_len_check(new xs: []Ticket) -> int {
+    recur 0 as acc {
+        if len(ref xs) == 0 {
+            acc
+        } else {
+            let Some(t) = Array::pop(mut xs) else {
+                panic("non-empty")
+            }
+            recur(acc + close_ticket(t))
+        }
+    }
+}
+
+fn drain_via_pipeline_pop(new xs: []Ticket) -> int {
+    recur 0 as acc {
+        match xs |> mut Array::pop() {
+            Some(t) -> recur(acc + close_ticket(t))
+            None -> acc
+        }
+    }
+}
+
+-- @case recur_soundness_pop_invalidates_range_bound_is_e0362 compile-fail E0362
+fn bad_pop_in_range(mut xs: []int) -> int {
+    recur 0..len(ref xs) as i, 0 as sum {
+        let _ = Array::pop(mut xs)
+        recur(i + 1, sum + xs[i])
+        --                 ^ E0362
+    } else {
+        sum
+    }
+}
+
+-- @case recur_soundness_collection_invariant_rechecked_is_e0323 compile-fail E0323
+fn bad_coll_invariant(xs: []int) -> int {
+    recur 0 as i, xs as cur
+    where
+        (Len<cur> == Len<xs>)
+    {
+        if i < 3 {
+            recur(i + 1, [])
+            -- ^ E0323
+        } else {
+            len(cur)
+        }
+    }
+}

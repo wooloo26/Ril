@@ -151,7 +151,59 @@ impl Checker<'_> {
                 } else {
                     self.negate_pattern_proofs(env, *pattern, *value);
                 }
+                if let Some(coll_place) = self.pop_callee_collection_place(env, *value) {
+                    let is_none_branch = match &self.ast(env.file).pattern(*pattern).value {
+                        Pattern::Constructor(path, _) => {
+                            let tag = path.segments.last().map(|s| s.name.value.as_str());
+                            (truth && tag == Some("None")) || (!truth && tag == Some("Some"))
+                        }
+                        _ => false,
+                    };
+                    if is_none_branch {
+                        env.refinements
+                            .dbm
+                            .add_eq(Atom::Len(coll_place), Atom::Zero, 0);
+                    }
+                }
             }
+        }
+    }
+
+    pub(super) fn pop_callee_collection_place(
+        &self,
+        env: &Env,
+        expr: ExprId,
+    ) -> Option<super::dbm::Place> {
+        let ast = self.ast(env.file);
+        let (callee_id, target_expr) = match &ast.expr(expr).value {
+            Expr::Call { callee, args } => {
+                let first = args.first()?;
+                (*callee, first.value)
+            }
+            Expr::Pipeline { value, target, .. } => {
+                let callee = match &ast.expr(*target).value {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => *target,
+                };
+                (callee, *value)
+            }
+            _ => return None,
+        };
+        let Expr::Path(callee_path) = &ast.expr(callee_id).value else {
+            return None;
+        };
+        let def_id = self.resolve(callee_path.span)?;
+        let name = self.hir.definition(def_id).name.value.as_str();
+        if matches!(
+            (self.hir.primitive_module(def_id), name),
+            (Some("Array"), "pop" | "pop_front") | (Some("Map"), "pop_entry")
+        ) || self.is_array_stdlib_callee(def_id, "pop")
+            || self.is_array_stdlib_callee(def_id, "pop_front")
+            || self.is_map_stdlib_callee(def_id, "pop_entry")
+        {
+            self.resolve_place(env, target_expr)
+        } else {
+            None
         }
     }
 
@@ -2820,6 +2872,15 @@ impl Checker<'_> {
     }
 
     pub(super) fn loop_fallback_dbm(&self, env: &Env, base: &Dbm, body: ExprId) -> Dbm {
+        self.loop_fallback_dbm_with_varying(env, base, body).0
+    }
+
+    pub(super) fn loop_fallback_dbm_with_varying(
+        &self,
+        env: &Env,
+        base: &Dbm,
+        body: ExprId,
+    ) -> (Dbm, HashSet<DefinitionId>) {
         let mut mutated_vars = HashSet::new();
         let mut resized_colls = HashSet::new();
         let mut has_open = false;
@@ -2830,6 +2891,12 @@ impl Checker<'_> {
             &mut resized_colls,
             &mut has_open,
         );
+        let mut varying_outer = HashSet::new();
+        varying_outer.extend(mutated_vars.iter().copied());
+        varying_outer.extend(resized_colls.iter().copied());
+        if has_open {
+            varying_outer.extend(self.live.iter().copied());
+        }
         let mut out = base.clone();
         for var in mutated_vars {
             out.forget_matching(|a| matches!(a, Atom::Val(p) if p.root == var));
@@ -2846,7 +2913,7 @@ impl Checker<'_> {
                 _ => false,
             });
         }
-        out
+        (out, varying_outer)
     }
 
     fn step_assign_in_dbm(&self, env: &Env, dbm: &mut Dbm, op: &str, left: ExprId, right: ExprId) {
@@ -3036,7 +3103,11 @@ impl Checker<'_> {
                     match &ast.expr(*callee).value {
                         Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
                             self.hir.operation_effect(id).is_none()
-                                && (self.hir.intrinsic(id).is_some_and(|intr| {
+                                && (matches!(
+                                    self.hir.definition(id).kind,
+                                    lang_hir::DefinitionKind::Variant(_)
+                                        | lang_hir::DefinitionKind::Type
+                                ) || self.hir.intrinsic(id).is_some_and(|intr| {
                                     !matches!(intr, lang_hir::Intrinsic::Derive)
                                 }) || self.callables.get(&id).is_some_and(|sig| {
                                     !sig.open_effects
@@ -3087,7 +3158,12 @@ impl Checker<'_> {
                     self.collect_loop_mutations(env, *no, mutated_vars, resized_colls, has_open);
                 }
             }
-            Expr::RecurLoop { inits, spec, body } => {
+            Expr::RecurLoop {
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
                 for init in inits {
                     self.collect_loop_mutations(
                         env,
@@ -3101,10 +3177,19 @@ impl Checker<'_> {
                     self.collect_stmt_mutations(env, h, mutated_vars, resized_colls, has_open);
                 }
                 self.collect_loop_mutations(env, *body, mutated_vars, resized_colls, has_open);
+                if let Some(exit) = exit {
+                    self.collect_loop_mutations(env, *exit, mutated_vars, resized_colls, has_open);
+                }
             }
             Expr::RecurJump { args } => {
-                for &arg in args {
-                    self.collect_loop_mutations(env, arg, mutated_vars, resized_colls, has_open);
+                for arg in args {
+                    self.collect_loop_mutations(
+                        env,
+                        arg.value,
+                        mutated_vars,
+                        resized_colls,
+                        has_open,
+                    );
                 }
             }
             Expr::Match { value, arms, .. } => {

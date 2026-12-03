@@ -824,6 +824,7 @@ impl Analyzer<'_> {
                     continue;
                 }
             }
+            self.consume_dbm_drained_containers(&mut inside, ast.expr(arm.body).span);
             let body = self.expr(&mut local_ctx, &mut inside, arm.body);
             let prior = ctx.return_values.len();
             ctx.return_values
@@ -910,41 +911,50 @@ impl Analyzer<'_> {
         ledger: &Ledger,
         inits: &[lang_syntax::syntax::RecurInit],
         body: ExprId,
+        span: Span,
     ) -> Option<(RecurCollectionTraversal, Datum)> {
         let ast = self.ast(ctx.file);
-        let Expr::Block { statements, .. } = &ast.expr(body).value else {
-            return None;
-        };
-        let [only_stmt] = statements.as_slice() else {
-            return None;
-        };
-        let StmtKind::Expr(if_expr_id) = ast.stmt(*only_stmt).value.kind else {
-            return None;
-        };
-        let guard_if_span = ast.expr(if_expr_id).span;
-        let Expr::If {
-            condition: Condition::Expr(cond_id),
-            ..
-        } = &ast.expr(if_expr_id).value
-        else {
-            return None;
-        };
-        let Expr::Binary { left, op, right } = &ast.expr(*cond_id).value else {
-            return None;
-        };
-        let (cond_lo, cond_hi) = match op.value.as_str() {
-            "<" => (*left, *right),
-            ">" => (*right, *left),
-            _ => return None,
-        };
-        let Expr::Path(cond_lo_path) = &ast.expr(cond_lo).value else {
-            return None;
-        };
-        let Expr::Path(cond_hi_path) = &ast.expr(cond_hi).value else {
-            return None;
-        };
-        let cond_lo_decl = self.declaration(cond_lo_path.span)?;
-        let cond_hi_decl = self.declaration(cond_hi_path.span)?;
+        let varying_outer = self.program.recur_varying_outer.get(&span);
+
+        // Optional `if lo < hi` guard in a two-endpoint `recur 0..len(xs) as i..end` loop.
+        let two_end_guard = (|| -> Option<(Span, Span, Span)> {
+            let Expr::Block { statements, .. } = &ast.expr(body).value else {
+                return None;
+            };
+            let [only_stmt] = statements.as_slice() else {
+                return None;
+            };
+            let StmtKind::Expr(if_expr_id) = ast.stmt(*only_stmt).value.kind else {
+                return None;
+            };
+            let guard_if_span = ast.expr(if_expr_id).span;
+            let Expr::If {
+                condition: Condition::Expr(cond_id),
+                ..
+            } = &ast.expr(if_expr_id).value
+            else {
+                return None;
+            };
+            let Expr::Binary { left, op, right } = &ast.expr(*cond_id).value else {
+                return None;
+            };
+            let (cond_lo, cond_hi) = match op.value.as_str() {
+                "<" => (*left, *right),
+                ">" => (*right, *left),
+                _ => return None,
+            };
+            let Expr::Path(cond_lo_path) = &ast.expr(cond_lo).value else {
+                return None;
+            };
+            let Expr::Path(cond_hi_path) = &ast.expr(cond_hi).value else {
+                return None;
+            };
+            Some((
+                guard_if_span,
+                self.declaration(cond_lo_path.span)?,
+                self.declaration(cond_hi_path.span)?,
+            ))
+        })();
 
         for (slot_index, init) in inits.iter().enumerate() {
             let Expr::Range {
@@ -982,17 +992,37 @@ impl Analyzer<'_> {
             let Some(coll_decl) = self.declaration(coll_path.span) else {
                 continue;
             };
-            let Pattern::RangeBind {
-                lo: Some(lo_name),
-                hi: Some(hi_name),
-                inclusive: false,
-            } = &ast.pattern(init.pattern).value
-            else {
-                continue;
-            };
-            if lo_name.span != cond_lo_decl || hi_name.span != cond_hi_decl {
+            // Soundness: cannot discharge E0720 if `coll` is mutated/resized inside the loop.
+            if varying_outer.is_some_and(|set| set.contains(&coll_decl)) {
                 continue;
             }
+            let pat = match &ast.pattern(init.pattern).value {
+                Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
+                other => other,
+            };
+            let (single_cursor, lo_decl, lo_name, hi_decl, guard_if_span) = match pat {
+                Pattern::Binding(_, name) => (true, name.span, name.value.clone(), None, None),
+                Pattern::RangeBind {
+                    lo: Some(lo_name),
+                    hi: Some(hi_name),
+                    inclusive: false,
+                } => {
+                    let Some((guard_span, cond_lo_decl, cond_hi_decl)) = two_end_guard else {
+                        continue;
+                    };
+                    if lo_name.span != cond_lo_decl || hi_name.span != cond_hi_decl {
+                        continue;
+                    }
+                    (
+                        false,
+                        lo_name.span,
+                        lo_name.value.clone(),
+                        Some(hi_name.span),
+                        Some(guard_span),
+                    )
+                }
+                _ => continue,
+            };
             let Some(coll_slot) = ledger.slots.get(&coll_decl) else {
                 continue;
             };
@@ -1023,9 +1053,11 @@ impl Analyzer<'_> {
             return Some((
                 RecurCollectionTraversal {
                     slot_index,
+                    single_cursor,
                     coll_decl,
-                    lo_decl: lo_name.span,
-                    hi_decl: hi_name.span,
+                    lo_decl,
+                    hi_decl,
+                    lo_name,
                     guard_if_span,
                     covered,
                     collections: sample_targets,
@@ -1042,8 +1074,12 @@ impl Analyzer<'_> {
         ledger: &mut Ledger,
         inits: &[lang_syntax::syntax::RecurInit],
         body: ExprId,
+        exit: Option<ExprId>,
         span: Span,
     ) -> Option<Datum> {
+        if exit.is_some() {
+            return None;
+        }
         let ast = self.ast(ctx.file);
         let [init] = inits else {
             return None;
@@ -1072,58 +1108,72 @@ impl Analyzer<'_> {
             return None;
         }
         let count = count_i64 as usize;
-        let Pattern::RangeBind {
-            lo: Some(lo_name),
-            hi: Some(hi_name),
-            inclusive: pat_inc,
-        } = &ast.pattern(init.pattern).value
-        else {
-            return None;
+
+        let pat = match &ast.pattern(init.pattern).value {
+            Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
+            other => other,
         };
-        if *pat_inc != inclusive {
-            return None;
-        }
-        let lo_decl = lo_name.span;
-        let hi_decl = hi_name.span;
-        let Expr::Block { statements, .. } = &ast.expr(body).value else {
-            return None;
+        let (single_cursor, lo_decl, lo_name, hi_decl, body_block_id) = match pat {
+            Pattern::Binding(_, name) => (true, name.span, name.value.clone(), None, body),
+            Pattern::RangeBind {
+                lo: Some(lo_name),
+                hi: Some(hi_name),
+                inclusive: pat_inc,
+            } => {
+                if *pat_inc != inclusive {
+                    return None;
+                }
+                let Expr::Block { statements, .. } = &ast.expr(body).value else {
+                    return None;
+                };
+                let [only_stmt] = statements.as_slice() else {
+                    return None;
+                };
+                let StmtKind::Expr(if_id) = ast.stmt(*only_stmt).value.kind else {
+                    return None;
+                };
+                let Expr::If {
+                    condition: Condition::Expr(cond_id),
+                    yes,
+                    no: None,
+                    ..
+                } = &ast.expr(if_id).value
+                else {
+                    return None;
+                };
+                let Expr::Binary { left, op, right } = &ast.expr(*cond_id).value else {
+                    return None;
+                };
+                let expected_op = if inclusive { "<=" } else { "<" };
+                if op.value != expected_op {
+                    return None;
+                }
+                let Expr::Path(lp) = &ast.expr(*left).value else {
+                    return None;
+                };
+                let Expr::Path(rp) = &ast.expr(*right).value else {
+                    return None;
+                };
+                if self.declaration(lp.span) != Some(lo_name.span)
+                    || self.declaration(rp.span) != Some(hi_name.span)
+                {
+                    return None;
+                }
+                (
+                    false,
+                    lo_name.span,
+                    lo_name.value.clone(),
+                    Some(hi_name.span),
+                    *yes,
+                )
+            }
+            _ => return None,
         };
-        let [only_stmt] = statements.as_slice() else {
-            return None;
-        };
-        let StmtKind::Expr(if_id) = ast.stmt(*only_stmt).value.kind else {
-            return None;
-        };
-        let Expr::If {
-            condition: Condition::Expr(cond_id),
-            yes,
-            no: None,
-            ..
-        } = &ast.expr(if_id).value
-        else {
-            return None;
-        };
-        let Expr::Binary { left, op, right } = &ast.expr(*cond_id).value else {
-            return None;
-        };
-        let expected_op = if inclusive { "<=" } else { "<" };
-        if op.value != expected_op {
-            return None;
-        }
-        let Expr::Path(lp) = &ast.expr(*left).value else {
-            return None;
-        };
-        let Expr::Path(rp) = &ast.expr(*right).value else {
-            return None;
-        };
-        if self.declaration(lp.span) != Some(lo_decl) || self.declaration(rp.span) != Some(hi_decl)
-        {
-            return None;
-        }
+
         let Expr::Block {
             statements: yes_stmts,
             helpers: yes_helpers,
-        } = &ast.expr(*yes).value
+        } = &ast.expr(body_block_id).value
         else {
             return None;
         };
@@ -1140,22 +1190,7 @@ impl Analyzer<'_> {
         let [jump_arg] = args.as_slice() else {
             return None;
         };
-        let Expr::Range {
-            start: Some(next_s),
-            end: Some(next_e),
-            inclusive: jump_inc,
-        } = ast.expr(*jump_arg).value
-        else {
-            return None;
-        };
-        if jump_inc != inclusive {
-            return None;
-        }
-        let same_hi = matches!(
-            &ast.expr(next_e).value,
-            Expr::Path(p) if self.declaration(p.span) == Some(hi_decl)
-        );
-        let is_lo_plus_one = match &ast.expr(next_s).value {
+        let is_lo_plus_one = |e_id: ExprId| match &ast.expr(e_id).value {
             Expr::Binary { left, op, right } if op.value == "+" => {
                 let is_lo = |e: ExprId| {
                     matches!(
@@ -1173,7 +1208,26 @@ impl Analyzer<'_> {
             }
             _ => false,
         };
-        if !same_hi || !is_lo_plus_one {
+        let valid_jump = if let Some(name) = &jump_arg.name {
+            name.value == lo_name && is_lo_plus_one(jump_arg.value)
+        } else if single_cursor {
+            is_lo_plus_one(jump_arg.value)
+        } else if let Expr::Range {
+            start: Some(next_s),
+            end: Some(next_e),
+            inclusive: jump_inc,
+        } = ast.expr(jump_arg.value).value
+        {
+            let same_hi = ast.expr(next_e).value.is_wildcard()
+                || matches!(
+                    &ast.expr(next_e).value,
+                    Expr::Path(p) if hi_decl.is_some() && self.declaration(p.span) == hi_decl
+                );
+            jump_inc == inclusive && same_hi && is_lo_plus_one(next_s)
+        } else {
+            false
+        };
+        if !valid_jump {
             return None;
         }
         fn expr_has_transfer_or_recur(ast: &Ast, id: ExprId) -> bool {
@@ -1250,7 +1304,7 @@ impl Analyzer<'_> {
                     )
                 })
         };
-        let yes_span = ast.expr(*yes).span;
+        let yes_span = ast.expr(body_block_id).span;
         for iter_idx in 0..count {
             let mut local = Box::new(ctx.clone());
             local.scope = yes_span;
@@ -1298,11 +1352,17 @@ impl Analyzer<'_> {
         ledger: &mut Ledger,
         inits: &[lang_syntax::syntax::RecurInit],
         body: ExprId,
+        exit: Option<ExprId>,
         span: Span,
     ) -> Datum {
         let ast = self.ast(ctx.file);
         let mut init_datums = Vec::with_capacity(inits.len());
+        let mut slot_infos = Vec::with_capacity(inits.len());
         for init in inits {
+            let pat = match &ast.pattern(init.pattern).value {
+                Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
+                other => other,
+            };
             if let Expr::Range {
                 start: Some(s),
                 end: Some(e),
@@ -1312,26 +1372,110 @@ impl Analyzer<'_> {
                 self.expr(ctx, ledger, s);
                 self.expr(ctx, ledger, e);
                 init_datums.push(Datum::default());
+                let (single_cursor, lo_name, hi_name, decl) = match pat {
+                    Pattern::Binding(_, name) => {
+                        (true, Some(name.value.clone()), None, Some(name.span))
+                    }
+                    Pattern::RangeBind { lo, hi, .. } => (
+                        false,
+                        lo.as_ref().map(|n| n.value.clone()),
+                        hi.as_ref().map(|n| n.value.clone()),
+                        lo.as_ref().map(|n| n.span),
+                    ),
+                    _ => (false, None, None, None),
+                };
+                slot_infos.push(RecurSlotAccess {
+                    is_range: true,
+                    single_cursor,
+                    mode: Mode::Plain,
+                    name: lo_name.clone(),
+                    lo_name,
+                    hi_name,
+                    decl,
+                    is_must_consume: false,
+                });
             } else {
                 let mut val = self.expr(ctx, ledger, init.value);
-                if val.all_linear().is_empty()
-                    && val
-                        .roots
-                        .iter()
-                        .all(|r| r.new || r.mode == Access::Immutable)
-                {
-                    val.freeze();
+                let val_span = ast.expr(init.value).span;
+                let (slot_mode, slot_name, slot_decl) = match pat {
+                    Pattern::Binding(storage, name) => {
+                        (storage.mode, Some(name.value.clone()), Some(name.span))
+                    }
+                    _ => (Mode::Plain, None, None),
+                };
+                let pat_ty = self.ty(ast.pattern(init.pattern).span);
+                let is_must_consume = self.program.is_must_consume(pat_ty);
+                if is_must_consume {
+                    self.consume_linear(ctx, ledger, &mut val);
+                }
+                match slot_mode {
+                    Mode::Plain => {
+                        if !is_must_consume
+                            && val.all_linear().is_empty()
+                            && val
+                                .roots
+                                .iter()
+                                .all(|r| r.new || r.mode == Access::Immutable)
+                        {
+                            val.freeze();
+                        } else if !is_must_consume && val.writers() {
+                            self.error(
+                                Code::E0510,
+                                val_span,
+                                "plain recur state slot requires an immutable snapshot or new value",
+                            );
+                        }
+                    }
+                    Mode::Ref => {
+                        val.receive_binding(Access::Ref);
+                    }
+                    Mode::Shared => {
+                        if !val.roots.is_empty() && !val.writers() {
+                            self.error(
+                                Code::E0510,
+                                val_span,
+                                "^mut recur state slot requires writable authority",
+                            );
+                        }
+                        if let Some(decl) = slot_decl
+                            && val.writers()
+                        {
+                            self.require_shared_local(ctx, decl, &val);
+                        }
+                        val.receive_binding(Access::Shared);
+                    }
+                    Mode::Mut => {
+                        let is_exclusive_new = val.requires_new || val.roots.iter().all(|r| r.new);
+                        if !val.roots.is_empty() && !is_exclusive_new {
+                            self.error(
+                                Code::E0510,
+                                val_span,
+                                "mut recur state slot requires an exclusive new value",
+                            );
+                        }
+                    }
+                    Mode::Via | Mode::New | Mode::Infer => {}
                 }
                 init_datums.push(val);
+                slot_infos.push(RecurSlotAccess {
+                    is_range: false,
+                    single_cursor: false,
+                    mode: slot_mode,
+                    name: slot_name,
+                    lo_name: None,
+                    hi_name: None,
+                    decl: slot_decl,
+                    is_must_consume,
+                });
             }
         }
 
-        if let Some(unrolled) = self.try_unroll_const_recur(ctx, ledger, inits, body, span) {
+        if let Some(unrolled) = self.try_unroll_const_recur(ctx, ledger, inits, body, exit, span) {
             return unrolled;
         }
 
         if let Some((trav, coll_val)) =
-            self.detect_recur_collection_traversal(ctx, ledger, inits, body)
+            self.detect_recur_collection_traversal(ctx, ledger, inits, body, span)
         {
             let paths = ledger.iterable_result_paths(&coll_val);
             if !paths.is_empty() {
@@ -1369,7 +1513,9 @@ impl Analyzer<'_> {
                         &mut path_ledger,
                         inits,
                         init_datums.clone(),
+                        &slot_infos,
                         body,
+                        exit,
                         span,
                         Some(path_trav),
                     );
@@ -1395,13 +1541,25 @@ impl Analyzer<'_> {
                 ledger,
                 inits,
                 init_datums,
+                &slot_infos,
                 body,
+                exit,
                 span,
                 Some(trav),
             );
         }
 
-        self.check_recur_loop_core(ctx, ledger, inits, init_datums, body, span, None)
+        self.check_recur_loop_core(
+            ctx,
+            ledger,
+            inits,
+            init_datums,
+            &slot_infos,
+            body,
+            exit,
+            span,
+            None,
+        )
     }
 
     #[inline(never)]
@@ -1412,13 +1570,16 @@ impl Analyzer<'_> {
         ledger: &mut Ledger,
         inits: &[lang_syntax::syntax::RecurInit],
         init_datums: Vec<Datum>,
+        slot_infos: &[RecurSlotAccess],
         body: ExprId,
+        exit: Option<ExprId>,
         span: Span,
         traversal: Option<RecurCollectionTraversal>,
     ) -> Datum {
         let ast = self.ast(ctx.file);
         let entry = Box::new(ledger.clone());
         let body_span = ast.expr(body).span;
+        let has_single_cursor = slot_infos.iter().any(|s| s.single_cursor);
         let scope = ctx.scope;
         let program = self.program;
         let local_data = |s: Span| {
@@ -1446,15 +1607,32 @@ impl Analyzer<'_> {
             let mut local = Box::new(ctx.clone());
             local.scope = body_span;
             local.recur_owner = Some(span);
+            local.recur_slots = slot_infos.to_vec();
             local.recur_defer_depth = Some(local.defers.len());
             local.recur_traversal = traversal.clone();
-            for (init, datum) in inits.iter().zip(head_datums.iter()) {
+            for ((init, datum), slot_info) in
+                inits.iter().zip(head_datums.iter()).zip(slot_infos.iter())
+            {
+                let mut bound_val = datum.clone();
+                if slot_info.is_must_consume {
+                    bound_val.clear_linear();
+                    let pat_span = ast.pattern(init.pattern).span;
+                    let pat_ty = self.ty(pat_span);
+                    inside.record_linear(
+                        &mut bound_val,
+                        pat_span,
+                        matches!(pat_ty, Ty::Array(_) | Ty::Map(..)),
+                    );
+                }
                 self.bind(
                     &local,
                     &mut inside,
                     init.pattern,
-                    &Storage::default(),
-                    datum.clone(),
+                    &Storage {
+                        mode: slot_info.mode,
+                        ..Storage::default()
+                    },
+                    bound_val,
                     BindingSite::Declaration,
                 );
             }
@@ -1532,6 +1710,91 @@ impl Analyzer<'_> {
                 }
             }
             ctx.return_values = local.return_values;
+
+            if has_single_cursor {
+                let mut guard_exit_ledger = (*head).clone();
+                let guard_exit_val = if let Some(exit_expr) = exit {
+                    let mut exit_ctx = Box::new(ctx.clone());
+                    exit_ctx.scope = ast.expr(exit_expr).span;
+                    for ((init, datum), slot_info) in
+                        inits.iter().zip(head_datums.iter()).zip(slot_infos.iter())
+                    {
+                        let mut bound_val = datum.clone();
+                        if slot_info.is_must_consume {
+                            bound_val.clear_linear();
+                            let pat_span = ast.pattern(init.pattern).span;
+                            let pat_ty = self.ty(pat_span);
+                            guard_exit_ledger.record_linear(
+                                &mut bound_val,
+                                pat_span,
+                                matches!(pat_ty, Ty::Array(_) | Ty::Map(..)),
+                            );
+                        }
+                        self.bind(
+                            &exit_ctx,
+                            &mut guard_exit_ledger,
+                            init.pattern,
+                            &Storage {
+                                mode: slot_info.mode,
+                                ..Storage::default()
+                            },
+                            bound_val,
+                            BindingSite::Declaration,
+                        );
+                    }
+                    let val = self.expr(&mut exit_ctx, &mut guard_exit_ledger, exit_expr);
+                    let start = ctx.return_values.len();
+                    ctx.return_values
+                        .extend(exit_ctx.return_values.into_iter().skip(start));
+                    guard_exit_ledger
+                        .slots
+                        .retain(|id, _| entry.slots.contains_key(id));
+                    val
+                } else {
+                    guard_exit_ledger
+                        .slots
+                        .retain(|id, _| entry.slots.contains_key(id));
+                    Datum::default()
+                };
+
+                let mut alternatives = Vec::new();
+                let mut out_val: Option<Datum> = None;
+                if !guard_exit_ledger.no_continuation {
+                    if !samples.is_empty() {
+                        if let Some(trav) = &traversal
+                            && !traversal_invalid
+                            && all_jumps_cover
+                            && !trav.covered.is_empty()
+                        {
+                            guard_exit_ledger.mark_inspected(trav.covered.iter().cloned());
+                        }
+                        guard_exit_ledger.forget_result_samples(&samples);
+                    }
+                    alternatives.push(guard_exit_ledger);
+                    out_val = Some(guard_exit_val);
+                }
+                if let Some((mut body_exit_ledger, body_exit_val)) = last_exit {
+                    if !samples.is_empty() {
+                        body_exit_ledger.forget_result_samples(&samples);
+                    }
+                    body_exit_ledger
+                        .slots
+                        .retain(|id, _| entry.slots.contains_key(id));
+                    alternatives.push(body_exit_ledger);
+                    out_val = Some(match out_val {
+                        Some(prev) => prev.joined(body_exit_val),
+                        None => body_exit_val,
+                    });
+                }
+                if !alternatives.is_empty() {
+                    ledger.merge(&entry, &alternatives);
+                    return out_val.unwrap_or_default();
+                }
+                ctx.reachable = false;
+                ledger.no_continuation = true;
+                return Datum::default();
+            }
+
             if let Some((mut exit_ledger, exit_val)) = last_exit {
                 if !samples.is_empty() {
                     if let Some(trav) = &traversal

@@ -1039,7 +1039,9 @@ impl Analyzer<'_> {
                     }
                     merge_sum(&mut reads, branch_reads);
                 }
-                Expr::RecurLoop { inits, body, .. } => {
+                Expr::RecurLoop {
+                    inits, body, exit, ..
+                } => {
                     for init in inits {
                         merge_sum(
                             &mut reads,
@@ -1085,15 +1087,29 @@ impl Analyzer<'_> {
                         }
                     }
                     merge_sum(&mut reads, loop_reads);
-                }
-                Expr::RecurJump { args } => {
-                    for &arg in args {
+                    if let Some(exit) = exit {
                         merge_sum(
                             &mut reads,
                             walk_expr(
                                 this,
                                 ast,
-                                arg,
+                                *exit,
+                                mark_ty,
+                                forbids_drop,
+                                forbids_dup,
+                                local_generics,
+                            ),
+                        );
+                    }
+                }
+                Expr::RecurJump { args } => {
+                    for arg in args {
+                        merge_sum(
+                            &mut reads,
+                            walk_expr(
+                                this,
+                                ast,
+                                arg.value,
                                 mark_ty,
                                 forbids_drop,
                                 forbids_dup,
@@ -1959,15 +1975,20 @@ impl Analyzer<'_> {
                         }
                     }
                 }
-                Expr::RecurLoop { inits, body, .. } => {
+                Expr::RecurLoop {
+                    inits, body, exit, ..
+                } => {
                     for init in inits {
                         walk_expr(ast, init.value, holes, meta);
                     }
                     walk_expr(ast, *body, holes, meta);
+                    if let Some(exit) = exit {
+                        walk_expr(ast, *exit, holes, meta);
+                    }
                 }
                 Expr::RecurJump { args } => {
-                    for &arg in args {
-                        walk_expr(ast, arg, holes, meta);
+                    for arg in args {
+                        walk_expr(ast, arg.value, holes, meta);
                     }
                 }
                 Expr::Unary { value, .. }

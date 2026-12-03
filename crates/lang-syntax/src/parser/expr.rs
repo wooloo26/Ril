@@ -1,8 +1,8 @@
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        Argument, Condition, Expr, ExprId, Literal, LiteralKind, MatchArm, Member, Mode, RecurInit,
-        StringPart, Transfer, ValueField,
+        Argument, Condition, Expr, ExprId, Literal, LiteralKind, MatchArm, Member, Mode, RecurArg,
+        RecurInit, StringPart, Transfer, ValueField,
     },
 };
 use lang_source::diag::Code;
@@ -369,13 +369,29 @@ impl Parser<'_> {
                 if self.tight("(") {
                     self.open("(", ")", Layout::List)?;
                     let args = self.list(")", |p| {
-                        p.expression(
+                        let name =
+                            if matches!(p.current().kind, Kind::Word(_)) && p.next_text() == ":" {
+                                let name = p.name(Some(Word::Value), false)?;
+                                p.require(":")?;
+                                p.skip_lines();
+                                Some(name)
+                            } else {
+                                None
+                            };
+                        let (mode, mode_span) = p.mode_spanned(ARGUMENT);
+                        let value = p.expression(
                             1,
                             ExprContext {
                                 allow_range: true,
                                 ..ExprContext::default()
                             },
-                        )
+                        )?;
+                        Ok(RecurArg {
+                            name,
+                            mode,
+                            mode_span,
+                            value,
+                        })
                     })?;
                     Expr::RecurJump { args }
                 } else {
@@ -383,6 +399,8 @@ impl Parser<'_> {
                     let mut inits = Vec::new();
                     if !self.is("{") && !self.is("where") {
                         loop {
+                            let started_with_paren = self.is("(");
+                            let (mode, mode_span) = self.mode_spanned(ARGUMENT);
                             let value = self.expression(
                                 1,
                                 ExprContext {
@@ -391,10 +409,29 @@ impl Parser<'_> {
                                     ..ExprContext::default()
                                 },
                             )?;
+                            if !self.is("as") && started_with_paren && inits.is_empty() {
+                                return Err(self.error(
+                                    Code::E0124,
+                                    self.current().span,
+                                    "missing 'as' in recur initializer (recur jump requires tight 'recur(...)')",
+                                ));
+                            }
                             self.require("as")?;
                             self.skip_lines();
-                            let pattern = self.pattern_with(false, true)?;
-                            inits.push(RecurInit { value, pattern });
+                            let pattern = self.pattern_with(true, true)?;
+                            if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
+                                return Err(self.error(
+                                    Code::E0120,
+                                    var_span,
+                                    "'var' is not allowed on recur state bindings; update state via recur(...)",
+                                ));
+                            }
+                            inits.push(RecurInit {
+                                value,
+                                mode,
+                                mode_span,
+                                pattern,
+                            });
                             if !self.eat(",") {
                                 break;
                             }
@@ -405,10 +442,19 @@ impl Parser<'_> {
                         }
                     }
                     let spec = self.loop_spec()?;
+                    let body = self.block()?;
+                    self.continue_lines(|tok| tok == "else");
+                    let exit = if self.eat("else") {
+                        self.skip_lines();
+                        Some(self.block()?)
+                    } else {
+                        None
+                    };
                     Expr::RecurLoop {
                         inits,
                         spec,
-                        body: self.block()?,
+                        body,
+                        exit,
                     }
                 }
             }
@@ -795,6 +841,40 @@ impl Parser<'_> {
             };
             Ok(p.ast.add_expr(start.join(p.last), expression))
         })
+    }
+
+    fn pattern_var_span(
+        ast: &crate::syntax::Ast,
+        id: crate::syntax::PatternId,
+    ) -> Option<lang_source::span::Span> {
+        use crate::syntax::Pattern;
+        let node = ast.pattern(id);
+        match &node.value {
+            Pattern::Binding(storage, _) if storage.variable => {
+                Some(storage.keyword_span.unwrap_or(node.span))
+            }
+            Pattern::Tuple(items) | Pattern::Wrap(_, items) | Pattern::Or(items) => {
+                items.iter().find_map(|&p| Self::pattern_var_span(ast, p))
+            }
+            Pattern::Slice { elements, .. } => elements
+                .iter()
+                .find_map(|&p| Self::pattern_var_span(ast, p)),
+            Pattern::Constructor(_, Some(items)) => {
+                items.iter().find_map(|&p| Self::pattern_var_span(ast, p))
+            }
+            Pattern::Record { fields, .. } => fields.iter().find_map(|f| {
+                if f.storage.variable {
+                    Some(f.storage.keyword_span.unwrap_or(f.name.span))
+                } else {
+                    f.pattern.and_then(|p| Self::pattern_var_span(ast, p))
+                }
+            }),
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => Self::pattern_var_span(ast, *binding),
+            _ => None,
+        }
     }
 
     pub(super) fn literal(&mut self) -> Result<Literal> {

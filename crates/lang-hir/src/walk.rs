@@ -43,7 +43,7 @@ pub(super) fn check(program: &mut Program, errors: &mut Vec<Diagnostic>) {
             signature: None,
             exposure: Visibility::Private,
             funcs: 0,
-            recurs: 0,
+            recurs: Vec::new(),
             in_barrier: 0,
             fn_top_block: false,
             field_default: false,
@@ -83,7 +83,7 @@ struct Walk<'a> {
     signature: Option<SignatureBarrier>,
     exposure: Visibility,
     funcs: usize,
-    recurs: usize,
+    recurs: Vec<Vec<(String, DefinitionId)>>,
     in_barrier: usize,
     fn_top_block: bool,
     field_default: bool,
@@ -655,7 +655,7 @@ impl Walk<'_> {
             }
         }
         let saved_funcs = self.funcs;
-        let saved_recurs = self.recurs;
+        let saved_recurs = self.recurs.clone();
         let saved_barrier = self.in_barrier;
         let mut entered_nested_ctl = false;
         for &item in statements {
@@ -668,7 +668,7 @@ impl Walk<'_> {
             {
                 self.statement(item);
                 self.funcs = 0;
-                self.recurs = 0;
+                self.recurs.clear();
                 self.in_barrier += 1;
                 entered_nested_ctl = true;
             } else {
@@ -824,13 +824,48 @@ impl Walk<'_> {
                     self.expr(*no);
                 }
             }
-            Expr::RecurLoop { inits, spec, body } => {
+            Expr::RecurLoop {
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
                 for init in inits {
                     self.expr(init.value);
                 }
                 self.frames.push(Frame::default());
+                let mut slot_names: Vec<(String, DefinitionId)> = Vec::new();
                 for init in inits {
                     self.bind_pattern(init.pattern, false);
+                    let collect_slot_name =
+                        |pat_id: PatternId,
+                         frames: &[Frame],
+                         out: &mut Vec<(String, DefinitionId)>| {
+                            let pat = match &self.ast.pattern(pat_id).value {
+                                Pattern::Typed { pattern, .. } => &self.ast.pattern(*pattern).value,
+                                other => other,
+                            };
+                            match pat {
+                                Pattern::Binding(_, name) => {
+                                    if let Some(&def) =
+                                        frames.last().and_then(|f| f.bound.get(&name.value))
+                                    {
+                                        out.push((name.value.clone(), def));
+                                    }
+                                }
+                                Pattern::RangeBind { lo, hi, .. } => {
+                                    for n in lo.iter().chain(hi.iter()) {
+                                        if let Some(&def) =
+                                            frames.last().and_then(|f| f.bound.get(&n.value))
+                                        {
+                                            out.push((n.value.clone(), def));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        };
+                    collect_slot_name(init.pattern, &self.frames, &mut slot_names);
                 }
                 self.hoist(&spec.helpers);
                 for &helper in &spec.helpers {
@@ -840,23 +875,51 @@ impl Walk<'_> {
                     self.refinement_pred(&inv.pred);
                 }
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
-                self.recurs += 1;
+                self.recurs.push(slot_names);
                 self.expr(*body);
-                self.recurs -= 1;
+                self.recurs.pop();
                 self.fn_top_block = prev_top;
                 self.check_recur_tail(*body, true);
+                if let Some(exit) = exit {
+                    self.expr(*exit);
+                }
                 self.frames.pop();
             }
             Expr::RecurJump { args } => {
-                if self.recurs == 0 {
+                if self.recurs.is_empty() {
                     self.report(
                         Code::E0707,
                         node.span,
                         "recur(...) has no enclosing recur loop",
                     );
+                } else if args.iter().any(|a| a.name.is_some())
+                    && let Some(slots) = self.recurs.last().cloned()
+                {
+                    let passed: HashSet<&str> = args
+                        .iter()
+                        .filter_map(|a| a.name.as_ref().map(|n| n.value.as_str()))
+                        .collect();
+                    for (slot_name, slot_def) in &slots {
+                        if !passed.contains(slot_name.as_str()) {
+                            let current = self
+                                .frames
+                                .iter()
+                                .rev()
+                                .find_map(|f| f.bound.get(slot_name).copied());
+                            if current.is_some_and(|def| def != *slot_def) {
+                                self.report(
+                                    Code::E0203,
+                                    node.span,
+                                    format!(
+                                        "omitted recur state binding '{slot_name}' is shadowed in this scope; pass '{slot_name}: ...' explicitly"
+                                    ),
+                                );
+                            }
+                        }
+                    }
                 }
-                for &arg in args {
-                    self.expr(arg);
+                for arg in args {
+                    self.recur_arg_expr(arg.value);
                 }
             }
             Expr::Match { arms, value, .. } => {
@@ -1013,6 +1076,27 @@ impl Walk<'_> {
         }
     }
 
+    fn recur_arg_expr(&mut self, id: ExprId) {
+        let node = self.ast.expr(id);
+        if node.value.is_wildcard() {
+            return;
+        }
+        if let Expr::Range { start, end, .. } = &node.value {
+            if let Some(s) = start
+                && !self.ast.expr(*s).value.is_wildcard()
+            {
+                self.expr(*s);
+            }
+            if let Some(e) = end
+                && !self.ast.expr(*e).value.is_wildcard()
+            {
+                self.expr(*e);
+            }
+            return;
+        }
+        self.expr(id);
+    }
+
     fn check_recur_tail(&mut self, id: ExprId, in_tail: bool) {
         let node = self.ast.expr(id);
         match &node.value {
@@ -1024,13 +1108,16 @@ impl Walk<'_> {
                         "recur(...) is only allowed in tail position of its enclosing recur loop",
                     );
                 }
-                for &arg in args {
-                    self.check_recur_tail(arg, false);
+                for arg in args {
+                    self.check_recur_tail(arg.value, false);
                 }
             }
-            Expr::RecurLoop { inits, .. } => {
+            Expr::RecurLoop { inits, exit, .. } => {
                 for init in inits {
                     self.check_recur_tail(init.value, false);
+                }
+                if let Some(exit) = exit {
+                    self.check_recur_tail(*exit, in_tail);
                 }
                 // Inner `RecurLoop` validates its own body.
             }

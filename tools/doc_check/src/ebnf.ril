@@ -277,6 +277,7 @@ fn validate_tokens(
                                 },
                             )
                         }
+                        ()
                     }
                     TokKind::Name(name) -> {
                         Array::push(mut refs, RefUse.{ name, line: tok.line, col: tok.col })
@@ -428,76 +429,59 @@ fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> 
         cur_line,
         cur_col,
         active,
-    ) = recur 0..n as i..end_n, false as has_any, false as saw_prefix_content, "" as cur_name, 0 as cur_line, 1 as cur_col, false as active {
-        if i < end_n {
-            let line = lines[i]
-            let line_no = block.line + i
-            match match_production_header(line) {
-                Some((name, rest, start_col)) -> {
-                    if active {
-                        let body = String::finish_builder(mut cur_body)
-                        match tokenize_body(body, cur_line, cur_col, block.path, cur_name) {
-                            Ok(toks) -> {
-                                match validate_tokens(toks, block.path, cur_name) {
-                                    Ok(refs) -> {
-                                        Array::push(
-                                            mut prods,
-                                            Production.{
-                                                name: cur_name,
-                                                path: block.path,
-                                                line: cur_line,
-                                                refs,
-                                            },
-                                        )
-                                    }
-                                    Err(d) -> Array::push(mut diags, d)
+    ) = recur 0..n as i, false as has_any, false as saw_prefix_content, "" as cur_name, 0 as cur_line, 1 as cur_col, false as active {
+        let line = lines[i]
+        let line_no = block.line + i
+        match match_production_header(line) {
+            Some((name, rest, start_col)) -> {
+                if active {
+                    let body = String::finish_builder(mut cur_body)
+                    match tokenize_body(body, cur_line, cur_col, block.path, cur_name) {
+                        Ok(toks) -> {
+                            match validate_tokens(toks, block.path, cur_name) {
+                                Ok(refs) -> {
+                                    Array::push(
+                                        mut prods,
+                                        Production.{
+                                            name: cur_name,
+                                            path: block.path,
+                                            line: cur_line,
+                                            refs,
+                                        },
+                                    )
                                 }
+                                Err(d) -> Array::push(mut diags, d)
                             }
-                            Err(d) -> Array::push(mut diags, d)
                         }
+                        Err(d) -> Array::push(mut diags, d)
                     }
-                    cur_body = String::builder()
-                    String::push_str(mut cur_body, rest)
+                }
+                cur_body = String::builder()
+                String::push_str(mut cur_body, rest)
+                recur(
+                    i: i + 1,
+                    has_any: true,
+                    cur_name: name,
+                    cur_line: line_no,
+                    cur_col: start_col,
+                    active: true,
+                )
+            }
+            None -> {
+                if active {
+                    String::push_str(mut cur_body, "\n")
+                    String::push_str(mut cur_body, line)
+                    recur(i: i + 1)
+                } else {
                     recur(
-                        (i + 1)..end_n,
-                        true,
-                        saw_prefix_content,
-                        name,
-                        line_no,
-                        start_col,
-                        true,
+                        i: i + 1,
+                        saw_prefix_content: saw_prefix_content || String::trim(line) != "",
                     )
                 }
-                None -> {
-                    if active {
-                        String::push_str(mut cur_body, "\n")
-                        String::push_str(mut cur_body, line)
-                        recur(
-                            (i + 1)..end_n,
-                            has_any,
-                            saw_prefix_content,
-                            cur_name,
-                            cur_line,
-                            cur_col,
-                            active,
-                        )
-                    } else {
-                        let next_prefix = saw_prefix_content || String::trim(line) != ""
-                        recur(
-                            (i + 1)..end_n,
-                            has_any,
-                            next_prefix,
-                            cur_name,
-                            cur_line,
-                            cur_col,
-                            active,
-                        )
-                    }
-                }
             }
-        } else {
-            (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active)
         }
+    } else {
+        (has_any, saw_prefix_content, cur_name, cur_line, cur_col, active)
     }
 
     if !has_any || saw_prefix_content {

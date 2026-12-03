@@ -590,7 +590,13 @@ fn walk_expr(
                 walk_expr(ctx, typed, file_id, ast, src, *n, in_loop, in_fallible_fn);
             }
         }
-        Expr::RecurLoop { inits, spec, body } => {
+        Expr::RecurLoop {
+            inits,
+            spec,
+            body,
+            exit,
+        } => {
+            check_recur_lints(ctx, typed, ast, span, inits, *body, *exit);
             for init in inits {
                 walk_expr(
                     ctx,
@@ -607,10 +613,31 @@ fn walk_expr(
                 walk_stmt(ctx, typed, file_id, ast, src, h, true, in_fallible_fn);
             }
             walk_expr(ctx, typed, file_id, ast, src, *body, true, in_fallible_fn);
+            if let Some(exit) = exit {
+                walk_expr(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
+                    *exit,
+                    in_loop,
+                    in_fallible_fn,
+                );
+            }
         }
         Expr::RecurJump { args } => {
-            for &arg in args {
-                walk_expr(ctx, typed, file_id, ast, src, arg, in_loop, in_fallible_fn);
+            for arg in args {
+                walk_expr(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
+                    arg.value,
+                    in_loop,
+                    in_fallible_fn,
+                );
             }
         }
         Expr::Match {
@@ -1993,6 +2020,374 @@ fn check_proof_placement(
             }
         }
         ProofPlacement::Any => {}
+    }
+}
+
+fn check_recur_lints(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    ast: &Ast,
+    loop_span: Span,
+    inits: &[lang_syntax::syntax::RecurInit],
+    body: ExprId,
+    exit: Option<ExprId>,
+) {
+    let want_trivial = ctx.may_fire(&registry::TRIVIAL_NON_RECURRING_LOOP);
+    let want_invariant = ctx.may_fire(&registry::RECUR_INVARIANT_SLOT);
+    let want_swap = ctx.may_fire(&registry::RECUR_ARG_SWAP);
+    let want_missing = ctx.may_fire(&registry::MISSING_RECUR_IN_UNIT_BRANCH);
+    if !want_trivial && !want_invariant && !want_swap && !want_missing {
+        return;
+    }
+
+    // Collect all `RecurJump` expressions targeting this `RecurLoop` (respecting barriers
+    // and pruned `meta if` / `meta match` branches).
+    fn collect_jumps<'a>(
+        typed: &TypedProgram,
+        ast: &'a Ast,
+        id: ExprId,
+        out: &mut Vec<(Span, &'a [lang_syntax::syntax::RecurArg])>,
+    ) {
+        let node = ast.expr(id);
+        match &node.value {
+            Expr::RecurJump { args } => out.push((node.span, args.as_slice())),
+            Expr::RecurLoop { exit: Some(e), .. } => {
+                collect_jumps(typed, ast, *e, out);
+            }
+            Expr::RecurLoop { exit: None, .. } | Expr::Closure { .. } | Expr::Meta(_) => {}
+            Expr::Block { statements, .. } => {
+                for &s in statements {
+                    collect_stmt_jumps(typed, ast, s, out);
+                }
+            }
+            Expr::With {
+                handlers,
+                statements,
+                ..
+            } => {
+                if !handlers.iter().any(|h| h.is_ctl) {
+                    for &s in statements {
+                        collect_stmt_jumps(typed, ast, s, out);
+                    }
+                }
+            }
+            Expr::If {
+                is_meta, yes, no, ..
+            } => {
+                if *is_meta && let Some(&branch) = typed.meta_if_decisions.get(&node.span) {
+                    if branch {
+                        collect_jumps(typed, ast, *yes, out);
+                    } else if let Some(n) = no {
+                        collect_jumps(typed, ast, *n, out);
+                    }
+                    return;
+                }
+                collect_jumps(typed, ast, *yes, out);
+                if let Some(n) = no {
+                    collect_jumps(typed, ast, *n, out);
+                }
+            }
+            Expr::Match { is_meta, arms, .. } => {
+                if *is_meta
+                    && let Some(&chosen) = typed.meta_match_decisions.get(&node.span)
+                    && let Some(arm) = arms.get(chosen)
+                {
+                    collect_jumps(typed, ast, arm.body, out);
+                    return;
+                }
+                for arm in arms {
+                    collect_jumps(typed, ast, arm.body, out);
+                }
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Else(b)
+                        | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                        | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => {
+                            collect_jumps(typed, ast, *b, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_stmt_jumps<'a>(
+        typed: &TypedProgram,
+        ast: &'a Ast,
+        id: StmtId,
+        out: &mut Vec<(Span, &'a [lang_syntax::syntax::RecurArg])>,
+    ) {
+        match &ast.stmt(id).value.kind {
+            StmtKind::Expr(e) => collect_jumps(typed, ast, *e, out),
+            StmtKind::Binding {
+                fallback: Some(fb), ..
+            } => {
+                collect_jumps(typed, ast, *fb, out);
+            }
+            _ => {}
+        }
+    }
+
+    let mut jumps = Vec::new();
+    collect_jumps(typed, ast, body, &mut jumps);
+
+    // 1. `trivial_non_recurring_loop`
+    if want_trivial && jumps.is_empty() {
+        ctx.report(
+            &registry::TRIVIAL_NON_RECURRING_LOOP,
+            loop_span,
+            "`recur` loop contains no reachable `recur(...)` jump",
+        )
+        .with_help("remove the `recur` wrapper or add the missing `recur(...)` jump");
+    }
+
+    // Build slot table for `recur_invariant_slot` and `recur_arg_swap`.
+    let slot_meta: Vec<Option<(Span, String, lang_hir::DefinitionId)>> = inits
+        .iter()
+        .map(|init| {
+            if matches!(
+                ast.expr(init.value).value,
+                Expr::Range {
+                    start: Some(_),
+                    end: Some(_),
+                    ..
+                }
+            ) {
+                return None;
+            }
+            let pat_id = match &ast.pattern(init.pattern).value {
+                Pattern::Typed { pattern, .. } => *pattern,
+                _ => init.pattern,
+            };
+            if let Pattern::Binding(_, name) = &ast.pattern(pat_id).value
+                && let Some(def) = typed.hir.resolve(name.span).and_then(|r| r.definition())
+            {
+                return Some((name.span, name.value.clone(), def));
+            }
+            None
+        })
+        .collect();
+
+    // 2. `recur_invariant_slot`
+    if want_invariant && !jumps.is_empty() {
+        for (slot_idx, meta) in slot_meta.iter().enumerate() {
+            let Some((name_span, name, slot_def)) = meta else {
+                continue;
+            };
+            if name.starts_with('_') {
+                continue;
+            }
+            let always_unchanged = jumps.iter().all(|(_, args)| {
+                let is_named = args.iter().any(|a| a.name.is_some());
+                if is_named {
+                    match args
+                        .iter()
+                        .find(|a| a.name.as_ref().is_some_and(|n| n.value == *name))
+                    {
+                        None => true,
+                        Some(arg) => {
+                            ast.expr(arg.value).value.is_wildcard()
+                                || matches!(
+                                    &ast.expr(arg.value).value,
+                                    Expr::Path(p)
+                                        if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(*slot_def)
+                                )
+                        }
+                    }
+                } else {
+                    args.get(slot_idx).is_some_and(|arg| {
+                        ast.expr(arg.value).value.is_wildcard()
+                            || matches!(
+                                &ast.expr(arg.value).value,
+                                Expr::Path(p)
+                                    if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(*slot_def)
+                            )
+                    })
+                }
+            });
+            if always_unchanged {
+                ctx.report(
+                    &registry::RECUR_INVARIANT_SLOT,
+                    *name_span,
+                    format!("`recur` state slot `{name}` is passed unchanged on every jump"),
+                )
+                .with_help(format!("hoist `{name}` to an outer `let` binding"));
+            }
+        }
+    }
+
+    // 3. `recur_arg_swap`
+    if want_swap && slot_meta.iter().flatten().count() >= 2 {
+        let slot_defs: std::collections::HashSet<lang_hir::DefinitionId> =
+            slot_meta.iter().flatten().map(|(_, _, d)| *d).collect();
+        for &(jump_span, args) in &jumps {
+            if args.iter().any(|a| a.name.is_some()) || args.len() != slot_meta.len() {
+                continue;
+            }
+            let mut seen: std::collections::HashMap<lang_hir::DefinitionId, usize> =
+                std::collections::HashMap::new();
+            for (idx, arg) in args.iter().enumerate() {
+                if let Expr::Path(p) = &ast.expr(arg.value).value
+                    && let Some(def) = typed.hir.resolve(p.span).and_then(|r| r.definition())
+                    && slot_defs.contains(&def)
+                    && seen.insert(def, idx).is_some()
+                {
+                    ctx.report(
+                        &registry::RECUR_ARG_SWAP,
+                        jump_span,
+                        "positional `recur(...)` passes the same state binding verbatim into multiple distinct slots",
+                    )
+                    .with_help("verify positional argument order or use named updates `recur(slot: expr)`");
+                    break;
+                }
+            }
+        }
+    }
+
+    // 4. `missing_recur_in_unit_branch`
+    let has_single_cursor = inits.iter().any(|init| {
+        matches!(
+            ast.expr(init.value).value,
+            Expr::Range {
+                start: Some(_),
+                end: Some(_),
+                ..
+            }
+        ) && matches!(
+            match &ast.pattern(init.pattern).value {
+                Pattern::Typed { pattern, .. } => &ast.pattern(*pattern).value,
+                other => other,
+            },
+            Pattern::Binding(..)
+        )
+    });
+    if want_missing
+        && exit.is_none()
+        && !has_single_cursor
+        && typed.types.get(&loop_span) == Some(&Ty::Unit)
+    {
+        fn tail_expr(ast: &Ast, id: ExprId) -> ExprId {
+            if let Expr::Block { statements, .. } = &ast.expr(id).value
+                && let Some(&last) = statements.last()
+                && let StmtKind::Expr(e) = ast.stmt(last).value.kind
+            {
+                return tail_expr(ast, e);
+            }
+            id
+        }
+        fn is_explicit_unit_or_empty(ast: &Ast, id: ExprId) -> bool {
+            match &ast.expr(id).value {
+                Expr::Unit => true,
+                Expr::Block { statements, .. } => {
+                    statements.is_empty()
+                        || statements.last().is_some_and(|&last| {
+                            matches!(
+                                ast.stmt(last).value.kind,
+                                StmtKind::Expr(e) if matches!(ast.expr(e).value, Expr::Unit)
+                            )
+                        })
+                }
+                _ => false,
+            }
+        }
+        fn check_unit_branches(
+            ctx: &mut LintContext<'_>,
+            typed: &TypedProgram,
+            ast: &Ast,
+            id: ExprId,
+            at_loop_top: bool,
+        ) {
+            let tail = tail_expr(ast, id);
+            let node = ast.expr(tail);
+            match &node.value {
+                Expr::If {
+                    is_meta: false,
+                    yes,
+                    no,
+                    ..
+                } => {
+                    if let Some(no_id) = no {
+                        let yes_ty = typed.types.get(&ast.expr(*yes).span);
+                        let no_ty = typed.types.get(&ast.expr(*no_id).span);
+                        let yes_recurs = yes_ty == Some(&Ty::Never);
+                        let no_recurs = no_ty == Some(&Ty::Never);
+                        let no_is_if =
+                            matches!(ast.expr(*no_id).value, Expr::If { is_meta: false, .. });
+                        if no_is_if {
+                            if no_recurs
+                                && yes_ty == Some(&Ty::Unit)
+                                && !is_explicit_unit_or_empty(ast, *yes)
+                            {
+                                ctx.report(
+                                    &registry::MISSING_RECUR_IN_UNIT_BRANCH,
+                                    ast.expr(*yes).span,
+                                    "branch in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
+                                )
+                                .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
+                            } else {
+                                check_unit_branches(ctx, typed, ast, *yes, false);
+                            }
+                            check_unit_branches(ctx, typed, ast, *no_id, at_loop_top);
+                        } else if yes_recurs
+                            && no_ty == Some(&Ty::Unit)
+                            && !is_explicit_unit_or_empty(ast, *no_id)
+                        {
+                            ctx.report(
+                                &registry::MISSING_RECUR_IN_UNIT_BRANCH,
+                                ast.expr(*no_id).span,
+                                "branch in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
+                            )
+                            .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
+                        } else if no_recurs
+                            && yes_ty == Some(&Ty::Unit)
+                            && !is_explicit_unit_or_empty(ast, *yes)
+                        {
+                            ctx.report(
+                                &registry::MISSING_RECUR_IN_UNIT_BRANCH,
+                                ast.expr(*yes).span,
+                                "branch in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
+                            )
+                            .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
+                        } else {
+                            check_unit_branches(ctx, typed, ast, *yes, false);
+                            check_unit_branches(ctx, typed, ast, *no_id, false);
+                        }
+                    } else if at_loop_top {
+                        // Top-level `if cond { ... }` termination guard: inspect inside `yes`.
+                        check_unit_branches(ctx, typed, ast, *yes, false);
+                    }
+                }
+                Expr::Match {
+                    is_meta: false,
+                    arms,
+                    ..
+                } => {
+                    let any_recurs = arms
+                        .iter()
+                        .any(|a| typed.types.get(&ast.expr(a.body).span) == Some(&Ty::Never));
+                    if any_recurs {
+                        for arm in arms {
+                            let arm_span = ast.expr(arm.body).span;
+                            if typed.types.get(&arm_span) == Some(&Ty::Unit)
+                                && !is_explicit_unit_or_empty(ast, arm.body)
+                            {
+                                ctx.report(
+                                    &registry::MISSING_RECUR_IN_UNIT_BRANCH,
+                                    arm_span,
+                                    "match arm in `()`-typed `recur` loop does not call `recur(...)` and silently exits",
+                                )
+                                .with_help("add `recur(...)` to continue looping or end with explicit `()` to mark an intentional exit");
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        check_unit_branches(ctx, typed, ast, body, true);
     }
 }
 
