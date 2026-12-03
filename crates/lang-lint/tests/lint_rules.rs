@@ -560,3 +560,45 @@ fn recur_lint_rules_cover_all_four_checks_without_false_positives() -> Result<()
     );
     Ok(())
 }
+
+#[test]
+fn migrated_style_and_dead_code_lints_fire_by_default() -> Result<(), String> {
+    let src = concat!(
+        "pub type HTTPServer = .{ port: int }\n",
+        "meta let max_size = 10\n",
+        "pub linear type Token\n",
+        "pub fn consume_token(t: Token) -> () {\n",
+        "    let Token = t\n",
+        "}\n",
+        "pub fn checks(flag: bool) -> int {\n",
+        "    let badCamel = max_size\n",
+        "    let () = ()\n",
+        "    let s: HTTPServer = .{ port: badCamel }\n",
+        "    match flag {\n",
+        "        _ -> s.port\n",
+        "        false -> 1\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let rules: Vec<&str> = report.diagnostics.iter().map(|d| d.rule.as_str()).collect();
+    assert_eq!(
+        rules.iter().filter(|&&r| r == "naming_convention").count(),
+        3,
+        "expected 3 naming_convention warnings (HTTPServer, max_size, badCamel), got: {rules:?}"
+    );
+    assert_eq!(
+        rules
+            .iter()
+            .filter(|&&r| r == "unreachable_match_arm")
+            .count(),
+        1,
+        "expected 1 unreachable_match_arm warning, got: {rules:?}"
+    );
+    assert_eq!(
+        rules.iter().filter(|&&r| r == "zero_binding_let").count(),
+        1,
+        "expected 1 zero_binding_let warning (and none for linear Token), got: {rules:?}"
+    );
+    Ok(())
+}

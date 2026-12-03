@@ -803,6 +803,7 @@ pub struct TypedProgram {
     static_matches: HashMap<Span, staging::StaticMatch>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
+    pub unreachable_match_arms: Vec<Span>,
     static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
     static_budget: u64,
     pub(crate) meta_parameters: HashSet<DefinitionId>,

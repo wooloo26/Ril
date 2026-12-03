@@ -351,7 +351,7 @@ let b = Res::Ready                     -- OK
 
 ### Identifiers and Casing Invariants
 
-Ril assigns distinct syntactic roles by ASCII casing (`E0101` wrong role, `E0102` malformed casing):
+Ril assigns distinct syntactic roles by ASCII casing (`E0101` wrong role, `E0102` invalid derived module name; word-internal casing style such as `HTTPServer`, `camelCase`, `user__name`, or lowercase `meta let` is enforced by the default `naming_convention` lint):
 
 ```ril
 type HttpServer = .{ port: int }       -- OK: title-cased acronym PascalCase
@@ -361,9 +361,9 @@ meta let MAX_RETRY = 3                 -- OK: SCREAMING_SNAKE_CASE constant
 
 ```ril
 -- Rejected casing and resolution cases:
--- type HTTPServer = .{ port: int }    -- Error [E0102]: acronym must be title-cased ('HttpServer')
--- let badCamel = 1                    -- Error [E0102]: mixed camelCase prohibited
--- let user__name = "Ada"              -- Error [E0102]: consecutive underscores prohibited
+-- type HTTPServer = .{ port: int }    -- Lint [naming_convention]: acronym should be title-cased ('HttpServer')
+-- let badCamel = 1                    -- Lint [naming_convention]: mixed camelCase discouraged
+-- let user__name = "Ada"              -- Lint [naming_convention]: consecutive underscores discouraged
 -- meta let max_retry = 3              -- Error [E0101]: 'meta let' requires SCREAMING_SNAKE_CASE
 -- type user_doc = .{ id: int }        -- Error [E0101]: type identifier must be PascalCase
 -- let Some(USER_ID) = Some(1)         -- Error [E0103]: uppercase identifier in pattern binding position
@@ -376,7 +376,7 @@ meta let MAX_RETRY = 3                 -- OK: SCREAMING_SNAKE_CASE constant
 
 | Casing | Syntax & roles |
 | :--- | :--- |
-| `PascalCase` | Single `[A-Z]` (`T`, `M`) or `_`-free title-cased words (`UserId`, `HttpServer`, `Sha256`; no `HTTPServer`, `E0102`). Used for types, variants, nominal constructors, `eff`, `sub`/modules, and type/mode/tail generic parameters |
+| `PascalCase` | Single `[A-Z]` (`T`, `M`) or `[A-Z]` with at least one lowercase letter (`UserId`, `HttpServer`, `Sha256`; canonical title-cased `_`-free style checked by `naming_convention` lint). Used for types, variants, nominal constructors, `eff`, `sub`/modules, and type/mode/tail generic parameters |
 | `ValueName` (`SnakeCase` / `UnderscoreName`) | Lowercase `_`-separated (`local_port`, `_unused`). Used for locals, parameters, `fn`, `meta fn`, fields, effect ops, static value parameters, and file path segments |
 | `ScreamingSnakeCase` | Uppercase with `_` or $\ge 2$ chars (`PI`, `UTF8`, `N_MAX`). Reserved exclusively for `meta let` constants (`E0101` on `let`/other declarations; `E0103` in patterns) |
 | `Wildcard` (`_`) | Discard binding/pattern only (`E0322` if read as an expression) |
@@ -1115,7 +1115,7 @@ type Checked<n: int |> WrongCheck> = int
 ```
 
 - **Three static kinds (`K-KIND-STRATUM`, `E0306`)**: Every static-layer entity has one of three kinds: (1) `Type` (first-class data types such as `int`, `0..n`, `[n]T`, `int |> NonZero`, `"GET" | "POST"`), (2) `Erased(B)` for `B in {int, bool, str, bytes}` (pure erased scalars such as `n`, `42`, `In<k, m>`, `Len<xs>`, which denote singleton types in type positions), or (3) unapplied/partially applied `type` functions `K_1 -> ... -> K_ret`. Writing an unapplied `type` function where `Type` is expected (e.g., `x: NonZero`) fails `E0306` (write `x: int |> NonZero`, `x |> NonZero`, or `x |> Positive`).
-- **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (`E0304` on redundant `_`). Heterogeneous closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using them in runtime storage, parameter, return, or compound-type positions fails `E0318` (homogeneous value literal unions such as `"GET" | "POST"` are first-class runtime types).
+- **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (redundant `_` triggers the `unreachable_match_arm` lint). Heterogeneous closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using them in runtime storage, parameter, return, or compound-type positions fails `E0318` (homogeneous value literal unions such as `"GET" | "POST"` are first-class runtime types).
 - **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$) (`E0301`, `E0306`).
 - **Static value checks (`cap: int |> NonZero`, `cap |> Positive |> MinCap<1>`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `Meta::KeyOf<T>` (`val |> Meta::KeyOf<T>` $\equiv$ `Meta::KeyOf<val, T>`) validates field keys of `T`.
 - **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; write `typeof e`). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
@@ -2010,12 +2010,12 @@ fn validate(header: ?str, raw_port: int, check: fn(str) -> !<(), str>) -> new !<
 ```ril
 -- Rejected let / let-else patterns:
 -- let Some(x) = header             -- Error [E0345]: partial pattern in 'let' without 'else'
--- let () = ()                      -- Error [E0309]: zero-binding pattern binds no names
+-- let () = ()                      -- Lint [zero_binding_let]: zero-binding pattern binds no names
 -- let Some(y) = header else { () } -- Error [E0321]: 'else' block must diverge ('never')
 ```
 
-- **Diverging `else` (`E0321`)**: On pattern mismatch, `else` must diverge (`never` via `return`, `recur(...)`, `panic`, or `?`; normal completion fails `E0321`). `let ... else` is exempt from `E0309`, allowing zero-binding assertions such as `let Ok() = check() else { ... }`.
-- **Plain `let` (`E0345`, `E0309`)**: `let Pat = expr` without `else` requires an always-matching pattern (`E0345`) that binds at least one name (except explicit `let _ = expr`; `let () = f()` or `let Marker = m` fails `E0309`).
+- **Diverging `else` (`E0321`)**: On pattern mismatch, `else` must diverge (`never` via `return`, `recur(...)`, `panic`, or `?`; normal completion fails `E0321`). `let ... else` allows zero-binding assertions such as `let Ok() = check() else { ... }`.
+- **Plain `let` (`E0345`)**: `let Pat = expr` without `else` requires an always-matching pattern (`E0345`). Non-wildcard zero-binding patterns such as `let () = f()` or `let Marker = m` (except unit must-consume `linear` types) are flagged by the default `zero_binding_let` lint.
 
 ```ebnf
 LetElseStmt ::= "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern [ ":" TypeExpression | StaticProof { StaticProof } ] "=" Expression "else" Block
@@ -2071,7 +2071,7 @@ test_patterns()
 ```ril
 -- Rejected pattern and match forms:
 -- match true { true -> 1 }                       -- Error [E0303]: non-exhaustive match (missing 'false')
--- match raw { _ -> "a"; "dead" -> "b" }          -- Error [E0304]: unreachable match arm
+-- match raw { _ -> "a"; "dead" -> "b" }          -- Lint [unreachable_match_arm]: unreachable match arm
 -- match (1, 2) { (x, 2) | (1, y) -> 0; _ -> 1 }  -- Error [E0346]: or-pattern binder mismatch
 -- let (dup, dup) = (1, 2)                        -- Error [E0347]: duplicate binder 'dup'
 -- match 5 { 10..5 -> 0; _ -> 1 }                 -- Error [E0348]: empty range pattern
@@ -2085,10 +2085,10 @@ test_patterns()
 | Pattern rule | Requirement |
 | :--- | :--- |
 | Construction symmetry (`E0120`, `E0314`, `E0349`) | Records and record aliases unpack via `.{ a, b }` (the first `:` inside `.{ ... }` is always the field separator; write `.{ port: p |> PortNum }` to refine a field); sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal/opaque types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation) |
-| Scrutineeless guard `match` (`E0303`, `E0304`, `E0702`) | `match { cond -> e1; let pat = v -> e2; else -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303` / `E0304`) |
+| Scrutineeless guard `match` (`E0303`, `E0702`) | `match { cond -> e1; let pat = v -> e2; else -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303`) |
 | Decidable refinement patterns (`E0364`, `E0817`) | `pat: T` and `pat |> Pred` in `match`, `let ... else`, `if let`, and guard-`match` `let` arms test a refinement type at runtime when `Erase(typeof(e)) equiv Erase(T)` (transparent refinement aliases match directly; nominal wrappers require `Name::(...)`). `Decidable(C; T)` admits only $O(1)$ panic-free checks: homogeneous literal/visible-singleton unions, runtime-bounded integer ranges (`0..n_rt`, `1..=65535`), top-level array length checks (`[n_rt]T`, `[1..]T`), and expandable pure side-effect-free refinements satisfying `E0361`. Predicates containing `Pre<...>`, requiring $O(N)$ element scans (such as refined array element types `[](0..n)`), or opaque predicates fail `E0364`; referencing an erased `0`-quantity index fails `E0817` |
 | Or-patterns, ranges, range-binds & slices (`E0346`–`E0349`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Constant range patterns `lo..hi` / `lo..=hi` must be non-empty (`E0348`); range-bind patterns `lo..hi` / `lo..=hi` destructure range initializers in `recur`. `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
-| Exhaustiveness & reachability (`E0303`, `E0304`) | `match` must cover every value — including homogeneous value literal unions (`"GET" \| "POST"`) and DBM-proved residual `unsat` (`E0303`; guarded arms do not contribute coverage). Unreachable arms fail `E0304` |
+| Exhaustiveness & reachability (`E0303`) | `match` must cover every value — including homogeneous value literal unions (`"GET" \| "POST"`) and DBM-proved residual `unsat` (`E0303`; guarded arms do not contribute coverage). Unreachable arms are flagged by the default `unreachable_match_arm` lint |
 | Modes & linear decomposition (`E0402`, `E0521`, `E0551`, `E0549`) | Value and linear `ctl(...)` binders forbid `ref`/`mut`/`^mut` (`E0402`). Requesting `mut`/`^mut` from immutable/`ref` fails `E0521`; mutable decomposition of immutable tuple/fixed sub-slots fails `E0551`. Prefix mode applies to root and unmodified leaves (`E0412` on `via` without enclosing `via`). Matching or binding a linear `ctl(...)` container destructively consumes the scrutinee (`E0549`) and transfers the inner `ctl(...)` obligation to the pattern binders |
 
 ```ebnf
@@ -3616,12 +3616,10 @@ fn scoped_linear_demo() -> new !<str, str> {
 | **`E0301`** | [`TypeMismatchError`](#diagnostic-classification) |
 | **`E0302`** | [`UnexpectedFieldError`](#record-types-and-open-record-tails) |
 | **`E0303`** | [`NonExhaustiveMatchError`](#pattern-matching) |
-| **`E0304`** | [`UnreachableMatchArmError`](#pattern-matching) |
 | **`E0305`** | [`NominalTypeMismatchError`](#nominal-type-alias-and-opaque-types) |
 | **`E0306`** | [`TypeKindMismatchError`](#generic-parameters-defaults-and-static-kinds) |
 | **`E0307`** | [`MissingFieldError`](#record-types-and-open-record-tails) |
 | **`E0308`** | [`OpaqueBoundaryViolationError`](#nominal-type-alias-and-opaque-types) |
-| **`E0309`** | [`EmptyPatternBindingError`](#let-else-bindings) |
 | **`E0310`** | [`InvalidatedNarrowingAccessError`](#flow-sensitive-type-narrowing) |
 | **`E0311`** | [`ContradictoryNarrowingError`](#flow-sensitive-type-narrowing) |
 | **`E0312`** | [`TupleIndexOutOfBoundsError`](#array-map-set-and-tuple-types) |

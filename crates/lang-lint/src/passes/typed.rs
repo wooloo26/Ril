@@ -24,6 +24,18 @@ pub fn run(ctx: &mut LintContext<'_>) {
         };
         let ast = file.ast.clone();
         let src = ctx.source_text(file_id).to_owned();
+        if ctx.may_fire(&registry::UNREACHABLE_MATCH_ARM) {
+            for &arm_span in &typed.unreachable_match_arms {
+                if arm_span.file == file_id && !ctx.is_in_pruned_meta_branch(arm_span) {
+                    ctx.report(
+                        &registry::UNREACHABLE_MATCH_ARM,
+                        arm_span,
+                        "unreachable `match` arm is already covered by earlier arms",
+                    )
+                    .with_help("remove this dead arm or reorder more specific patterns before catch-all arms");
+                }
+            }
+        }
         for &stmt_id in &ast.items {
             walk_stmt(ctx, typed, file_id, &ast, &src, stmt_id, false, false);
         }
@@ -105,6 +117,27 @@ fn walk_stmt(
             check_redundant_binding_proof_base_type(
                 ctx, typed, file_id, ast, src, *pattern, *ty, guards,
             );
+            // `zero_binding_let`: non-wildcard irrefutable `let` pattern that introduces no names
+            // (exempting unit must-consume linear types consumed by pattern, e.g. `let Token = ...`).
+            if fallback.is_none()
+                && !matches!(ast.pattern(*pattern).value, Pattern::Wildcard)
+                && !pattern_binds_any_name(ast, *pattern)
+                && ctx.may_fire(&registry::ZERO_BINDING_LET)
+            {
+                let val_span = ast.expr(*val_id).span;
+                let consumes_linear = typed
+                    .types
+                    .get(&val_span)
+                    .is_some_and(|t| typed.is_must_consume(t));
+                if !consumes_linear {
+                    ctx.report(
+                        &registry::ZERO_BINDING_LET,
+                        ast.pattern(*pattern).span,
+                        "binding pattern introduces no names",
+                    )
+                    .with_help("use `let _ = ...` or evaluate the expression directly");
+                }
+            }
             // `redundant_let_discard`: `let _ = expr` where `ty(expr) == Ty::Unit`.
             if matches!(ast.pattern(*pattern).value, Pattern::Wildcard)
                 && fallback.is_none()
@@ -2429,6 +2462,34 @@ fn check_recur_lints(
             }
         }
         check_unit_branches(ctx, typed, ast, body, true);
+    }
+}
+
+fn pattern_binds_any_name(ast: &Ast, pat_id: lang_syntax::syntax::PatternId) -> bool {
+    match &ast.pattern(pat_id).value {
+        Pattern::Binding(..)
+        | Pattern::RangeBind { .. }
+        | Pattern::Rest(Some(_))
+        | Pattern::TypeBinding(_) => true,
+        Pattern::Tuple(ps) | Pattern::Or(ps) | Pattern::Wrap(_, ps) => {
+            ps.iter().any(|&p| pattern_binds_any_name(ast, p))
+        }
+        Pattern::Slice { elements, .. } => elements.iter().any(|&p| pattern_binds_any_name(ast, p)),
+        Pattern::Constructor(_, Some(ps)) => ps.iter().any(|&p| pattern_binds_any_name(ast, p)),
+        Pattern::Record { fields, .. } => fields
+            .iter()
+            .any(|f| f.pattern.is_none_or(|p| pattern_binds_any_name(ast, p))),
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => pattern_binds_any_name(ast, *binding),
+        Pattern::Wildcard
+        | Pattern::Unit
+        | Pattern::Literal(_)
+        | Pattern::Range { .. }
+        | Pattern::Constructor(_, None)
+        | Pattern::Rest(None)
+        | Pattern::Type(_) => false,
     }
 }
 

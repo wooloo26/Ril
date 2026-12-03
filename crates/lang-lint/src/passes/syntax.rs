@@ -6,10 +6,10 @@ use lang_source::{
 };
 use lang_syntax::{
     directive::is_lint_directive_comment,
-    lexer::Kind,
+    lexer::{Kind, Word, is_canonical_word, word_kind},
     syntax::{
-        Ast, Condition, Expr, ExprId, GenericArg, Import, ImportTarget, Pattern, StmtId, StmtKind,
-        Type, TypeId, Visibility,
+        Ast, Condition, Expr, ExprId, GenericArg, Import, ImportTarget, Name, Pattern, StmtId,
+        StmtKind, Type, TypeId, Visibility,
     },
 };
 
@@ -194,7 +194,23 @@ fn walk_stmt(
                 )
                 .with_help("consider grouping related parameters into a record parameter");
             }
+            check_decl_name(ctx, &fun.name, Word::Value);
+            for g in &fun.generics {
+                if !g.is_effect && g.name.value != "_" {
+                    let expected = if word_kind(&g.name.value) == Some(Word::Value) {
+                        Word::Value
+                    } else {
+                        Word::Pascal
+                    };
+                    check_decl_name(ctx, &g.name, expected);
+                }
+            }
             for p in &fun.signature.params {
+                if let Some(name) = &p.name
+                    && name.value != "_"
+                {
+                    check_decl_name(ctx, name, Word::Value);
+                }
                 if let Some(ty) = p.ty {
                     walk_type(ctx, file_id, ast, src, ty);
                 }
@@ -227,34 +243,63 @@ fn walk_stmt(
                 walk_expr(ctx, file_id, ast, tokens, src, body_id, 0);
             }
         }
-        StmtKind::Type(decl) => match &decl.definition {
-            lang_syntax::syntax::TypeDefinition::Data(t) => walk_type(ctx, file_id, ast, src, *t),
-            lang_syntax::syntax::TypeDefinition::Function(_, e) => {
-                walk_expr(ctx, file_id, ast, tokens, src, *e, 0);
+        StmtKind::Type(decl) => {
+            check_decl_name(ctx, &decl.name, Word::Pascal);
+            for g in &decl.generics {
+                if !g.is_effect && g.name.value != "_" {
+                    let expected = if word_kind(&g.name.value) == Some(Word::Value) {
+                        Word::Value
+                    } else {
+                        Word::Pascal
+                    };
+                    check_decl_name(ctx, &g.name, expected);
+                }
             }
-            lang_syntax::syntax::TypeDefinition::Sum(variants) => {
-                for v in variants {
-                    if let lang_syntax::syntax::Variant::Constructor {
-                        payload: Some(tys), ..
-                    } = v
-                    {
-                        for &t in tys {
-                            walk_type(ctx, file_id, ast, src, t);
+            match &decl.definition {
+                lang_syntax::syntax::TypeDefinition::Data(t) => {
+                    walk_type(ctx, file_id, ast, src, *t);
+                }
+                lang_syntax::syntax::TypeDefinition::Function(params, e) => {
+                    for g in params {
+                        if g.name.value != "_" {
+                            let expected = if word_kind(&g.name.value) == Some(Word::Value) {
+                                Word::Value
+                            } else {
+                                Word::Pascal
+                            };
+                            check_decl_name(ctx, &g.name, expected);
+                        }
+                    }
+                    walk_expr(ctx, file_id, ast, tokens, src, *e, 0);
+                }
+                lang_syntax::syntax::TypeDefinition::Sum(variants) => {
+                    for v in variants {
+                        if let lang_syntax::syntax::Variant::Constructor { name, payload, .. } = v {
+                            check_decl_name(ctx, name, Word::Pascal);
+                            if let Some(tys) = payload {
+                                for &t in tys {
+                                    walk_type(ctx, file_id, ast, src, t);
+                                }
+                            }
                         }
                     }
                 }
+                lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, ret) => {
+                    walk_type(ctx, file_id, ast, src, *ret);
+                }
+                lang_syntax::syntax::TypeDefinition::Opaque => {}
             }
-            lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, ret) => {
-                walk_type(ctx, file_id, ast, src, *ret);
-            }
-            lang_syntax::syntax::TypeDefinition::Opaque => {}
-        },
-        StmtKind::Effect { operations, .. } => {
+        }
+        StmtKind::Effect {
+            name, operations, ..
+        } => {
+            check_decl_name(ctx, name, Word::Pascal);
             for &op in operations {
                 walk_stmt(ctx, file_id, ast, tokens, src, op, false, 0);
             }
         }
-        StmtKind::Sub { items, .. } => {
+        StmtKind::Sub { name, items } => {
+            check_decl_name(ctx, name, Word::Pascal);
             for &item in items {
                 walk_stmt(ctx, file_id, ast, tokens, src, item, true, 0);
             }
@@ -277,9 +322,16 @@ fn walk_stmt(
             ty,
             value,
             fallback,
+            is_meta,
             ..
         } => {
-            walk_pattern(ctx, file_id, ast, src, *pattern);
+            if *is_meta {
+                if let Pattern::Binding(_, name) = &ast.pattern(*pattern).value {
+                    check_decl_name(ctx, name, Word::Constant);
+                }
+            } else {
+                walk_pattern(ctx, file_id, ast, src, *pattern);
+            }
             if let Some(t) = ty {
                 walk_type(ctx, file_id, ast, src, *t);
             }
@@ -424,6 +476,7 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
         }
         Type::Record { fields, .. } => {
             for f in fields {
+                check_decl_name(ctx, &f.name, Word::Value);
                 walk_type(ctx, file_id, ast, src, f.ty);
             }
         }
@@ -456,6 +509,19 @@ fn walk_pattern(
     pat_id: lang_syntax::syntax::PatternId,
 ) {
     match &ast.pattern(pat_id).value {
+        Pattern::Binding(_, name) => {
+            check_decl_name(ctx, name, Word::Value);
+        }
+        Pattern::RangeBind { lo, hi, .. } => {
+            check_decl_name(ctx, lo, Word::Value);
+            check_decl_name(ctx, hi, Word::Value);
+        }
+        Pattern::Rest(Some(name)) => {
+            check_decl_name(ctx, name, Word::Value);
+        }
+        Pattern::TypeBinding(name) => {
+            check_decl_name(ctx, name, Word::Pascal);
+        }
         Pattern::Record { fields, .. } => {
             for f in fields {
                 if let Some(inner_pat) = f.pattern
@@ -962,4 +1028,27 @@ fn has_doc_comment_above(src: &str, decl_start: usize) -> bool {
         return trimmed.starts_with("--");
     }
     false
+}
+
+fn check_decl_name(ctx: &mut LintContext<'_>, name: &Name, expected: Word) {
+    if !ctx.may_fire(&registry::NAMING_CONVENTION) {
+        return;
+    }
+    if name.value == "_" || is_canonical_word(&name.value, expected) {
+        return;
+    }
+    let expected_style = match expected {
+        Word::Value => "`snake_case`",
+        Word::Pascal => "`PascalCase`",
+        Word::Constant => "`SCREAMING_SNAKE_CASE`",
+        _ => return,
+    };
+    ctx.report(
+        &registry::NAMING_CONVENTION,
+        name.span,
+        format!(
+            "identifier `{}` does not follow canonical {expected_style} naming",
+            name.value
+        ),
+    );
 }

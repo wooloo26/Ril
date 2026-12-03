@@ -339,46 +339,6 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn pattern_names(&self, env: &Env, id: PatternId) -> HashSet<String> {
-        let ast = self.ast(env.file);
-        match &ast.pattern(id).value {
-            Pattern::Binding(_, name) | Pattern::Rest(Some(name)) | Pattern::TypeBinding(name) => {
-                HashSet::from([name.value.clone()])
-            }
-            Pattern::Tuple(items)
-            | Pattern::Slice {
-                elements: items, ..
-            }
-            | Pattern::Or(items) => items
-                .iter()
-                .flat_map(|&item| self.pattern_names(env, item))
-                .collect(),
-            Pattern::Constructor(_, payload) => payload
-                .iter()
-                .flatten()
-                .flat_map(|&item| self.pattern_names(env, item))
-                .collect(),
-            Pattern::Wrap(_, payload) => payload
-                .iter()
-                .flat_map(|&item| self.pattern_names(env, item))
-                .collect(),
-            Pattern::Record { fields, .. } => fields
-                .iter()
-                .flat_map(|field| {
-                    field.pattern.map_or_else(
-                        || HashSet::from([field.name.value.clone()]),
-                        |id| self.pattern_names(env, id),
-                    )
-                })
-                .collect(),
-            Pattern::Subset { binding, .. }
-            | Pattern::Typed {
-                pattern: binding, ..
-            } => self.pattern_names(env, *binding),
-            _ => HashSet::new(),
-        }
-    }
-
     fn pattern_binding_modes(&self, env: &Env, id: PatternId) -> HashMap<String, (bool, Mode)> {
         let mut out = HashMap::new();
         self.collect_pattern_binding_modes(env, id, &mut out);
@@ -746,12 +706,9 @@ impl Checker<'_> {
             }
             let (_, pattern_tags) = self.pattern_tags(env, arm.pattern, input);
             let shape = self.pattern_shape(env, arm.pattern, input);
-            if !self.useful(env, &prior, shape.clone(), input) {
-                self.error(
-                    Code::E0304,
-                    self.ast(env.file).pattern(arm.pattern).span,
-                    "unreachable match arm",
-                );
+            if !self.useful(env, &prior, shape.clone(), input) && !env.shadow {
+                self.unreachable_match_arms
+                    .push(self.ast(env.file).pattern(arm.pattern).span);
             }
             if let Some(guard) = arm.guard {
                 if is_meta {

@@ -681,12 +681,6 @@ impl Checker<'_> {
                             self.ast(local.file).pattern(*pattern).span,
                             "binding pattern can fail; add let else",
                         );
-                    } else if self.pattern_names(local, *pattern).is_empty() {
-                        self.error(
-                            Code::E0309,
-                            self.ast(local.file).pattern(*pattern).span,
-                            "binding pattern introduces no names",
-                        );
                     }
                 }
                 if inferred.contains_type_value() && (*is_meta || local.phase == Phase::Runtime) {

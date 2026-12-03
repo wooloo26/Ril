@@ -41,12 +41,11 @@ fn value(message: Message) -> int {
 fn decode(flag: bool) -> int { match flag { true -> 1 } }
 -- ^ E0303
 
--- @case unreachable_after_wildcard compile-fail E0304
+-- @case unreachable_after_wildcard_compiles compile-pass
 fn decode(flag: bool) -> int {
     match flag {
         _ -> 0
         false -> 1
-        -- ^ E0304
     }
 }
 
@@ -98,12 +97,11 @@ fn decode(x: ?(bool, bool)) -> int {
     }
 }
 
--- @case nested_arm_already_covered compile-fail E0304
+-- @case nested_arm_already_covered_compiles compile-pass
 fn decode(x: ?bool) -> int {
     match x {
         Some(_) -> 1
         Some(true) -> 2
-        -- ^ E0304
         None -> 0
     }
 }
@@ -197,11 +195,10 @@ fn bad(value: Failure) -> () {
     -- ^ E0345
 }
 
--- @case bare_subset_let_exact_is_e0309 compile-fail E0309
+-- @case bare_subset_let_exact_compiles compile-pass
 type Account { Invalid }
-fn bad(value: Account) -> () {
+fn ok(value: Account) -> () {
     let Account = value
-    -- ^ E0309
 }
 
 -- @case bare_subset_non_included_sum_is_e0301 compile-fail E0301

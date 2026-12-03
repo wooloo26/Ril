@@ -1094,10 +1094,15 @@ impl Parser<'_> {
             ));
         }
         let pattern = if variable || is_meta {
-            let name = self.name(
-                Some(if is_meta { Word::Constant } else { Word::Value }),
-                true,
-            )?;
+            let name = if is_meta {
+                let role = match self.current().kind {
+                    Kind::Word(Word::Value) => Some(Word::Value),
+                    _ => Some(Word::Constant),
+                };
+                self.name(role, true)?
+            } else {
+                self.name(Some(Word::Value), true)?
+            };
             let kind = if name.value == "_" {
                 crate::syntax::Pattern::Wildcard
             } else {

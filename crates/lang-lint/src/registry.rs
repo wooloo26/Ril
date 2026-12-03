@@ -578,6 +578,33 @@ pub const RECUR_ARG_SWAP: LintDescriptor = LintDescriptor {
     fix_safety: None,
     tags: NO_TAGS,
 };
+pub const NAMING_CONVENTION: LintDescriptor = LintDescriptor {
+    id: "naming_convention",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Identifier or `meta let` constant does not follow canonical `snake_case`, `PascalCase`, or `SCREAMING_SNAKE_CASE` naming",
+    fix_safety: None,
+    tags: NO_TAGS,
+};
+pub const UNREACHABLE_MATCH_ARM: LintDescriptor = LintDescriptor {
+    id: "unreachable_match_arm",
+    category: LintCategory::Unused,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`match` arm is already covered by earlier arms and can never execute",
+    fix_safety: None,
+    tags: UNNECESSARY,
+};
+pub const ZERO_BINDING_LET: LintDescriptor = LintDescriptor {
+    id: "zero_binding_let",
+    category: LintCategory::Unused,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Non-wildcard `let` binding pattern introduces no names",
+    fix_safety: None,
+    tags: UNNECESSARY,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -640,6 +667,9 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &TRIVIAL_NON_RECURRING_LOOP,
     &RECUR_INVARIANT_SLOT,
     &RECUR_ARG_SWAP,
+    &NAMING_CONVENTION,
+    &UNREACHABLE_MATCH_ARM,
+    &ZERO_BINDING_LET,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

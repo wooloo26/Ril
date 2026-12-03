@@ -34,50 +34,80 @@ pub fn word_kind(word: &str) -> Option<Word> {
     if word == "_" {
         return Some(Word::Wildcard);
     }
-    let content = word.strip_prefix('_').unwrap_or(word);
-    let first = content.as_bytes().first()?;
-    if first.is_ascii_lowercase()
-        && content.split('_').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        })
-    {
-        return Some(Word::Value);
-    }
-    if !word.as_bytes().first()?.is_ascii_uppercase() {
+    let first = *word.as_bytes().first()?;
+    if !word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return None;
     }
-    if word.len() > 1
-        && word.split('_').all(|part| {
-            !part.is_empty()
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        })
-    {
-        return Some(Word::Constant);
+    if first.is_ascii_lowercase() || first == b'_' {
+        return Some(Word::Value);
+    }
+    if !first.is_ascii_uppercase() {
+        return None;
     }
     if word.len() == 1 {
         return Some(Word::Pascal);
     }
-    let mut previous_upper = false;
-    let mut seen_lower = false;
-    for (index, byte) in word.bytes().enumerate() {
-        if byte.is_ascii_uppercase() {
-            if previous_upper || (index != 0 && !seen_lower) {
-                return None;
-            }
-            previous_upper = true;
-        } else if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
-            seen_lower |= byte.is_ascii_lowercase();
-            previous_upper = false;
-        } else {
-            return None;
-        }
+    if word.bytes().any(|b| b.is_ascii_lowercase()) {
+        Some(Word::Pascal)
+    } else {
+        Some(Word::Constant)
     }
-    seen_lower.then_some(Word::Pascal)
+}
+
+/// Checks whether an identifier follows Ril's canonical casing convention for its lexical word
+/// category (`snake_case` for `Word::Value`, `SCREAMING_SNAKE_CASE` for `Word::Constant`, strict
+/// `PascalCase` without consecutive uppercase letters or underscores for `Word::Pascal`).
+pub fn is_canonical_word(word: &str, kind: Word) -> bool {
+    match kind {
+        Word::Value => {
+            let content = word.strip_prefix('_').unwrap_or(word);
+            let Some(first) = content.as_bytes().first() else {
+                return false;
+            };
+            first.is_ascii_lowercase()
+                && content.split('_').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                })
+        }
+        Word::Constant => {
+            word.len() > 1
+                && word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                && word.split('_').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+                })
+        }
+        Word::Pascal => {
+            if !word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) {
+                return false;
+            }
+            if word.len() == 1 {
+                return true;
+            }
+            let mut previous_upper = false;
+            let mut seen_lower = false;
+            for (index, byte) in word.bytes().enumerate() {
+                if byte.is_ascii_uppercase() {
+                    if previous_upper || (index != 0 && !seen_lower) {
+                        return false;
+                    }
+                    previous_upper = true;
+                } else if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
+                    seen_lower |= byte.is_ascii_lowercase();
+                    previous_upper = false;
+                } else {
+                    return false;
+                }
+            }
+            seen_lower
+        }
+        Word::Wildcard | Word::Keyword | Word::Primitive => true,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -625,7 +655,7 @@ mod tests {
         let src = SourceFile::from_bytes(
             FileId(1),
             PathBuf::from("pkg/recover.ril"),
-            b"-- header comment\nlet bad_One = 1\n-- middle comment\nlet bad_Two = 2\n",
+            b"-- header comment\nlet a = 1.0e+\n-- middle comment\nlet b = 2.0e+\n",
         )
         .unwrap_or_else(|e| lang_source::ice!("{e:?}"));
         let output = lex_with_recovery(&src);
@@ -634,7 +664,7 @@ mod tests {
             output
                 .diagnostics
                 .iter()
-                .all(|d| d.code == Some(Code::E0102))
+                .all(|d| d.code == Some(Code::E0111))
         );
         assert!(
             output

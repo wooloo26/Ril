@@ -49,6 +49,12 @@ let x = 1.0e+
 let msg = "{   }"
 -- ^ E0112
 
--- @case malformed_identifier compile-fail E0102
-let user__name = 0
--- ^ E0102
+-- @case relaxed_word_casing_compiles compile-pass
+type HTTPServer = .{ port: int }
+meta let max_size = 10
+fn main() -> () {
+    let badCamel = 1
+    let user__name = "Ada"
+    let s: HTTPServer = .{ port: max_size + badCamel }
+    let _ = (user__name, s)
+}
