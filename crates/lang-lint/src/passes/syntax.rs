@@ -188,6 +188,10 @@ fn walk_stmt(
                     };
                     check_decl_name(ctx, &g.name, expected);
                 }
+                for &b in &g.bound {
+                    walk_type(ctx, file_id, ast, src, b);
+                }
+                check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
             }
             for p in &fun.signature.params {
                 if let Some(name) = &p.name
@@ -198,6 +202,11 @@ fn walk_stmt(
                 if let Some(ty) = p.ty {
                     walk_type(ctx, file_id, ast, src, ty);
                 }
+                let guard_span =
+                    p.ty.map(|t| ast.ty(t).span)
+                        .or_else(|| p.name.as_ref().map(|n| n.span))
+                        .unwrap_or(span);
+                check_guard_paths(ctx, file_id, ast, src, guard_span, &p.guards);
                 if let Some(def) = p.default {
                     walk_expr(ctx, file_id, ast, tokens, src, def, nesting);
                 }
@@ -205,6 +214,19 @@ fn walk_stmt(
             if let Some(res) = fun.signature.result {
                 walk_type(ctx, file_id, ast, src, res);
             }
+            let res_guard_span = fun
+                .signature
+                .result
+                .map(|r| ast.ty(r).span)
+                .unwrap_or(fun.signature.arrow_span);
+            check_guard_paths(
+                ctx,
+                file_id,
+                ast,
+                src,
+                res_guard_span,
+                &fun.signature.guards,
+            );
             for &h in &fun.helpers {
                 walk_stmt(ctx, file_id, ast, tokens, src, h, false, nesting);
             }
@@ -252,9 +274,19 @@ fn walk_stmt(
                     };
                     check_decl_name(ctx, &g.name, expected);
                 }
+                for &b in &g.bound {
+                    walk_type(ctx, file_id, ast, src, b);
+                }
+                check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
             }
+            check_guard_paths(ctx, file_id, ast, src, decl.name.span, &decl.guards);
             match &decl.definition {
                 lang_syntax::syntax::TypeDefinition::Data(t) => {
+                    if decl.kind != lang_syntax::syntax::TypeKind::Alias
+                        && ctx.may_fire(&registry::REDUNDANT_NOMINAL_INVARIANT_SYNTAX)
+                    {
+                        check_redundant_nominal_invariant_syntax(ctx, file_id, ast, src, *t, span);
+                    }
                     walk_type(ctx, file_id, ast, src, *t);
                 }
                 lang_syntax::syntax::TypeDefinition::Function(params, e) => {
@@ -267,6 +299,10 @@ fn walk_stmt(
                             };
                             check_decl_name(ctx, &g.name, expected);
                         }
+                        for &b in &g.bound {
+                            walk_type(ctx, file_id, ast, src, b);
+                        }
+                        check_guard_paths(ctx, file_id, ast, src, g.name.span, &g.guards);
                     }
                     walk_expr(ctx, file_id, ast, tokens, src, *e, 0);
                 }
@@ -318,6 +354,7 @@ fn walk_stmt(
         StmtKind::Binding {
             pattern,
             ty,
+            guards,
             value,
             fallback,
             is_meta,
@@ -333,6 +370,7 @@ fn walk_stmt(
             if let Some(t) = ty {
                 walk_type(ctx, file_id, ast, src, *t);
             }
+            check_guard_paths(ctx, file_id, ast, src, span, guards);
             if let Some(v) = value {
                 walk_expr(ctx, file_id, ast, tokens, src, *v, nesting);
             }
@@ -487,17 +525,53 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                 if let Some(t) = p.ty {
                     walk_type(ctx, file_id, ast, src, t);
                 }
+                check_guard_paths(ctx, file_id, ast, src, span, &p.guards);
             }
             if let Some(res) = sig.result {
                 walk_type(ctx, file_id, ast, src, res);
             }
+            check_guard_paths(ctx, file_id, ast, src, span, &sig.guards);
         }
         Type::TypeFn { params, result, .. } => {
+            if ctx.may_fire(&registry::EXCESSIVE_HIGHER_ORDER_TYPE_FN)
+                && type_fn_order(ast, ty_id) >= 3
+            {
+                ctx.report(
+                    &registry::EXCESSIVE_HIGHER_ORDER_TYPE_FN,
+                    span,
+                    "higher-order `type(...) -> ...` signature nests beyond 2nd order",
+                )
+                .with_help("flatten the static abstraction or extract named `type` aliases");
+                // Do not emit duplicate warnings on nested sub-TypeFn nodes.
+                return;
+            }
             for &p in params {
                 walk_type(ctx, file_id, ast, src, p);
             }
             walk_type(ctx, file_id, ast, src, *result);
         }
+        Type::Refined(base, preds) => {
+            if preds.len() > 3 && ctx.may_fire(&registry::COMPLEX_REFINEMENT_CHAIN) {
+                ctx.report(
+                    &registry::COMPLEX_REFINEMENT_CHAIN,
+                    span,
+                    format!(
+                        "refinement chain stacks {} `|>` predicates on a single slot",
+                        preds.len()
+                    ),
+                )
+                .with_help("extract a named semantic `type` alias or predicate for readability");
+            }
+            if let Some(b) = base {
+                walk_type(ctx, file_id, ast, src, *b);
+            }
+            for pred in preds {
+                if let lang_syntax::syntax::RefinementPred::Named(path) = pred {
+                    check_predicate_path_args(ctx, file_id, ast, src, path);
+                }
+            }
+        }
+        Type::SizedArray { elem, .. } => walk_type(ctx, file_id, ast, src, *elem),
         Type::Project { base, .. } => walk_type(ctx, file_id, ast, src, *base),
         Type::TypeSet(members) => {
             for &m in members {
@@ -506,6 +580,141 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
         }
         _ => {}
     }
+}
+
+fn check_predicate_path_args(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    path: &lang_syntax::syntax::Path,
+) {
+    for seg in &path.segments {
+        for arg in &seg.arguments {
+            match arg {
+                GenericArg::Type(t) => walk_type(ctx, file_id, ast, src, *t),
+                GenericArg::Value(expr_id) => {
+                    if matches!(ast.expr(*expr_id).value, Expr::Closure { .. })
+                        && ctx.may_fire(&registry::REDUNDANT_INLINE_PREDICATE)
+                    {
+                        ctx.report(
+                            &registry::REDUNDANT_INLINE_PREDICATE,
+                            ast.expr(*expr_id).span,
+                            "inline anonymous lambda predicate inside static proof reduces readability and reuse",
+                        )
+                        .with_help("extract a named `type Pred = \\... -> ...` predicate or use a direct range");
+                    }
+                }
+                GenericArg::Effect(..) | GenericArg::Mode(_) => {}
+            }
+        }
+    }
+}
+
+fn check_guard_paths(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    fallback_span: Span,
+    guards: &[lang_syntax::syntax::Path],
+) {
+    if guards.len() > 3 && ctx.may_fire(&registry::COMPLEX_REFINEMENT_CHAIN) {
+        let chain_span = guards
+            .first()
+            .zip(guards.last())
+            .map_or(fallback_span, |(first, last)| first.span.join(last.span));
+        ctx.report(
+            &registry::COMPLEX_REFINEMENT_CHAIN,
+            chain_span,
+            format!(
+                "refinement chain stacks {} `|>` predicates on a single slot",
+                guards.len()
+            ),
+        )
+        .with_help("extract a named semantic `type` alias or predicate for readability");
+    }
+    for path in guards {
+        check_predicate_path_args(ctx, file_id, ast, src, path);
+    }
+}
+
+fn type_fn_order(ast: &Ast, ty_id: TypeId) -> usize {
+    match &ast.ty(ty_id).value {
+        Type::TypeFn { params, result, .. } => {
+            let max_param = params
+                .iter()
+                .map(|&p| type_fn_order(ast, p))
+                .max()
+                .unwrap_or(0);
+            let res_order = type_fn_order(ast, *result);
+            1 + max_param.max(res_order)
+        }
+        Type::Refined(Some(base), _) => type_fn_order(ast, *base),
+        _ => 0,
+    }
+}
+
+fn check_redundant_nominal_invariant_syntax(
+    ctx: &mut LintContext<'_>,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    data_ty: TypeId,
+    decl_span: Span,
+) {
+    let Type::Refined(Some(base_id), preds) = &ast.ty(data_ty).value else {
+        return;
+    };
+    let [
+        lang_syntax::syntax::RefinementPred::Range {
+            span: range_span, ..
+        },
+    ] = preds.as_slice()
+    else {
+        return;
+    };
+    let base_node = ast.ty(*base_id);
+    let Type::Named(base_path) = &base_node.value else {
+        return;
+    };
+    let is_prim_num = base_path.segments.len() == 1
+        && base_path.segments.first().is_some_and(|s| {
+            matches!(s.name.value.as_str(), "int" | "f64") && s.arguments.is_empty()
+        });
+    if !is_prim_num {
+        return;
+    }
+    let Some(range_txt) = src.get(range_span.start..range_span.end) else {
+        return;
+    };
+    let Some(between) = src.get(base_node.span.end..range_span.start) else {
+        return;
+    };
+    if !between.contains(')') {
+        return;
+    }
+    let replace_span = Span::new(file_id, base_node.span.start, range_span.end);
+    let fix = Fix {
+        id: format!(
+            "redundant_nominal_invariant_syntax:{}:{}",
+            file_id.0, decl_span.start
+        ),
+        title: format!("Simplify payload to `({range_txt})`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(replace_span, format!("{range_txt})"))],
+        delta: None,
+    };
+    ctx.report(
+        &registry::REDUNDANT_NOMINAL_INVARIANT_SYNTAX,
+        replace_span,
+        format!("redundant base type before `|> {range_txt}`; write the range directly inside the payload"),
+    )
+    .with_help(format!("replace `(...) |> {range_txt}` with `({range_txt})`"))
+    .with_fix(fix);
 }
 
 fn walk_pattern(

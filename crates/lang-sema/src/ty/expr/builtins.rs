@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use lang_hir::{Intrinsic, StdType};
+use lang_hir::{DefinitionKind, Intrinsic, StdType};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, Mode};
 
 use crate::ty::{
     Adt, AdtKind, Callable, GenericValue, Parameter, Ty,
-    check::{Checker, Env, unknown_callable},
+    check::{Checker, Env, Phase, substitute, unknown_callable},
 };
 
 #[derive(Default)]
@@ -219,7 +219,35 @@ impl Checker<'_> {
                     &base,
                 );
             }
-            let actual_cb = self.expect(&mut cb_env, update.value, &callback);
+            let actual_cb = if env.phase == Phase::MetaValue
+                && let syntax::Expr::Path(path) = &self.ast(env.file).expr(update.value).value
+                && let Some(fn_id) = self.resolve(path.span)
+                && self.hir.definition(fn_id).kind == DefinitionKind::Function
+                && self.is_meta_fn(fn_id)
+                && !self
+                    .declare_function(fn_id)
+                    .parameters
+                    .iter()
+                    .any(|p| p.is_meta)
+            {
+                let path = path.clone();
+                let update_span = self.ast(env.file).expr(update.value).span;
+                let fn_ty = self.path_expr(&mut cb_env, &path, Some(&callback), true);
+                let fn_ty = if let Some(seg) = path.segments.last()
+                    && !seg.arguments.is_empty()
+                {
+                    let generic =
+                        self.call_argument_types(&mut cb_env, fn_id, &seg.arguments, path.span);
+                    substitute(&fn_ty, &generic)
+                } else {
+                    fn_ty
+                };
+                self.types.insert(update_span, fn_ty.clone());
+                self.require(&cb_env, update_span, &fn_ty, &callback);
+                fn_ty
+            } else {
+                self.expect(&mut cb_env, update.value, &callback)
+            };
             self.invalidate_live(
                 env,
                 Code::E0533,

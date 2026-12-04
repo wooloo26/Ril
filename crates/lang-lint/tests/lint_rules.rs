@@ -1820,3 +1820,59 @@ fn too_many_arguments_routes_single_caller_private_helpers_to_where() -> Result<
     );
     Ok(())
 }
+
+#[test]
+fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
+    let src = concat!(
+        "pub type Port(int) |> 1..=65535\n",
+        "pub type GoodPort(1..=65535)\n",
+        "pub type P1 = \\n: int -> n >= 0\n",
+        "pub type P2 = \\n: int -> n <= 100\n",
+        "pub type P3 = \\n: int -> n != 50\n",
+        "pub type P4 = \\n: int -> n != 75\n",
+        "pub type OkSecondOrder = \\x: int, f: type(type(int) -> bool) -> bool, p: type(int) -> bool -> f<p> && p<x>\n",
+        "pub type TooDeep = \\g: type(type(type(int) -> bool) -> bool) -> bool -> true\n",
+        "pub fn bad_inline_and_chain(\n",
+        "    a: int |> In<(\\n: int -> n > 0)>,\n",
+        "    b: int |> P1 |> P2 |> P3 |> P4,\n",
+        "    c: int |> P1 |> P2 |> P3,\n",
+        ") -> int {\n",
+        "    a + b + c\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let rules_of = |name: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rules_of("redundant_nominal_invariant_syntax").len(),
+        1,
+        "expected 1 redundant_nominal_invariant_syntax: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        rules_of("excessive_higher_order_type_fn").len(),
+        1,
+        "expected 1 excessive_higher_order_type_fn: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        rules_of("redundant_inline_predicate").len(),
+        1,
+        "expected 1 redundant_inline_predicate: {:?}",
+        report.diagnostics
+    );
+    assert_eq!(
+        rules_of("complex_refinement_chain").len(),
+        1,
+        "expected 1 complex_refinement_chain: {:?}",
+        report.diagnostics
+    );
+    let fixed = apply_safe_fixes(src, &report);
+    assert!(fixed.contains("pub type Port(1..=65535)"), "got:\n{fixed}");
+    Ok(())
+}

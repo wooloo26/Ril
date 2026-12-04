@@ -452,6 +452,34 @@ impl Checker<'_> {
         let base = self.evaluate(env, slots, base.value, fuel)?;
         let ast = self.ast(env.file);
         let Expr::Closure { params, body, .. } = &ast.expr(update.value).value else {
+            if let Expr::Path(path) = &ast.expr(update.value).value
+                && let Some(fn_id) = self.resolve(path.span)
+                && self.hir.definition(fn_id).kind == DefinitionKind::Function
+            {
+                let arg_val = base.clone();
+                let prev = slots.locals.insert(fn_id, base);
+                let place = Place {
+                    root: fn_id,
+                    path: Vec::new(),
+                    span,
+                };
+                let result = self.eval_function_with_writeback(
+                    env,
+                    Some(slots),
+                    fn_id,
+                    vec![(None, arg_val, Some(place))],
+                    span,
+                    fuel,
+                );
+                let updated = slots.locals.remove(&fn_id);
+                if let Some(prev) = prev {
+                    slots.locals.insert(fn_id, prev);
+                }
+                return match result {
+                    Ok(_) | Err(Signal::Return(_)) => updated.ok_or_else(|| nonstatic(span)),
+                    Err(signal) => Err(signal),
+                };
+            }
             return Err(nonstatic(span));
         };
         let [parameter] = params.as_slice() else {

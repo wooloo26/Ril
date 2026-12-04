@@ -8,6 +8,7 @@ const MAX_INLINE_ROUNDS: usize = 4;
 const SMALL_CALLEE_BLOCKS: usize = 20;
 const MAX_CALLER_BLOCKS: usize = 600;
 const ALWAYS_INLINE_MAX_BLOCKS: usize = 120;
+const CLOSURE_INLINE_MAX_BLOCKS: usize = 60;
 
 /// Runs closure devirtualization, dead closure op elimination, and unwind-safe MIR inlining.
 pub(crate) fn inline_program(program: &mut Program) {
@@ -356,8 +357,11 @@ fn should_inline_callee(
     if caller.blocks.len() + callee.blocks.len() > MAX_CALLER_BLOCKS {
         return false;
     }
-    if callee.inline_always || (passes_closure && callee_has_indirect_call(callee)) {
+    if callee.inline_always {
         return callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS;
+    }
+    if passes_closure && callee_has_indirect_call(callee) {
+        return callee.blocks.len() <= CLOSURE_INLINE_MAX_BLOCKS;
     }
     callee.blocks.len() <= SMALL_CALLEE_BLOCKS
 }
@@ -371,6 +375,11 @@ fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool 
         let Some(order) = program.functions.get(caller_idx).map(Function::rpo) else {
             continue;
         };
+        let mut known_closures = program
+            .functions
+            .get(caller_idx)
+            .map(caller_closure_regs)
+            .unwrap_or_default();
         for bid in order {
             let site = {
                 let Some(caller) = program.functions.get(caller_idx) else {
@@ -432,7 +441,6 @@ fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool 
                 let Some(callee) = program.functions.get(callee_id.0) else {
                     continue;
                 };
-                let known_closures = caller_closure_regs(caller);
                 let passes_closure = arguments.iter().any(|arg| known_closures.contains(arg));
                 should_inline_callee(
                     caller,
@@ -468,6 +476,7 @@ fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool 
                 unwind,
                 cleanup,
             );
+            known_closures = caller_closure_regs(caller_mut);
             any_changed = true;
         }
     }

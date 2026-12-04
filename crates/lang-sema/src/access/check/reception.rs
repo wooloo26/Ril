@@ -502,7 +502,7 @@ impl Analyzer<'_> {
             Expr::Block {
                 statements,
                 helpers,
-            } if exiting_function => {
+            } => {
                 let mut local_ctx = ctx.clone();
                 local_ctx.scope = span;
                 for &helper in helpers {
@@ -529,7 +529,7 @@ impl Analyzer<'_> {
                             prior_slots,
                             prior_holds,
                             prior_defers,
-                            true,
+                            exiting_function,
                         );
                         if self.ty(ast.expr(desugared).span) == &Ty::Never {
                             local_ctx.reachable = false;
@@ -544,7 +544,7 @@ impl Analyzer<'_> {
                             prior_slots,
                             prior_holds,
                             prior_defers,
-                            true,
+                            exiting_function,
                         );
                         if self.ty(ast.expr(tail_expr).span) == &Ty::Never {
                             local_ctx.reachable = false;
@@ -577,7 +577,7 @@ impl Analyzer<'_> {
                         &mut result,
                         prior_slots,
                         prior_holds,
-                        true,
+                        exiting_function,
                     );
                 } else if local_ctx.defers.len() > block_defers {
                     let unchecked = local_ctx
@@ -711,6 +711,85 @@ impl Analyzer<'_> {
                 }
                 self.finish_exit_composite(ctx, ledger, span, &mut sequence);
                 sequence
+            }
+            Expr::Map(entries) => {
+                let mut map = Datum::source(span, Access::Mut, true);
+                let keys: Option<Vec<_>> = entries
+                    .iter()
+                    .map(|&(id, _)| self.constant_map_key(ctx, id))
+                    .collect();
+                let keys = keys.or_else(|| (entries.len() == 1).then(|| vec![Coordinate::Dynamic]));
+                let mut ordered_keys = Vec::new();
+                let mut evaluated = Vec::with_capacity(entries.len());
+                let mut promoted_origins: Vec<(usize, Vec<Origin>)> = Vec::new();
+                for (index, &(key_expr, val_expr)) in entries.iter().enumerate() {
+                    let key_span = ast.expr(key_expr).span;
+                    let mut key_val = self.expr(ctx, ledger, key_expr);
+                    if self.program.is_must_consume(self.ty(key_span)) {
+                        self.consume_linear(ctx, ledger, &mut key_val);
+                    }
+                    if !key_val.roots.is_empty() {
+                        if index > 0 {
+                            key_val.forget_results();
+                        }
+                        let key_val =
+                            self.receive_member(ctx, ledger, key_val, Access::Immutable, key_span);
+                        let slot = map.members.entry(Coordinate::MapKey).or_default();
+                        *slot = std::mem::take(slot).joined(key_val);
+                    }
+                    let coordinate = keys
+                        .as_ref()
+                        .and_then(|keys| keys.get(index))
+                        .cloned()
+                        .unwrap_or(Coordinate::Dynamic);
+                    let val_span = ast.expr(val_expr).span;
+                    let mut value = self.eval_exit_expr(
+                        ctx,
+                        ledger,
+                        val_expr,
+                        prior_slots,
+                        prior_holds,
+                        prior_defers,
+                        exiting_function,
+                    );
+                    if self.can_promote_exit_local(
+                        ctx,
+                        ledger,
+                        &value,
+                        prior_slots,
+                        prior_holds,
+                        Some(&defer_refs),
+                        exiting_function,
+                    ) {
+                        promoted_origins.push((index, value.roots.clone()));
+                        Self::promote_datum_to_new(&mut value);
+                    }
+                    if self.program.is_must_consume(self.ty(val_span)) {
+                        self.consume_linear(ctx, ledger, &mut value);
+                    }
+                    if keys.is_none() && index + 1 < entries.len() {
+                        value.forget_results();
+                    }
+                    let access = self.member_schema(span, &coordinate).0;
+                    let value = self.receive_member(ctx, ledger, value, access, val_span);
+                    evaluated.push((coordinate, value, val_span));
+                }
+                self.check_exit_sibling_overlap(ledger, &evaluated, &promoted_origins);
+                for (coordinate, value, _) in evaluated {
+                    if keys.is_some() {
+                        if map.members.insert(coordinate.clone(), value).is_none() {
+                            ordered_keys.push(coordinate);
+                        }
+                    } else {
+                        let slot = map.members.entry(coordinate).or_default();
+                        *slot = std::mem::take(slot).joined(value);
+                    }
+                }
+                if results::carries_result(self.program, self.hir_scope(ctx), self.ty(span)) {
+                    map.map_keys = keys.map(|_| ordered_keys);
+                }
+                self.finish_exit_composite(ctx, ledger, span, &mut map);
+                map
             }
             Expr::Wrap { path: _, args } => {
                 if let [arg] = args.as_slice() {

@@ -1789,7 +1789,7 @@ fn main() -> () {
     assert(Bytes::index_of(joined, String::encode_utf8("zz")) == None)
 }
 
--- @case prelude_array_set_map_helpers run-pass backend=both
+-- @case prelude_array_sort_search_helpers run-pass backend=both
 fn main() -> () {
     -- Array merge sort + NaN-last + sort_by stability + reverse (DBM length-preserving)
     let mut nums = [9, 1, 5, 3, 8, 2, 7, 4, 6, 0, 5]
@@ -1828,7 +1828,10 @@ fn main() -> () {
     } else {
         panic("expected Some")
     }
+}
 
+-- @case prelude_array_set_map_helpers run-pass backend=both
+fn main() -> () {
     -- concat, extend, flat_map, filter_map, zip
     assert(Array::concat([1, 2], [3, 4]) == [1, 2, 3, 4])
     let mut dst = [1]
@@ -2371,4 +2374,40 @@ fn main() -> () {
     let repr_fn = String::repr<int>
     assert(repr_fn(42) == "42")
     assert(ctl_pipeline_and_guard_match() == 30)
+}
+
+-- @case batch_e_exit_map_promotion_and_static_named_derive run-pass backend=both
+type Counter = .{ var n: int }
+
+fn bump_draft(mut d: Derived<Counter>) -> () {
+    d.n += 10
+}
+
+meta fn meta_bump_draft(mut d: Derived<Counter>) -> () {
+    d.n += 10
+}
+
+meta fn static_named_derive() -> int {
+    let base = Counter.{ n: 5 }
+    let updated = derive(base, meta_bump_draft)
+    updated.n
+}
+
+fn build_mut_map() -> new [str: mut Counter] {
+    let mut c = Counter.{ n: 7 }
+    c.n += 1
+    ["only": c]
+}
+
+fn main() -> () {
+    assert(meta static_named_derive() == 15)
+    let mut m = build_mut_map()
+    if Map::contains(ref m, "only") {
+        m["only"].n += 2
+        assert(m["only"].n == 10)
+    } else {
+        assert(false)
+    }
+    let updated = derive(Counter.{ n: 2 }, bump_draft)
+    assert(updated.n == 12)
 }

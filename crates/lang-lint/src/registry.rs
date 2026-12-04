@@ -941,6 +941,46 @@ pub const MANUAL_RESULT_COMBINATOR: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const REDUNDANT_INLINE_PREDICATE: LintDescriptor = LintDescriptor {
+    id: "redundant_inline_predicate",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Inline anonymous lambda predicate in static proof should be extracted to a named `type` predicate",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const EXCESSIVE_HIGHER_ORDER_TYPE_FN: LintDescriptor = LintDescriptor {
+    id: "excessive_higher_order_type_fn",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Higher-order `type(...) -> ...` signature nests beyond 2nd order",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const REDUNDANT_NOMINAL_INVARIANT_SYNTAX: LintDescriptor = LintDescriptor {
+    id: "redundant_nominal_invariant_syntax",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Nominal/opaque range invariant repeats redundant base type before `|>`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const COMPLEX_REFINEMENT_CHAIN: LintDescriptor = LintDescriptor {
+    id: "complex_refinement_chain",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Syntax,
+    summary: "Refinement chain stacks more than 3 `|>` predicates on a single slot",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1033,6 +1073,10 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &PREFER_IN_CONTAINS,
     &REDUNDANT_BOUNDS_CHECK,
     &MANUAL_RESULT_COMBINATOR,
+    &REDUNDANT_INLINE_PREDICATE,
+    &EXCESSIVE_HIGHER_ORDER_TYPE_FN,
+    &REDUNDANT_NOMINAL_INVARIANT_SYNTAX,
+    &COMPLEX_REFINEMENT_CHAIN,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

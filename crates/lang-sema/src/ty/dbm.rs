@@ -1119,10 +1119,24 @@ impl Dbm {
         }
     }
 
+    fn clauses_mention_any(&self, a: &Atom, b: &Atom) -> bool {
+        if self.clauses.is_empty() {
+            return false;
+        }
+        self.clauses.iter().any(|clause| {
+            clause.iter().any(|d| {
+                d.any_atom(&mut |atom| {
+                    (*a != Atom::Zero && atom == a) || (*b != Atom::Zero && atom == b)
+                })
+            })
+        })
+    }
+
     pub(super) fn add_le(&mut self, lhs: Atom, rhs: Atom, bound: i128) {
         if self.unsat {
             return;
         }
+        let touch = self.clauses_mention_any(&lhs, &rhs);
         let Some(u) = self.ensure_atom(lhs) else {
             return;
         };
@@ -1130,7 +1144,7 @@ impl Dbm {
             return;
         };
         self.add_le_idx(u, v, bound);
-        if !self.unsat && !self.clauses.is_empty() {
+        if touch && !self.unsat {
             self.propagate_clauses();
         }
     }
@@ -1139,6 +1153,7 @@ impl Dbm {
         if self.unsat {
             return;
         }
+        let touch = self.clauses_mention_any(&lhs, &rhs);
         let Some(u) = self.ensure_atom(lhs) else {
             return;
         };
@@ -1149,7 +1164,7 @@ impl Dbm {
         if let Some(neg) = offset.checked_neg() {
             self.add_le_idx(v, u, neg);
         }
-        if !self.unsat && !self.clauses.is_empty() {
+        if touch && !self.unsat {
             self.propagate_clauses();
         }
     }
@@ -1158,6 +1173,7 @@ impl Dbm {
         if self.unsat {
             return;
         }
+        let touch = self.clauses_mention_any(&lhs, &rhs);
         let Some(u) = self.ensure_atom(lhs) else {
             return;
         };
@@ -1165,12 +1181,19 @@ impl Dbm {
             return;
         };
         self.add_ne_idx(u, v, offset);
-        if !self.unsat && !self.clauses.is_empty() {
+        if touch && !self.unsat {
             self.propagate_clauses();
         }
     }
 
     pub(super) fn assume(&mut self, pred: &ProofPred<Atom>) {
+        self.assume_inner(pred);
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
+    }
+
+    fn assume_inner(&mut self, pred: &ProofPred<Atom>) {
         if self.unsat {
             return;
         }
@@ -1180,12 +1203,24 @@ impl Dbm {
             ProofPred::DiffLe { lhs, rhs, bound } => {
                 let u = lhs.clone().unwrap_or(Atom::Zero);
                 let v = rhs.clone().unwrap_or(Atom::Zero);
-                self.add_le(u, v, *bound);
+                let Some(ui) = self.ensure_atom(u) else {
+                    return;
+                };
+                let Some(vi) = self.ensure_atom(v) else {
+                    return;
+                };
+                self.add_le_idx(ui, vi, *bound);
             }
             ProofPred::DiffNe { lhs, rhs, offset } => {
                 let u = lhs.clone().unwrap_or(Atom::Zero);
                 let v = rhs.clone().unwrap_or(Atom::Zero);
-                self.add_ne(u, v, *offset);
+                let Some(ui) = self.ensure_atom(u) else {
+                    return;
+                };
+                let Some(vi) = self.ensure_atom(v) else {
+                    return;
+                };
+                self.add_ne_idx(ui, vi, *offset);
             }
             ProofPred::DiffEq3 {
                 target,
@@ -1236,7 +1271,7 @@ impl Dbm {
             }
             ProofPred::And(ps) => {
                 for p in ps {
-                    self.assume(p);
+                    self.assume_inner(p);
                     if self.unsat {
                         break;
                     }
@@ -1247,7 +1282,7 @@ impl Dbm {
                 let mut surviving = Vec::new();
                 for p in ps {
                     let mut branch = self.clone();
-                    branch.assume(p);
+                    branch.assume_inner(p);
                     if !branch.unsat {
                         surviving.push(p.clone());
                         acc = Some(match acc {
@@ -1272,9 +1307,6 @@ impl Dbm {
                     None => self.unsat = true,
                 }
             }
-        }
-        if !self.unsat && !self.clauses.is_empty() {
-            self.propagate_clauses();
         }
     }
 
@@ -1322,7 +1354,7 @@ impl Dbm {
             }
             let saved = std::mem::take(&mut self.clauses);
             for p in forced {
-                self.assume(&p);
+                self.assume_inner(&p);
                 if self.unsat {
                     return;
                 }
@@ -1431,7 +1463,7 @@ impl Dbm {
                 rhs,
                 negated,
             } => self.entails_float_bound(atom, *constraint, rhs.as_ref(), *negated),
-            ProofPred::And(ps) => ps.iter().all(|p| self.entails(p)),
+            ProofPred::And(ps) => ps.iter().all(|p| self.entails_direct(p)),
             ProofPred::Or(ps) => {
                 if ps.iter().any(|p| self.entails_direct(p)) {
                     return true;

@@ -153,7 +153,7 @@ impl Analyzer<'_> {
                         self.error(
                             Code::E0402,
                             name.span,
-                            "linear type cannot be bound with let ref; use a ref parameter or for ref loop",
+                            "linear type cannot be bound with let ref; pass ref to a function parameter instead",
                         );
                     } else if binding_is_user_linear && mode == Mode::Via {
                         self.error(Code::E0550, name.span, "linear value cannot use via");
