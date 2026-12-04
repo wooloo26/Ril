@@ -791,6 +791,91 @@ impl Checker<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn relate_range_in_dbm(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        val_expr: ExprId,
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+        truth: bool,
+    ) {
+        let ast = self.ast(env.file);
+        let is_f64 = |e: ExprId| -> bool {
+            let span = ast.expr(e).span;
+            self.types
+                .get(&span)
+                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
+                || matches!(
+                    &ast.expr(e).value,
+                    Expr::Literal(lit) if matches!(super::literal(lit), Ok(Value::F64(_)))
+                )
+        };
+        if is_f64(val_expr) || start.is_some_and(&is_f64) || end.is_some_and(&is_f64) {
+            if !truth {
+                return;
+            }
+            if let Some(vp) = self.resolve_place(env, val_expr) {
+                dbm.add_float_bound(Atom::Val(vp), FloatConstraint::NonNaN, None, false);
+            }
+            if let Some(lo) = start {
+                self.relate_f64_comparison(env, dbm, ">=", true, val_expr, lo);
+            }
+            if let Some(hi) = end {
+                let op = if inclusive { "<=" } else { "<" };
+                self.relate_f64_comparison(env, dbm, op, true, val_expr, hi);
+            }
+            return;
+        }
+        let Some(x_lin) = self.lower_expr_to_lin(env, dbm, val_expr).or_else(|| {
+            self.resolve_place(env, val_expr).map(|p| LinExpr::Pos {
+                atom: Atom::Val(p),
+                offset: 0,
+            })
+        }) else {
+            return;
+        };
+        if truth {
+            if let Some(lo) = start {
+                if let Some(lo_lin) = self.lower_expr_to_lin(env, dbm, lo)
+                    && let Some(pred) = LinExpr::compare(">=", x_lin.clone(), lo_lin)
+                {
+                    dbm.assume(&pred);
+                }
+                self.relate_non_diff_comparison(env, dbm, ">=", val_expr, lo);
+            }
+            if let Some(hi) = end {
+                let op = if inclusive { "<=" } else { "<" };
+                if let Some(hi_lin) = self.lower_expr_to_lin(env, dbm, hi)
+                    && let Some(pred) = LinExpr::compare(op, x_lin, hi_lin)
+                {
+                    dbm.assume(&pred);
+                }
+                self.relate_non_diff_comparison(env, dbm, op, val_expr, hi);
+            }
+        } else {
+            let mut alts = Vec::new();
+            if let Some(lo) = start
+                && let Some(lo_lin) = self.lower_expr_to_lin(env, dbm, lo)
+                && let Some(pred) = LinExpr::compare("<", x_lin.clone(), lo_lin)
+            {
+                alts.push(pred);
+            }
+            if let Some(hi) = end
+                && let Some(hi_lin) = self.lower_expr_to_lin(env, dbm, hi)
+                && let Some(pred) =
+                    LinExpr::compare(if inclusive { ">" } else { ">=" }, x_lin, hi_lin)
+            {
+                alts.push(pred);
+            }
+            if !alts.is_empty() {
+                dbm.assume(&ProofPred::or(alts));
+            }
+        }
+    }
+
     pub(super) fn relate_proofs(&self, env: &mut Env, test: ExprId, truth: bool) {
         let mut dbm = std::mem::take(&mut env.refinements.dbm);
         self.relate_proofs_in_dbm(env, &mut dbm, test, truth);
@@ -800,6 +885,35 @@ impl Checker<'_> {
     fn relate_proofs_in_dbm(&self, env: &Env, dbm: &mut Dbm, test: ExprId, truth: bool) {
         let ast = self.ast(env.file);
         match &ast.expr(test).value {
+            Expr::In { value, target, .. } => match target {
+                lang_syntax::syntax::InTarget::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    let mut mv = HashSet::new();
+                    let mut rc = HashSet::new();
+                    let mut ho = false;
+                    for &b in start.iter().chain(end) {
+                        self.collect_loop_mutations(env, b, &mut mv, &mut rc, &mut ho);
+                    }
+                    if mv.is_empty() && rc.is_empty() && !ho {
+                        self.relate_range_in_dbm(env, dbm, *value, *start, *end, *inclusive, truth);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(target_expr) => {
+                    if let Some(c_place) = self.resolve_place(env, *target_expr)
+                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *value)
+                    {
+                        if truth {
+                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        } else {
+                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                        }
+                    }
+                }
+            },
             Expr::Literal(lit) => {
                 if let Ok(Value::Bool(b)) = super::literal(lit)
                     && b != truth
@@ -2397,25 +2511,13 @@ impl Checker<'_> {
                 }
             }
             Pattern::Range {
-                low,
-                high,
+                start,
+                end,
                 inclusive,
             } => {
-                if let Some(p) = self.resolve_place(env, value_expr) {
-                    let a = Atom::Val(p);
-                    if let Ok(Value::Int(n)) = super::literal(low)
-                        && let Some(c) = n.to_i128()
-                        && let Some(neg) = c.checked_neg()
-                    {
-                        env.refinements.dbm.add_le(Atom::Zero, a.clone(), neg);
-                    }
-                    if let Ok(Value::Int(n)) = super::literal(high)
-                        && let Some(c) = n.to_i128()
-                    {
-                        let bound = if *inclusive { c } else { c.saturating_sub(1) };
-                        env.refinements.dbm.add_le(a, Atom::Zero, bound);
-                    }
-                }
+                let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                self.relate_range_in_dbm(env, &mut dbm, value_expr, *start, *end, *inclusive, true);
+                env.refinements.dbm = dbm;
             }
             Pattern::Constructor(path, items_opt) => {
                 if items_opt.is_none() && self.subset_tags.contains_key(&ast.pattern(pattern).span)
@@ -2763,35 +2865,15 @@ impl Checker<'_> {
                 }
             }
             Pattern::Range {
-                low,
-                high,
+                start,
+                end,
                 inclusive,
             } => {
-                if let Some(p) = self.resolve_place(env, value_expr) {
-                    let a = Atom::Val(p);
-                    let mut alts = Vec::new();
-                    if let Ok(Value::Int(n)) = super::literal(low)
-                        && let Some(c) = n.to_i128()
-                        && let Some(cm1) = c.checked_sub(1)
-                    {
-                        alts.push(ProofPred::diff_le(Some(a.clone()), None, cm1));
-                    }
-                    if let Ok(Value::Int(n)) = super::literal(high)
-                        && let Some(c) = n.to_i128()
-                    {
-                        let neg_gt = if *inclusive {
-                            c.checked_add(1).and_then(|v| v.checked_neg())
-                        } else {
-                            c.checked_neg()
-                        };
-                        if let Some(b) = neg_gt {
-                            alts.push(ProofPred::diff_le(None, Some(a), b));
-                        }
-                    }
-                    if !alts.is_empty() {
-                        env.refinements.dbm.assume(&ProofPred::or(alts));
-                    }
-                }
+                let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                self.relate_range_in_dbm(
+                    env, &mut dbm, value_expr, *start, *end, *inclusive, false,
+                );
+                env.refinements.dbm = dbm;
             }
             Pattern::Slice { elements, .. } => {
                 let fixed = elements
@@ -3447,6 +3529,34 @@ impl Checker<'_> {
                 }
                 if let Some(e) = end {
                     self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
+                }
+            }
+            Expr::In { value, target, .. } => {
+                self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
+                match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.collect_loop_mutations(
+                                env,
+                                *s,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                        }
+                        if let Some(e) = end {
+                            self.collect_loop_mutations(
+                                env,
+                                *e,
+                                mutated_vars,
+                                resized_colls,
+                                has_open,
+                            );
+                        }
+                    }
+                    lang_syntax::syntax::InTarget::Expr(t) => {
+                        self.collect_loop_mutations(env, *t, mutated_vars, resized_colls, has_open);
+                    }
                 }
             }
             Expr::With {

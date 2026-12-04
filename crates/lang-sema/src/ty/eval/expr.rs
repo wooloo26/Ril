@@ -8,7 +8,7 @@ use lang_syntax::syntax::{
 
 use super::{Budget, Eval, Frame, Signal, defect, none, nonstatic, optional_payload};
 use crate::ty::{
-    GenericValue, Value, arithmetic,
+    GenericValue, Ty, Value, arithmetic,
     check::{Checker, Env},
     literal, render,
     value::{decode_text, ieee_equal},
@@ -528,6 +528,9 @@ impl Checker<'_> {
                     Ok(value)
                 }
             }
+            Expr::In { value, target, .. } => {
+                self.eval_in_expr(env, slots, *value, target, span, fuel)
+            }
             Expr::Cast { value, .. } => self.evaluate(env, slots, *value, fuel),
             Expr::Member { base, member, .. } => {
                 let base = self.evaluate(env, slots, *base, fuel)?;
@@ -974,6 +977,104 @@ impl Checker<'_> {
                 )))
             }
             _ => Err(nonstatic(span)),
+        }
+    }
+
+    #[inline(never)]
+    fn eval_in_expr(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        value: ExprId,
+        target: &syntax::InTarget,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let lhs = self.evaluate(env, slots, value, fuel)?;
+        match target {
+            syntax::InTarget::Range {
+                start,
+                end,
+                inclusive,
+                ..
+            } => match lhs {
+                Value::Int(v) => {
+                    if let Some(lo) = start {
+                        match self.evaluate(env, slots, *lo, fuel)? {
+                            Value::Int(a) => {
+                                if v < a {
+                                    return Ok(Value::Bool(false));
+                                }
+                            }
+                            _ => return Err(defect(span, "expected int range bound")),
+                        }
+                    }
+                    if let Some(hi) = end {
+                        match self.evaluate(env, slots, *hi, fuel)? {
+                            Value::Int(b) => {
+                                let ok = if *inclusive { v <= b } else { v < b };
+                                return Ok(Value::Bool(ok));
+                            }
+                            _ => return Err(defect(span, "expected int range bound")),
+                        }
+                    }
+                    Ok(Value::Bool(true))
+                }
+                Value::F64(v_bits) => {
+                    let v = f64::from_bits(v_bits);
+                    if v.is_nan() {
+                        return Ok(Value::Bool(false));
+                    }
+                    if let Some(lo) = start {
+                        match self.evaluate(env, slots, *lo, fuel)? {
+                            Value::F64(a_bits) => {
+                                if !matches!(
+                                    v.partial_cmp(&f64::from_bits(a_bits)),
+                                    Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                                ) {
+                                    return Ok(Value::Bool(false));
+                                }
+                            }
+                            _ => return Err(defect(span, "expected f64 range bound")),
+                        }
+                    }
+                    if let Some(hi) = end {
+                        match self.evaluate(env, slots, *hi, fuel)? {
+                            Value::F64(b_bits) => {
+                                let b = f64::from_bits(b_bits);
+                                let ok = if *inclusive { v <= b } else { v < b };
+                                return Ok(Value::Bool(ok));
+                            }
+                            _ => return Err(defect(span, "expected f64 range bound")),
+                        }
+                    }
+                    Ok(Value::Bool(true))
+                }
+                _ => Err(defect(span, "expected int or f64 in range 'in(...)'")),
+            },
+            syntax::InTarget::Expr(target_expr) => {
+                let rhs = self.evaluate(env, slots, *target_expr, fuel)?;
+                match (lhs, rhs) {
+                    (Value::Type(lhs_ty), Value::Type(rhs_ty)) => {
+                        let lhs_norm = self.normalize(&lhs_ty);
+                        if env.require_concrete_types && lhs_norm.has_unresolved_static_type() {
+                            return Err(Signal::Dependent(span));
+                        }
+                        let rhs_norm = self.normalize(&rhs_ty);
+                        let matched = match rhs_norm {
+                            Ty::Domain(members) => {
+                                members.iter().any(|m| self.normalize(m) == lhs_norm)
+                            }
+                            other => lhs_norm == other,
+                        };
+                        Ok(Value::Bool(matched))
+                    }
+                    (key, Value::Map(entries)) => {
+                        Ok(Value::Bool(entries.iter().any(|(k, _)| *k == key)))
+                    }
+                    _ => Err(defect(span, "invalid target in static 'in(...)'")),
+                }
+            }
         }
     }
 }

@@ -1992,6 +1992,35 @@ impl<'src, 'a> Printer<'src, 'a> {
                 }
                 self.arena.concat(&parts)
             }
+            Expr::In {
+                value,
+                target,
+                pipe_span,
+            } => {
+                if pipe_span.is_some() {
+                    self.print_pipeline_chain(id)
+                } else {
+                    let prefix = self.arena.text("in");
+                    let target_span = match &target {
+                        crate::syntax::InTarget::Range { span, .. } => *span,
+                        crate::syntax::InTarget::Expr(e) => self.ast.expr(*e).span,
+                    };
+                    let val_doc = self.print_expr(value);
+                    let target_doc = self.print_in_target(&target);
+                    let list = self.print_delimited_list(
+                        "(",
+                        ")",
+                        vec![
+                            (self.ast.expr(value).span, val_doc),
+                            (target_span, target_doc),
+                        ],
+                        span.start + 2,
+                        span.end,
+                        false,
+                    );
+                    self.arena.concat(&[prefix, list])
+                }
+            }
             Expr::Call { callee, args } => self.print_call(callee, &args, span),
             Expr::Wrap { path, args } => {
                 let p = self.print_path(&path);
@@ -2426,34 +2455,81 @@ impl<'src, 'a> Printer<'src, 'a> {
         self.arena.group_concat(&[l, sp_before, o, tail])
     }
 
+    fn print_in_target(&mut self, target: &crate::syntax::InTarget) -> DocId {
+        match target {
+            crate::syntax::InTarget::Range {
+                start,
+                end,
+                inclusive,
+                ..
+            } => {
+                let mut parts = Vec::new();
+                if let Some(s) = start {
+                    parts.push(self.print_expr(*s));
+                }
+                parts.push(self.arena.text(if *inclusive { "..=" } else { ".." }));
+                if let Some(e) = end {
+                    parts.push(self.print_expr(*e));
+                }
+                self.arena.concat(&parts)
+            }
+            crate::syntax::InTarget::Expr(e) => self.print_expr(*e),
+        }
+    }
+
     fn print_pipeline_chain(&mut self, top: ExprId) -> DocId {
+        enum PipeStepKind {
+            Call {
+                mode: Mode,
+                target: ExprId,
+                propagate: bool,
+            },
+            In {
+                target: crate::syntax::InTarget,
+            },
+        }
         struct PipeStep {
-            mode: Mode,
-            target: ExprId,
-            propagate: bool,
+            kind: PipeStepKind,
             pipe_span: Span,
         }
         let mut steps = Vec::new();
         let mut cur = top;
-        while let Expr::Pipeline {
-            value,
-            pipe_span,
-            mode,
-            target,
-            propagate,
-            ..
-        } = self.ast.expr(cur).value
-        {
+        loop {
             if cur != top && self.tokens.paren_depth(self.ast.expr(cur).span, false) > 0 {
                 break;
             }
-            steps.push(PipeStep {
-                mode,
-                target,
-                propagate,
-                pipe_span,
-            });
-            cur = value;
+            match self.ast.expr(cur).value.clone() {
+                Expr::Pipeline {
+                    value,
+                    pipe_span,
+                    mode,
+                    target,
+                    propagate,
+                    ..
+                } => {
+                    steps.push(PipeStep {
+                        kind: PipeStepKind::Call {
+                            mode,
+                            target,
+                            propagate,
+                        },
+                        pipe_span,
+                    });
+                    cur = value;
+                }
+                Expr::In {
+                    value,
+                    target,
+                    pipe_span: Some(pipe_span),
+                } => {
+                    steps.push(PipeStep {
+                        kind: PipeStepKind::In { target },
+                        pipe_span,
+                    });
+                    cur = value;
+                }
+                _ => break,
+            }
         }
         steps.reverse();
 
@@ -2475,13 +2551,27 @@ impl<'src, 'a> Printer<'src, 'a> {
                 tail.push(self.arena.line());
             }
             tail.push(self.arena.text("|> "));
-            if let Some(m) = step.mode.as_str() {
-                tail.push(self.arena.text(m));
-                tail.push(self.arena.text(" "));
-            }
-            tail.push(self.print_expr(step.target));
-            if step.propagate {
-                tail.push(self.arena.text("?"));
+            match step.kind {
+                PipeStepKind::Call {
+                    mode,
+                    target,
+                    propagate,
+                } => {
+                    if let Some(m) = mode.as_str() {
+                        tail.push(self.arena.text(m));
+                        tail.push(self.arena.text(" "));
+                    }
+                    tail.push(self.print_expr(target));
+                    if propagate {
+                        tail.push(self.arena.text("?"));
+                    }
+                }
+                PipeStepKind::In { target } => {
+                    let l = self.arena.text("in(");
+                    let t = self.print_in_target(&target);
+                    let r = self.arena.text(")");
+                    tail.push(self.arena.concat(&[l, t, r]));
+                }
             }
         }
         let tail_doc = self.arena.indent_concat(&tail);
@@ -2914,14 +3004,19 @@ impl<'src, 'a> Printer<'src, 'a> {
                 self.print_delimited_list(".{", "}", items, span.start, span.end, true)
             }
             Pattern::Range {
-                low,
-                high,
+                start,
+                end,
                 inclusive,
             } => {
-                let l = self.print_literal(&low);
-                let op = self.arena.text(if inclusive { "..=" } else { ".." });
-                let h = self.print_literal(&high);
-                self.arena.concat(&[l, op, h])
+                let mut parts = Vec::new();
+                if let Some(s) = start {
+                    parts.push(self.print_expr(s));
+                }
+                parts.push(self.arena.text(if inclusive { "..=" } else { ".." }));
+                if let Some(e) = end {
+                    parts.push(self.print_expr(e));
+                }
+                self.arena.concat(&parts)
             }
             Pattern::RangeBind { lo, hi, inclusive } => {
                 let l = self.arena.owned(lo.value);

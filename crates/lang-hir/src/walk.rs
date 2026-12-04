@@ -796,6 +796,20 @@ impl Walk<'_> {
                 self.expr(*value);
                 self.expr(*target);
             }
+            Expr::In { value, target, .. } => {
+                self.expr(*value);
+                match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.expr(*s);
+                        }
+                        if let Some(e) = end {
+                            self.expr(*e);
+                        }
+                    }
+                    lang_syntax::syntax::InTarget::Expr(e) => self.expr(*e),
+                }
+            }
             Expr::Interpolated(parts) => {
                 for part in parts {
                     if let StringPart::Interpolation(id) = part {
@@ -1215,6 +1229,22 @@ impl Walk<'_> {
                 }
                 if let Some(e) = end {
                     self.check_recur_tail(*e, false);
+                }
+            }
+            Expr::In { value, target, .. } => {
+                self.check_recur_tail(*value, false);
+                match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        if let Some(s) = start {
+                            self.check_recur_tail(*s, false);
+                        }
+                        if let Some(e) = end {
+                            self.check_recur_tail(*e, false);
+                        }
+                    }
+                    lang_syntax::syntax::InTarget::Expr(e) => {
+                        self.check_recur_tail(*e, false);
+                    }
                 }
             }
             Expr::Call { callee, args } => {
@@ -1737,11 +1767,15 @@ impl Walk<'_> {
                 self.bind_pattern_name(lo, alias, seen);
                 self.bind_pattern_name(hi, alias, seen);
             }
-            Pattern::Wildcard
-            | Pattern::Unit
-            | Pattern::Literal(_)
-            | Pattern::Range { .. }
-            | Pattern::Rest(None) => {}
+            Pattern::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.expr(*s);
+                }
+                if let Some(e) = end {
+                    self.expr(*e);
+                }
+            }
+            Pattern::Wildcard | Pattern::Unit | Pattern::Literal(_) | Pattern::Rest(None) => {}
         }
     }
 

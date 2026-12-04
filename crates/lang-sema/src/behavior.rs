@@ -1412,6 +1412,7 @@ impl<'a> Collector<'a> {
                 }
                 self.walk_expr(ctx, *value, all_fns);
                 for arm in arms {
+                    self.walk_pattern_exprs(ctx, arm.pattern, all_fns);
                     if let Some(guard) = &arm.guard {
                         self.walk_condition(ctx, guard, all_fns);
                     }
@@ -1502,11 +1503,80 @@ impl<'a> Collector<'a> {
                     });
                 }
             }
+            Expr::In { value, target, .. } => {
+                self.walk_expr(ctx, *value, all_fns);
+                match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        for &bound in start.iter().chain(end) {
+                            self.walk_expr(ctx, bound, all_fns);
+                        }
+                    }
+                    lang_syntax::syntax::InTarget::Expr(t) => {
+                        self.walk_expr(ctx, *t, all_fns);
+                    }
+                }
+            }
             Expr::Transfer { value, .. } => {
                 if let Some(v) = value {
                     self.walk_expr(ctx, *v, all_fns);
                 }
             }
+        }
+    }
+
+    fn walk_pattern_exprs(
+        &mut self,
+        ctx: &mut WalkCtx,
+        pat: lang_syntax::syntax::PatternId,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        let ast = self.ast(ctx.file);
+        match &ast.pattern(pat).value {
+            Pattern::Range { start, end, .. } => {
+                let bounds: Vec<_> = start.iter().chain(end).copied().collect();
+                for bound in bounds {
+                    self.walk_expr(ctx, bound, all_fns);
+                }
+            }
+            Pattern::Tuple(items)
+            | Pattern::Or(items)
+            | Pattern::Wrap(_, items)
+            | Pattern::Slice {
+                elements: items, ..
+            } => {
+                let items = items.clone();
+                for item in items {
+                    self.walk_pattern_exprs(ctx, item, all_fns);
+                }
+            }
+            Pattern::Constructor(_, Some(items)) => {
+                let items = items.clone();
+                for item in items {
+                    self.walk_pattern_exprs(ctx, item, all_fns);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                let pats: Vec<_> = fields.iter().filter_map(|f| f.pattern).collect();
+                for p in pats {
+                    self.walk_pattern_exprs(ctx, p, all_fns);
+                }
+            }
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => {
+                let b = *binding;
+                self.walk_pattern_exprs(ctx, b, all_fns);
+            }
+            Pattern::Wildcard
+            | Pattern::Unit
+            | Pattern::Literal(_)
+            | Pattern::Binding(..)
+            | Pattern::Rest(_)
+            | Pattern::RangeBind { .. }
+            | Pattern::Constructor(_, None)
+            | Pattern::Type(_)
+            | Pattern::TypeBinding(_) => {}
         }
     }
 
@@ -1518,9 +1588,14 @@ impl<'a> Collector<'a> {
     ) {
         for item in &condition.items {
             match item {
-                lang_syntax::syntax::ConditionItem::Expr(e)
-                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                lang_syntax::syntax::ConditionItem::Expr(e) => {
                     self.walk_expr(ctx, *e, all_fns);
+                }
+                lang_syntax::syntax::ConditionItem::Let {
+                    pattern, value: e, ..
+                } => {
+                    self.walk_expr(ctx, *e, all_fns);
+                    self.walk_pattern_exprs(ctx, *pattern, all_fns);
                 }
             }
         }

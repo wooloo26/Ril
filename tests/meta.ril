@@ -658,3 +658,35 @@ type Bad = []Orderable
 type A = int | B
 -- ^ E0313
 type B = A | str
+
+-- @case meta_in_closed_type_set_and_domain_narrowing run-pass
+type NumOrStr = int | f64 | str
+type IntOrFloat = int | f64
+
+fn need_num<T: IntOrFloat>(x: T) -> str {
+    meta match <T> {
+        <int> -> "int:{x}"
+        <f64> -> "f64"
+    }
+}
+
+fn dispatch<T: NumOrStr>(x: T) -> str {
+    meta if in(<T>, <IntOrFloat>) {
+        need_num(x)
+    } else {
+        "str:{x}"
+    }
+}
+
+meta let _ = assert(in(5, 0..10))
+meta let _ = assert(!in(10, 0..10))
+meta let _ = assert(in(10, 0..=10))
+meta let _ = assert(in("a", ["a": 1, "b": 2]))
+meta let _ = assert(in(<int>, <Orderable>))
+meta let _ = assert(!in(<bool>, <Orderable>))
+
+fn main() -> () {
+    assert(dispatch(42) == "int:42")
+    assert(dispatch(1.5) == "f64")
+    assert(dispatch("hi") == "str:hi")
+}

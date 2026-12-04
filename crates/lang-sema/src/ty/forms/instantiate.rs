@@ -256,6 +256,22 @@ impl Checker<'_> {
                         return Ty::Literal(Value::Int(-n));
                     }
                 }
+                syntax::Expr::Range {
+                    start,
+                    end,
+                    inclusive,
+                } => {
+                    let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                    let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                    return Ty::Refined(
+                        Box::new(Ty::Int),
+                        vec![crate::ty::TypeRefinement::IntRange {
+                            lo,
+                            hi,
+                            inclusive: *inclusive,
+                        }],
+                    );
+                }
                 _ => {}
             }
             self.error(Code::E0306, span, "type parameter requires type syntax");

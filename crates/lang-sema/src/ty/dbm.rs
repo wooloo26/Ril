@@ -594,7 +594,11 @@ impl FloatFacts {
     fn entails(&self, c: FloatConstraint, rhs_val: Option<f64>) -> bool {
         match c {
             FloatConstraint::NonNaN => self.non_nan || self.finite,
-            FloatConstraint::Finite => self.finite,
+            FloatConstraint::Finite => {
+                self.finite
+                    || (self.lo.is_some_and(|(l, _)| l.is_finite())
+                        && self.hi.is_some_and(|(h, _)| h.is_finite()))
+            }
             FloatConstraint::NonZero => self.non_zero,
             FloatConstraint::Ge => rhs_val.is_some_and(|v| self.lo.is_some_and(|(l, _)| l >= v)),
             FloatConstraint::Gt => {

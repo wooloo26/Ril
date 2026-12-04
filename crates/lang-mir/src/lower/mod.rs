@@ -1207,6 +1207,7 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
             Expr::Binary { op, left, right } => self.binary(op, *left, *right),
+            Expr::In { value, target, .. } => self.in_expr(*value, target, span),
             Expr::Call { callee, args } => self.call(*callee, args, span),
             Expr::Wrap { path, args } => self.wrap(path, args, span),
             Expr::Pipeline {

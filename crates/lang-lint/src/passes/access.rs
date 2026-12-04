@@ -494,6 +494,21 @@ fn walk_expr(
                 ctx, typed, analysis, file_id, ast, src, *right, in_loop, false,
             );
         }
+        Expr::In { value, target, .. } => {
+            walk_expr(
+                ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
+            );
+            match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    for &b in start.iter().chain(end) {
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, b, in_loop, false);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(t) => {
+                    walk_expr(ctx, typed, analysis, file_id, ast, src, *t, in_loop, false);
+                }
+            }
+        }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
         | Expr::Cast { value, .. }

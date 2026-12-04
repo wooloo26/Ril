@@ -382,6 +382,23 @@ mod tests {
     }
 
     #[test]
+    fn format_preserves_in_and_dynamic_range_patterns() {
+        let input = concat!(
+            "fn demo(x: int, n: int, m: [str: int]) -> int {\n",
+            "    let a = in(x, 0..n) && in(\"k\", m)\n",
+            "    let b = x |> in(0..=n)\n",
+            "    let _ = (a, b)\n",
+            "    match x {\n",
+            "        ..0 -> -1\n",
+            "        0..n -> x\n",
+            "        n.. -> n\n",
+            "    }\n",
+            "}\n",
+        );
+        assert_eq!(fmt(input), input);
+    }
+
+    #[test]
     fn unified_diff_reports_hunks() {
         let diff = unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n");
         assert!(diff.contains("--- a/pkg/a.ril"));

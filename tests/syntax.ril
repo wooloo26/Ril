@@ -111,3 +111,21 @@ fn bad_parens_let(opt: ?int) -> int {
     if (let Some(x) = opt) { 1 } else { 0 }
 --      ^ E0120
 }
+
+-- @case in_keyword_cannot_be_ident compile-fail E0113 stage=parse
+fn bad() -> () {
+    let in = 1
+--      ^ E0113
+}
+
+-- @case in_bare_dotdot_rejected compile-fail E0120 stage=parse
+fn bad(x: int) -> bool {
+    in(x, ..)
+--        ^ E0120
+}
+
+-- @case in_first_class_value_rejected compile-fail E0120 stage=parse
+fn bad() -> () {
+    let f = in
+--          ^ E0120
+}

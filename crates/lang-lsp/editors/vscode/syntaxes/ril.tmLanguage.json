@@ -144,7 +144,7 @@
       "patterns": [
         {
           "name": "keyword.control.ril",
-          "match": "\\b(?:as|defer|else|if|match|recur|return|typeof|use|where|with)\\b"
+          "match": "\\b(?:as|defer|else|if|in|match|recur|return|typeof|use|where|with)\\b"
         },
         {
           "name": "storage.type.ril",

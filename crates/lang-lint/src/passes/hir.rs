@@ -1294,6 +1294,28 @@ fn walk_expr(
                 outer_live,
             );
         }
+        Expr::In { value, target, .. } => {
+            walk_expr(
+                ctx,
+                hir,
+                file_id,
+                ast,
+                src,
+                *value,
+                referenced_defs,
+                outer_live,
+            );
+            match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    for &b in start.iter().chain(end) {
+                        walk_expr(ctx, hir, file_id, ast, src, b, referenced_defs, outer_live);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(t) => {
+                    walk_expr(ctx, hir, file_id, ast, src, *t, referenced_defs, outer_live);
+                }
+            }
+        }
         Expr::Pipeline { value, target, .. } => {
             walk_expr(
                 ctx,

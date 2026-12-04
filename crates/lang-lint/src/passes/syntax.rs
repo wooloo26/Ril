@@ -968,6 +968,19 @@ fn walk_expr(
                 walk_expr(ctx, file_id, ast, tokens, src, *e, nesting);
             }
         }
+        Expr::In { value, target, .. } => {
+            walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
+            match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    for &b in start.iter().chain(end) {
+                        walk_expr(ctx, file_id, ast, tokens, src, b, nesting);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(t) => {
+                    walk_expr(ctx, file_id, ast, tokens, src, *t, nesting);
+                }
+            }
+        }
         Expr::Wrap { args, .. } => {
             for arg in args {
                 walk_expr(ctx, file_id, ast, tokens, src, arg.value, nesting);

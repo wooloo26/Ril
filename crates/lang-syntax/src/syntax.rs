@@ -635,6 +635,17 @@ impl Condition {
 }
 
 #[derive(Clone, Debug)]
+pub enum InTarget {
+    Range {
+        start: Option<ExprId>,
+        end: Option<ExprId>,
+        inclusive: bool,
+        span: Span,
+    },
+    Expr(ExprId),
+}
+
+#[derive(Clone, Debug)]
 pub struct ValueField {
     pub name: Name,
     pub storage: Storage,
@@ -676,6 +687,11 @@ pub enum Expr {
         mode_span: Option<Span>,
         target: ExprId,
         propagate: bool,
+    },
+    In {
+        value: ExprId,
+        target: InTarget,
+        pipe_span: Option<Span>,
     },
     Member {
         base: ExprId,
@@ -776,8 +792,8 @@ pub enum Pattern {
         rest: bool,
     },
     Range {
-        low: Literal,
-        high: Literal,
+        start: Option<ExprId>,
+        end: Option<ExprId>,
         inclusive: bool,
     },
     RangeBind {

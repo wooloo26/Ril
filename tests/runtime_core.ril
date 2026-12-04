@@ -2172,3 +2172,124 @@ fn main() -> () {
     assert(check_var_ssa_partial_chain(Some(5), Some(-1)) == 11)
     assert(check_var_ssa_partial_chain(Some(5), Some(2)) == 18)
 }
+
+-- @case in_operator_and_dynamic_range_patterns_runtime run-pass
+linear type Handle(int)
+type Counter = .{ var n: int }
+
+fn bump(mut c: Counter, val: int) -> int {
+    c.n += 1
+    val
+}
+
+fn close_handle(h: Handle) -> int {
+    let Handle::(id) = h
+    id
+}
+
+fn classify_dynamic(x: int, lo: int, hi: int) -> str {
+    match x {
+        ..lo -> "below"
+        lo..hi -> "inside"
+        hi.. -> "above"
+    }
+}
+
+fn classify_float(x: f64, lo: f64, hi: f64) -> str {
+    match x {
+        lo..=hi -> "in_band"
+        ..lo -> "low"
+        hi.. -> "high"
+        _ -> "nan"
+    }
+}
+
+fn make_range_checker(n: int) &capture -> fn(int) -> bool {
+    \x -> match x {
+        0..n -> true
+        _ -> false
+    }
+}
+
+fn main() -> () {
+    -- int ranges + pipeline sugar + open endpoints
+    let n = 10
+    assert(in(0, 0..n))
+    assert(in(9, 0..n))
+    assert(!in(10, 0..n))
+    assert(!in(-1, 0..n))
+    assert(in(10, 0..=n))
+    assert(5 |> in(0..n))
+    assert(!(10 |> in(0..n)))
+    assert(in(100, 10..))
+    assert(!in(9, 10..))
+    assert(in(-5, ..0))
+    assert(!in(0, ..0))
+    assert(in(0, ..=0))
+
+    -- Single evaluation of LHS & short-circuit RHS
+    let mut c1 = Counter.{ n: 0 }
+    assert(in(bump(mut c1, 5), 0..10))
+    assert(c1.n == 1)
+
+    let mut c2 = Counter.{ n: 0 }
+    assert(!in(-1, 0..bump(mut c2, 10)))
+    assert(c2.n == 0)
+
+    -- f64 ranges + NaN safety
+    let nan = 0.0 / 0.0
+    assert(in(0.5, 0.0..=1.0))
+    assert(in(0.0, 0.0..=1.0))
+    assert(in(1.0, 0.0..=1.0))
+    assert(!in(1.0, 0.0..1.0))
+    assert(!in(nan, 0.0..=1.0))
+    assert(!in(nan, ..1.0))
+    assert(!in(nan, 0.0..))
+
+    -- Map, Set, Derived, and linear-value Map read-only observation
+    let m: [str: int] = ["a": 1, "b": 2]
+    assert(in("a", m) && !in("z", m))
+    assert("b" |> in(m))
+
+    let s = Set::from_array([10, 20, 30])
+    assert(in(20, s) && !in(99, s))
+    assert(30 |> in(s))
+
+    let mut lm: [str: Handle] = ["k": Handle::(7)]
+    assert(in("k", lm) && !in("missing", lm))
+    let drained = recur 0 as acc {
+        if let Some((_, h)) = Map::pop_entry(mut lm) {
+            recur(acc + close_handle(h))
+        } else {
+            acc
+        }
+    }
+    assert(drained == 7)
+
+    let m2 = derive(m, \mut d -> {
+        assert(in("a", d))
+        d["c"] = 3
+        assert(in("c", d))
+    })
+    assert(in("c", m2) && !in("c", m))
+
+    -- Dynamic range patterns in match, if let, let...else, and closures
+    assert(classify_dynamic(-1, 0, 5) == "below")
+    assert(classify_dynamic(0, 0, 5) == "inside")
+    assert(classify_dynamic(4, 0, 5) == "inside")
+    assert(classify_dynamic(5, 0, 5) == "above")
+
+    assert(classify_float(0.5, 0.0, 1.0) == "in_band")
+    assert(classify_float(-0.1, 0.0, 1.0) == "low")
+    assert(classify_float(2.0, 0.0, 1.0) == "high")
+    assert(classify_float(nan, 0.0, 1.0) == "nan")
+
+    let check5 = make_range_checker(5)
+    assert(check5(0) && check5(4) && !check5(5) && !check5(-1))
+
+    let idx = 3
+    let bound = 5
+    let hit = if let 0..bound = idx { 1 } else { 0 }
+    assert(hit == 1)
+    let 0..bound = idx else { panic("expected in range") }
+}

@@ -3,8 +3,7 @@ use std::collections::{HashMap, HashSet};
 use lang_hir::DefinitionId;
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{
-    Ast, ExprId, LiteralKind, MatchArm, Mode, Pattern, PatternId, StmtKind, Type, TypeDefinition,
-    TypeId,
+    Ast, Expr, ExprId, MatchArm, Mode, Pattern, PatternId, StmtKind, Type, TypeDefinition, TypeId,
 };
 
 pub fn text_slice_fragment(ast: &Ast, items: &[PatternId]) -> Option<String> {
@@ -82,23 +81,61 @@ impl Checker<'_> {
                 );
             }
             Pattern::Range {
-                low,
-                high,
+                start,
+                end,
                 inclusive,
             } => {
-                if low.kind != LiteralKind::Int || high.kind != LiteralKind::Int {
-                    self.error(
-                        Code::E0348,
-                        node.span,
-                        "range patterns require integer endpoints",
-                    );
-                } else if let (Ok(Value::Int(a)), Ok(Value::Int(b))) = (literal(low), literal(high))
+                let base = normalized.erased_base();
+                let elem_ty = match base {
+                    Ty::F64 => Ty::F64,
+                    Ty::Int | Ty::Unknown | Ty::Never | Ty::Infer(_) => Ty::Int,
+                    _ => {
+                        self.error(Code::E0348, node.span, "range patterns require int or f64");
+                        Ty::Int
+                    }
+                };
+                for &bound in start.iter().chain(end) {
+                    let bspan = ast.expr(bound).span;
+                    let mut bound_env = env.clone();
+                    bound_env.clear_effects_seen();
+                    self.expect(&mut bound_env, bound, &elem_ty);
+                    if bound_env.has_effects_seen() {
+                        self.error(
+                            Code::E0409,
+                            bspan,
+                            "range pattern bound expression must be pure",
+                        );
+                    }
+                    if env.phase == super::check::Phase::Runtime {
+                        for (ref_span, def_id) in self.hir.references_within(bspan) {
+                            if self.hir.is_erased_index(def_id) {
+                                self.error(
+                                    Code::E0817,
+                                    ref_span,
+                                    "cannot reference erased static index in runtime range pattern",
+                                );
+                            }
+                        }
+                    }
+                }
+                if elem_ty == Ty::Int
+                    && let (Some(lo_expr), Some(hi_expr)) = (*start, *end)
                 {
-                    if a > b || a == b && !inclusive {
+                    let lo_const = match &ast.expr(lo_expr).value {
+                        Expr::Literal(lit) => literal(lit).ok(),
+                        _ => self.evaluate_static(env, lo_expr).ok(),
+                    };
+                    let hi_const = match &ast.expr(hi_expr).value {
+                        Expr::Literal(lit) => literal(lit).ok(),
+                        _ => self.evaluate_static(env, hi_expr).ok(),
+                    };
+                    if let (Some(Value::Int(a)), Some(Value::Int(b))) = (lo_const, hi_const)
+                        && (a > b || (a == b && !inclusive))
+                    {
                         self.error(Code::E0348, node.span, "range pattern is empty");
                     }
-                    self.require(env, node.span, &Ty::Int, &normalized);
                 }
+                self.require(env, node.span, &elem_ty, &normalized);
             }
             Pattern::Or(items) => {
                 let mut domain: Option<HashMap<String, (bool, Mode)>> = None;
@@ -2129,17 +2166,73 @@ impl Checker<'_> {
             }
             (
                 Pattern::Range {
-                    low,
-                    high,
+                    start,
+                    end,
                     inclusive,
                 },
                 Value::Int(value),
-            ) => Ok(match (literal(low), literal(high)) {
-                (Ok(Value::Int(a)), Ok(Value::Int(b))) => {
-                    &a <= value && (value < &b || *inclusive && value == &b)
+            ) => {
+                if let Some(lo_expr) = start {
+                    match self.evaluate_static(env, *lo_expr)? {
+                        Value::Int(a) => {
+                            if value < &a {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
                 }
-                _ => false,
-            }),
+                if let Some(hi_expr) = end {
+                    match self.evaluate_static(env, *hi_expr)? {
+                        Value::Int(b) => {
+                            if !(value < &b || (*inclusive && value == &b)) {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            (
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
+                Value::F64(value_bits),
+            ) => {
+                let value = f64::from_bits(*value_bits);
+                if value.is_nan() {
+                    return Ok(false);
+                }
+                if let Some(lo_expr) = start {
+                    match self.evaluate_static(env, *lo_expr)? {
+                        Value::F64(a_bits) => {
+                            if !matches!(
+                                value.partial_cmp(&f64::from_bits(a_bits)),
+                                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                            ) {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                if let Some(hi_expr) = end {
+                    match self.evaluate_static(env, *hi_expr)? {
+                        Value::F64(b_bits) => {
+                            let b = f64::from_bits(b_bits);
+                            let ok = if *inclusive { value <= b } else { value < b };
+                            if !ok {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
             (Pattern::Type(pattern), Value::Type(ty)) => {
                 self.match_type_pattern_eval(env, *pattern, ty)
             }

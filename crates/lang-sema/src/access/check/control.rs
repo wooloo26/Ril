@@ -692,6 +692,20 @@ impl Analyzer<'_> {
                     );
                 }
             }
+            Pattern::Range { start, end, .. } => {
+                let consumed_before = ledger.linear_consumed.len();
+                let mut bound_ctx = ctx.clone();
+                for &bound in start.iter().chain(end) {
+                    self.expr(&mut bound_ctx, ledger, bound);
+                }
+                if ledger.linear_consumed.len() > consumed_before {
+                    self.error(
+                        Code::E0548,
+                        node.span,
+                        "range pattern bound cannot consume a must-consume value",
+                    );
+                }
+            }
             _ => {}
         }
     }

@@ -354,9 +354,14 @@ impl Checker<'_> {
             } => {
                 for item in &condition.items {
                     match item {
-                        syntax::ConditionItem::Expr(e)
-                        | syntax::ConditionItem::Let { value: e, .. } => {
+                        syntax::ConditionItem::Expr(e) => {
                             self.collect_captured_locals(file, *e);
+                        }
+                        syntax::ConditionItem::Let {
+                            pattern, value: e, ..
+                        } => {
+                            self.collect_captured_locals(file, *e);
+                            self.collect_captured_pattern_locals(file, *pattern);
                         }
                     }
                 }
@@ -388,12 +393,18 @@ impl Checker<'_> {
             syntax::Expr::Match { value, arms, .. } => {
                 self.collect_captured_locals(file, *value);
                 for arm in arms {
+                    self.collect_captured_pattern_locals(file, arm.pattern);
                     if let Some(g) = &arm.guard {
                         for item in &g.items {
                             match item {
-                                syntax::ConditionItem::Expr(e)
-                                | syntax::ConditionItem::Let { value: e, .. } => {
+                                syntax::ConditionItem::Expr(e) => {
                                     self.collect_captured_locals(file, *e);
+                                }
+                                syntax::ConditionItem::Let {
+                                    pattern, value: e, ..
+                                } => {
+                                    self.collect_captured_locals(file, *e);
+                                    self.collect_captured_pattern_locals(file, *pattern);
                                 }
                             }
                         }
@@ -409,9 +420,14 @@ impl Checker<'_> {
                         syntax::GuardArm::Cond { condition, body } => {
                             for item in &condition.items {
                                 match item {
-                                    syntax::ConditionItem::Expr(e)
-                                    | syntax::ConditionItem::Let { value: e, .. } => {
+                                    syntax::ConditionItem::Expr(e) => {
                                         self.collect_captured_locals(file, *e);
+                                    }
+                                    syntax::ConditionItem::Let {
+                                        pattern, value: e, ..
+                                    } => {
+                                        self.collect_captured_locals(file, *e);
+                                        self.collect_captured_pattern_locals(file, *pattern);
                                     }
                                 }
                             }
@@ -447,6 +463,19 @@ impl Checker<'_> {
                 self.collect_captured_locals(file, *left);
                 self.collect_captured_locals(file, *right);
             }
+            syntax::Expr::In { value, target, .. } => {
+                self.collect_captured_locals(file, *value);
+                match target {
+                    syntax::InTarget::Range { start, end, .. } => {
+                        for &b in start.iter().chain(end) {
+                            self.collect_captured_locals(file, b);
+                        }
+                    }
+                    syntax::InTarget::Expr(t) => {
+                        self.collect_captured_locals(file, *t);
+                    }
+                }
+            }
             syntax::Expr::Unary { value, .. } | syntax::Expr::Cast { value, .. } => {
                 self.collect_captured_locals(file, *value);
             }
@@ -475,6 +504,50 @@ impl Checker<'_> {
         }
     }
 
+    fn collect_captured_pattern_locals(
+        &mut self,
+        file: lang_source::span::FileId,
+        pat: syntax::PatternId,
+    ) {
+        let ast = self.ast(file);
+        match &ast.pattern(pat).value {
+            syntax::Pattern::Range { start, end, .. } => {
+                for &b in start.iter().chain(end) {
+                    self.collect_captured_locals(file, b);
+                }
+            }
+            syntax::Pattern::Tuple(items)
+            | syntax::Pattern::Or(items)
+            | syntax::Pattern::Wrap(_, items)
+            | syntax::Pattern::Slice {
+                elements: items, ..
+            } => {
+                for &item in items {
+                    self.collect_captured_pattern_locals(file, item);
+                }
+            }
+            syntax::Pattern::Constructor(_, Some(items)) => {
+                for &item in items {
+                    self.collect_captured_pattern_locals(file, item);
+                }
+            }
+            syntax::Pattern::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(p) = field.pattern {
+                        self.collect_captured_pattern_locals(file, p);
+                    }
+                }
+            }
+            syntax::Pattern::Subset { binding, .. }
+            | syntax::Pattern::Typed {
+                pattern: binding, ..
+            } => {
+                self.collect_captured_pattern_locals(file, *binding);
+            }
+            _ => {}
+        }
+    }
+
     fn collect_captured_block(
         &mut self,
         file: lang_source::span::FileId,
@@ -486,8 +559,12 @@ impl Checker<'_> {
             let stmt = ast.stmt(stmt_id);
             match &stmt.value.kind {
                 syntax::StmtKind::Binding {
-                    value, fallback, ..
+                    pattern,
+                    value,
+                    fallback,
+                    ..
                 } => {
+                    self.collect_captured_pattern_locals(file, *pattern);
                     if let Some(v) = value {
                         self.collect_captured_locals(file, *v);
                     }

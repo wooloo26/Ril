@@ -958,7 +958,8 @@ impl Checker<'_> {
                                 reason: "guarded match arm is outside the decidable proof fragment",
                             });
                         }
-                        let pat_pred = self.lower_tf_int_pattern(file, arm.pattern, &lin)?;
+                        let pat_pred =
+                            self.lower_tf_int_pattern(file, arm.pattern, &lin, locals)?;
                         let body_p = self.lower_tf_body(file, arm.body, locals, stack)?;
                         let mut branch = prior_neg.clone();
                         branch.push(pat_pred.clone());
@@ -1085,6 +1086,7 @@ impl Checker<'_> {
         file: FileId,
         pat: syntax::PatternId,
         scrut: &LinExpr<ProofAtom>,
+        locals: &HashMap<DefinitionId, TfLocal>,
     ) -> Result<ProofPred<ProofAtom>, LowerError> {
         let ast = self.ast(file);
         let node = ast.pattern(pat);
@@ -1111,38 +1113,28 @@ impl Checker<'_> {
                 })
             }
             Pattern::Range {
-                low,
-                high,
+                start,
+                end,
                 inclusive,
             } => {
                 let mut parts = Vec::new();
-                if let Value::Int(n) = super::literal(low).map_err(|_| LowerError {
-                    span: node.span,
-                    reason: "non-integer range pattern",
-                })? && let Some(c) = n.to_i128()
-                {
-                    parts.push(
-                        LinExpr::compare(">=", scrut.clone(), LinExpr::Const(c)).ok_or(
-                            LowerError {
-                                span: node.span,
-                                reason: "non-linear range comparison",
-                            },
-                        )?,
-                    );
+                if let Some(lo_expr) = start {
+                    let lo_lin = self.lower_tf_lin(file, *lo_expr, locals)?;
+                    parts.push(LinExpr::compare(">=", scrut.clone(), lo_lin).ok_or(
+                        LowerError {
+                            span: node.span,
+                            reason: "non-linear range comparison",
+                        },
+                    )?);
                 }
-                if let Value::Int(n) = super::literal(high).map_err(|_| LowerError {
-                    span: node.span,
-                    reason: "non-integer range pattern",
-                })? && let Some(c) = n.to_i128()
-                {
+                if let Some(hi_expr) = end {
+                    let hi_lin = self.lower_tf_lin(file, *hi_expr, locals)?;
                     let op = if *inclusive { "<=" } else { "<" };
                     parts.push(
-                        LinExpr::compare(op, scrut.clone(), LinExpr::Const(c)).ok_or(
-                            LowerError {
-                                span: node.span,
-                                reason: "non-linear range comparison",
-                            },
-                        )?,
+                        LinExpr::compare(op, scrut.clone(), hi_lin).ok_or(LowerError {
+                            span: node.span,
+                            reason: "non-linear range comparison",
+                        })?,
                     );
                 }
                 Ok(ProofPred::and(parts))
@@ -1150,7 +1142,7 @@ impl Checker<'_> {
             Pattern::Or(items) => {
                 let mut alts = Vec::new();
                 for &item in items {
-                    alts.push(self.lower_tf_int_pattern(file, item, scrut)?);
+                    alts.push(self.lower_tf_int_pattern(file, item, scrut, locals)?);
                 }
                 Ok(ProofPred::or(alts))
             }
@@ -1441,6 +1433,86 @@ impl Checker<'_> {
                     span,
                     reason: "unsupported boolean operator in proof type function",
                 }),
+            },
+            Expr::In { value, target, .. } => match target {
+                syntax::InTarget::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    if let Ok(v_lin) = self.lower_tf_lin(file, *value, locals) {
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_lin = self.lower_tf_lin(file, *lo, locals)?;
+                            parts.push(LinExpr::compare(">=", v_lin.clone(), lo_lin).ok_or(
+                                LowerError {
+                                    span,
+                                    reason: "non-linear range comparison in 'in(...)'",
+                                },
+                            )?);
+                        }
+                        if let Some(hi) = end {
+                            let hi_lin = self.lower_tf_lin(file, *hi, locals)?;
+                            let op = if *inclusive { "<=" } else { "<" };
+                            parts.push(LinExpr::compare(op, v_lin, hi_lin).ok_or(LowerError {
+                                span,
+                                reason: "non-linear range comparison in 'in(...)'",
+                            })?);
+                        }
+                        return Ok(ProofPred::and(parts));
+                    }
+                    if let Some(p) = self.lower_tf_place(file, *value, locals) {
+                        let atom = ProofAtom::Val(p);
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start
+                            && let Some(lo_atom) = self.lower_tf_key_atom(file, *lo, locals)
+                        {
+                            parts.push(ProofPred::FloatBound {
+                                atom: atom.clone(),
+                                constraint: FloatConstraint::Ge,
+                                rhs: Some(lo_atom),
+                                negated: false,
+                            });
+                        }
+                        if let Some(hi) = end
+                            && let Some(hi_atom) = self.lower_tf_key_atom(file, *hi, locals)
+                        {
+                            parts.push(ProofPred::FloatBound {
+                                atom,
+                                constraint: if *inclusive {
+                                    FloatConstraint::Le
+                                } else {
+                                    FloatConstraint::Lt
+                                },
+                                rhs: Some(hi_atom),
+                                negated: false,
+                            });
+                        }
+                        if !parts.is_empty() {
+                            return Ok(ProofPred::and(parts));
+                        }
+                    }
+                    Err(LowerError {
+                        span,
+                        reason: "range 'in(...)' is outside the decidable symbolic proof fragment",
+                    })
+                }
+                syntax::InTarget::Expr(target_expr) => {
+                    if let Some(c_place) = self.lower_tf_place(file, *target_expr, locals)
+                        && let Some(k_atom) = self.lower_tf_key_atom(file, *value, locals)
+                    {
+                        return Ok(ProofPred::Contains {
+                            container: ProofAtom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
+                    }
+                    Err(LowerError {
+                        span,
+                        reason: "'in(...)' is outside the decidable symbolic proof fragment",
+                    })
+                }
             },
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
@@ -3333,11 +3405,83 @@ impl Checker<'_> {
                 container,
                 key,
                 negated,
-            } => ProofPred::Contains {
-                container: self.resolve_proof_membership_atom(env, dbm, container, arg_vals)?,
-                key: self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?,
-                negated: *negated,
-            },
+            } => {
+                if let ProofAtom::Val(pp) = container
+                    && pp.path.is_empty()
+                    && let Some(ProofArgVal::Expr(range_expr)) = arg_vals.get(pp.param_idx)
+                    && let Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = self.ast(env.file).expr(*range_expr).value
+                {
+                    let is_float = start.into_iter().chain(end).any(|b| {
+                        self.types
+                            .get(&self.ast(env.file).expr(b).span)
+                            .is_some_and(|t| t.erased_base() == Ty::F64)
+                    }) || matches!(
+                        key,
+                        ProofAtom::Val(kp) if kp.path.is_empty() && matches!(
+                            arg_vals.get(kp.param_idx),
+                            Some(ProofArgVal::Expr(ke)) if self.types.get(&self.ast(env.file).expr(*ke).span).is_some_and(|t| t.erased_base() == Ty::F64)
+                        )
+                    );
+                    let pred = if is_float {
+                        let key_atom =
+                            self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?;
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_atom = self.key_expr_to_atom(env, dbm, lo)?;
+                            parts.push(ProofPred::FloatBound {
+                                atom: key_atom.clone(),
+                                constraint: FloatConstraint::Ge,
+                                rhs: Some(lo_atom),
+                                negated: false,
+                            });
+                        }
+                        if let Some(hi) = end {
+                            let hi_atom = self.key_expr_to_atom(env, dbm, hi)?;
+                            parts.push(ProofPred::FloatBound {
+                                atom: key_atom,
+                                constraint: if inclusive {
+                                    FloatConstraint::Le
+                                } else {
+                                    FloatConstraint::Lt
+                                },
+                                rhs: Some(hi_atom),
+                                negated: false,
+                            });
+                        }
+                        ProofPred::and(parts)
+                    } else {
+                        let key_atom =
+                            self.resolve_cached_proof_atom(env, dbm, key, arg_vals, cache)?;
+                        let key_lin = LinExpr::Pos {
+                            atom: key_atom,
+                            offset: 0,
+                        };
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_lin = self.lower_proof_expr_to_lin(env, dbm, lo)?;
+                            parts.push(LinExpr::compare(">=", key_lin.clone(), lo_lin)?);
+                        }
+                        if let Some(hi) = end {
+                            let hi_lin = self.lower_proof_expr_to_lin(env, dbm, hi)?;
+                            let op = if inclusive { "<=" } else { "<" };
+                            parts.push(LinExpr::compare(op, key_lin, hi_lin)?);
+                        }
+                        ProofPred::and(parts)
+                    };
+                    if *negated { pred.negate() } else { pred }
+                } else {
+                    ProofPred::Contains {
+                        container: self
+                            .resolve_proof_membership_atom(env, dbm, container, arg_vals)?,
+                        key: self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?,
+                        negated: *negated,
+                    }
+                }
+            }
             ProofPred::Bool { atom, negated } => {
                 let p = self.resolve_proof_bool_pred(env, dbm, atom, arg_vals)?;
                 if *negated { p.negate() } else { p }
@@ -3590,6 +3734,67 @@ impl Checker<'_> {
                     None
                 }
                 _ => None,
+            },
+            Expr::In { value, target, .. } => match target {
+                syntax::InTarget::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    if let Some(v_lin) = self.lower_proof_expr_to_lin(env, dbm, *value) {
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_lin = self.lower_proof_expr_to_lin(env, dbm, *lo)?;
+                            parts.push(LinExpr::compare(">=", v_lin.clone(), lo_lin)?);
+                        }
+                        if let Some(hi) = end {
+                            let hi_lin = self.lower_proof_expr_to_lin(env, dbm, *hi)?;
+                            let op = if *inclusive { "<=" } else { "<" };
+                            parts.push(LinExpr::compare(op, v_lin, hi_lin)?);
+                        }
+                        return Some(ProofPred::and(parts));
+                    }
+                    if let Some(v_place) = self.resolve_place(env, *value) {
+                        let atom = Atom::Val(v_place);
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_atom = self.key_expr_to_atom(env, dbm, *lo)?;
+                            parts.push(ProofPred::FloatBound {
+                                atom: atom.clone(),
+                                constraint: FloatConstraint::Ge,
+                                rhs: Some(lo_atom),
+                                negated: false,
+                            });
+                        }
+                        if let Some(hi) = end {
+                            let hi_atom = self.key_expr_to_atom(env, dbm, *hi)?;
+                            parts.push(ProofPred::FloatBound {
+                                atom,
+                                constraint: if *inclusive {
+                                    FloatConstraint::Le
+                                } else {
+                                    FloatConstraint::Lt
+                                },
+                                rhs: Some(hi_atom),
+                                negated: false,
+                            });
+                        }
+                        if !parts.is_empty() {
+                            return Some(ProofPred::and(parts));
+                        }
+                    }
+                    None
+                }
+                syntax::InTarget::Expr(target_expr) => {
+                    let c_place = self.resolve_place(env, *target_expr)?;
+                    let k_atom = self.key_expr_to_atom(env, dbm, *value)?;
+                    Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    })
+                }
             },
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &ast.expr(*callee).value
@@ -5608,6 +5813,79 @@ impl Checker<'_> {
         }
     }
 
+    fn export_has_key_range(
+        &self,
+        file: FileId,
+        subject: &TfLocal,
+        range_expr: ExprId,
+        locals: &HashMap<DefinitionId, TfLocal>,
+    ) -> Option<ProofPred<ProofAtom>> {
+        let Expr::Range {
+            start,
+            end,
+            inclusive,
+        } = self.ast(file).expr(range_expr).value
+        else {
+            return None;
+        };
+        let is_float = start.into_iter().chain(end).any(|b| {
+            self.types
+                .get(&self.ast(file).expr(b).span)
+                .is_some_and(|t| t.erased_base() == Ty::F64)
+        });
+        if is_float {
+            let subj_atom = match subject {
+                TfLocal::Place(p) => ProofAtom::Val(p.clone()),
+                TfLocal::Const(kc) => ProofAtom::Const(kc.clone()),
+                _ => return None,
+            };
+            let mut parts = Vec::new();
+            if let Some(lo) = start {
+                let lo_atom = self.lower_tf_key_atom(file, lo, locals)?;
+                parts.push(ProofPred::FloatBound {
+                    atom: subj_atom.clone(),
+                    constraint: FloatConstraint::Ge,
+                    rhs: Some(lo_atom),
+                    negated: false,
+                });
+            }
+            if let Some(hi) = end {
+                let hi_atom = self.lower_tf_key_atom(file, hi, locals)?;
+                parts.push(ProofPred::FloatBound {
+                    atom: subj_atom,
+                    constraint: if inclusive {
+                        FloatConstraint::Le
+                    } else {
+                        FloatConstraint::Lt
+                    },
+                    rhs: Some(hi_atom),
+                    negated: false,
+                });
+            }
+            return Some(ProofPred::and(parts));
+        }
+        let subj_lin = match subject {
+            TfLocal::Place(p) => LinExpr::Pos {
+                atom: ProofAtom::Val(p.clone()),
+                offset: 0,
+            },
+            TfLocal::Lin(l) => l.clone(),
+            TfLocal::Const(KeyConst::Int(c)) => LinExpr::Const(*c),
+            _ => return None,
+        };
+        let mut parts = Vec::new();
+        if let Some(lo) = start {
+            let lo_lin = self.lower_tf_lin(file, lo, locals).ok()?;
+            parts.push(LinExpr::compare(">=", subj_lin.clone(), lo_lin)?);
+        }
+        if let Some(hi) = end {
+            let hi_lin = self.lower_tf_lin(file, hi, locals).ok()?;
+            let op = if inclusive { "<=" } else { "<" };
+            parts.push(LinExpr::compare(op, subj_lin, hi_lin)?);
+        }
+        Some(ProofPred::and(parts))
+    }
+
     pub(in crate::ty) fn export_single_guard(
         &mut self,
         file: FileId,
@@ -5616,29 +5894,40 @@ impl Checker<'_> {
         locals: &HashMap<DefinitionId, TfLocal>,
         is_fallible_return: bool,
     ) -> ExportProof {
-        if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
-            && let Ok(lowered) = self.lower_type_fn(tf_id)
-        {
-            let mut tf_args = Vec::with_capacity(1 + extra.len());
-            tf_args.push(subject);
-            let mut all_lowered = true;
-            for opt in extra {
-                if let Some(expr) = opt
-                    && let Some(val) = self.lower_export_arg(file, expr, locals)
-                {
-                    tf_args.push(val);
-                } else {
-                    all_lowered = false;
-                    break;
-                }
-            }
-            if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
+        if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
+            if self.hir.intrinsic(tf_id) == Some(Intrinsic::HasKey)
+                && let [Some(range_expr)] = extra.as_slice()
+                && let Some(pred) = self.export_has_key_range(file, &subject, *range_expr, locals)
+            {
                 let is_payload = is_fallible_return && pred.mentions_param0();
                 return ExportProof {
                     pred: Some(pred),
                     fallback: String::new(),
                     is_payload,
                 };
+            }
+            if let Ok(lowered) = self.lower_type_fn(tf_id) {
+                let mut tf_args = Vec::with_capacity(1 + extra.len());
+                tf_args.push(subject);
+                let mut all_lowered = true;
+                for opt in extra {
+                    if let Some(expr) = opt
+                        && let Some(val) = self.lower_export_arg(file, expr, locals)
+                    {
+                        tf_args.push(val);
+                    } else {
+                        all_lowered = false;
+                        break;
+                    }
+                }
+                if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
+                    let is_payload = is_fallible_return && pred.mentions_param0();
+                    return ExportProof {
+                        pred: Some(pred),
+                        fallback: String::new(),
+                        is_payload,
+                    };
+                }
             }
         }
         let span = guard.span;
@@ -5660,27 +5949,38 @@ impl Checker<'_> {
         path: &syntax::Path,
         locals: &HashMap<DefinitionId, TfLocal>,
     ) -> ExportProof {
-        if let Some((tf_id, args)) = self.extract_where_proof(path)
-            && let Ok(lowered) = self.lower_type_fn(tf_id)
-        {
-            let mut tf_args = Vec::with_capacity(args.len());
-            let mut all_lowered = true;
-            for opt in args {
-                if let Some(expr) = opt
-                    && let Some(val) = self.lower_export_arg(file, expr, locals)
-                {
-                    tf_args.push(val);
-                } else {
-                    all_lowered = false;
-                    break;
-                }
-            }
-            if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
+        if let Some((tf_id, args)) = self.extract_where_proof(path) {
+            if self.hir.intrinsic(tf_id) == Some(Intrinsic::HasKey)
+                && let [Some(key_expr), Some(range_expr)] = args.as_slice()
+                && let Some(key_val) = self.lower_export_arg(file, *key_expr, locals)
+                && let Some(pred) = self.export_has_key_range(file, &key_val, *range_expr, locals)
+            {
                 return ExportProof {
                     pred: Some(pred),
                     fallback: String::new(),
                     is_payload: false,
                 };
+            }
+            if let Ok(lowered) = self.lower_type_fn(tf_id) {
+                let mut tf_args = Vec::with_capacity(args.len());
+                let mut all_lowered = true;
+                for opt in args {
+                    if let Some(expr) = opt
+                        && let Some(val) = self.lower_export_arg(file, expr, locals)
+                    {
+                        tf_args.push(val);
+                    } else {
+                        all_lowered = false;
+                        break;
+                    }
+                }
+                if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
+                    return ExportProof {
+                        pred: Some(pred),
+                        fallback: String::new(),
+                        is_payload: false,
+                    };
+                }
             }
         }
         let span = path.span;

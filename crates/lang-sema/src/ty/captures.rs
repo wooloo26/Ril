@@ -307,8 +307,20 @@ fn walk_stmt(
             }
         }
         StmtKind::Binding {
-            value, fallback, ..
+            pattern,
+            value,
+            fallback,
+            ..
         } => {
+            walk_pattern_exprs(
+                hir,
+                ast,
+                *pattern,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs.as_deref_mut(),
+            );
             if let Some(expr) = value {
                 walk_expr(
                     hir,
@@ -399,12 +411,35 @@ fn walk_condition(
 ) {
     for item in &condition.items {
         match item {
-            lang_syntax::syntax::ConditionItem::Expr(expr)
-            | lang_syntax::syntax::ConditionItem::Let { value: expr, .. } => {
+            lang_syntax::syntax::ConditionItem::Expr(expr) => {
                 walk_expr(
                     hir,
                     ast,
                     *expr,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+            lang_syntax::syntax::ConditionItem::Let {
+                pattern,
+                value: expr,
+                ..
+            } => {
+                walk_expr(
+                    hir,
+                    ast,
+                    *expr,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+                walk_pattern_exprs(
+                    hir,
+                    ast,
+                    *pattern,
                     all_var_defs,
                     fn_up_captures,
                     boxed,
@@ -925,6 +960,15 @@ fn walk_expr(
                 refs.as_deref_mut(),
             );
             for arm in arms {
+                walk_pattern_exprs(
+                    hir,
+                    ast,
+                    arm.pattern,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
                 if let Some(guard) = &arm.guard {
                     walk_condition(
                         hir,
@@ -995,6 +1039,35 @@ fn walk_expr(
                 }
             }
         }
+        Expr::In { value, target, .. } => {
+            walk_expr(
+                hir,
+                ast,
+                *value,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs.as_deref_mut(),
+            );
+            match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    for &bound in start.iter().chain(end) {
+                        walk_expr(
+                            hir,
+                            ast,
+                            bound,
+                            all_var_defs,
+                            fn_up_captures,
+                            boxed,
+                            refs.as_deref_mut(),
+                        );
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(t) => {
+                    walk_expr(hir, ast, *t, all_var_defs, fn_up_captures, boxed, refs);
+                }
+            }
+        }
         Expr::Transfer { value: Some(v), .. } => {
             walk_expr(hir, ast, *v, all_var_defs, fn_up_captures, boxed, refs);
         }
@@ -1005,5 +1078,100 @@ fn walk_expr(
         | Expr::Accessor(_)
         | Expr::Hole
         | Expr::Transfer { value: None, .. } => {}
+    }
+}
+
+fn walk_pattern_exprs(
+    hir: &Program,
+    ast: &Ast,
+    pat: PatternId,
+    all_var_defs: &HashSet<DefinitionId>,
+    fn_up_captures: &HashMap<DefinitionId, Vec<DefinitionId>>,
+    boxed: &mut BTreeSet<DefinitionId>,
+    mut refs: Option<&mut BTreeSet<DefinitionId>>,
+) {
+    match &ast.pattern(pat).value {
+        Pattern::Range { start, end, .. } => {
+            for &bound in start.iter().chain(end) {
+                walk_expr(
+                    hir,
+                    ast,
+                    bound,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+        }
+        Pattern::Tuple(items)
+        | Pattern::Or(items)
+        | Pattern::Wrap(_, items)
+        | Pattern::Slice {
+            elements: items, ..
+        } => {
+            for &item in items {
+                walk_pattern_exprs(
+                    hir,
+                    ast,
+                    item,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+        }
+        Pattern::Constructor(_, Some(items)) => {
+            for &item in items {
+                walk_pattern_exprs(
+                    hir,
+                    ast,
+                    item,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for field in fields {
+                if let Some(p) = field.pattern {
+                    walk_pattern_exprs(
+                        hir,
+                        ast,
+                        p,
+                        all_var_defs,
+                        fn_up_captures,
+                        boxed,
+                        refs.as_deref_mut(),
+                    );
+                }
+            }
+        }
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => {
+            walk_pattern_exprs(
+                hir,
+                ast,
+                *binding,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs,
+            );
+        }
+        Pattern::Wildcard
+        | Pattern::Unit
+        | Pattern::Literal(_)
+        | Pattern::Binding(..)
+        | Pattern::Rest(_)
+        | Pattern::RangeBind { .. }
+        | Pattern::Constructor(_, None)
+        | Pattern::Type(_)
+        | Pattern::TypeBinding(_) => {}
     }
 }

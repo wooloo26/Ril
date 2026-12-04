@@ -1067,6 +1067,19 @@ fn walk_expr(
             walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
             walk_expr(ctx, typed, file_id, ast, src, *target, clean_flags);
         }
+        Expr::In { value, target, .. } => {
+            walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
+            match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    for &b in start.iter().chain(end) {
+                        walk_expr(ctx, typed, file_id, ast, src, b, clean_flags);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(t) => {
+                    walk_expr(ctx, typed, file_id, ast, src, *t, clean_flags);
+                }
+            }
+        }
         Expr::Array(items) | Expr::Tuple(items) => {
             for &e in items {
                 walk_expr(ctx, typed, file_id, ast, src, e, clean_flags);
@@ -1800,6 +1813,16 @@ fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         Expr::Range { start, end, .. } => {
             start.is_some_and(|e| contains_control_transfer(ast, e))
                 || end.is_some_and(|e| contains_control_transfer(ast, e))
+        }
+        Expr::In { value, target, .. } => {
+            contains_control_transfer(ast, *value)
+                || match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        start.is_some_and(|e| contains_control_transfer(ast, e))
+                            || end.is_some_and(|e| contains_control_transfer(ast, e))
+                    }
+                    lang_syntax::syntax::InTarget::Expr(t) => contains_control_transfer(ast, *t),
+                }
         }
         Expr::Array(items) | Expr::Tuple(items) => {
             items.iter().any(|&e| contains_control_transfer(ast, e))

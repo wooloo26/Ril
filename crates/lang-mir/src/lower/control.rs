@@ -120,6 +120,94 @@ impl Builder<'_, '_> {
         Ok(self.runtime(name, vec![left, right]))
     }
 
+    pub(super) fn in_expr(
+        &mut self,
+        value: ExprId,
+        target: &lang_sema::syntax::InTarget,
+        _span: Span,
+    ) -> Result<Register> {
+        match target {
+            lang_sema::syntax::InTarget::Range {
+                start,
+                end,
+                inclusive,
+                ..
+            } => {
+                let lhs = self.expr(value)?;
+                match (*start, *end) {
+                    (Some(lo), Some(hi)) => {
+                        let lo_reg = self.expr(lo)?;
+                        let ge = self.instruction(Instruction::IntBinOp {
+                            op: IntBinOp::Ge,
+                            left: lhs,
+                            right: lo_reg,
+                        });
+                        let names: Vec<_> = self.locals.keys().copied().collect();
+                        let rhs = self.block(0);
+                        let early = self.block(0);
+                        let join = self.block(1 + names.len());
+                        self.terminate(Terminator::Branch {
+                            condition: ge,
+                            yes: rhs,
+                            no: early,
+                        });
+                        self.current = Some(early);
+                        let false_val = self.boolean(false);
+                        self.join_with(join, &names, false_val);
+                        self.current = Some(rhs);
+                        let hi_reg = self.expr(hi)?;
+                        let hi_cmp = self.instruction(Instruction::IntBinOp {
+                            op: if *inclusive {
+                                IntBinOp::Le
+                            } else {
+                                IntBinOp::Lt
+                            },
+                            left: lhs,
+                            right: hi_reg,
+                        });
+                        self.join_with(join, &names, hi_cmp);
+                        Ok(self.join_result(join, &names))
+                    }
+                    (Some(lo), None) => {
+                        let lo_reg = self.expr(lo)?;
+                        Ok(self.instruction(Instruction::IntBinOp {
+                            op: IntBinOp::Ge,
+                            left: lhs,
+                            right: lo_reg,
+                        }))
+                    }
+                    (None, Some(hi)) => {
+                        let hi_reg = self.expr(hi)?;
+                        Ok(self.instruction(Instruction::IntBinOp {
+                            op: if *inclusive {
+                                IntBinOp::Le
+                            } else {
+                                IntBinOp::Lt
+                            },
+                            left: lhs,
+                            right: hi_reg,
+                        }))
+                    }
+                    (None, None) => Ok(self.boolean(true)),
+                }
+            }
+            lang_sema::syntax::InTarget::Expr(target_expr) => {
+                if let (Some(Value::Type(lhs)), Some(Value::Type(rhs))) =
+                    (self.static_expr(value), self.static_expr(*target_expr))
+                {
+                    let matched = match rhs.as_ref() {
+                        ty::Ty::Domain(members) => members.iter().any(|m| m == lhs.as_ref()),
+                        other => lhs.as_ref() == other,
+                    };
+                    return Ok(self.boolean(matched));
+                }
+                let key = self.expr(value)?;
+                let container = self.expr(*target_expr)?;
+                Ok(self.runtime("lrt_map_contains", vec![container, key]))
+            }
+        }
+    }
+
     fn short_circuit(&mut self, left: ExprId, right: ExprId, op: &str) -> Result<Register> {
         if matches!(op, "&&" | "||")
             && let Some(Value::Bool(value)) = self.static_expr(left)
@@ -1379,38 +1467,74 @@ impl Builder<'_, '_> {
                 self.test_pattern(*pattern, value, yes, no)?;
             }
             Pattern::Range {
-                low,
-                high,
+                start,
+                end,
                 inclusive,
-            } => {
-                let lower = self.constant(
-                    &ty::literal(low)
-                        .map_err(|_| self.unsupported(node.span, "invalid range endpoint"))?,
-                    node.span,
-                )?;
-                let upper = self.constant(
-                    &ty::literal(high)
-                        .map_err(|_| self.unsupported(node.span, "invalid range endpoint"))?,
-                    node.span,
-                )?;
-                let low = self.runtime("lrt_ge", vec![value, lower]);
-                let next = self.block(0);
-                self.terminate(Terminator::Branch {
-                    condition: low,
-                    yes: next,
-                    no,
-                });
-                self.current = Some(next);
-                let high = self.runtime(
-                    if *inclusive { "lrt_le" } else { "lrt_lt" },
-                    vec![value, upper],
-                );
-                self.terminate(Terminator::Branch {
-                    condition: high,
-                    yes,
-                    no,
-                });
-            }
+            } => match (*start, *end) {
+                (Some(lo), Some(hi)) => {
+                    let lower = self.expr(lo)?;
+                    let low = self.instruction(Instruction::IntBinOp {
+                        op: IntBinOp::Ge,
+                        left: value,
+                        right: lower,
+                    });
+                    let next = self.block(0);
+                    self.terminate(Terminator::Branch {
+                        condition: low,
+                        yes: next,
+                        no,
+                    });
+                    self.current = Some(next);
+                    let upper = self.expr(hi)?;
+                    let high = self.instruction(Instruction::IntBinOp {
+                        op: if *inclusive {
+                            IntBinOp::Le
+                        } else {
+                            IntBinOp::Lt
+                        },
+                        left: value,
+                        right: upper,
+                    });
+                    self.terminate(Terminator::Branch {
+                        condition: high,
+                        yes,
+                        no,
+                    });
+                }
+                (Some(lo), None) => {
+                    let lower = self.expr(lo)?;
+                    let low = self.instruction(Instruction::IntBinOp {
+                        op: IntBinOp::Ge,
+                        left: value,
+                        right: lower,
+                    });
+                    self.terminate(Terminator::Branch {
+                        condition: low,
+                        yes,
+                        no,
+                    });
+                }
+                (None, Some(hi)) => {
+                    let upper = self.expr(hi)?;
+                    let high = self.instruction(Instruction::IntBinOp {
+                        op: if *inclusive {
+                            IntBinOp::Le
+                        } else {
+                            IntBinOp::Lt
+                        },
+                        left: value,
+                        right: upper,
+                    });
+                    self.terminate(Terminator::Branch {
+                        condition: high,
+                        yes,
+                        no,
+                    });
+                }
+                (None, None) => {
+                    self.terminate(Terminator::Jump(yes, Vec::new()));
+                }
+            },
             _ => return Err(self.unsupported(node.span, "this match pattern")),
         }
         Ok(())
@@ -1524,6 +1648,22 @@ impl Builder<'_, '_> {
                     return None;
                 };
                 Some(Value::Bool((left == right) == (op.value == "==")))
+            }
+            Expr::In {
+                value,
+                target: lang_sema::syntax::InTarget::Expr(target_expr),
+                ..
+            } => {
+                let (Value::Type(lhs), Value::Type(rhs)) =
+                    (self.static_expr(*value)?, self.static_expr(*target_expr)?)
+                else {
+                    return None;
+                };
+                let matched = match rhs.as_ref() {
+                    ty::Ty::Domain(members) => members.iter().any(|m| m == lhs.as_ref()),
+                    other => lhs.as_ref() == other,
+                };
+                Some(Value::Bool(matched))
             }
             Expr::Quote(id) => self
                 .global

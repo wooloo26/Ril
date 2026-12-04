@@ -24,6 +24,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("eff", "eff ${1:Name} {\n    fn ${2:op}(${3}) -> ${4:()}\n}"),
     ("sub", "sub ${1:Name} {\n    $0\n}"),
     ("if", "if ${1:cond} {\n    $0\n}"),
+    ("in", "in(${1:value}, ${2:target})"),
     ("else", "else {\n    $0\n}"),
     ("match", "match ${1:value} {\n    ${2:_} -> $0\n}"),
     ("recur", "recur ${1:0..n} as ${2:i..end} {\n    $0\n}"),

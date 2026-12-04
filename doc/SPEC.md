@@ -399,13 +399,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 26 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 27 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
 as       ctl      defer    eff      else     fn       if
-infer    let      match    meta     mut      new      pkg
-pub      recur    ref      return   sub      type     typeof
-use      var      via      where    with
+in       infer    let      match    meta     mut      new
+pkg      pub      recur    ref      return   sub      type
+typeof   use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
@@ -651,7 +651,7 @@ assert(xs[0] == 10 && table?["ok"] == Some(200) && pair.1 == "one")
 ```
 
 - **Element modes & lengths (`E0356`, `E0323`, `E0815`)**: Unmarked `[]T` / `[K: V]` hold deeply immutable elements. Element modes admit `mut`, `^mut`, `ref`, `via`, or a static `Access` expression (`E0356`; `var` / `Slot` is forbidden on collection elements). Arrays also admit first-class length specifications (`[n]T`, `[mut; n]T`, `[1..]T`, `[..=n]T`, `[Nat]T`), requiring non-negative length bounds (`E0815` negative constant, `E0323` unproved non-negative; `[..hi]T` implies lower bound `0` and requires `hi >= 0`). Must-consume linear values (`ctl(...)` continuations, user-defined `[opaque] linear type`s, and composites transitively containing them) live in plain mode-free containers (`[]L`, `[K: L]`, `.{ f: L }`, or sums) with destructive extraction (`match`, `let`, `recur` with `Array::pop`, `Array::pop_front`, `Array::remove`, `Map::replace`, `Map::remove`, `Map::pop_entry`) while forbidding `var` (`E0532`), member access modes (`E0356`), non-destructive indexing (`xs[i]`, `m?[k]`, `E0548`), `Array::clear`/`Map::clear` and `Map::insert` overwrite (`E0625`), `Set<T>`, and map keys (`E0328`). User-defined linear collections additionally support linear-safe `Map::contains` / `Map::keys` and scoped `ref`/`mut` access inside `recur` loops.
-- **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `In<k, m>`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. `Map::entries`, `Map::keys`, `Map::values`, `Map::each`, `Set::to_array`, and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
+- **Keys, indexing & order (`E0328`, `E0362`)**: Map keys `K` and `Set<T>` elements require structural equality (`E0328`). Direct map reads `m[k]` and compound assignments `m[k] += v` require static key membership (`k |> In<m>`, `if in(k, m)`, `if Map::contains(m, k)`, `if m?[k] != None`, `m[k] = v`, or `In<k, m>`; `E0362` otherwise); safe lookup `m?[k] -> ?V` requires no proof; `m[k] = v` inserts/updates. Lengths and indices have type `int`. `Map::entries`, `Map::keys`, `Map::values`, `Map::each`, `Set::to_array`, and `String::repr` over maps and sets follow deterministic insertion order (updating an existing key preserves position; removing and reinserting appends at the end).
 - **Tuples (`E0312`)**: Zero-element `()` or $\ge 2$ elements `(A, B)`. `(T)` is grouping. Tuple slots are immutable.
 
 ```ebnf
@@ -2087,7 +2087,7 @@ test_patterns()
 | Construction symmetry (`E0120`, `E0314`, `E0349`) | Records and record aliases unpack via `.{ a, b }` (the first `:` inside `.{ ... }` is always the field separator; write `.{ port: p |> PortNum }` to refine a field); sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal/opaque types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation) |
 | Scrutineeless guard `match` (`E0303`, `E0702`) | `match { cond -> e1; let pat = v -> e2; _ -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303`) |
 | Decidable refinement patterns (`E0364`, `E0817`) | `pat: T` and `pat |> Pred` in `match`, `let ... else`, `if let`, and guard-`match` `let` arms test a refinement type at runtime when `Erase(typeof(e)) equiv Erase(T)` (transparent refinement aliases match directly; nominal wrappers require `Name::(...)`). `Decidable(C; T)` admits only $O(1)$ panic-free checks: homogeneous literal/visible-singleton unions, runtime-bounded integer ranges (`0..n_rt`, `1..=65535`), top-level array length checks (`[n_rt]T`, `[1..]T`), and expandable pure side-effect-free refinements satisfying `E0361`. Predicates containing `Pre<...>`, requiring $O(N)$ element scans (such as refined array element types `[](0..n)`), or opaque predicates fail `E0364`; referencing an erased `0`-quantity index fails `E0817` |
-| Or-patterns, ranges, range-binds & slices (`E0346`–`E0349`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Constant range patterns `lo..hi` / `lo..=hi` must be non-empty (`E0348`); range-bind patterns `lo..hi` / `lo..=hi` destructure range initializers in `recur`. `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
+| Or-patterns, ranges, range-binds & slices (`E0346`–`E0349`, `E0409`, `E0548`, `E0817`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Range patterns (`lo..hi`, `lo..=hi`, `lo..`, `..hi`, `..=hi`) match `int` or `f64` against pure, non-consuming bound expressions (`E0409`/`E0548`; erased `0`-quantity indices fail `E0817`; statically constant empty `int` ranges fail `E0348`; `f64` `NaN` never matches). Range-bind patterns `lo..hi` / `lo..=hi` are valid only in `recur` headers to destructure range initializers. `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
 | Exhaustiveness & reachability (`E0303`) | `match` must cover every value — including homogeneous value literal unions (`"GET" \| "POST"`) and DBM-proved residual `unsat` (`E0303`; guarded arms do not contribute coverage). Unreachable arms are flagged by the default `unreachable_match_arm` lint |
 | Modes & linear decomposition (`E0402`, `E0521`, `E0551`, `E0549`) | Value and linear `ctl(...)` binders forbid `ref`/`mut`/`^mut` (`E0402`). Requesting `mut`/`^mut` from immutable/`ref` fails `E0521`; mutable decomposition of immutable tuple/fixed sub-slots fails `E0551`. Prefix mode applies to root and unmodified leaves (`E0412` on `via` without enclosing `via`). Matching or binding a linear `ctl(...)` container destructively consumes the scrutinee (`E0549`) and transfers the inner `ctl(...)` obligation to the pattern binders |
 
@@ -2140,12 +2140,13 @@ LiteralPattern       ::= [ "-" ] NumericPattern | StringLiteral | RawStringLiter
                        | ByteStringLiteral | "true" | "false"
 NumericPattern       ::= IntLiteral | FloatLiteral
 WildcardPattern      ::= "_"
-RangePattern         ::= [ "-" ] IntLiteral ( ".." | "..=" ) [ "-" ] IntLiteral
+RangePattern         ::= BitwiseOrExpr ( ".." | "..=" ) [ BitwiseOrExpr ]
+                       | ( ".." | "..=" ) BitwiseOrExpr
 ```
 
 ### Flow-Sensitive Type Narrowing
 
-Conditions using `== None`, `!= None`, `!`, `&&`, `||`, singleton `bool` return predicates (`-> In<k, m>`, `-> (expr)`), decidable refinement patterns, and early-exit `if` / `recur` / guard `match` checks narrow `?T` bindings, field paths, and numeric/length/membership facts in-place across subsequent guarded paths:
+Conditions using `== None`, `!= None`, `!`, `&&`, `||`, `let`-chains (`if let Some(a) = x && a > 0 && let Ok(b) = f(a)`), `in(x, target)` (or `x |> in(target)`), singleton `bool` return predicates (`-> In<k, m>`, `-> (expr)`), decidable refinement patterns, and early-exit `if` / `recur` / guard `match` checks narrow `?T` bindings, field paths, closed type-set domains (`meta if in(<T>, <Orderable>)`), and numeric/length/membership facts in-place across subsequent guarded paths:
 
 ```ril
 type Cell = .{ var val: ?int }
@@ -3465,7 +3466,7 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`; erased static-layer equivalent is `Len<xs>`) |
 | `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
 | `derive` | `pub fn derive<T \|> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0607`, `E0616`) |
-| `Len` / `Pre` / `In` (`std/core`) | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pub type In<key: KeyType<C>, c: C, C> -> bool` | Static layer (Exit B, erased; `E0810` in runtime expressions): the three irreducible erased built-in type functions for symbolic length, call-entry state, and map/set membership |
+| `Len` / `Pre` / `In` (`std/core`) & `in(...)` | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pub type In<key: KeyType<C>, c: C, C> -> bool` | Static layer (Exit B, erased; `E0810` in runtime expressions): the three irreducible erased built-in type functions for symbolic length, call-entry state, and `Map`/`Set`/range (`In<x, lo..hi>`, `In<x, lo..=hi>`) membership. The keyword special form `in(x, target)` (and pipeline sugar `x |> in(target)`) is the runtime/`meta` dual of `In<x, target>`, testing `O(1)` membership in `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set`/`Derived` (read-only observation), and `meta` closed type-sets (`in(<T>, <Orderable>)`, with `meta if` domain narrowing); `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden |
 | `Ctl::unwind` (`std/core`) | `pub fn unwind<T>(k: T) -> ()` | Runtime (exported via `pub sub Ctl` in `std/core` and prelude `Ctl`): synchronously unwinds `ctl(...)` continuation `k`'s armed `defer` stack frames LIFO and returns `()` (`E0810` in static eval; `E0301` on non-`ctl(...)`; `no_ctl`, legal inside `defer`; charges residual `&S`, `@io`, and `fn`-op `@Eff` labels) |
 | `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
 | `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |

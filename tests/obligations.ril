@@ -2777,3 +2777,74 @@ fn bad_div_in_else(a: int, opt: ?int) -> int {
         -- ^ E0361
     }
 }
+
+-- @case in_and_dynamic_range_proofs_and_static_duality compile-pass
+fn need_finite(x: f64 |> Finite) -> f64 { x }
+
+fn get_via_in_guard(xs: []int, i |> In<0..Len<xs>>) -> int {
+    xs[i]
+}
+
+fn get_via_in_where(xs: []int, i: int) -> int
+where
+    In<i, 0..Len<xs>>
+{
+    xs[i]
+}
+
+fn unit_float_is_finite(x |> In<0.0..=1.0>) -> f64 |> Finite {
+    x
+}
+
+fn narrow_with_in_expr(xs: []int, m: [str: int], i: int, k: str, f: f64) -> int {
+    let a = if in(i, 0..len(xs)) { xs[i] } else { 0 }
+    let b = if in(k, m) { m[k] } else { 0 }
+    let _ = if in(f, 0.0..=1.0) { need_finite(f) } else { 0.0 }
+    let c = match i {
+        0..len(xs) -> xs[i]
+        _ -> 0
+    }
+    a + b + c
+}
+
+-- @case in_inclusive_off_by_one_rejected_e0362 compile-fail E0362
+fn bad_off_by_one(xs: []int, i: int) -> int {
+    if in(i, 0..=len(xs)) {
+        xs[i]
+        -- ^ E0362
+    } else {
+        0
+    }
+}
+
+-- @case in_array_rejected_e0301 compile-fail E0301
+fn bad_arr(xs: []int, x: int) -> bool {
+    in(x, xs)
+    --    ^ E0301
+}
+
+-- @case in_str_rejected_e0301 compile-fail E0301
+fn bad_str(s: str) -> bool {
+    in("a", s)
+    --      ^ E0301
+}
+
+-- @case dynamic_range_pattern_erased_index_rejected_e0817 compile-fail E0817
+fn bad_erased(xs: [n]int, x: int) -> int {
+    match x {
+        0..n -> 1
+        -- ^ E0817
+        _ -> 0
+    }
+}
+
+-- @case dynamic_range_pattern_impure_bound_rejected_e0409 compile-fail E0409
+eff Tick { fn next() -> int }
+
+fn bad_impure(x: int) @Tick -> int {
+    match x {
+        0..Tick::next() -> 1
+        -- ^ E0409
+        _ -> 0
+    }
+}

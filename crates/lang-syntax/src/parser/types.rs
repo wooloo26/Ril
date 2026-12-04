@@ -914,6 +914,10 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn range_bound_expr(&mut self) -> Result<ExprId> {
+        self.static_bitxor()
+    }
+
     fn static_bitxor(&mut self) -> Result<ExprId> {
         let mut lhs = self.static_bitand()?;
         while self.is("^") {
@@ -1081,6 +1085,10 @@ impl Parser<'_> {
             self.skip_lines();
             self.close(")")?;
             return Ok(self.ast.add_group(start.join(self.last), inner));
+        }
+        if self.is("in") {
+            let node = self.in_expr()?;
+            return Ok(self.ast.add_expr(start.join(self.last), node));
         }
         if matches!(
             self.current().kind,
@@ -1532,19 +1540,42 @@ impl Parser<'_> {
         }
         (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
         self.delimiters.truncate(checkpoint.3);
-        let value = self.expression(
-            1,
-            ExprContext {
-                angle: true,
-                ..ExprContext::default()
-            },
-        )?;
+        let value = if matches!(self.text(), ".." | "..=") {
+            let op_tok = self.bump();
+            let inclusive = op_tok.text(self.file) == "..=";
+            self.skip_lines();
+            let end = self.expression(
+                8,
+                ExprContext {
+                    angle: true,
+                    ..ExprContext::default()
+                },
+            )?;
+            self.ast.add_expr(
+                op_tok.span.join(self.last),
+                Expr::Range {
+                    start: None,
+                    end: Some(end),
+                    inclusive,
+                },
+            )
+        } else {
+            self.expression(
+                1,
+                ExprContext {
+                    angle: true,
+                    allow_range: true,
+                    in_range: true,
+                    ..ExprContext::default()
+                },
+            )?
+        };
         Ok(GenericArg::Value(value))
     }
 
     fn is_likely_value_expr_type(&self, id: TypeId) -> bool {
         match &self.ast.ty(id).value {
-            Type::Literal(_) | Type::StaticExpr(_) => true,
+            Type::Literal(_) | Type::StaticExpr(_) | Type::Range { .. } => true,
             Type::Named(path) => path.segments.last().is_some_and(|seg| {
                 seg.name.value.starts_with(|c: char| c.is_ascii_lowercase())
                     && !crate::lexer::PRIMITIVES.contains(&seg.name.value.as_str())

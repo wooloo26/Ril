@@ -198,10 +198,11 @@ impl Checker<'_> {
                 self.error(
                     Code::E0301,
                     span,
-                    "range syntax '..' / '..=' is only valid in 'for' loops, slices, and match patterns",
+                    "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
                 );
                 Ty::Unknown
             }
+            Expr::In { value, target, .. } => self.check_in_expr(env, *value, target, span),
             Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, span),
             Expr::Wrap { path, args } => self.wrap(env, path, args, expected, span),
             Expr::Record { name, fields } => {
@@ -1252,6 +1253,172 @@ impl Checker<'_> {
                 span,
                 format!("operator does not accept {}", actual.display(self.hir)),
             );
+        }
+    }
+
+    fn check_in_expr(
+        &mut self,
+        env: &mut Env,
+        value: ExprId,
+        target: &syntax::InTarget,
+        span: Span,
+    ) -> Ty {
+        match target {
+            syntax::InTarget::Range { start, end, .. } => {
+                let val_ty = self.expr(env, value, None);
+                let val_base = self.normalize(&val_ty).erased_base();
+                let elem_ty = match val_base {
+                    Ty::Int => Ty::Int,
+                    Ty::F64 => Ty::F64,
+                    Ty::Unknown | Ty::Never | Ty::Infer(_) => {
+                        let inferred = start
+                            .or(*end)
+                            .map(|b| self.expr(env, b, None))
+                            .map(|t| self.normalize(&t).erased_base());
+                        let chosen = match inferred {
+                            Some(Ty::F64) => Ty::F64,
+                            _ => Ty::Int,
+                        };
+                        self.require(env, self.ast(env.file).expr(value).span, &val_ty, &chosen);
+                        chosen
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0327,
+                            self.ast(env.file).expr(value).span,
+                            format!(
+                                "'in(value, range)' requires int or f64, found {}",
+                                val_ty.display(self.hir)
+                            ),
+                        );
+                        Ty::Int
+                    }
+                };
+                for &bound in start.iter().chain(end) {
+                    self.expect(env, bound, &elem_ty);
+                }
+                Ty::Bool
+            }
+            syntax::InTarget::Expr(target_expr) => {
+                let target_ty = self.expr(env, *target_expr, None);
+                let mut norm_target = self.normalize(&target_ty).erased_base();
+                while let Ty::Draft(inner) = norm_target {
+                    norm_target = self.normalize(&inner).erased_base();
+                }
+                match norm_target {
+                    Ty::Map(key_ty, _) => {
+                        self.expect(env, value, &key_ty);
+                    }
+                    Ty::Adt(adt)
+                        if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Set) =>
+                    {
+                        if let Some(super::GenericValue::Type(elem_ty)) = adt.arguments.first() {
+                            self.expect(env, value, elem_ty);
+                        } else {
+                            let _ = self.expr(env, value, None);
+                        }
+                    }
+                    Ty::TypeValue(_) => {
+                        if env.phase == Phase::Runtime {
+                            self.error(
+                                Code::E0816,
+                                span,
+                                "type-set membership 'in(<T>, <TypeSet>)' requires 'meta' or 'meta if'",
+                            );
+                        }
+                        let val_ty = self.expr(env, value, None);
+                        let val_norm = self.normalize(&val_ty).erased_base();
+                        if !matches!(val_norm, Ty::TypeValue(_) | Ty::Unknown | Ty::Never) {
+                            self.error(
+                                Code::E0301,
+                                self.ast(env.file).expr(value).span,
+                                "first argument to type-set 'in(...)' must be a static type value '<T>'",
+                            );
+                        }
+                    }
+                    Ty::Unknown | Ty::Never => {
+                        let _ = self.expr(env, value, None);
+                    }
+                    other => {
+                        let _ = self.expr(env, value, None);
+                        self.error(
+                            Code::E0301,
+                            self.ast(env.file).expr(*target_expr).span,
+                            format!(
+                                "'in(value, target)' requires a numeric range, Map, Set, or meta type set, found {}",
+                                other.display(self.hir)
+                            ),
+                        );
+                    }
+                }
+                Ty::Bool
+            }
+        }
+    }
+
+    fn narrow_meta_in_domain(&self, env: &mut Env, expr: ExprId, truth: bool) {
+        let ast = self.ast(env.file);
+        match &ast.expr(expr).value {
+            Expr::Unary { op, value } if op.value == "!" => {
+                self.narrow_meta_in_domain(env, *value, !truth);
+            }
+            Expr::In {
+                value,
+                target: syntax::InTarget::Expr(target_expr),
+                ..
+            } => {
+                let val_span = ast.expr(*value).span;
+                let target_span = ast.expr(*target_expr).span;
+                let Some(Ty::TypeValue(Some(lhs_ty))) =
+                    self.types.get(&val_span).map(|t| self.normalize(t))
+                else {
+                    return;
+                };
+                let Ty::Param(param_id) = self.normalize(&lhs_ty) else {
+                    return;
+                };
+                let Some(Ty::TypeValue(Some(rhs_ty))) =
+                    self.types.get(&target_span).map(|t| self.normalize(t))
+                else {
+                    return;
+                };
+                let rhs_members: Vec<Ty> = match self.normalize(&rhs_ty) {
+                    Ty::Domain(ms) => ms,
+                    other => vec![other],
+                };
+                if truth {
+                    let narrowed = if let Some(existing) = env.domains.get(&param_id) {
+                        existing
+                            .iter()
+                            .filter(|m| rhs_members.contains(m))
+                            .cloned()
+                            .collect()
+                    } else {
+                        rhs_members
+                    };
+                    if let [only] = narrowed.as_slice() {
+                        env.generics
+                            .insert(param_id, super::GenericValue::Type(only.clone()));
+                    }
+                    if !narrowed.is_empty() {
+                        env.domains.insert(param_id, narrowed);
+                    }
+                } else if let Some(existing) = env.domains.get(&param_id) {
+                    let narrowed: Vec<Ty> = existing
+                        .iter()
+                        .filter(|m| !rhs_members.contains(m))
+                        .cloned()
+                        .collect();
+                    if let [only] = narrowed.as_slice() {
+                        env.generics
+                            .insert(param_id, super::GenericValue::Type(only.clone()));
+                    }
+                    if !narrowed.is_empty() {
+                        env.domains.insert(param_id, narrowed);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2973,6 +3140,8 @@ impl Checker<'_> {
                             expected: false,
                         });
                     }
+                    self.narrow_meta_in_domain(&mut yes_env, test, true);
+                    self.narrow_meta_in_domain(&mut no_env, test, false);
                 }
                 Err(failure) => {
                     let diag = failure.diagnostic(self.ast(env.file).expr(test).span);

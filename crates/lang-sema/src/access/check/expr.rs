@@ -842,6 +842,20 @@ impl Analyzer<'_> {
                 }
                 Datum::default()
             }
+            Expr::In { value, target, .. } => {
+                self.expr(ctx, ledger, *value);
+                match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        for &id in start.iter().chain(end) {
+                            self.expr(ctx, ledger, id);
+                        }
+                    }
+                    lang_syntax::syntax::InTarget::Expr(target_expr) => {
+                        self.expr(ctx, ledger, *target_expr);
+                    }
+                }
+                Datum::default()
+            }
             Expr::Meta(inner) => {
                 let mut meta_ctx = Context::new(span);
                 meta_ctx.file = ctx.file;

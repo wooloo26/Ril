@@ -1,8 +1,8 @@
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        Argument, Condition, ConditionItem, Expr, ExprId, Literal, LiteralKind, MatchArm, Member,
-        Mode, RecurArg, RecurInit, StringPart, Transfer, ValueField,
+        Argument, Condition, ConditionItem, Expr, ExprId, InTarget, Literal, LiteralKind, MatchArm,
+        Member, Mode, RecurArg, RecurInit, StringPart, Transfer, ValueField,
     },
 };
 use lang_source::diag::Code;
@@ -14,6 +14,7 @@ pub(super) struct ExprContext {
     pub angle: bool,
     pub stop_at_as: bool,
     pub allow_range: bool,
+    pub in_range: bool,
     pub slice: bool,
 }
 
@@ -110,27 +111,51 @@ impl Parser<'_> {
                 },
                 "|>" => {
                     let (mode, mode_span) = self.mode_spanned(ARGUMENT);
-                    let target = self.atom(context)?;
-                    let target = self.postfix(target, false, context)?;
-                    let propagate = self.eat("?");
-                    Expr::Pipeline {
-                        value: left,
-                        pipe_span: token.span,
-                        mode,
-                        mode_span,
-                        target,
-                        propagate,
+                    if self.is("in") {
+                        if mode != Mode::Plain {
+                            return Err(self.error(
+                                Code::E0120,
+                                mode_span.unwrap_or(self.current().span),
+                                "piped 'in(...)' does not accept an access mode modifier",
+                            ));
+                        }
+                        self.in_expr_piped(left, token.span)?
+                    } else {
+                        let target = self.atom(context)?;
+                        let target = self.postfix(target, false, context)?;
+                        let propagate = self.eat("?");
+                        Expr::Pipeline {
+                            value: left,
+                            pipe_span: token.span,
+                            mode,
+                            mode_span,
+                            target,
+                            propagate,
+                        }
                     }
                 }
                 ".." | "..=" => {
-                    if !context.allow_range && !context.slice {
+                    if !context.allow_range && !context.slice && !context.in_range {
                         return Err(self.error(
                             Code::E0120,
                             token.span,
-                            "range syntax '..' / '..=' is only valid in 'recur' loops, slices, and match patterns",
+                            "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
                         ));
                     }
-                    let end = if context.slice && self.is("]") {
+                    let inclusive = op.value == "..=";
+                    let at_open_end = (context.slice && self.is("]"))
+                        || (context.in_range
+                            && (self.is(")")
+                                || self.is(",")
+                                || (context.angle && (self.at_end(">") || self.is("->")))));
+                    let end = if at_open_end {
+                        if inclusive && !context.slice {
+                            return Err(self.error(
+                                Code::E0120,
+                                token.span,
+                                "inclusive range '..=' requires an upper bound",
+                            ));
+                        }
                         None
                     } else {
                         Some(self.expression(power + 1, context)?)
@@ -138,7 +163,7 @@ impl Parser<'_> {
                     Expr::Range {
                         start: Some(left),
                         end,
-                        inclusive: op.value == "..=",
+                        inclusive,
                     }
                 }
                 _ => {
@@ -368,6 +393,7 @@ impl Parser<'_> {
                 self.match_expr(true)?
             }
             "if" => self.if_expr(false, context)?,
+            "in" => self.in_expr()?,
             "recur" => {
                 self.bump();
                 if self.tight("(") {
@@ -422,7 +448,7 @@ impl Parser<'_> {
                             }
                             self.require("as")?;
                             self.skip_lines();
-                            let pattern = self.pattern_with(true, true)?;
+                            let pattern = self.pattern_for_recur()?;
                             if let Some(var_span) = Self::pattern_var_span(&self.ast, pattern) {
                                 return Err(self.error(
                                     Code::E0120,
@@ -559,6 +585,102 @@ impl Parser<'_> {
             },
         };
         Ok(self.ast.add_expr(start.join(self.last), expression))
+    }
+
+    pub(super) fn in_expr(&mut self) -> Result<Expr> {
+        self.bump();
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "'in' requires tightly attached '(' as 'in(value, target)'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let value = self.expr()?;
+        self.skip_lines();
+        self.require(",")?;
+        self.skip_lines();
+        let target = self.parse_in_target()?;
+        self.skip_lines();
+        let _ = self.eat(",");
+        self.skip_lines();
+        self.close(")")?;
+        Ok(Expr::In {
+            value,
+            target,
+            pipe_span: None,
+        })
+    }
+
+    fn in_expr_piped(&mut self, value: ExprId, pipe_span: lang_source::span::Span) -> Result<Expr> {
+        self.bump();
+        if !self.tight("(") {
+            return Err(self.error(
+                Code::E0120,
+                self.current().span,
+                "piped 'in' requires tightly attached '(' as 'value |> in(target)'",
+            ));
+        }
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let target = self.parse_in_target()?;
+        self.skip_lines();
+        let _ = self.eat(",");
+        self.skip_lines();
+        self.close(")")?;
+        Ok(Expr::In {
+            value,
+            target,
+            pipe_span: Some(pipe_span),
+        })
+    }
+
+    fn parse_in_target(&mut self) -> Result<InTarget> {
+        if matches!(self.text(), ".." | "..=") {
+            let op_tok = self.bump();
+            let inclusive = op_tok.text(self.file) == "..=";
+            self.skip_lines();
+            if self.is(")") || self.is(",") {
+                return Err(self.error(
+                    Code::E0120,
+                    op_tok.span,
+                    "range target requires at least one bound",
+                ));
+            }
+            let end = self.expression(RANGE + 1, ExprContext::default())?;
+            return Ok(InTarget::Range {
+                start: None,
+                end: Some(end),
+                inclusive,
+                span: op_tok.span.join(self.last),
+            });
+        }
+        let expr = self.expression(
+            1,
+            ExprContext {
+                allow_range: true,
+                in_range: true,
+                ..ExprContext::default()
+            },
+        )?;
+        let node = self.ast.expr(expr);
+        if let Expr::Range {
+            start,
+            end,
+            inclusive,
+        } = node.value
+        {
+            Ok(InTarget::Range {
+                start,
+                end,
+                inclusive,
+                span: node.span,
+            })
+        } else {
+            Ok(InTarget::Expr(expr))
+        }
     }
 
     fn if_expr(&mut self, is_meta: bool, _context: ExprContext) -> Result<Expr> {

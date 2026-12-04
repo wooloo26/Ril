@@ -841,6 +841,19 @@ fn collect_ctl_handlers_expr(
             collect_ctl_handlers_expr(typed, ast, *left, out);
             collect_ctl_handlers_expr(typed, ast, *right, out);
         }
+        Expr::In { value, target, .. } => {
+            collect_ctl_handlers_expr(typed, ast, *value, out);
+            match target {
+                lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                    for &b in start.iter().chain(end) {
+                        collect_ctl_handlers_expr(typed, ast, b, out);
+                    }
+                }
+                lang_syntax::syntax::InTarget::Expr(t) => {
+                    collect_ctl_handlers_expr(typed, ast, *t, out);
+                }
+            }
+        }
         Expr::Unary { value, .. }
         | Expr::Cast { value, .. }
         | Expr::Raw(value)

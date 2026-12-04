@@ -453,6 +453,30 @@ impl Checker<'_> {
             obligations.open_effects || (!env.open_effects_seen && local.open_effects_seen);
         let direct_open_effects = obligations.direct_open_effects
             || (!open_effects && !env.direct_open_effects_seen && local.direct_open_effects_seen);
+        let mut mv = HashSet::new();
+        let mut rc = HashSet::new();
+        let mut ho = false;
+        self.collect_loop_mutations(&local, body, &mut mv, &mut rc, &mut ho);
+        let is_outer_live = |id: &lang_hir::DefinitionId| {
+            self.live.contains(id) && {
+                let s = self.hir.definition(*id).name.span;
+                !(s.file == span.file && s.start >= span.start && s.end <= span.end)
+            }
+        };
+        let body_span = self.ast(env.file).expr(body).span;
+        let mutates_outer = mv.iter().any(is_outer_live)
+            || rc.iter().any(is_outer_live)
+            || (ho
+                && self
+                    .hir
+                    .references_within(body_span)
+                    .into_iter()
+                    .any(|(_, id)| is_outer_live(&id)));
+        let state = if mutates_outer {
+            vec!["up".to_string()]
+        } else {
+            Vec::new()
+        };
         Ty::Callable(Arc::new(Callable {
             parameters,
             result,
@@ -461,6 +485,7 @@ impl Checker<'_> {
             effect_infers: Vec::new(),
             open_effects,
             direct_open_effects,
+            state,
             preconditions: closure_preconditions,
             postconditions: closure_postconditions,
             ..unknown_callable()

@@ -198,6 +198,28 @@ impl Checker<'_> {
                 member: syntax::Member::Name(_) | syntax::Member::Index(_),
                 safe: false,
             } => self.validate_static_proof_arg_expr(file, *base),
+            syntax::Expr::Range { start, end, .. } => {
+                if start.is_none() && end.is_none() {
+                    self.error(
+                        Code::E0120,
+                        node.span,
+                        "bare '..' is not a valid range in static proof",
+                    );
+                    return false;
+                }
+                let mut ok = true;
+                if let Some(lo) = start
+                    && !self.validate_static_proof_arg_expr(file, *lo)
+                {
+                    ok = false;
+                }
+                if let Some(hi) = end
+                    && !self.validate_static_proof_arg_expr(file, *hi)
+                {
+                    ok = false;
+                }
+                ok
+            }
             syntax::Expr::Call { callee, args, .. } => {
                 let callee_expr = self.ast(file).expr(*callee);
                 let callee_ok = if let syntax::Expr::Path(path) = &callee_expr.value
@@ -242,6 +264,65 @@ impl Checker<'_> {
         }
     }
 
+    fn infer_range_proof_elem_ty(
+        &mut self,
+        env: &Env,
+        start: Option<syntax::ExprId>,
+        end: Option<syntax::ExprId>,
+        hint: Option<&Ty>,
+    ) -> Ty {
+        if let Some(h) = hint {
+            match self.normalize(h).erased_base() {
+                Ty::F64 => return Ty::F64,
+                Ty::Int => return Ty::Int,
+                _ => {}
+            }
+        }
+        let mut probe_env = env.clone();
+        probe_env.phase = Phase::TypeEval;
+        probe_env.shadow = true;
+        let saved = self.diagnostics.len();
+        for bound in start.into_iter().chain(end) {
+            let ty = self.expr(&mut probe_env, bound, None).erased_base();
+            if ty == Ty::F64 {
+                self.diagnostics.truncate(saved);
+                return Ty::F64;
+            }
+            if ty == Ty::Int {
+                self.diagnostics.truncate(saved);
+                return Ty::Int;
+            }
+        }
+        self.diagnostics.truncate(saved);
+        Ty::Int
+    }
+
+    fn check_range_proof_bounds(
+        &mut self,
+        env: &Env,
+        range_expr: syntax::ExprId,
+        start: Option<syntax::ExprId>,
+        end: Option<syntax::ExprId>,
+        elem_ty: &Ty,
+    ) {
+        self.validate_static_proof_arg_expr(env.file, range_expr);
+        for bound in start.into_iter().chain(end) {
+            let bound_span = self.ast(env.file).expr(bound).span;
+            let mut arg_env = env.clone();
+            arg_env.phase = Phase::TypeEval;
+            arg_env.shadow = true;
+            arg_env.clear_effects_seen();
+            let _ = self.expect(&mut arg_env, bound, elem_ty);
+            if arg_env.has_effects_seen() {
+                self.error(
+                    Code::E0409,
+                    bound_span,
+                    "static proof argument expression must be pure",
+                );
+            }
+        }
+    }
+
     pub(in crate::ty) fn check_static_proof_args(
         &mut self,
         env: &mut Env,
@@ -250,6 +331,16 @@ impl Checker<'_> {
         span: Span,
         subject: &Ty,
     ) {
+        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::HasKey)
+            && let [GenericArg::Value(range_expr)] = angle_args
+            && let syntax::Expr::Range { start, end, .. } =
+                self.ast(env.file).expr(*range_expr).value
+        {
+            let elem_ty = self.infer_range_proof_elem_ty(env, start, end, Some(subject));
+            self.require(env, span, subject, &elem_ty);
+            self.check_range_proof_bounds(env, *range_expr, start, end, &elem_ty);
+            return;
+        }
         let def = self.hir.definition(id);
         let Some(stmt) = def.stmt else { return };
         let def_file = def.name.span.file;
@@ -454,6 +545,37 @@ impl Checker<'_> {
             return;
         };
         let span = path.span;
+        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::HasKey) {
+            let angle_args: Vec<GenericArg> = path
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if let [GenericArg::Value(key_expr), GenericArg::Value(range_expr)] =
+                angle_args.as_slice()
+                && let syntax::Expr::Range { start, end, .. } =
+                    self.ast(env.file).expr(*range_expr).value
+            {
+                self.validate_static_proof_arg_expr(env.file, *key_expr);
+                let key_span = self.ast(env.file).expr(*key_expr).span;
+                let mut key_env = env.clone();
+                key_env.phase = Phase::TypeEval;
+                key_env.shadow = true;
+                key_env.clear_effects_seen();
+                let key_ty = self.expr(&mut key_env, *key_expr, None);
+                if key_env.has_effects_seen() {
+                    self.error(
+                        Code::E0409,
+                        key_span,
+                        "static proof argument expression must be pure",
+                    );
+                }
+                let elem_ty = self.infer_range_proof_elem_ty(env, start, end, Some(&key_ty));
+                self.require(env, key_span, &key_ty, &elem_ty);
+                self.check_range_proof_bounds(env, *range_expr, start, end, &elem_ty);
+                return;
+            }
+        }
         let def = self.hir.definition(id);
         let Some(stmt) = def.stmt else { return };
         let def_file = def.name.span.file;
@@ -1483,6 +1605,13 @@ impl Checker<'_> {
             return None;
         }
         let result = (|| {
+            if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::HasKey)
+                && let [GenericArg::Value(range_expr)] = angle_args
+                && let syntax::Expr::Range { start, end, .. } =
+                    self.ast(env.file).expr(*range_expr).value
+            {
+                return Some(self.infer_range_proof_elem_ty(env, start, end, None));
+            }
             let def = self.hir.definition(id);
             let stmt = def.stmt?;
             let def_file = def.name.span.file;

@@ -1118,7 +1118,9 @@ impl Parser<'_> {
             };
             self.ast.add_pattern(name.span, kind)
         } else {
-            if matches!(self.current().kind, Kind::Word(Word::Constant)) {
+            if matches!(self.current().kind, Kind::Word(Word::Constant))
+                && !self.lookahead_is_range_pattern()
+            {
                 return Err(self.error(
                     Code::E0101,
                     self.current().span,
