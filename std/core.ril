@@ -139,6 +139,12 @@ pub type NonNaN = \x: f64 -> x == x
 -- Static predicate that `x` is finite, i.e. neither NaN nor ±Infinity (`(x - x) == 0.0`).
 pub type Finite = \x: f64 -> (x - x) == 0.0
 
+-- Bi-conditional finiteness postcondition on a `bool` result: `ok == Finite<x>`.
+pub type IffFinite = \ok: bool, x: f64 -> if ok { Finite<x> } else { !Finite<x> }
+
+-- Bi-conditional NaN postcondition on a `bool` result: `ok == !NonNaN<x>`.
+pub type IffNaN = \ok: bool, x: f64 -> if ok { !NonNaN<x> } else { NonNaN<x> }
+
 -- Static predicate that `x` is non-NaN and non-zero.
 pub type NonZeroF = \x: f64 -> NonNaN<x> && x != 0.0
 
@@ -191,7 +197,10 @@ pub fn panic(message: str) -> never
 
 -- Dual-phase assertion that calls `panic(message)` (or fails static evaluation with `E0830`)
 -- when `condition` is `false`.
-pub fn assert(condition: bool, message: str = "assertion failed") -> () {
+pub fn assert(condition: bool, message: str = "assertion failed") -> ()
+where
+    -> (condition)
+{
     if !condition {
         panic(message)
     }

@@ -1,6 +1,6 @@
 -- Standard Math module: pure dual-phase `f64` constants, IEEE-754 primitives, and helpers.
 
-use std/core::Ordering
+use std/core::(IffFinite, IffNaN, Ordering)
 
 -- Ratio of a circle's circumference to its diameter (π).
 pub meta let PI: f64 = 3.141592653589793
@@ -45,7 +45,7 @@ pub fn tan(x: f64) -> f64
 pub fn atan2(y: f64, x: f64) -> f64
 
 -- Reports whether `x` is IEEE-754 `NaN`.
-pub fn is_nan(x: f64) -> bool {
+pub fn is_nan(x: f64) -> |> IffNaN<x> {
     x != x
 }
 
@@ -55,7 +55,7 @@ pub fn is_infinite(x: f64) -> bool {
 }
 
 -- Reports whether `x` is neither `NaN` nor infinite.
-pub fn is_finite(x: f64) -> bool {
+pub fn is_finite(x: f64) -> |> IffFinite<x> {
     (x - x) == 0.0
 }
 

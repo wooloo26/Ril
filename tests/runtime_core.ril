@@ -2323,3 +2323,52 @@ fn main() -> () {
     assert(band_check(7, 5) == 2)
     assert(band_check(-2, 5) == 0)
 }
+
+-- @case batch_d_selfhosted_stdlib_and_mir_generalizations run-pass backend=both
+eff Ask {
+    ctl get(n: int) -> int
+}
+
+fn require_true(ok: bool) -> ()
+where
+    -> (ok)
+{
+    if !ok {
+        panic("precondition failed")
+    }
+}
+
+fn use_user_assert_and_math(x: int, a: f64, b: f64) -> int {
+    require_true(x > 0)
+    let q = 100 / x
+    let bonus = if Math::is_finite(a) && !Math::is_nan(b) {
+        let _: f64 |> Finite = a
+        let _: f64 |> NonNaN = b
+        1
+    } else {
+        0
+    }
+    q + bonus
+}
+
+fn ctl_pipeline_and_guard_match() -> int {
+    with ctl Ask::get = \n, k -> match {
+        n > 0 -> (n * 10) |> k
+        _ -> 0 |> k
+    }
+    Ask::get(3) + Ask::get(-1)
+}
+
+fn main() -> () {
+    assert(use_user_assert_and_math(4, 1.5, 2.5) == 26)
+    let mut xs = [1, 3, 4]
+    Array::insert(mut xs, 1, 2)
+    Array::insert(mut xs, 0, 0)
+    Array::insert(mut xs, 5, 5)
+    assert(xs == [0, 1, 2, 3, 4, 5])
+    let m = ["k": 42]
+    assert(Map::contains(m, "k") && !Map::contains(m, "z"))
+    let repr_fn = String::repr<int>
+    assert(repr_fn(42) == "42")
+    assert(ctl_pipeline_and_guard_match() == 30)
+}

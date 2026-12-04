@@ -805,6 +805,13 @@ impl Checker<'_> {
                     }
                     return *result;
                 }
+                if matches!(
+                    self.hir.definition(id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                ) {
+                    let generic = self.call_argument_types(env, id, &seg.arguments, path.span);
+                    return substitute(&ty, &generic);
+                }
             }
             ty
         } else {
@@ -1098,7 +1105,15 @@ impl Checker<'_> {
         let b = self.expr(env, right, right_expected);
         env.staging_gates.truncate(gate_depth);
         if let Some(saved) = saved_refinements {
+            let mut merged_call_proofs = saved.call_proofs.clone();
+            merged_call_proofs.extend(
+                env.refinements
+                    .call_proofs
+                    .iter()
+                    .map(|(k, v)| (*k, v.clone())),
+            );
             env.refinements = self.merge_refinement_states(&saved, &env.refinements);
+            env.refinements.call_proofs = merged_call_proofs;
         }
         let b = self.normalize(&b);
         if !assignment

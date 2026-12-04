@@ -22,7 +22,9 @@ pub fn pop_entry<K, V>(mut map: [K: via V]) -> new ?(K, V)
 
 -- Reports whether `map` contains an entry for `key`.
 -- Supports maps holding must-consume values without copying or projecting entries.
-pub fn contains<K, V>(via map: [K: via V], key: K) -> |> IffIn<key, map>
+pub fn contains<K, V>(via map: [K: via V], key: K) -> |> IffIn<key, map> {
+    in(key, map)
+}
 
 -- Returns a new array of all keys in `map` in insertion order.
 -- Supports maps holding must-consume values without copying or projecting entries.

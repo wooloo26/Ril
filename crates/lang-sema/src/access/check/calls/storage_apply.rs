@@ -154,6 +154,24 @@ impl<'program> Analyzer<'program> {
             } else {
                 member.clone()
             };
+            if parent.is_empty()
+                && ctx.reachable
+                && let Some(schema) = self.schema_member(ty, &coordinate)
+                && schema.mode.mode == Mode::Mut
+                && !self.program.is_must_consume(&schema.ty)
+                && !stored.environments.is_empty()
+                && stored
+                    .members
+                    .values()
+                    .flat_map(Datum::origins)
+                    .any(|origin| origin.mode == Access::Shared)
+            {
+                self.error(
+                    Code::E0510,
+                    entry.span,
+                    "a closure capturing a shared writer requires a '^mut' member",
+                );
+            }
             let place = value.slot_projection(coordinate);
             applied &= self.apply_storage_member(
                 ctx,

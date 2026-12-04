@@ -1006,20 +1006,15 @@ impl Checker<'_> {
             return Ty::Unknown;
         };
         let def = self.hir.definition(definition);
-        let adt_kind = match kind {
-            StdType::PanicReport | StdType::Set => AdtKind::Opaque,
-            _ => AdtKind::Sum,
-        };
-        let pkg_opaque = def.stmt.is_some_and(|stmt| {
-            matches!(
-                &self.ast(def.name.span.file).stmt(stmt).value.kind,
-                StmtKind::Type(decl) if decl.pkg_opaque
-            )
-        });
+        if let Some(stmt) = def.stmt
+            && let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind
+        {
+            return self.adt(definition, decl, arguments);
+        }
         Ty::Adt(Arc::new(Adt {
             definition,
-            kind: adt_kind,
-            pkg_opaque,
+            kind: AdtKind::Sum,
+            pkg_opaque: false,
             is_linear: false,
             defining_scope: def.scope,
             visibility: def.visibility,

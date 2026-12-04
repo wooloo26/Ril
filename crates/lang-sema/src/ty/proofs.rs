@@ -2844,13 +2844,24 @@ impl Checker<'_> {
 
     fn return_static_proofs(
         &self,
-        _file: FileId,
+        file: FileId,
         sig: &syntax::Signature,
     ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
         for guard in &sig.guards {
             if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
                 out.push((tf_id, extra, guard.span));
+            }
+        }
+        if let Some(res_ty) = sig.result
+            && let syntax::Type::Refined(_, preds) = &self.ast(file).ty(res_ty).value
+        {
+            for pred in preds {
+                if let syntax::RefinementPred::Named(guard) = pred
+                    && let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
+                {
+                    out.push((tf_id, extra, guard.span));
+                }
             }
         }
         out
@@ -3391,13 +3402,8 @@ impl Checker<'_> {
 
         let is_bounds_intrinsic = matches!(
             self.hir.intrinsic(callee_id),
-            Some(
-                Intrinsic::ArrayInsert
-                    | Intrinsic::ArraySwap
-                    | Intrinsic::ArrayRemove
-                    | Intrinsic::StringAt
-            )
-        );
+            Some(Intrinsic::ArraySwap | Intrinsic::ArrayRemove | Intrinsic::StringAt)
+        ) || self.is_array_stdlib_callee(callee_id, "insert");
         let failure_code = if is_bounds_intrinsic {
             Code::E0362
         } else {
@@ -3689,6 +3695,13 @@ impl Checker<'_> {
             );
         }
         for e in exit_where_exprs {
+            if let Expr::Path(p) = &self.ast(def_file).expr(e).value
+                && let Some(fid) = self.resolve(p.span)
+                && let Some(&caller_arg_expr) = formal_to_caller.get(&fid)
+            {
+                self.relate(env, caller_arg_expr, true);
+                continue;
+            }
             let mut param_bound_subst: HashMap<DefinitionId, super::BoundExpr> = HashMap::new();
             for (&fid, &caller_expr) in &formal_to_caller {
                 if let Some(b) = self.caller_expr_to_bound(env, caller_expr) {
@@ -4207,11 +4220,10 @@ impl Checker<'_> {
             return true;
         }
         if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _)) {
-            let prim_name = match self.hir.intrinsic(tf_id) {
-                Some(Intrinsic::KeyIn) => "in",
-                _ => return true,
+            let Some(intrinsic @ Intrinsic::KeyIn) = self.hir.intrinsic(tf_id) else {
+                return true;
             };
-            return match self.eval_primitive(env, prim_name, const_values, report_span) {
+            return match self.eval_primitive(env, intrinsic, const_values, report_span) {
                 Ok(Value::Bool(true)) => true,
                 Ok(Value::Bool(false)) => {
                     let tf_name = self.hir.definition(tf_id).name.value.clone();

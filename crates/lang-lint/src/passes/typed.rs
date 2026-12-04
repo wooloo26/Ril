@@ -3872,9 +3872,6 @@ fn is_map_or_set_contains_callee(typed: &TypedProgram, ast: &Ast, callee: ExprId
     let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition()) else {
         return false;
     };
-    if typed.hir.intrinsic(def_id) == Some(Intrinsic::MapContains) {
-        return true;
-    }
     let def = typed.hir.definition(def_id);
     if def.name.value != "contains" {
         return false;

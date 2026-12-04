@@ -319,23 +319,6 @@ runtime_functions! {
         }
         Value::UNIT
     }
-    fn lrt_array_insert(rt, target: Value, index: Value, value: Value) -> Value {
-        let target = rt.gc.draft_read(target).unwrap_or(target);
-        let value = match rt.gc.draft_insertion(target, value) {
-            Ok(value) => value,
-            Err(message) => return rt.checked(Err(message)),
-        };
-        let Some(index) = rt.gc.integer(index).and_then(|n| n.to_usize()) else {
-            rt.raise("index out of bounds");
-            return Value::UNIT;
-        };
-        match rt.gc.object_mut(target) {
-            Some(Object::Array(values)) if index <= values.len() => values.insert(index, value),
-            Some(Object::Array(_)) => rt.raise("index out of bounds"),
-            _ => rt.raise("Array::insert requires an array"),
-        }
-        Value::UNIT
-    }
     fn lrt_array_remove(rt, target: Value, index: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let Some(index) = rt.gc.integer(index).and_then(|n| n.to_usize()) else {

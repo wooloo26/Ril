@@ -28,18 +28,19 @@ impl Analyzer<'_> {
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
-        (name, sig): (&str, Option<&crate::ty::Callable>),
+        (intrinsic, sig): (Option<lang_hir::Intrinsic>, Option<&crate::ty::Callable>),
         args: &[(usize, Mode, Datum)],
         syntax: &[Argument],
         span: Span,
     ) -> Datum {
+        use lang_hir::Intrinsic;
         self.apply_primitive_signature(ctx, ledger, sig, args, span);
         let first = args
             .iter()
             .find(|(index, _, _)| *index == 0)
             .map(|(_, _, v)| v);
-        match name {
-            "panic" => {
+        match intrinsic {
+            Some(Intrinsic::Panic) => {
                 if !ctx.defers.is_empty() && ctx.reachable && !ctx.shadow {
                     let mut unwind_ledger = ledger.clone();
                     let mut unwind_ctx = ctx.clone();
@@ -47,7 +48,7 @@ impl Analyzer<'_> {
                 }
                 self.publish_at_exit(ctx, ledger, false);
             }
-            "unwind" => {
+            Some(Intrinsic::UnwindCtl) => {
                 if let Some(k) = first {
                     self.link_invocation(ctx, k);
                     ledger.consume_datum_linear(k);
@@ -75,7 +76,7 @@ impl Analyzer<'_> {
                 }
                 return Datum::default();
             }
-            "clone" => {
+            Some(Intrinsic::Clone) => {
                 if let Some(value) = first {
                     return self.clone_storage(
                         ctx,
@@ -87,7 +88,7 @@ impl Analyzer<'_> {
                 }
                 return Datum::source(span, Access::Mut, true);
             }
-            "derive" => {
+            Some(Intrinsic::Derive) => {
                 if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
                     let cb_ty = syntax.get(1).map_or(&Ty::Unknown, |arg| {
                         self.ty(self.ast(ctx.file).expr(arg.value).span)
@@ -133,7 +134,7 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            "recover" => {
+            Some(Intrinsic::RecoverPanic) => {
                 let has_forbidden_outer_handle = syntax.first().is_some_and(|arg| {
                     let arg_span = self.ast(ctx.file).expr(arg.value).span;
                     self.program
@@ -197,7 +198,7 @@ impl Analyzer<'_> {
                     .insert(Coordinate::Index("0".into()), payload);
                 return result;
             }
-            "keys" => {
+            Some(Intrinsic::MapKeys) => {
                 let mut out = Datum::source(span, Access::Mut, true);
                 if let Some(map_datum) = first {
                     let mut key_datum =
@@ -208,7 +209,7 @@ impl Analyzer<'_> {
                 }
                 return out;
             }
-            "entries" => {
+            Some(Intrinsic::MapEntries) => {
                 let mut out = Datum::source(span, Access::Mut, true);
                 if let Some(map_datum) = first {
                     let mut key_datum =

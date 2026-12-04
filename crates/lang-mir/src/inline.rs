@@ -308,12 +308,44 @@ fn function_uses_environment(func: &Function) -> bool {
     })
 }
 
+fn callee_has_indirect_call(func: &Function) -> bool {
+    func.blocks.iter().any(|b| {
+        matches!(
+            b.terminator,
+            Some(Terminator::Invoke {
+                target: Target::Indirect { .. },
+                ..
+            })
+        )
+    })
+}
+
+fn caller_closure_regs(caller: &Function) -> BTreeSet<Register> {
+    let mut closures = BTreeSet::new();
+    for block in &caller.blocks {
+        if let Some(Terminator::Invoke {
+            target: Target::Runtime("lrt_closure"),
+            normal,
+            ..
+        }) = &block.terminator
+            && let Some(res) = caller
+                .blocks
+                .get(normal.0)
+                .and_then(|b| b.params.first().copied())
+        {
+            closures.insert(res);
+        }
+    }
+    closures
+}
+
 fn should_inline_callee(
     caller: &Function,
     callee: &Function,
     callee_id: FunctionId,
     caller_id: FunctionId,
     recursive: &BTreeSet<FunctionId>,
+    passes_closure: bool,
 ) -> bool {
     if caller_id == callee_id || recursive.contains(&callee_id) {
         return false;
@@ -324,7 +356,7 @@ fn should_inline_callee(
     if caller.blocks.len() + callee.blocks.len() > MAX_CALLER_BLOCKS {
         return false;
     }
-    if callee.inline_always {
+    if callee.inline_always || (passes_closure && callee_has_indirect_call(callee)) {
         return callee.blocks.len() <= ALWAYS_INLINE_MAX_BLOCKS;
     }
     callee.blocks.len() <= SMALL_CALLEE_BLOCKS
@@ -400,8 +432,16 @@ fn inline_pass(program: &mut Program, recursive: &BTreeSet<FunctionId>) -> bool 
                 let Some(callee) = program.functions.get(callee_id.0) else {
                     continue;
                 };
-                should_inline_callee(caller, callee, callee_id, caller_id, recursive)
-                    && callee.arity == arguments.len()
+                let known_closures = caller_closure_regs(caller);
+                let passes_closure = arguments.iter().any(|arg| known_closures.contains(arg));
+                should_inline_callee(
+                    caller,
+                    callee,
+                    callee_id,
+                    caller_id,
+                    recursive,
+                    passes_closure,
+                ) && callee.arity == arguments.len()
                     && (env_reg.is_some() || !function_uses_environment(callee))
                     && caller
                         .blocks

@@ -31,7 +31,7 @@ pub fn remove<T>(mut set: Set<T>, value: T) -> bool {
 
 -- Reports whether `set` contains `value`.
 pub fn contains<T>(via set: Set<T>, value: T) -> |> IffIn<value, set> {
-    set::_?[value] != None
+    in(value, set::_)
 }
 
 -- Removes every element from `set` in place.

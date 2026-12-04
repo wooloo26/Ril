@@ -781,9 +781,6 @@ impl<'a> Collector<'a> {
                             },
                         );
                     }
-                    Intrinsic::ArrayInsert => {
-                        // Call sites check `program.proved_ops`; unproved calls fail E0362.
-                    }
                     Intrinsic::Print
                     | Intrinsic::Eprint
                     | Intrinsic::ReadStdinBytes
@@ -1730,7 +1727,6 @@ impl<'a> Collector<'a> {
                     }
                     Intrinsic::Clone
                     | Intrinsic::ArrayPush
-                    | Intrinsic::ArrayInsert
                     | Intrinsic::MapReplace
                     | Intrinsic::MapKeys
                     | Intrinsic::MapEntries

@@ -366,13 +366,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "Array",
-            "insert",
-            Both,
-            Some("lrt_array_insert"),
-            Some(ArrayInsert),
-        ),
-        prim(
-            "Array",
             "remove",
             Both,
             Some("lrt_array_remove"),
@@ -399,13 +392,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Both,
             Some("lrt_map_pop_entry"),
             Some(MapPopEntry),
-        ),
-        prim(
-            "Map",
-            "contains",
-            Both,
-            Some("lrt_map_contains"),
-            Some(MapContains),
         ),
         prim("Map", "keys", Both, Some("lrt_map_keys"), Some(MapKeys)),
         prim(

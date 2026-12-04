@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use lang_hir::StdType;
+use lang_hir::{Intrinsic, StdType};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, Mode};
 
@@ -173,12 +173,13 @@ impl Checker<'_> {
     pub(super) fn primitive_call(
         &mut self,
         env: &mut Env,
+        intrinsic: Option<Intrinsic>,
         name: &str,
         args: &[Argument],
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        if name == "derive"
+        if intrinsic == Some(Intrinsic::Derive)
             && let [base_arg, update] = args
         {
             let base = self.expr(env, base_arg.value, expected);
@@ -231,15 +232,26 @@ impl Checker<'_> {
             }
             return base;
         }
-        let context_arg = if name == "clone" { expected } else { None };
+        let context_arg = if intrinsic == Some(Intrinsic::Clone) {
+            expected
+        } else {
+            None
+        };
         let mut types = Vec::new();
         for arg in args {
             types.push(self.expr(env, arg.value, context_arg));
         }
         let first = types.first().cloned().unwrap_or(Ty::Unknown);
-        let arity = match name {
-            "len" | "clone" | "fields" | "sum_tags" | "recover" | "unwind" => Some(1..=1),
-            "derive" => Some(2..=2),
+        let arity = match intrinsic {
+            Some(
+                Intrinsic::Len
+                | Intrinsic::Clone
+                | Intrinsic::Fields
+                | Intrinsic::SumTags
+                | Intrinsic::RecoverPanic
+                | Intrinsic::UnwindCtl,
+            ) => Some(1..=1),
+            Some(Intrinsic::Derive) => Some(2..=2),
             _ => None,
         };
         if arity.is_some_and(|range| !range.contains(&args.len())) {
@@ -249,8 +261,8 @@ impl Checker<'_> {
                 format!("invalid argument count for {name}"),
             );
         }
-        match name {
-            "len" => {
+        match intrinsic {
+            Some(Intrinsic::Len) => {
                 if let Some(arg) = args.first()
                     && arg.mode != Mode::Plain
                 {
@@ -282,11 +294,11 @@ impl Checker<'_> {
                 }
                 Ty::Int
             }
-            "clone" => {
+            Some(Intrinsic::Clone) => {
                 self.check_clone(env, &first, span, true);
                 first
             }
-            "unwind" => {
+            Some(Intrinsic::UnwindCtl) => {
                 if let Some(arg) = args.first() {
                     let arg_span = self.ast(env.file).expr(arg.value).span;
                     if arg.mode != Mode::Plain {
@@ -309,8 +321,8 @@ impl Checker<'_> {
                 }
                 Ty::Unit
             }
-            "derive" => first,
-            "recover" => match self.normalize(&first) {
+            Some(Intrinsic::Derive) => first,
+            Some(Intrinsic::RecoverPanic) => match self.normalize(&first) {
                 Ty::Callable(call) if call.parameters.is_empty() => {
                     if args.first().is_some_and(|arg| {
                         !matches!(

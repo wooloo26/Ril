@@ -101,12 +101,10 @@ pub enum Intrinsic {
     ArrayPush,
     ArrayPop,
     ArraySwap,
-    ArrayInsert,
     ArrayRemove,
     MapReplace,
     MapRemove,
     MapPopEntry,
-    MapContains,
     MapKeys,
     MapEntries,
     StringRepr,
@@ -137,87 +135,7 @@ impl Intrinsic {
     /// are typechecked directly via `declare_function()`.
     pub const fn uses_declared_signature(self) -> bool {
         use Intrinsic::*;
-        matches!(
-            self,
-            Panic
-                | KeyIn
-                | Pre
-                | ProofLen
-                | CompileErrorCode
-                | TypeName
-                | Fields
-                | SumTags
-                | ReflectTupleLen
-                | StringRepr
-                | Print
-                | Eprint
-                | ReadStdinBytes
-                | EnvArgs
-                | EnvVar
-                | EnvVars
-                | EnvCurrentDir
-                | FsReadBytes
-                | FsWriteBytes
-                | FsReadDir
-                | FsMetadata
-                | FsCanonicalize
-                | FsCreateDirAll
-                | FsRemoveFile
-                | FsRemoveDirAll
-                | FsRename
-                | FsMakeTempDir
-                | ProcRun
-                | ProcExit
-                | ProcSpawn
-                | ProcWait
-                | ProcTryWait
-                | ProcKill
-                | NumericToF64
-                | NumericTrunc
-                | NumericParseF64
-                | MathFloor
-                | MathCeil
-                | MathRound
-                | MathTrunc
-                | MathSqrt
-                | MathPow
-                | MathExp
-                | MathLn
-                | MathSin
-                | MathCos
-                | MathTan
-                | MathAtan2
-                | ArrayPush
-                | ArrayPop
-                | ArraySwap
-                | ArrayInsert
-                | ArrayRemove
-                | MapReplace
-                | MapRemove
-                | MapPopEntry
-                | MapContains
-                | MapKeys
-                | MapEntries
-                | StringAt
-                | StringConcatMany
-                | StringScalars
-                | StringFromScalars
-                | StringEncodeUtf8
-                | StringDecodeUtf8
-                | BytesFromArray
-                | ReflectTypeAttrs
-                | ReflectFieldAttrs
-                | ReflectSumAttrs
-                | ReflectDefaultValue
-                | ReflectIsOpaque
-                | ReflectIsOpaqueSharedObject
-                | ReflectIsLinear
-                | PlatformTargetOs
-                | PlatformTargetArch
-                | TimeNowMs
-                | TimeNowNs
-                | TimeSleepMs
-        )
+        !matches!(self, Len | Clone | Derive | UnwindCtl | RecoverPanic)
     }
 }
 

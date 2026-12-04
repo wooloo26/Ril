@@ -862,7 +862,7 @@ impl Checker<'_> {
                     }
                     Value::F64(bits) => {
                         let val = f64::from_bits(*bits);
-                        if !val.is_finite() {
+                        if val.is_nan() {
                             return Ok(Value::Bool(false));
                         }
                         let lo_ok = match lo.as_deref() {
@@ -953,13 +953,8 @@ impl Checker<'_> {
             decl.definition,
             syntax::TypeDefinition::BuiltinFunction(_, _)
         ) {
-            let prim_name = match self.hir.intrinsic(id) {
-                Some(lang_hir::Intrinsic::ProofLen) => "len",
-                Some(lang_hir::Intrinsic::KeyIn) => "in",
-                Some(lang_hir::Intrinsic::Pre) => "pre",
-                _ => return Err(nonstatic(span)),
-            };
-            return self.eval_primitive(env, prim_name, values.to_vec(), span);
+            let intrinsic = self.hir.intrinsic(id).ok_or_else(|| nonstatic(span))?;
+            return self.eval_primitive(env, intrinsic, values.to_vec(), span);
         }
         let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
             return Err(nonstatic(span));
@@ -1125,13 +1120,8 @@ impl Checker<'_> {
                     _ => {}
                 }
             }
-            let prim_name = match self.hir.intrinsic(id) {
-                Some(lang_hir::Intrinsic::ProofLen) => "len",
-                Some(lang_hir::Intrinsic::KeyIn) => "in",
-                Some(lang_hir::Intrinsic::Pre) => "pre",
-                _ => return Err(nonstatic(path.span)),
-            };
-            return self.eval_primitive(env, prim_name, vals, path.span);
+            let intrinsic = self.hir.intrinsic(id).ok_or_else(|| nonstatic(path.span))?;
+            return self.eval_primitive(env, intrinsic, vals, path.span);
         }
         let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
             return Err(nonstatic(path.span));
@@ -1398,9 +1388,9 @@ impl Checker<'_> {
                         };
                         Ok(Value::Bool(matched))
                     }
-                    (key, Value::Map(entries)) => {
-                        Ok(Value::Bool(entries.iter().any(|(k, _)| *k == key)))
-                    }
+                    (key, Value::Map(entries)) => Ok(Value::Bool(
+                        entries.iter().any(|(k, _)| ieee_equal(k, &key)),
+                    )),
                     _ => Err(defect(span, "invalid target in static 'in(...)'")),
                 }
             }

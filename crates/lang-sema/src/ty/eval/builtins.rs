@@ -105,29 +105,30 @@ impl Checker<'_> {
     pub(in crate::ty) fn eval_primitive(
         &mut self,
         env: &Env,
-        name: &str,
+        intrinsic: Intrinsic,
         mut args: Vec<Value>,
         span: Span,
     ) -> Eval {
-        match (name, args.as_slice()) {
-            ("compile_error_code", [Value::Str(code), Value::Str(message)]) => {
+        use Intrinsic::*;
+        match (intrinsic, args.as_slice()) {
+            (CompileErrorCode, [Value::Str(code), Value::Str(message)]) => {
                 Err(Signal::CompileError {
                     code: code.parse::<Code>().unwrap_or(Code::E0832),
                     span,
                     message: message.clone(),
                 })
             }
-            ("panic", _) => Err(defect(span, "static evaluation panicked")),
-            ("pre", [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
-            ("in", [key, Value::Map(entries)]) => Ok(Value::Bool(
+            (Panic, _) => Err(defect(span, "static evaluation panicked")),
+            (Pre, [_]) => Ok(args.pop().unwrap_or(Value::Unit)),
+            (KeyIn, [key, Value::Map(entries)]) => Ok(Value::Bool(
                 entries.iter().any(|(stored, _)| ieee_equal(stored, key)),
             )),
-            ("len", [Value::Array(items)]) => Ok(integer(items.len())),
-            ("len", [Value::Map(items)]) => Ok(integer(items.len())),
-            ("len", [Value::Str(str)]) => Ok(integer(str.chars().count())),
-            ("len", [Value::Bytes(bytes)]) => Ok(integer(bytes.len())),
+            (Len | ProofLen, [Value::Array(items)]) => Ok(integer(items.len())),
+            (Len | ProofLen, [Value::Map(items)]) => Ok(integer(items.len())),
+            (Len | ProofLen, [Value::Str(str)]) => Ok(integer(str.chars().count())),
+            (Len | ProofLen, [Value::Bytes(bytes)]) => Ok(integer(bytes.len())),
             (
-                "clone",
+                Clone,
                 [
                     Value::Array(_)
                     | Value::Tuple(_)
@@ -136,15 +137,15 @@ impl Checker<'_> {
                     | Value::Tag(_, _),
                 ],
             ) => Ok(args.pop().unwrap_or(Value::Unit)),
-            ("clone", [_]) => Err(Signal::Error(
+            (Clone, [_]) => Err(Signal::Error(
                 Code::E0301,
                 span,
                 "clone requires a clonable shared object",
             )),
-            ("type_name", [Value::Type(ty)]) => Ok(Value::Str(ty.display(self.hir).to_string())),
-            ("fields", [Value::Type(ty)]) => self.eval_fields(env, ty, span),
-            ("tuple_len", [Value::Type(ty)]) => self.eval_tuple_len(env, ty, span),
-            ("is_opaque", [Value::Type(ty)]) => {
+            (TypeName, [Value::Type(ty)]) => Ok(Value::Str(ty.display(self.hir).to_string())),
+            (Fields, [Value::Type(ty)]) => self.eval_fields(env, ty, span),
+            (ReflectTupleLen, [Value::Type(ty)]) => self.eval_tuple_len(env, ty, span),
+            (ReflectIsOpaque, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
                 match &target {
                     Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
@@ -157,7 +158,7 @@ impl Checker<'_> {
                     _ => Ok(Value::Bool(false)),
                 }
             }
-            ("is_opaque_shared_object", [Value::Type(ty)]) => {
+            (ReflectIsOpaqueSharedObject, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
                 match &target {
                     Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
@@ -176,7 +177,7 @@ impl Checker<'_> {
                     )),
                 }
             }
-            ("is_linear", [Value::Type(ty)]) => {
+            (ReflectIsLinear, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
                 match &target {
                     Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
@@ -185,7 +186,7 @@ impl Checker<'_> {
                     _ => Ok(Value::Bool(self.is_must_consume_ty(env, &target))),
                 }
             }
-            ("sum_tags", [Value::Type(ty)]) => match self.normalize(ty) {
+            (SumTags, [Value::Type(ty)]) => match self.normalize(ty) {
                 Ty::Adt(adt) => {
                     if adt.kind == AdtKind::OpaqueSum
                         && !adt.is_transparent_in(self.hir, env.effective_scope())
@@ -216,7 +217,7 @@ impl Checker<'_> {
                     "sum_tags requires a sum type",
                 )),
             },
-            ("to_f64", [Value::Int(value)]) => Ok(Value::F64(
+            (NumericToF64, [Value::Int(value)]) => Ok(Value::F64(
                 value
                     .to_f64()
                     .unwrap_or_else(|| {
@@ -228,7 +229,7 @@ impl Checker<'_> {
                     })
                     .to_bits(),
             )),
-            ("to_int_trunc", [Value::F64(value)]) => {
+            (NumericTrunc, [Value::F64(value)]) => {
                 let value = f64::from_bits(*value);
                 let integer = BigInt::from_f64(value.trunc());
                 Ok(integer.map_or_else(

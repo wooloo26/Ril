@@ -1572,6 +1572,66 @@ impl Analyzer<'_> {
                         ),
                     );
                 }
+                Expr::In { value, target, .. } => {
+                    merge_sum(
+                        &mut reads,
+                        walk_expr(
+                            this,
+                            ast,
+                            *value,
+                            mark_ty,
+                            forbids_drop,
+                            forbids_dup,
+                            local_generics,
+                        ),
+                    );
+                    match target {
+                        lang_syntax::syntax::InTarget::Expr(target_expr) => {
+                            merge_sum(
+                                &mut reads,
+                                walk_expr(
+                                    this,
+                                    ast,
+                                    *target_expr,
+                                    mark_ty,
+                                    forbids_drop,
+                                    forbids_dup,
+                                    local_generics,
+                                ),
+                            );
+                        }
+                        lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                            if let Some(lo) = start {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *lo,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                            if let Some(hi) = end {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *hi,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                }
                 Expr::Closure { body, .. } => {
                     let body_span = ast.expr(*body).span;
                     for (_, ref_id) in this.program.hir.references_within(body_span) {

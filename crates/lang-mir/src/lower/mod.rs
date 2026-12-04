@@ -710,24 +710,7 @@ impl<'a> Lowering<'a> {
         };
         let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
         let source_loc = self.record_source_loc(fn_span);
-        let inline_always = matches!(kind_tag, "closure" | "ctl_arm")
-            || matches!(
-                name.as_str(),
-                "std/core.ril::Range::each"
-                    | "std/core.ril::Range::each_inclusive"
-                    | "std/core.ril::Range::fold"
-                    | "std/array.ril::each"
-                    | "std/array.ril::try_each"
-                    | "std/array.ril::each_indexed"
-                    | "std/array.ril::build"
-                    | "std/array.ril::map"
-                    | "std/array.ril::filter"
-                    | "std/array.ril::fold"
-                    | "std/array.ril::any"
-                    | "std/array.ril::all"
-                    | "std/array.ril::find"
-                    | "std/map.ril::each"
-            );
+        let inline_always = matches!(kind_tag, "closure" | "ctl_arm");
         let mut builder = Builder {
             global: self,
             file,
@@ -1465,6 +1448,19 @@ impl<'a> Builder<'_, 'a> {
                 }
                 false
             }
+            Expr::Pipeline {
+                value,
+                target,
+                propagate: false,
+                ..
+            } => {
+                if let Expr::Path(path) = &ast.expr(*target).value
+                    && self.global.resolve(path.span) == Some(k_id)
+                {
+                    return self.span_free_of(ast.expr(*value).span, k_id);
+                }
+                false
+            }
             Expr::Block {
                 statements,
                 helpers,
@@ -1499,21 +1495,16 @@ impl<'a> Builder<'_, 'a> {
                 self.expr_is_strictly_tail_resumptive(tail, k_id)
             }
             Expr::If {
-                is_meta: false,
                 condition,
                 yes,
                 no: Some(no),
+                ..
             } => {
                 self.span_free_of(condition.span, k_id)
                     && self.expr_is_strictly_tail_resumptive(*yes, k_id)
                     && self.expr_is_strictly_tail_resumptive(*no, k_id)
             }
-            Expr::Match {
-                is_meta: false,
-                value,
-                arms,
-                ..
-            } => {
+            Expr::Match { value, arms, .. } => {
                 if !self.span_free_of(ast.expr(*value).span, k_id) || arms.is_empty() {
                     return false;
                 }
@@ -1522,6 +1513,20 @@ impl<'a> Builder<'_, 'a> {
                         .as_ref()
                         .is_none_or(|g| self.span_free_of(g.span, k_id))
                         && self.expr_is_strictly_tail_resumptive(arm.body, k_id)
+                })
+            }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                if !helpers.is_empty() || arms.is_empty() {
+                    return false;
+                }
+                arms.iter().all(|arm| match arm {
+                    lang_sema::syntax::GuardArm::Wildcard(body) => {
+                        self.expr_is_strictly_tail_resumptive(*body, k_id)
+                    }
+                    lang_sema::syntax::GuardArm::Cond { condition, body } => {
+                        self.span_free_of(condition.span, k_id)
+                            && self.expr_is_strictly_tail_resumptive(*body, k_id)
+                    }
                 })
             }
             _ => false,
@@ -1848,14 +1853,16 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.box_closure(id, arity, environment))
             }
             DefinitionKind::Primitive(_)
-                if self.global.typed.hir.runtime_symbol(source).is_some() =>
+                if self.global.typed.hir.runtime_symbol(source).is_some()
+                    || self.global.typed.hir.intrinsic(source)
+                        == Some(lang_hir::Intrinsic::StringRepr) =>
             {
                 let symbol = self
                     .global
                     .typed
                     .hir
                     .runtime_symbol(source)
-                    .unwrap_or_else(|| lang_source::ice!("checked runtime symbol"));
+                    .unwrap_or("lrt_inspect");
                 let arity = self.global.declaration(source).map_or(0, |f| {
                     f.signature.params.iter().filter(|p| !p.is_meta).count()
                 });

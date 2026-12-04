@@ -161,231 +161,203 @@ impl Checker<'_> {
                     span,
                     "runtime primitive in static evaluation",
                 )),
-                DefinitionKind::Primitive(_) if name == "derive" => {
-                    self.eval_derive(env, slots, args, span, fuel)
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "push" && self.hir.primitive_module(id) == Some("Array") =>
-                {
-                    let [array, item] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, array.value, fuel)?;
-                    let item = self.evaluate(env, slots, item.value, fuel)?;
-                    let Value::Array(items) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Array::push requires an array"));
-                    };
-                    items.push(item);
-                    Ok(Value::Unit)
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "pop" && self.hir.primitive_module(id) == Some("Array") =>
-                {
-                    let [array] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, array.value, fuel)?;
-                    let Value::Array(items) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Array::pop requires an array"));
-                    };
-                    Ok(items
-                        .pop()
-                        .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "swap" && self.hir.primitive_module(id) == Some("Array") =>
-                {
-                    let [array, i_arg, j_arg] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, array.value, fuel)?;
-                    let Value::Int(i_val) = self.evaluate(env, slots, i_arg.value, fuel)? else {
-                        return Err(defect(span, "static Array::swap index must be int"));
-                    };
-                    let Value::Int(j_val) = self.evaluate(env, slots, j_arg.value, fuel)? else {
-                        return Err(defect(span, "static Array::swap index must be int"));
-                    };
-                    let Value::Array(items) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Array::swap requires an array"));
-                    };
-                    let (Some(i), Some(j)) = (
-                        num_traits::ToPrimitive::to_usize(&i_val),
-                        num_traits::ToPrimitive::to_usize(&j_val),
-                    ) else {
-                        return Err(defect(span, "static Array::swap index out of bounds"));
-                    };
-                    if i < items.len() && j < items.len() {
-                        items.swap(i, j);
-                        Ok(Value::Unit)
-                    } else {
-                        Err(defect(span, "static Array::swap index out of bounds"))
-                    }
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "remove" && self.hir.primitive_module(id) == Some("Array") =>
-                {
-                    let [array, index] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, array.value, fuel)?;
-                    let Value::Int(index) = self.evaluate(env, slots, index.value, fuel)? else {
-                        return Err(defect(span, "static Array::remove index must be int"));
-                    };
-                    let Value::Array(items) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Array::remove requires an array"));
-                    };
-                    let Some(idx) =
-                        num_traits::ToPrimitive::to_usize(&index).filter(|&idx| idx < items.len())
-                    else {
-                        return Err(defect(span, "static Array::remove index out of bounds"));
-                    };
-                    Ok(items.remove(idx))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "replace" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map, key, value] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, map.value, fuel)?;
-                    let key = self.evaluate(env, slots, key.value, fuel)?;
-                    let value = self.evaluate(env, slots, value.value, fuel)?;
-                    let Value::Map(entries) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Map::replace requires a map"));
-                    };
-                    let previous = if let Some((_, existing)) = entries
-                        .iter_mut()
-                        .find(|(stored, _)| ieee_equal(stored, &key))
-                    {
-                        Some(std::mem::replace(existing, value))
-                    } else {
-                        entries.push((key, value));
-                        None
-                    };
-                    Ok(previous.map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "remove" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map, key] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, map.value, fuel)?;
-                    let key = self.evaluate(env, slots, key.value, fuel)?;
-                    let Value::Map(entries) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Map::remove requires a map"));
-                    };
-                    let removed = entries
-                        .iter()
-                        .position(|(stored, _)| ieee_equal(stored, &key))
-                        .map(|index| entries.remove(index).1);
-                    Ok(removed.map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "pop_entry" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let place = self.eval_place(env, slots, map.value, fuel)?;
-                    let Value::Map(entries) = place.slot(slots, false)? else {
-                        return Err(defect(span, "static Map::pop_entry requires a map"));
-                    };
-                    Ok(entries.pop().map_or_else(none, |(k, v)| {
-                        Value::Tag("Some".into(), vec![Value::Tuple(vec![k, v])])
-                    }))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "contains" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map, key] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let map_val = self.evaluate(env, slots, map.value, fuel)?;
-                    let key_val = self.evaluate(env, slots, key.value, fuel)?;
-                    let Value::Map(entries) = map_val else {
-                        return Err(defect(span, "static Map::contains requires a map"));
-                    };
-                    Ok(Value::Bool(
-                        entries
-                            .iter()
-                            .any(|(stored, _)| ieee_equal(stored, &key_val)),
-                    ))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "keys" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let map_val = self.evaluate(env, slots, map.value, fuel)?;
-                    let Value::Map(entries) = map_val else {
-                        return Err(defect(span, "static Map::keys requires a map"));
-                    };
-                    Ok(Value::Array(entries.into_iter().map(|(k, _)| k).collect()))
-                }
-                DefinitionKind::Primitive(_)
-                    if name == "entries" && self.hir.primitive_module(id) == Some("Map") =>
-                {
-                    let [map] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let map_val = self.evaluate(env, slots, map.value, fuel)?;
-                    let Value::Map(entries) = map_val else {
-                        return Err(defect(span, "static Map::entries requires a map"));
-                    };
-                    Ok(Value::Array(
-                        entries
-                            .into_iter()
-                            .map(|(k, v)| Value::Tuple(vec![k, v]))
-                            .collect(),
-                    ))
-                }
-                DefinitionKind::Primitive(_) if name == "repr" => {
-                    let [argument] = args else {
-                        return Err(nonstatic(span));
-                    };
-                    fuel.step(span)?;
-                    let value = self.evaluate(env, slots, argument.value, fuel)?;
-                    let argument_span = self.ast(env.file).expr(argument.value).span;
-                    let ty = self
-                        .types
-                        .get(&argument_span)
-                        .cloned()
-                        .unwrap_or_else(|| self.expr(env, argument.value, None));
-                    Ok(Value::Str(
-                        crate::ty::inspect::Plan::build(self, env, &ty).render(&value),
-                    ))
-                }
                 DefinitionKind::Primitive(_) => {
-                    fuel.step(span)?;
-                    let raw_args = self.eval_args(env, slots, args, fuel)?;
-                    let ordered = self.order_primitive_args(id, raw_args, span)?;
-                    if let Some(intrinsic) = self.hir.intrinsic(id)
-                        && let Some(result) = eval_text(intrinsic, &ordered, span)
-                    {
-                        return result;
-                    }
-                    if self.hir.primitive_module(id) == Some("Meta")
-                        && matches!(name, "type_attrs" | "field_attrs" | "sum_attrs")
-                    {
-                        self.eval_metadata(env, path, &ordered, span)
-                    } else if self.hir.primitive_module(id) == Some("Meta")
-                        && name == "default_value"
-                    {
-                        self.eval_default_value(env, &ordered, span, fuel)
-                    } else {
-                        self.eval_primitive(env, name, ordered, span)
+                    use lang_hir::Intrinsic;
+                    match self.hir.intrinsic(id) {
+                        Some(Intrinsic::Derive) => self.eval_derive(env, slots, args, span, fuel),
+                        Some(Intrinsic::ArrayPush) => {
+                            let [array, item] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let item = self.evaluate(env, slots, item.value, fuel)?;
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Array::push requires an array"));
+                            };
+                            items.push(item);
+                            Ok(Value::Unit)
+                        }
+                        Some(Intrinsic::ArrayPop) => {
+                            let [array] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Array::pop requires an array"));
+                            };
+                            Ok(items
+                                .pop()
+                                .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
+                        }
+                        Some(Intrinsic::ArraySwap) => {
+                            let [array, i_arg, j_arg] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let Value::Int(i_val) = self.evaluate(env, slots, i_arg.value, fuel)?
+                            else {
+                                return Err(defect(span, "static Array::swap index must be int"));
+                            };
+                            let Value::Int(j_val) = self.evaluate(env, slots, j_arg.value, fuel)?
+                            else {
+                                return Err(defect(span, "static Array::swap index must be int"));
+                            };
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Array::swap requires an array"));
+                            };
+                            let (Some(i), Some(j)) = (
+                                num_traits::ToPrimitive::to_usize(&i_val),
+                                num_traits::ToPrimitive::to_usize(&j_val),
+                            ) else {
+                                return Err(defect(span, "static Array::swap index out of bounds"));
+                            };
+                            if i < items.len() && j < items.len() {
+                                items.swap(i, j);
+                                Ok(Value::Unit)
+                            } else {
+                                Err(defect(span, "static Array::swap index out of bounds"))
+                            }
+                        }
+                        Some(Intrinsic::ArrayRemove) => {
+                            let [array, index] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, array.value, fuel)?;
+                            let Value::Int(index) = self.evaluate(env, slots, index.value, fuel)?
+                            else {
+                                return Err(defect(span, "static Array::remove index must be int"));
+                            };
+                            let Value::Array(items) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Array::remove requires an array"));
+                            };
+                            let Some(idx) = num_traits::ToPrimitive::to_usize(&index)
+                                .filter(|&idx| idx < items.len())
+                            else {
+                                return Err(defect(
+                                    span,
+                                    "static Array::remove index out of bounds",
+                                ));
+                            };
+                            Ok(items.remove(idx))
+                        }
+                        Some(Intrinsic::MapReplace) => {
+                            let [map, key, value] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, map.value, fuel)?;
+                            let key = self.evaluate(env, slots, key.value, fuel)?;
+                            let value = self.evaluate(env, slots, value.value, fuel)?;
+                            let Value::Map(entries) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Map::replace requires a map"));
+                            };
+                            let previous = if let Some((_, existing)) = entries
+                                .iter_mut()
+                                .find(|(stored, _)| ieee_equal(stored, &key))
+                            {
+                                Some(std::mem::replace(existing, value))
+                            } else {
+                                entries.push((key, value));
+                                None
+                            };
+                            Ok(previous
+                                .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
+                        }
+                        Some(Intrinsic::MapRemove) => {
+                            let [map, key] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, map.value, fuel)?;
+                            let key = self.evaluate(env, slots, key.value, fuel)?;
+                            let Value::Map(entries) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Map::remove requires a map"));
+                            };
+                            let removed = entries
+                                .iter()
+                                .position(|(stored, _)| ieee_equal(stored, &key))
+                                .map(|index| entries.remove(index).1);
+                            Ok(removed
+                                .map_or_else(none, |item| Value::Tag("Some".into(), vec![item])))
+                        }
+                        Some(Intrinsic::MapPopEntry) => {
+                            let [map] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let place = self.eval_place(env, slots, map.value, fuel)?;
+                            let Value::Map(entries) = place.slot(slots, false)? else {
+                                return Err(defect(span, "static Map::pop_entry requires a map"));
+                            };
+                            Ok(entries.pop().map_or_else(none, |(k, v)| {
+                                Value::Tag("Some".into(), vec![Value::Tuple(vec![k, v])])
+                            }))
+                        }
+                        Some(Intrinsic::MapKeys) => {
+                            fuel.step(span)?;
+                            let raw_args = self.eval_args(env, slots, args, fuel)?;
+                            let ordered = self.order_primitive_args(id, raw_args, span)?;
+                            let [Value::Map(entries)] = ordered.as_slice() else {
+                                return Err(defect(span, "static Map::keys requires a map"));
+                            };
+                            Ok(Value::Array(
+                                entries.iter().map(|(k, _)| k.clone()).collect(),
+                            ))
+                        }
+                        Some(Intrinsic::MapEntries) => {
+                            fuel.step(span)?;
+                            let raw_args = self.eval_args(env, slots, args, fuel)?;
+                            let ordered = self.order_primitive_args(id, raw_args, span)?;
+                            let [Value::Map(entries)] = ordered.as_slice() else {
+                                return Err(defect(span, "static Map::entries requires a map"));
+                            };
+                            Ok(Value::Array(
+                                entries
+                                    .iter()
+                                    .map(|(k, v)| Value::Tuple(vec![k.clone(), v.clone()]))
+                                    .collect(),
+                            ))
+                        }
+                        Some(Intrinsic::StringRepr) => {
+                            let [argument] = args else {
+                                return Err(nonstatic(span));
+                            };
+                            fuel.step(span)?;
+                            let value = self.evaluate(env, slots, argument.value, fuel)?;
+                            let argument_span = self.ast(env.file).expr(argument.value).span;
+                            let ty = self
+                                .types
+                                .get(&argument_span)
+                                .cloned()
+                                .unwrap_or_else(|| self.expr(env, argument.value, None));
+                            Ok(Value::Str(
+                                crate::ty::inspect::Plan::build(self, env, &ty).render(&value),
+                            ))
+                        }
+                        Some(intrinsic) => {
+                            fuel.step(span)?;
+                            let raw_args = self.eval_args(env, slots, args, fuel)?;
+                            let ordered = self.order_primitive_args(id, raw_args, span)?;
+                            if let Some(result) = eval_text(intrinsic, &ordered, span) {
+                                return result;
+                            }
+                            match intrinsic {
+                                Intrinsic::ReflectTypeAttrs
+                                | Intrinsic::ReflectFieldAttrs
+                                | Intrinsic::ReflectSumAttrs => {
+                                    self.eval_metadata(env, path, &ordered, span)
+                                }
+                                Intrinsic::ReflectDefaultValue => {
+                                    self.eval_default_value(env, &ordered, span, fuel)
+                                }
+                                _ => self.eval_primitive(env, intrinsic, ordered, span),
+                            }
+                        }
+                        None => Err(nonstatic(span)),
                     }
                 }
                 DefinitionKind::Variant(_) => {

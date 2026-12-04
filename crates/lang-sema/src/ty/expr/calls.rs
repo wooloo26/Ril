@@ -647,7 +647,14 @@ impl Checker<'_> {
                         let generic = self.call_argument_types(env, id, type_args, span);
                         (Ty::Callable(self.declare_function(id)), generic)
                     } else {
-                        return self.primitive_call(env, &def.name.value, args, expected, span);
+                        return self.primitive_call(
+                            env,
+                            self.hir.intrinsic(id),
+                            &def.name.value,
+                            args,
+                            expected,
+                            span,
+                        );
                     }
                 }
                 DefinitionKind::Type => {
@@ -1094,10 +1101,8 @@ impl Checker<'_> {
         }
         let is_len_preserving = def_id.is_some_and(|id| self.is_length_preserving_callee(id));
         let is_array_push_or_insert = def_id.is_some_and(|id| {
-            matches!(
-                self.hir.intrinsic(id),
-                Some(lang_hir::Intrinsic::ArrayPush | lang_hir::Intrinsic::ArrayInsert)
-            )
+            self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush)
+                || self.is_array_stdlib_callee(id, "insert")
         });
         let is_array_pop_or_remove = def_id.is_some_and(|id| {
             matches!(
@@ -1194,17 +1199,6 @@ impl Checker<'_> {
         } else {
             Vec::new()
         };
-        if !env.shadow
-            && let Some(id) = def_id
-            && self
-                .hir
-                .is_stdlib_file(self.hir.definition(id).name.span.file)
-            && self.hir.primitive_module(id) == Some("Core")
-            && self.hir.definition(id).name.value == "assert"
-            && let Some(cond_arg) = args.first()
-        {
-            self.relate(env, cond_arg.value, true);
-        }
         // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
         if call.is_ctl
             || call.open_effects

@@ -41,7 +41,21 @@ pub fn pop_front<T>(mut xs: [via]T) -> new ?T {
 pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
 
 -- Inserts `item` at `index` in `xs`, shifting subsequent elements right.
-pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> ()
+pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> () {
+    let end_idx = Core::len(ref xs)
+    push(mut xs, item)
+    recur end_idx as i
+    where
+        (Core::Len<xs> == end_idx + 1)
+        (index <= i)
+        (i <= end_idx)
+    {
+        if i > index {
+            swap(mut xs, i - 1, i)
+            recur(i - 1)
+        }
+    }
+}
 
 -- Removes and returns the element at `index` in `xs`, shifting subsequent elements left.
 -- Supports destructive extraction from arrays holding must-consume values.

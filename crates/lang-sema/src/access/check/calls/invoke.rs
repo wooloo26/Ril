@@ -664,7 +664,8 @@ impl Analyzer<'_> {
                     }
                 }
             }
-            return self.primitive(ctx, ledger, (name, sig), &values, args, span);
+            let intrinsic = id.and_then(|id| self.program.hir.intrinsic(id));
+            return self.primitive(ctx, ledger, (intrinsic, sig), &values, args, span);
         }
         for (i, (_, mode, target)) in values.iter().enumerate() {
             if *mode == Mode::Mut && target.roots.iter().any(|r| r.draft) {

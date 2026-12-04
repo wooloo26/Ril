@@ -495,12 +495,24 @@ pub(super) struct FloatFacts {
     pub(super) non_nan: bool,
     pub(super) finite: bool,
     pub(super) non_zero: bool,
+    pub(super) is_nan: bool,
+    pub(super) not_finite: bool,
     pub(super) lo: Option<(f64, bool)>,
     pub(super) hi: Option<(f64, bool)>,
 }
 
 impl FloatFacts {
     fn is_unsat(&self) -> bool {
+        if self.is_nan && (self.non_nan || self.finite) {
+            return true;
+        }
+        if self.not_finite
+            && (self.finite
+                || (self.lo.is_some_and(|(l, _)| l.is_finite())
+                    && self.hi.is_some_and(|(h, _)| h.is_finite())))
+        {
+            return true;
+        }
         if let (Some((l, li)), Some((h, hi))) = (self.lo, self.hi) {
             if l > h || (l == h && (!li || !hi)) {
                 return true;
@@ -643,6 +655,8 @@ impl FloatFacts {
             non_nan: a.non_nan && b.non_nan,
             finite: a.finite && b.finite,
             non_zero: a.non_zero && b.non_zero,
+            is_nan: a.is_nan && b.is_nan,
+            not_finite: a.not_finite && b.not_finite,
             lo,
             hi,
         }
@@ -3027,6 +3041,26 @@ impl Dbm {
                 self.unsat = true;
                 return;
             }
+            match constraint {
+                FloatConstraint::NonNaN => {
+                    let entry = self.float_facts.entry(atom).or_default();
+                    entry.is_nan = true;
+                    entry.not_finite = true;
+                    if entry.is_unsat() {
+                        self.unsat = true;
+                    }
+                    return;
+                }
+                FloatConstraint::Finite => {
+                    let entry = self.float_facts.entry(atom).or_default();
+                    entry.not_finite = true;
+                    if entry.is_unsat() {
+                        self.unsat = true;
+                    }
+                    return;
+                }
+                _ => {}
+            }
             // Sound IEEE-754 negation flip ONLY when both operands are known NonNaN.
             let lhs_non_nan = self.entails_float_bound(&atom, FloatConstraint::NonNaN, None, false);
             let rhs_non_nan = rhs_val.is_some_and(|v| !v.is_nan())
@@ -3208,7 +3242,23 @@ impl Dbm {
             return true;
         }
         if negated {
-            return false;
+            if let Atom::KeyConst(KeyConst::F64(bits)) = atom {
+                let v = f64::from_bits(*bits);
+                return match constraint {
+                    FloatConstraint::NonNaN => v.is_nan(),
+                    FloatConstraint::Finite => !v.is_finite(),
+                    FloatConstraint::NonZero => v.is_nan() || v == 0.0,
+                    _ => false,
+                };
+            }
+            return self
+                .float_facts
+                .get(atom)
+                .is_some_and(|f| match constraint {
+                    FloatConstraint::NonNaN => f.is_nan,
+                    FloatConstraint::Finite => f.not_finite || f.is_nan,
+                    _ => false,
+                });
         }
         let rhs_val = rhs.and_then(|r| self.resolve_float_const(r));
         if let Atom::KeyConst(KeyConst::F64(bits)) = atom {

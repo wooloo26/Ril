@@ -1054,32 +1054,6 @@ impl Checker<'_> {
                         dbm.add_not_contains(Atom::Val(c_place), k_atom);
                     }
                 }
-                if let Expr::Path(path) = &ast.expr(*callee).value
-                    && let Some(id) = self.resolve(path.span)
-                    && self
-                        .hir
-                        .is_stdlib_file(self.hir.definition(id).name.span.file)
-                    && self.hir.primitive_module(id) == Some("Math")
-                    && let [x_arg] = args.as_slice()
-                    && let Some(x_place) = self.resolve_place(env, x_arg.value)
-                {
-                    let name = self.hir.definition(id).name.value.as_str();
-                    if name == "is_finite" && truth {
-                        dbm.add_float_bound(
-                            Atom::Val(x_place),
-                            FloatConstraint::Finite,
-                            None,
-                            false,
-                        );
-                    } else if name == "is_nan" && !truth {
-                        dbm.add_float_bound(
-                            Atom::Val(x_place),
-                            FloatConstraint::NonNaN,
-                            None,
-                            false,
-                        );
-                    }
-                }
             }
             Expr::Binary { op, left, right }
                 if matches!(op.value.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") =>
