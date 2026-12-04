@@ -419,7 +419,7 @@ pub fn store(mut shelf: Shelf, ^mut value: Cell, n: int) &^mut -> () {
     match {
         n > 0 -> store(mut shelf, ^mut value, n - 1)
         n == 0 -> shelf.item = ^mut value
-        else -> ()
+        _ -> ()
     }
 }
 

@@ -848,7 +848,7 @@ fn binary_search(xs: []int, target: int) -> new ?int |> InBounds<xs> {
             match {
                 xs[mid] == target -> Some(mid)
                 xs[mid] < target -> recur((mid + 1)..hi)
-                else -> recur(lo..mid)
+                _ -> recur(lo..mid)
             }
         } else {
             None
@@ -1061,7 +1061,7 @@ fn bitwise_and_shift_bounds(v |> Between<0, 65535>, raw: bytes) -> |> Between<0,
     match {
         len(raw) > 0 -> raw[0]
         hi > 0 -> hi
-        else -> lo
+        _ -> lo
     }
 }
 
@@ -2339,7 +2339,7 @@ fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
             lo >= hi -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
-            else -> recur(lo..mid)
+            _ -> recur(lo..mid)
         where
             let mid = lo + (hi - lo) / 2
         }
@@ -2514,7 +2514,7 @@ fn binary_named(xs: [n]int, target: int) -> new ?(0..n) {
             lo >= hi -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target -> recur(lo: mid + 1)
-            else -> recur(hi: mid)
+            _ -> recur(hi: mid)
         where
             let mid = lo + (hi - lo) / 2
         }
@@ -2747,4 +2747,33 @@ fn bad() -> () {
     with x = 1
     --     ^ E0120
     ()
+}
+
+-- @case let_chain_linear_leak_on_partial_failure compile-fail E0625
+linear type Token(int)
+
+fn consume(t: Token) -> int {
+    let Token::(n) = t
+    n
+}
+
+fn bad_leak(opt: ?Token, ok: bool) -> int {
+    if let Some(tok) = opt && ok {
+    --          ^ E0625
+        consume(tok)
+    } else {
+        0
+    }
+}
+
+-- @case let_chain_multi_item_does_not_unsoundly_negate_first compile-fail E0361
+fn bad_div_in_else(a: int, opt: ?int) -> int {
+    if a != 0 && let Some(x) = opt && x > 0 {
+        10 / a
+    } else {
+        -- If `a != 0` was true and `opt` was `None`, `a` may still be `0` or nonzero;
+        -- `else` must NOT assume `a == 0` OR `a != 0`!
+        10 / a
+        -- ^ E0361
+    }
 }

@@ -216,7 +216,7 @@ fn diff_outcomes(cut: []Model::Outcome, ref_out: []Model::Outcome) -> new []str 
                         mut diffs,
                         "{c.case_id}: stdout mismatch between CUT and REF",
                     )
-                    else -> ()
+                    _ -> ()
                 }
             }
             None -> Array::push(mut diffs, "{c.case_id}: missing in REF report")

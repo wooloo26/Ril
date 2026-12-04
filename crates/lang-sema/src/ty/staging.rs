@@ -5,7 +5,7 @@ use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
 };
-use lang_syntax::syntax::{ExprId, MatchArm, PatternId};
+use lang_syntax::syntax::{Condition, ExprId, MatchArm, PatternId};
 
 use super::{
     GenericValue, Ty, TypedProgram, Value,
@@ -41,7 +41,7 @@ pub(super) struct StaticCondition {
 pub(super) struct StaticMatch {
     caller: Env,
     expression: ExprId,
-    arms: Vec<(PatternId, Option<ExprId>)>,
+    arms: Vec<(PatternId, Option<Condition>)>,
 }
 
 pub(super) struct StaticBinding {
@@ -164,24 +164,21 @@ impl TypedProgram {
         let env = realize(&plan.caller, statics, types);
         let mut checker = self.static_checker();
         let value = checker.evaluate_static(&env, plan.expression).ok()?;
-        for (index, &(pattern, guard)) in plan.arms.iter().enumerate() {
+        for (index, (pattern, guard)) in plan.arms.iter().enumerate() {
             let mut local = env.clone();
             let mut bindings = Default::default();
             if !checker
-                .value_pattern(&mut local, pattern, &value, &mut bindings)
+                .value_pattern(&mut local, *pattern, &value, &mut bindings)
                 .ok()?
             {
                 continue;
             }
-            if let Some(guard) = guard {
-                match checker
-                    .evaluate_with_bindings(&local, guard, &mut bindings)
+            if let Some(guard) = guard
+                && !checker
+                    .evaluate_condition_with_bindings(&mut local, guard, &mut bindings)
                     .ok()?
-                {
-                    Value::Bool(true) => {}
-                    Value::Bool(false) => continue,
-                    _ => return None,
-                }
+            {
+                continue;
             }
             let bound_types = local
                 .generics
@@ -279,12 +276,12 @@ impl TypedProgram {
                         match checker.evaluate_static(&caller, plan.expression) {
                             Ok(val) => {
                                 let mut outcome = Ok(());
-                                for &(pattern, guard) in &plan.arms {
+                                for (pattern, guard) in &plan.arms {
                                     let mut local = caller.clone();
                                     let mut bindings = Default::default();
                                     match checker.value_pattern(
                                         &mut local,
-                                        pattern,
+                                        *pattern,
                                         &val,
                                         &mut bindings,
                                     ) {
@@ -297,14 +294,14 @@ impl TypedProgram {
                                         }
                                     }
                                     if let Some(guard) = guard {
-                                        match checker.evaluate_with_bindings(
-                                            &local,
+                                        match checker.evaluate_condition_with_bindings(
+                                            &mut local,
                                             guard,
                                             &mut bindings,
                                         ) {
-                                            Ok(Value::Bool(true)) => break,
-                                            Ok(Value::Bool(false)) => continue,
-                                            Ok(_) | Err(Signal::Dependent(_)) => break,
+                                            Ok(true) => break,
+                                            Ok(false) => continue,
+                                            Err(Signal::Dependent(_)) => break,
                                             Err(failure) => {
                                                 outcome = Err(failure.diagnostic(span));
                                                 break;
@@ -413,7 +410,10 @@ impl Checker<'_> {
             StaticMatch {
                 caller: staged,
                 expression,
-                arms: arms.iter().map(|arm| (arm.pattern, arm.guard)).collect(),
+                arms: arms
+                    .iter()
+                    .map(|arm| (arm.pattern, arm.guard.clone()))
+                    .collect(),
             },
         );
         true

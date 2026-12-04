@@ -830,9 +830,9 @@ impl Checker<'_> {
                 arms.iter().any(|a| self.expr_returns_quote(file, a.body))
             }
             syntax::Expr::GuardMatch { arms, .. } => arms.iter().any(|a| match a {
-                syntax::GuardArm::Else(b)
-                | syntax::GuardArm::Let { body: b, .. }
-                | syntax::GuardArm::Cond { body: b, .. } => self.expr_returns_quote(file, *b),
+                syntax::GuardArm::Wildcard(b) | syntax::GuardArm::Cond { body: b, .. } => {
+                    self.expr_returns_quote(file, *b)
+                }
             }),
             _ => false,
         }

@@ -28,7 +28,7 @@ pub fn cmp(a: bytes, b: bytes) -> new Ordering {
     match {
         a < b -> Ordering::Less
         a > b -> Ordering::Greater
-        else -> Ordering::Equal
+        _ -> Ordering::Equal
     }
 }
 

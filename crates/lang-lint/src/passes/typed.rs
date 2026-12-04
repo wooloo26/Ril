@@ -7,8 +7,8 @@ use lang_source::{
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{
-    Ast, Condition, Expr, ExprId, Function, LiteralKind, Mode, Pattern, StmtId, StmtKind,
-    StringPart, Transfer, Type, TypeDefinition,
+    Ast, Expr, ExprId, Function, LiteralKind, Mode, Pattern, StmtId, StmtKind, StringPart,
+    Transfer, Type, TypeDefinition,
 };
 
 use crate::{LintContext, ProofPlacement, registry};
@@ -272,10 +272,14 @@ fn walk_stmt(
             if ctx.may_fire(&registry::PREFER_LET_ELSE)
                 && let Expr::If {
                     is_meta: false,
-                    condition: Condition::Binding { .. },
+                    condition,
                     yes,
                     no: Some(no_id),
                 } = &ast.expr(*e).value
+                && matches!(
+                    condition.items.as_slice(),
+                    [lang_syntax::syntax::ConditionItem::Let { .. }]
+                )
                 && !matches!(ast.expr(*no_id).value, Expr::If { .. })
                 && typed.types.get(&ast.expr(*no_id).span) == Some(&Ty::Never)
                 && typed.types.get(&ast.expr(*yes).span) != Some(&Ty::Never)
@@ -541,8 +545,8 @@ fn walk_expr(
         } => {
             if !*is_meta {
                 // `unreachable_code` on literal `if false`.
-                if let Condition::Expr(c) = condition
-                    && is_bool_lit(ast, *c, false)
+                if let Some(c) = condition.as_single_expr()
+                    && is_bool_lit(ast, c, false)
                     && ctx.may_fire(&registry::UNREACHABLE_CODE)
                 {
                     ctx.report(
@@ -556,15 +560,15 @@ fn walk_expr(
                 if let Some(no_id) = no {
                     let yes_inner = single_block_expr(ast, *yes);
                     let no_inner = single_block_expr(ast, *no_id);
-                    if let (Condition::Expr(c), Some(yi), Some(ni)) =
-                        (condition, yes_inner, no_inner)
+                    if let (Some(c), Some(yi), Some(ni)) =
+                        (condition.as_single_expr(), yes_inner, no_inner)
                     {
                         if is_bool_lit(ast, yi, true)
                             && is_bool_lit(ast, ni, false)
                             && ctx.may_fire(&registry::REDUNDANT_BOOL_BRANCH)
                         {
                             let c_txt = src
-                                .get(ast.expr(*c).span.start..ast.expr(*c).span.end)
+                                .get(ast.expr(c).span.start..ast.expr(c).span.end)
                                 .unwrap_or("");
                             let fix = Fix {
                                 id: format!("redundant_bool_branch:{}:{}", file_id.0, span.start),
@@ -587,7 +591,7 @@ fn walk_expr(
                             && ctx.may_fire(&registry::REDUNDANT_BOOL_BRANCH)
                         {
                             let c_txt = src
-                                .get(ast.expr(*c).span.start..ast.expr(*c).span.end)
+                                .get(ast.expr(c).span.start..ast.expr(c).span.end)
                                 .unwrap_or("");
                             let fix = Fix {
                                 id: format!("redundant_bool_branch:{}:{}", file_id.0, span.start),
@@ -625,14 +629,15 @@ fn walk_expr(
                             "`if` and `else` branches have identical bodies",
                         );
                     }
-                } else if let Condition::Expr(c1) = condition
+                } else if let Some(c1) = condition.as_single_expr()
                     && let Some(inner_if) = single_block_expr(ast, *yes)
                     && let Expr::If {
                         is_meta: false,
-                        condition: Condition::Expr(c2),
+                        condition: inner_cond,
                         no: None,
                         ..
-                    } = ast.expr(inner_if).value
+                    } = &ast.expr(inner_if).value
+                    && let Some(c2) = inner_cond.as_single_expr()
                     && ctx.may_fire(&registry::COLLAPSIBLE_IF)
                 {
                     let _ = (c1, c2);
@@ -643,12 +648,12 @@ fn walk_expr(
                     );
                 }
             }
-            match condition {
-                Condition::Expr(c) => {
-                    walk_expr(ctx, typed, file_id, ast, src, *c, clean_flags);
-                }
-                Condition::Binding { value, .. } => {
-                    walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
+            for item in &condition.items {
+                match item {
+                    lang_syntax::syntax::ConditionItem::Expr(c)
+                    | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                        walk_expr(ctx, typed, file_id, ast, src, *c, clean_flags);
+                    }
                 }
             }
             walk_expr(ctx, typed, file_id, ast, src, *yes, clean_flags);
@@ -716,8 +721,15 @@ fn walk_expr(
             }
             walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
             for arm in arms {
-                if let Some(g) = arm.guard {
-                    walk_expr(ctx, typed, file_id, ast, src, g, clean_flags);
+                if let Some(g) = &arm.guard {
+                    for item in &g.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(c)
+                            | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                                walk_expr(ctx, typed, file_id, ast, src, *c, clean_flags);
+                            }
+                        }
+                    }
                 }
                 walk_expr(ctx, typed, file_id, ast, src, arm.body, clean_flags);
             }
@@ -729,14 +741,17 @@ fn walk_expr(
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        walk_expr(ctx, typed, file_id, ast, src, *condition, clean_flags);
+                        for item in &condition.items {
+                            match item {
+                                lang_syntax::syntax::ConditionItem::Expr(c)
+                                | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                                    walk_expr(ctx, typed, file_id, ast, src, *c, clean_flags);
+                                }
+                            }
+                        }
                         walk_expr(ctx, typed, file_id, ast, src, *body, clean_flags);
                     }
-                    lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                        walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
-                        walk_expr(ctx, typed, file_id, ast, src, *body, clean_flags);
-                    }
-                    lang_syntax::syntax::GuardArm::Else(body) => {
+                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
                         walk_expr(ctx, typed, file_id, ast, src, *body, clean_flags);
                     }
                 }
@@ -1813,11 +1828,12 @@ fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         Expr::If {
             condition, yes, no, ..
         } => {
-            let cond_has = match condition {
-                Condition::Expr(e) | Condition::Binding { value: e, .. } => {
+            let cond_has = condition.items.iter().any(|item| match item {
+                lang_syntax::syntax::ConditionItem::Expr(e)
+                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
                     contains_control_transfer(ast, *e)
                 }
-            };
+            });
             cond_has
                 || contains_control_transfer(ast, *yes)
                 || no.is_some_and(|n| contains_control_transfer(ast, n))
@@ -1825,18 +1841,26 @@ fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
         Expr::Match { value, arms, .. } => {
             contains_control_transfer(ast, *value)
                 || arms.iter().any(|a| {
-                    a.guard.is_some_and(|g| contains_control_transfer(ast, g))
-                        || contains_control_transfer(ast, a.body)
+                    a.guard.as_ref().is_some_and(|g| {
+                        g.items.iter().any(|item| match item {
+                            lang_syntax::syntax::ConditionItem::Expr(e)
+                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                contains_control_transfer(ast, *e)
+                            }
+                        })
+                    }) || contains_control_transfer(ast, a.body)
                 })
         }
         Expr::GuardMatch { arms, .. } => arms.iter().any(|a| match a {
             lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                contains_control_transfer(ast, *condition) || contains_control_transfer(ast, *body)
+                condition.items.iter().any(|item| match item {
+                    lang_syntax::syntax::ConditionItem::Expr(e)
+                    | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                        contains_control_transfer(ast, *e)
+                    }
+                }) || contains_control_transfer(ast, *body)
             }
-            lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                contains_control_transfer(ast, *value) || contains_control_transfer(ast, *body)
-            }
-            lang_syntax::syntax::GuardArm::Else(body) => contains_control_transfer(ast, *body),
+            lang_syntax::syntax::GuardArm::Wildcard(body) => contains_control_transfer(ast, *body),
         }),
         _ => false,
     }
@@ -2555,8 +2579,7 @@ fn check_recur_lints(
                     && let Some(arm) = arms.get(chosen)
                 {
                     let b = match arm {
-                        lang_syntax::syntax::GuardArm::Else(b)
-                        | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                        lang_syntax::syntax::GuardArm::Wildcard(b)
                         | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
                     };
                     collect_jumps(typed, ast, b, out);
@@ -2564,8 +2587,7 @@ fn check_recur_lints(
                 }
                 for arm in arms {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(b)
-                        | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                        lang_syntax::syntax::GuardArm::Wildcard(b)
                         | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => {
                             collect_jumps(typed, ast, *b, out);
                         }
@@ -2841,8 +2863,7 @@ fn check_recur_lints(
                     ..
                 } => {
                     let arm_body = |arm: &lang_syntax::syntax::GuardArm| match arm {
-                        lang_syntax::syntax::GuardArm::Else(b)
-                        | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                        lang_syntax::syntax::GuardArm::Wildcard(b)
                         | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
                     };
                     let any_recurs = arms
@@ -2915,11 +2936,12 @@ fn check_recur_lints(
                 ) && let top = unwrap_single_block_expr(ast, body)
                     && let Expr::If {
                         is_meta: false,
-                        condition: Condition::Expr(cond),
+                        condition,
                         yes,
                         no: None,
                     } = &ast.expr(top).value
-                    && let Expr::Binary { op, left, right } = &ast.expr(*cond).value
+                    && let Some(cond) = condition.as_single_expr()
+                    && let Expr::Binary { op, left, right } = &ast.expr(cond).value
                     && op.value == "<"
                     && is_path_to_def(typed, ast, *left, lo_def)
                     && is_path_to_def(typed, ast, *right, hi_def)
@@ -3042,11 +3064,12 @@ fn check_recur_lints(
         let top = unwrap_single_block_expr(ast, body);
         if let Expr::If {
             is_meta: false,
-            condition: Condition::Expr(cond),
+            condition,
             yes,
             no,
         } = &ast.expr(top).value
-            && let Expr::Binary { op, left, right } = &ast.expr(*cond).value
+            && let Some(cond) = condition.as_single_expr()
+            && let Expr::Binary { op, left, right } = &ast.expr(cond).value
             && (no.is_some() || typed.types.get(&ast.expr(*yes).span) == Some(&Ty::Never))
         {
             for (slot_idx, init) in inits.iter().enumerate() {

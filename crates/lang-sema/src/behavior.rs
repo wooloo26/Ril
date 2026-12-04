@@ -1412,8 +1412,8 @@ impl<'a> Collector<'a> {
                 }
                 self.walk_expr(ctx, *value, all_fns);
                 for arm in arms {
-                    if let Some(guard) = arm.guard {
-                        self.walk_expr(ctx, guard, all_fns);
+                    if let Some(guard) = &arm.guard {
+                        self.walk_condition(ctx, guard, all_fns);
                     }
                     self.walk_expr(ctx, arm.body, all_fns);
                 }
@@ -1429,12 +1429,13 @@ impl<'a> Collector<'a> {
                     && let Some(arm) = arms.get(chosen)
                 {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(body)
-                        | lang_syntax::syntax::GuardArm::Cond { body, .. } => {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
                             self.walk_expr(ctx, *body, all_fns);
                         }
-                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                            self.walk_expr(ctx, *value, all_fns);
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            if condition.has_let() {
+                                self.walk_condition(ctx, condition, all_fns);
+                            }
                             self.walk_expr(ctx, *body, all_fns);
                         }
                     }
@@ -1442,15 +1443,11 @@ impl<'a> Collector<'a> {
                 }
                 for arm in arms {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(body) => {
-                            self.walk_expr(ctx, *body, all_fns);
-                        }
-                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                            self.walk_expr(ctx, *value, all_fns);
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
                             self.walk_expr(ctx, *body, all_fns);
                         }
                         lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.walk_expr(ctx, *condition, all_fns);
+                            self.walk_condition(ctx, condition, all_fns);
                             self.walk_expr(ctx, *body, all_fns);
                         }
                     }
@@ -1519,9 +1516,13 @@ impl<'a> Collector<'a> {
         condition: &Condition,
         all_fns: &mut Vec<DefinitionId>,
     ) {
-        match condition {
-            Condition::Expr(e) => self.walk_expr(ctx, *e, all_fns),
-            Condition::Binding { value, .. } => self.walk_expr(ctx, *value, all_fns),
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(e)
+                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                    self.walk_expr(ctx, *e, all_fns);
+                }
+            }
         }
     }
 

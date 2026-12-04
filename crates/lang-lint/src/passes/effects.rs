@@ -6,8 +6,7 @@ use lang_hir::{DefinitionId, Resolution};
 use lang_sema::ty::TypedProgram;
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{
-    Ast, Condition, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type,
-    Visibility,
+    Ast, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type, Visibility,
 };
 
 use crate::{LintContext, registry};
@@ -330,9 +329,7 @@ fn walk_expr_for_nested_decls(
             }
             for arm in arms {
                 let body = match arm {
-                    GuardArm::Else(b)
-                    | GuardArm::Let { body: b, .. }
-                    | GuardArm::Cond { body: b, .. } => *b,
+                    GuardArm::Wildcard(b) | GuardArm::Cond { body: b, .. } => *b,
                 };
                 walk_expr_for_nested_decls(
                     ctx,
@@ -615,8 +612,14 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
             condition, yes, no, ..
         } => {
             *branches += 1;
-            let (Condition::Expr(e) | Condition::Binding { value: e, .. }) = condition;
-            count_computation_nodes(ast, *e, has_recur, branches);
+            for item in &condition.items {
+                match item {
+                    lang_syntax::syntax::ConditionItem::Expr(e)
+                    | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                        count_computation_nodes(ast, *e, has_recur, branches);
+                    }
+                }
+            }
             count_computation_nodes(ast, *yes, has_recur, branches);
             if let Some(n) = no {
                 count_computation_nodes(ast, *n, has_recur, branches);
@@ -633,13 +636,16 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
             *branches += 1;
             for arm in arms {
                 match arm {
-                    GuardArm::Else(b) => count_computation_nodes(ast, *b, has_recur, branches),
-                    GuardArm::Let { value, body, .. } => {
-                        count_computation_nodes(ast, *value, has_recur, branches);
-                        count_computation_nodes(ast, *body, has_recur, branches);
-                    }
+                    GuardArm::Wildcard(b) => count_computation_nodes(ast, *b, has_recur, branches),
                     GuardArm::Cond { condition, body } => {
-                        count_computation_nodes(ast, *condition, has_recur, branches);
+                        for item in &condition.items {
+                            match item {
+                                lang_syntax::syntax::ConditionItem::Expr(e)
+                                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                    count_computation_nodes(ast, *e, has_recur, branches);
+                                }
+                            }
+                        }
                         count_computation_nodes(ast, *body, has_recur, branches);
                     }
                 }
@@ -759,8 +765,14 @@ fn collect_ctl_handlers_expr(
         Expr::If {
             condition, yes, no, ..
         } => {
-            let (Condition::Expr(e) | Condition::Binding { value: e, .. }) = condition;
-            collect_ctl_handlers_expr(typed, ast, *e, out);
+            for item in &condition.items {
+                match item {
+                    lang_syntax::syntax::ConditionItem::Expr(e)
+                    | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                        collect_ctl_handlers_expr(typed, ast, *e, out);
+                    }
+                }
+            }
             collect_ctl_handlers_expr(typed, ast, *yes, out);
             if let Some(n) = no {
                 collect_ctl_handlers_expr(typed, ast, *n, out);
@@ -769,8 +781,15 @@ fn collect_ctl_handlers_expr(
         Expr::Match { value, arms, .. } => {
             collect_ctl_handlers_expr(typed, ast, *value, out);
             for arm in arms {
-                if let Some(g) = arm.guard {
-                    collect_ctl_handlers_expr(typed, ast, g, out);
+                if let Some(g) = &arm.guard {
+                    for item in &g.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(e)
+                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                collect_ctl_handlers_expr(typed, ast, *e, out);
+                            }
+                        }
+                    }
                 }
                 collect_ctl_handlers_expr(typed, ast, arm.body, out);
             }
@@ -781,13 +800,16 @@ fn collect_ctl_handlers_expr(
             }
             for arm in arms {
                 match arm {
-                    GuardArm::Else(b) => collect_ctl_handlers_expr(typed, ast, *b, out),
-                    GuardArm::Let { value, body, .. } => {
-                        collect_ctl_handlers_expr(typed, ast, *value, out);
-                        collect_ctl_handlers_expr(typed, ast, *body, out);
-                    }
+                    GuardArm::Wildcard(b) => collect_ctl_handlers_expr(typed, ast, *b, out),
                     GuardArm::Cond { condition, body } => {
-                        collect_ctl_handlers_expr(typed, ast, *condition, out);
+                        for item in &condition.items {
+                            match item {
+                                lang_syntax::syntax::ConditionItem::Expr(e)
+                                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                    collect_ctl_handlers_expr(typed, ast, *e, out);
+                                }
+                            }
+                        }
                         collect_ctl_handlers_expr(typed, ast, *body, out);
                     }
                 }
@@ -939,10 +961,7 @@ fn expr_is_strictly_tail_resumptive(
             no: Some(no),
             ..
         } => {
-            let cond_span = match condition {
-                Condition::Expr(e) | Condition::Binding { value: e, .. } => ast.expr(*e).span,
-            };
-            span_free_of(typed, cond_span, k_id)
+            span_free_of(typed, condition.span, k_id)
                 && expr_is_strictly_tail_resumptive(typed, ast, *yes, k_id)
                 && expr_is_strictly_tail_resumptive(typed, ast, *no, k_id)
         }
@@ -951,7 +970,8 @@ fn expr_is_strictly_tail_resumptive(
                 && !arms.is_empty()
                 && arms.iter().all(|arm| {
                     arm.guard
-                        .is_none_or(|g| span_free_of(typed, ast.expr(g).span, k_id))
+                        .as_ref()
+                        .is_none_or(|g| span_free_of(typed, g.span, k_id))
                         && expr_is_strictly_tail_resumptive(typed, ast, arm.body, k_id)
                 })
         }
@@ -959,13 +979,9 @@ fn expr_is_strictly_tail_resumptive(
             helpers.is_empty()
                 && !arms.is_empty()
                 && arms.iter().all(|arm| match arm {
-                    GuardArm::Else(b) => expr_is_strictly_tail_resumptive(typed, ast, *b, k_id),
-                    GuardArm::Let { value, body, .. } => {
-                        span_free_of(typed, ast.expr(*value).span, k_id)
-                            && expr_is_strictly_tail_resumptive(typed, ast, *body, k_id)
-                    }
+                    GuardArm::Wildcard(b) => expr_is_strictly_tail_resumptive(typed, ast, *b, k_id),
                     GuardArm::Cond { condition, body } => {
-                        span_free_of(typed, ast.expr(*condition).span, k_id)
+                        span_free_of(typed, condition.span, k_id)
                             && expr_is_strictly_tail_resumptive(typed, ast, *body, k_id)
                     }
                 })

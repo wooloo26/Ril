@@ -1417,7 +1417,7 @@ fn pick() -> int {
     meta match {
         MODE == 1 -> "wrong_type_skipped" + 1
         MODE == 2 -> 42
-        else -> 1 + "also_skipped"
+        _ -> 1 + "also_skipped"
     }
 }
 fn main() -> () {
@@ -1428,7 +1428,7 @@ fn main() -> () {
 fn inc_or_zero(x: ?int) -> int {
     match {
         x != None -> x + 1
-        else -> 0
+        _ -> 0
     }
 }
 fn main() -> () {
@@ -1867,7 +1867,7 @@ fn classify(x: int, opt: ?int) -> str {
         x < 0 -> "neg"
         let Some(v) = opt -> "some:{v}"
         x == 0 -> "zero"
-        else -> "pos"
+        _ -> "pos"
     }
 }
 
@@ -1920,7 +1920,7 @@ fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
             lo >= hi -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target -> recur((mid + 1)..hi)
-            else -> recur(lo..mid)
+            _ -> recur(lo..mid)
         where
             let mid = lo + (hi - lo) / 2
         }
@@ -2114,4 +2114,61 @@ fn main() -> () {
         }
     })
     assert(err_res == Err("stopped") && partial == 3)
+}
+
+-- @case let_chains_runtime_and_ssa_merges run-pass
+fn check_if_chain(a: ?[]int, idx: int) -> int {
+    if let Some(xs) = a && idx >= 0 && idx < len(xs) && xs[idx] > 0 {
+        xs[idx] * 2
+    } else {
+        -1
+    }
+}
+
+fn check_guard_match_chain(a: ?int, b: ?int) -> int {
+    match {
+        let Some(x) = a && x > 0 && let Some(y) = b && y > x -> x + y
+        let Some(x) = a && x > 0 -> x
+        _ -> 0
+    }
+}
+
+fn check_value_match_guard_chain(pair: (int, ?int)) -> int {
+    match pair {
+        (a, opt) if a > 0 && let Some(b) = opt && b > a -> b - a
+        (a, _) if a > 0 -> a
+        _ -> -1
+    }
+}
+
+fn check_var_ssa_partial_chain(a: ?int, b: ?int) -> int {
+    var steps = 0
+    let res = if { steps += 1; true } && let Some(x) = a && { steps += 10; x > 0 } && let Some(y) = b && y > 0 {
+        x + y + steps
+    } else {
+        steps
+    }
+    res
+}
+
+fn main() -> () {
+    assert(check_if_chain(Some([10, 20, -5]), 1) == 40)
+    assert(check_if_chain(Some([10, 20, -5]), 2) == -1)
+    assert(check_if_chain(Some([10, 20, -5]), 5) == -1)
+    assert(check_if_chain(None, 0) == -1)
+
+    assert(check_guard_match_chain(Some(3), Some(7)) == 10)
+    assert(check_guard_match_chain(Some(3), Some(2)) == 3)
+    assert(check_guard_match_chain(Some(-1), Some(7)) == 0)
+    assert(check_guard_match_chain(None, Some(7)) == 0)
+
+    assert(check_value_match_guard_chain((3, Some(8))) == 5)
+    assert(check_value_match_guard_chain((3, Some(1))) == 3)
+    assert(check_value_match_guard_chain((-2, Some(9))) == -1)
+
+    assert(check_var_ssa_partial_chain(None, Some(1)) == 1)
+    assert(check_var_ssa_partial_chain(Some(-5), Some(1)) == 11)
+    assert(check_var_ssa_partial_chain(Some(5), None) == 11)
+    assert(check_var_ssa_partial_chain(Some(5), Some(-1)) == 11)
+    assert(check_var_ssa_partial_chain(Some(5), Some(2)) == 18)
 }

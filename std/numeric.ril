@@ -60,7 +60,7 @@ pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
                 }
             }
             neg -> Some(-acc)
-            else -> Some(acc)
+            _ -> Some(acc)
         }
     }
 }
@@ -80,7 +80,7 @@ pub fn cmp(a: int, b: int) -> new Ordering {
     match {
         a < b -> Ordering::Less
         a > b -> Ordering::Greater
-        else -> Ordering::Equal
+        _ -> Ordering::Equal
     }
 }
 
@@ -160,6 +160,6 @@ pub fn clamp(x: int, lo: int, hi |> AtLeast<lo>) -> |> Between<lo, hi> {
     match {
         x < lo -> lo
         x > hi -> hi
-        else -> x
+        _ -> x
     }
 }

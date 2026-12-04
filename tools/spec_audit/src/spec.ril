@@ -147,7 +147,7 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
                     in_fence: false,
                     fence_ticks: 0,
                 )
-                else -> recur(li: li + 1)
+                _ -> recur(li: li + 1)
             }
         }
         if in_fence {

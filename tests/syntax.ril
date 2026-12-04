@@ -93,3 +93,21 @@ fn classify(x: int) -> int {
     if x < 0 { -1 } else if x == 0 { 0 } else { 1 }
 --                       ^ E0120
 }
+
+-- @case let_chain_or_rejected compile-fail E0120 stage=parse
+fn bad_or(opt: ?int, flag: bool) -> int {
+    if let Some(x) = opt || flag { 1 } else { 0 }
+--                       ^ E0120
+}
+
+-- @case or_then_let_chain_rejected compile-fail E0120 stage=parse
+fn bad_or_rhs(opt: ?int, flag: bool) -> int {
+    if flag || let Some(x) = opt { 1 } else { 0 }
+--             ^ E0120
+}
+
+-- @case parens_let_rejected compile-fail E0120 stage=parse
+fn bad_parens_let(opt: ?int) -> int {
+    if (let Some(x) = opt) { 1 } else { 0 }
+--      ^ E0120
+}

@@ -576,23 +576,14 @@ pub enum StringPart {
 #[derive(Clone, Debug)]
 pub struct MatchArm {
     pub pattern: PatternId,
-    pub guard: Option<ExprId>,
+    pub guard: Option<Condition>,
     pub body: ExprId,
 }
 
 #[derive(Clone, Debug)]
 pub enum GuardArm {
-    Else(ExprId),
-    Let {
-        mode: Mode,
-        pattern: PatternId,
-        value: ExprId,
-        body: ExprId,
-    },
-    Cond {
-        condition: ExprId,
-        body: ExprId,
-    },
+    Wildcard(ExprId),
+    Cond { condition: Condition, body: ExprId },
 }
 
 #[derive(Clone, Debug)]
@@ -612,13 +603,35 @@ pub struct RecurArg {
 }
 
 #[derive(Clone, Debug)]
-pub enum Condition {
+pub enum ConditionItem {
     Expr(ExprId),
-    Binding {
+    Let {
         mode: Mode,
         pattern: PatternId,
         value: ExprId,
+        span: Span,
     },
+}
+
+#[derive(Clone, Debug)]
+pub struct Condition {
+    pub items: Vec<ConditionItem>,
+    pub span: Span,
+}
+
+impl Condition {
+    pub fn as_single_expr(&self) -> Option<ExprId> {
+        match self.items.as_slice() {
+            [ConditionItem::Expr(expr)] => Some(*expr),
+            _ => None,
+        }
+    }
+
+    pub fn has_let(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, ConditionItem::Let { .. }))
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -91,7 +91,7 @@ fn scan_char_class(data: bytes, pos: int) -> int {
                         recur(next + 1, true, count + 1)
                     }
                 }
-                else -> {
+                _ -> {
                     let next_meta = has_meta || b == 45 || b == 94
                     recur(cur + 1, next_meta, count + 1)
                 }
@@ -119,7 +119,7 @@ fn tokenize_body(
                 match {
                     b == 10 -> recur((i + 1)..end_n, line + 1, 1)
                     b == 32 || b == 9 || b == 13 -> recur((i + 1)..end_n, line, col + 1)
-                    else -> {
+                    _ -> {
                         let tline = line
                         let tcol = col
                         match {
@@ -251,7 +251,7 @@ fn tokenize_body(
                                     recur((i + 1)..end_n, tline, tcol + 1)
                                 }
                             }
-                            else -> return Err(
+                            _ -> return Err(
                                 Diag.{
                                     path,
                                     line: tline,

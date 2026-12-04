@@ -202,7 +202,7 @@ pub fn discover_behavior(root: str) @Fs::Read -> new !<[]BehaviorCase, str> {
                         expect_stdout: unquote_str(rest),
                     )
                     line == "-- @gc-stress" -> recur(li: li + 1, gc_stress: true)
-                    else -> recur(li: li + 1)
+                    _ -> recur(li: li + 1)
                 }
             } else {
                 (tier, expect_stdout, gc_stress)
@@ -302,7 +302,7 @@ pub fn discover_compile_fail(root: str) @Fs::Read -> new !<[]CompileFailCase, st
                                                 pi: pi + 1,
                                                 stage: v,
                                             )
-                                            else -> recur(pi: pi + 1)
+                                            _ -> recur(pi: pi + 1)
                                         }
                                     } else {
                                         (tier, unit, stage)

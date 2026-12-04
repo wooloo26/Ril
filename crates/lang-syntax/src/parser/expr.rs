@@ -1,8 +1,8 @@
 use crate::{
     lexer::{Kind, Word},
     syntax::{
-        Argument, Condition, Expr, ExprId, Literal, LiteralKind, MatchArm, Member, Mode, RecurArg,
-        RecurInit, StringPart, Transfer, ValueField,
+        Argument, Condition, ConditionItem, Expr, ExprId, Literal, LiteralKind, MatchArm, Member,
+        Mode, RecurArg, RecurInit, StringPart, Transfer, ValueField,
     },
 };
 use lang_source::diag::Code;
@@ -71,7 +71,11 @@ impl Parser<'_> {
 
     fn expr_inner(&mut self, min: u8, context: ExprContext) -> Result<ExprId> {
         self.layout();
-        let mut left = self.prefix(context)?;
+        let left = self.prefix(context)?;
+        self.expr_tail(left, min, context)
+    }
+
+    fn expr_tail(&mut self, mut left: ExprId, min: u8, context: ExprContext) -> Result<ExprId> {
         let mut previous_nonassoc = None;
         loop {
             self.layout();
@@ -519,6 +523,13 @@ impl Parser<'_> {
                         "'_' is not allowed as an expression; use named 'recur(slot: expr)' to omit unchanged loop slots",
                     ));
                 }
+                Kind::Word(Word::Keyword) if self.is("let") => {
+                    return Err(self.error(
+                        Code::E0120,
+                        self.current().span,
+                        "'let' is only valid as a statement or at top level of a condition chain separated by '&&'",
+                    ));
+                }
                 Kind::Word(Word::Pascal | Word::Constant | Word::Value | Word::Primitive) => {
                     let path = self.path(Angle::Expression, true)?;
                     if self.is("::") && self.next_text() == "(" {
@@ -562,7 +573,7 @@ impl Parser<'_> {
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
-                    "'else if' is not supported; use 'match { cond -> ...; else -> ... }' (or 'meta match { ... }') for multi-way branches",
+                    "'else if' is not supported; use 'match { cond -> ...; _ -> ... }' (or 'meta match { ... }') for multi-way branches",
                 ));
             }
             Some(self.block()?)
@@ -592,7 +603,7 @@ impl Parser<'_> {
         while !self.is("}") {
             let pattern = self.pattern(true)?;
             let guard = if self.eat("if") {
-                Some(self.expr()?)
+                Some(self.condition()?)
             } else {
                 None
             };
@@ -622,29 +633,13 @@ impl Parser<'_> {
         self.separators();
         let mut arms = Vec::new();
         while !self.is("}") && !self.is("where") {
-            let arm = if self.eat("else") {
+            let arm = if self.eat("_") {
                 self.continue_lines(|tok| tok == "->");
                 self.require("->")?;
                 self.skip_lines();
-                crate::syntax::GuardArm::Else(self.expr()?)
-            } else if self.eat("let") {
-                let mode = self.mode(&[Mode::Mut, Mode::Ref, Mode::Shared, Mode::Via]);
-                let pattern = self.pattern_typed(false)?;
-                self.require("=")?;
-                self.skip_lines();
-                let value = self.expr()?;
-                self.continue_lines(|tok| tok == "->");
-                self.require("->")?;
-                self.skip_lines();
-                let body = self.expr()?;
-                crate::syntax::GuardArm::Let {
-                    mode,
-                    pattern,
-                    value,
-                    body,
-                }
+                crate::syntax::GuardArm::Wildcard(self.expr()?)
             } else {
-                let condition = self.expr()?;
+                let condition = self.condition()?;
                 self.continue_lines(|tok| tok == "->");
                 self.require("->")?;
                 self.skip_lines();
@@ -715,18 +710,89 @@ impl Parser<'_> {
 
     fn condition(&mut self) -> Result<Condition> {
         self.skip_lines();
+        let start = self.current().span;
+        let mut items = Vec::new();
+        let mut op_spans = Vec::new();
+        let mut has_let = false;
+        items.push(self.condition_item(&mut has_let)?);
+        loop {
+            self.continue_lines(|tok| tok == "&&");
+            if !self.is("&&") {
+                break;
+            }
+            let op_token = self.bump();
+            op_spans.push(op_token);
+            self.skip_lines();
+            items.push(self.condition_item(&mut has_let)?);
+        }
+        if has_let {
+            self.continue_lines(|tok| matches!(tok, "||" | "??"));
+            if self.is("||") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "'||' cannot be combined with 'let' conditions; parenthesize boolean sub-expressions or split into separate branches",
+                ));
+            }
+            if self.is("??") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "parenthesize '??' in a 'let' condition: 'let pat = (a ?? b)'",
+                ));
+            }
+            return Ok(Condition {
+                items,
+                span: start.join(self.last),
+            });
+        }
+        let mut iter = items.into_iter();
+        let Some(ConditionItem::Expr(mut folded)) = iter.next() else {
+            lang_source::ice!("empty non-let condition chain");
+        };
+        for (item, op_token) in iter.zip(op_spans) {
+            let ConditionItem::Expr(right) = item else {
+                lang_source::ice!("unexpected let item in pure boolean condition");
+            };
+            let op = self.owned(op_token);
+            let span = self.ast.expr(folded).span.join(self.ast.expr(right).span);
+            folded = self.ast.add_expr(
+                span,
+                Expr::Binary {
+                    op,
+                    left: folded,
+                    right,
+                },
+            );
+        }
+        let full = self.expr_tail(folded, 1, ExprContext::default())?;
+        let span = self.ast.expr(full).span;
+        Ok(Condition {
+            items: vec![ConditionItem::Expr(full)],
+            span,
+        })
+    }
+
+    fn condition_item(&mut self, has_let: &mut bool) -> Result<ConditionItem> {
+        self.skip_lines();
+        let start = self.current().span;
         if self.eat("let") {
+            *has_let = true;
             let mode = self.mode(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
             let pattern = self.pattern_typed(false)?;
             self.require("=")?;
             self.skip_lines();
-            Ok(Condition::Binding {
+            let value = self.expression(5, ExprContext::default())?;
+            Ok(ConditionItem::Let {
                 mode,
                 pattern,
-                value: self.expr()?,
+                value,
+                span: start.join(self.last),
             })
         } else {
-            Ok(Condition::Expr(self.expr()?))
+            Ok(ConditionItem::Expr(
+                self.expression(5, ExprContext::default())?,
+            ))
         }
     }
 

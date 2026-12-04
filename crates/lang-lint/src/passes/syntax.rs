@@ -8,8 +8,8 @@ use lang_syntax::{
     directive::is_lint_directive_comment,
     lexer::{Kind, Word, is_canonical_word, word_kind},
     syntax::{
-        Ast, Condition, Expr, ExprId, GenericArg, Import, ImportTarget, Name, Pattern, StmtId,
-        StmtKind, Type, TypeId, Visibility,
+        Ast, Expr, ExprId, GenericArg, Import, ImportTarget, Name, Pattern, StmtId, StmtKind, Type,
+        TypeId, Visibility,
     },
 };
 
@@ -662,13 +662,23 @@ fn walk_expr(
                     span,
                     "nested `if ... else { if ... }` chain can be flattened into `match { ... }`",
                 )
-                .with_help("use `match { cond1 -> ...; cond2 -> ...; else -> ... }`");
+                .with_help("use `match { cond1 -> ...; cond2 -> ...; _ -> ... }`");
             }
-            if let Condition::Expr(c) = condition {
-                check_redundant_parens_on(ctx, file_id, ast, src, *c, "if condition");
-                walk_expr(ctx, file_id, ast, tokens, src, *c, nesting);
-            } else if let Condition::Binding { value, .. } = condition {
-                walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
+            if let Some(c) = condition.as_single_expr() {
+                check_redundant_parens_on(ctx, file_id, ast, src, c, "if condition");
+                walk_expr(ctx, file_id, ast, tokens, src, c, nesting);
+            } else {
+                for item in &condition.items {
+                    match item {
+                        lang_syntax::syntax::ConditionItem::Expr(c) => {
+                            walk_expr(ctx, file_id, ast, tokens, src, *c, nesting);
+                        }
+                        lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                            walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
+                            walk_pattern(ctx, file_id, ast, src, *pattern);
+                        }
+                    }
+                }
             }
             walk_expr(ctx, file_id, ast, tokens, src, *yes, next_nesting);
             if let Some(n) = no {
@@ -729,8 +739,18 @@ fn walk_expr(
             walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
             for arm in arms {
                 walk_pattern(ctx, file_id, ast, src, arm.pattern);
-                if let Some(g) = arm.guard {
-                    walk_expr(ctx, file_id, ast, tokens, src, g, next_nesting);
+                if let Some(g) = &arm.guard {
+                    for item in &g.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                walk_expr(ctx, file_id, ast, tokens, src, *c, next_nesting);
+                            }
+                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                                walk_expr(ctx, file_id, ast, tokens, src, *value, next_nesting);
+                                walk_pattern(ctx, file_id, ast, src, *pattern);
+                            }
+                        }
+                    }
                 }
                 walk_expr(ctx, file_id, ast, tokens, src, arm.body, next_nesting);
             }
@@ -755,20 +775,22 @@ fn walk_expr(
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        walk_expr(ctx, file_id, ast, tokens, src, *condition, next_nesting);
+                        for item in &condition.items {
+                            match item {
+                                lang_syntax::syntax::ConditionItem::Expr(c) => {
+                                    walk_expr(ctx, file_id, ast, tokens, src, *c, next_nesting);
+                                }
+                                lang_syntax::syntax::ConditionItem::Let {
+                                    pattern, value, ..
+                                } => {
+                                    walk_expr(ctx, file_id, ast, tokens, src, *value, next_nesting);
+                                    walk_pattern(ctx, file_id, ast, src, *pattern);
+                                }
+                            }
+                        }
                         walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
                     }
-                    lang_syntax::syntax::GuardArm::Let {
-                        pattern,
-                        value,
-                        body,
-                        ..
-                    } => {
-                        walk_expr(ctx, file_id, ast, tokens, src, *value, next_nesting);
-                        walk_pattern(ctx, file_id, ast, src, *pattern);
-                        walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
-                    }
-                    lang_syntax::syntax::GuardArm::Else(body) => {
+                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
                         walk_expr(ctx, file_id, ast, tokens, src, *body, next_nesting);
                     }
                 }

@@ -958,7 +958,7 @@ fn publish(mut shelf: Shelf, ^mut source: Cell, n: int) &^mut -> () {
     match {
         n > 0 -> publish(mut shelf, ^mut source, n - 1)
         n == 0 -> shelf.item = ^mut source
-        else -> ()
+        _ -> ()
     }
 }
 fn relay(mut shelf: Shelf, ^mut original: Cell, ^mut replacement: Cell, n: int) &^mut -> () {

@@ -64,7 +64,7 @@ pub fn cmp(a: f64, b: f64) -> new Ordering {
     match {
         a < b || (a == a && !(b == b)) -> Ordering::Less
         a > b || (b == b && !(a == a)) -> Ordering::Greater
-        else -> Ordering::Equal
+        _ -> Ordering::Equal
     }
 }
 
@@ -100,6 +100,6 @@ pub fn clamp(value: f64, low: f64, high: f64) -> f64 {
     match {
         value < low -> low
         value > high -> high
-        else -> value
+        _ -> value
     }
 }

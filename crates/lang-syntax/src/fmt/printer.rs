@@ -2156,34 +2156,16 @@ impl<'src, 'a> Printer<'src, 'a> {
                             body.push(self.arena.hard_line());
                         }
                         match arm {
-                            crate::syntax::GuardArm::Else(e) => {
-                                let p = self.arena.text("else -> ");
+                            crate::syntax::GuardArm::Wildcard(e) => {
+                                let p = self.arena.text("_ -> ");
                                 let b = self.print_expr(*e);
                                 body.push(self.arena.concat(&[p, b]));
-                            }
-                            crate::syntax::GuardArm::Let {
-                                mode,
-                                pattern,
-                                value,
-                                body: arm_body,
-                            } => {
-                                let mut lp = vec![self.arena.text("let ")];
-                                if let Some(m) = mode.as_str() {
-                                    lp.push(self.arena.text(m));
-                                    lp.push(self.arena.text(" "));
-                                }
-                                lp.push(self.print_pattern(*pattern));
-                                lp.push(self.arena.text(" = "));
-                                lp.push(self.print_expr(*value));
-                                lp.push(self.arena.text(" -> "));
-                                lp.push(self.print_expr(*arm_body));
-                                body.push(self.arena.concat(&lp));
                             }
                             crate::syntax::GuardArm::Cond {
                                 condition,
                                 body: arm_body,
                             } => {
-                                let c = self.print_expr(*condition);
+                                let c = self.print_condition(condition);
                                 let a = self.arena.text(" -> ");
                                 let b = self.print_expr(*arm_body);
                                 body.push(self.arena.concat(&[c, a, b]));
@@ -2612,13 +2594,14 @@ impl<'src, 'a> Printer<'src, 'a> {
         self.arena.concat(&parts)
     }
 
-    fn print_condition(&mut self, cond: &Condition) -> DocId {
-        match cond {
-            Condition::Expr(e) => self.print_expr(*e),
-            Condition::Binding {
+    fn print_condition_item(&mut self, item: &crate::syntax::ConditionItem) -> DocId {
+        match item {
+            crate::syntax::ConditionItem::Expr(e) => self.print_expr(*e),
+            crate::syntax::ConditionItem::Let {
                 mode,
                 pattern,
                 value,
+                ..
             } => {
                 let mut parts = vec![self.arena.text("let ")];
                 if let Some(m) = mode.as_str() {
@@ -2631,6 +2614,36 @@ impl<'src, 'a> Printer<'src, 'a> {
                 self.arena.concat(&parts)
             }
         }
+    }
+
+    fn print_condition(&mut self, cond: &Condition) -> DocId {
+        if let [single] = cond.items.as_slice() {
+            return self.print_condition_item(single);
+        }
+        let mut parts = Vec::new();
+        for (idx, item) in cond.items.iter().enumerate() {
+            if idx == 0 {
+                parts.push(self.print_condition_item(item));
+            } else {
+                let item_span = match item {
+                    crate::syntax::ConditionItem::Expr(e) => self.ast.expr(*e).span,
+                    crate::syntax::ConditionItem::Let { span, .. } => *span,
+                };
+                let (leading, had_l) =
+                    self.comments
+                        .emit_leading(&mut self.arena, item_span.start, false);
+                let mut tail = vec![self.arena.text(" &&")];
+                if had_l {
+                    tail.push(self.arena.hard_line());
+                    tail.push(leading);
+                } else {
+                    tail.push(self.arena.line());
+                }
+                tail.push(self.print_condition_item(item));
+                parts.push(self.arena.indent_concat(&tail));
+            }
+        }
+        self.arena.group_concat(&parts)
     }
 
     fn print_if(
@@ -2726,9 +2739,9 @@ impl<'src, 'a> Printer<'src, 'a> {
                 inner.push(leading);
             }
             let mut arm_parts = vec![self.print_pattern(arm.pattern)];
-            if let Some(g) = arm.guard {
+            if let Some(g) = &arm.guard {
                 arm_parts.push(self.arena.text(" if "));
-                arm_parts.push(self.print_expr(g));
+                arm_parts.push(self.print_condition(g));
             }
             arm_parts.push(self.arena.text(" ->"));
             let body_is_block = matches!(

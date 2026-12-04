@@ -174,6 +174,25 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn evaluate_condition_with_bindings(
+        &mut self,
+        env: &mut Env,
+        condition: &lang_syntax::syntax::Condition,
+        bindings: &mut Values,
+    ) -> Eval<bool> {
+        let mut fuel = Budget {
+            remaining: self.budget,
+            depth: 0,
+        };
+        let mut slots = Frame {
+            locals: std::mem::take(bindings),
+            ..Frame::default()
+        };
+        let result = self.eval_condition(env, &mut slots, condition, &mut fuel);
+        *bindings = slots.locals;
+        result
+    }
+
     pub(super) fn stage_static_expr(&mut self, env: &Env, expr: ExprId, span: Span) {
         let mut concrete = env.clone();
         concrete.phase = Phase::MetaValue;

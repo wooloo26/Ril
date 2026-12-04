@@ -383,10 +383,12 @@ fn walk_expr(
         Expr::If {
             condition, yes, no, ..
         } => {
-            match condition {
-                lang_syntax::syntax::Condition::Expr(c)
-                | lang_syntax::syntax::Condition::Binding { value: c, .. } => {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, *c, in_loop, false);
+            for item in &condition.items {
+                match item {
+                    lang_syntax::syntax::ConditionItem::Expr(c)
+                    | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                        walk_expr(ctx, typed, analysis, file_id, ast, src, *c, in_loop, false);
+                    }
                 }
             }
             walk_expr(
@@ -411,8 +413,17 @@ fn walk_expr(
                 ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
             );
             for arm in arms {
-                if let Some(g) = arm.guard {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, g, in_loop, false);
+                if let Some(g) = &arm.guard {
+                    for item in &g.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(c)
+                            | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                                walk_expr(
+                                    ctx, typed, analysis, file_id, ast, src, *c, in_loop, false,
+                                );
+                            }
+                        }
+                    }
                 }
                 walk_expr(
                     ctx, typed, analysis, file_id, ast, src, arm.body, in_loop, in_new_fn,
@@ -424,8 +435,17 @@ fn walk_expr(
                 ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
             );
             for arm in arms {
-                if let Some(g) = arm.guard {
-                    walk_expr(ctx, typed, analysis, file_id, ast, src, g, in_loop, false);
+                if let Some(g) = &arm.guard {
+                    for item in &g.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(c)
+                            | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                                walk_expr(
+                                    ctx, typed, analysis, file_id, ast, src, *c, in_loop, false,
+                                );
+                            }
+                        }
+                    }
                 }
                 walk_expr(
                     ctx, typed, analysis, file_id, ast, src, arm.body, in_loop, in_new_fn,
@@ -439,22 +459,21 @@ fn walk_expr(
             for arm in arms {
                 match arm {
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        walk_expr(
-                            ctx, typed, analysis, file_id, ast, src, *condition, in_loop, false,
-                        );
+                        for item in &condition.items {
+                            match item {
+                                lang_syntax::syntax::ConditionItem::Expr(c)
+                                | lang_syntax::syntax::ConditionItem::Let { value: c, .. } => {
+                                    walk_expr(
+                                        ctx, typed, analysis, file_id, ast, src, *c, in_loop, false,
+                                    );
+                                }
+                            }
+                        }
                         walk_expr(
                             ctx, typed, analysis, file_id, ast, src, *body, in_loop, in_new_fn,
                         );
                     }
-                    lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                        walk_expr(
-                            ctx, typed, analysis, file_id, ast, src, *value, in_loop, false,
-                        );
-                        walk_expr(
-                            ctx, typed, analysis, file_id, ast, src, *body, in_loop, in_new_fn,
-                        );
-                    }
-                    lang_syntax::syntax::GuardArm::Else(body) => {
+                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
                         walk_expr(
                             ctx, typed, analysis, file_id, ast, src, *body, in_loop, in_new_fn,
                         );

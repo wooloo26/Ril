@@ -119,7 +119,7 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
                     recur(start + 1, -1)
                 }
             }
-            else -> recur(start + 1, -1)
+            _ -> recur(start + 1, -1)
         }
     }
 }
@@ -168,7 +168,7 @@ fn merge_order_run<
                 push(mut merged, order[i])
                 recur(step: step + 1, i: i + 1)
             }
-            else -> recur(step: step + 1)
+            _ -> recur(step: step + 1)
         }
     }
     recur 0..Core::len(ref merged) as k {
@@ -219,7 +219,7 @@ fn merge_order_run_by<
                 push(mut merged, order[i])
                 recur(step: step + 1, i: i + 1)
             }
-            else -> recur(step: step + 1)
+            _ -> recur(step: step + 1)
         }
     }
     recur 0..Core::len(ref merged) as k {

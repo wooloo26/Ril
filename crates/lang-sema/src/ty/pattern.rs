@@ -600,33 +600,24 @@ impl Checker<'_> {
                                 return Ty::Unknown;
                             }
                         }
-                        if let Some(guard) = arm.guard {
+                        if let Some(guard) = &arm.guard {
                             let mut guard_eval = local.clone();
                             guard_eval.phase = super::check::Phase::MetaValue;
-                            match self.evaluate_with_bindings(&guard_eval, guard, &mut bindings) {
-                                Ok(Value::Bool(true)) => {}
-                                Ok(Value::Bool(false)) => continue,
-                                Ok(_) => {
-                                    let mut guard_env = local.clone();
-                                    guard_env.phase = super::check::Phase::MetaValue;
-                                    if env.phase == super::check::Phase::Runtime {
-                                        let arm_span = self
-                                            .ast(env.file)
-                                            .pattern(arm.pattern)
-                                            .span
-                                            .join(self.ast(env.file).expr(guard).span);
-                                        guard_env.static_boundary = Some(arm_span);
-                                    }
-                                    self.expect(&mut guard_env, guard, &Ty::Bool);
-                                    return Ty::Unknown;
+                            match self.evaluate_condition_with_bindings(
+                                &mut guard_eval,
+                                guard,
+                                &mut bindings,
+                            ) {
+                                Ok(true) => {
+                                    local.generics = guard_eval.generics;
                                 }
+                                Ok(false) => continue,
                                 Err(super::eval::Signal::Dependent(_)) => {
                                     dependent = true;
                                     break;
                                 }
                                 Err(failure) => {
-                                    let diag =
-                                        failure.diagnostic(self.ast(env.file).expr(guard).span);
+                                    let diag = failure.diagnostic(guard.span);
                                     self.diagnostics.push(diag);
                                     return Ty::Unknown;
                                 }
@@ -635,7 +626,7 @@ impl Checker<'_> {
                         self.meta_match_decisions.insert(span, index);
                         self.pattern(&mut local, arm.pattern, input);
                         self.refine_type_arm(&mut local, arm.pattern, input, &HashSet::new());
-                        if let Some(guard) = arm.guard {
+                        if let Some(guard) = &arm.guard {
                             let mut guard_env = local.clone();
                             guard_env.phase = super::check::Phase::MetaValue;
                             if env.phase == super::check::Phase::Runtime {
@@ -643,10 +634,12 @@ impl Checker<'_> {
                                     .ast(env.file)
                                     .pattern(arm.pattern)
                                     .span
-                                    .join(self.ast(env.file).expr(guard).span);
+                                    .join(guard.span);
                                 guard_env.static_boundary = Some(arm_span);
                             }
-                            self.expect(&mut guard_env, guard, &Ty::Bool);
+                            let _ =
+                                self.check_condition_chain(&local, &mut guard_env, guard, false);
+                            local.refinements = guard_env.refinements;
                         }
                         if check_tail {
                             local.checking_fn_tail = true;
@@ -710,7 +703,7 @@ impl Checker<'_> {
                 self.unreachable_match_arms
                     .push(self.ast(env.file).pattern(arm.pattern).span);
             }
-            if let Some(guard) = arm.guard {
+            if let Some(guard) = &arm.guard {
                 if is_meta {
                     let mut guard_env = local.clone();
                     guard_env.phase = super::check::Phase::MetaValue;
@@ -719,13 +712,14 @@ impl Checker<'_> {
                             .ast(env.file)
                             .pattern(arm.pattern)
                             .span
-                            .join(self.ast(env.file).expr(guard).span);
+                            .join(guard.span);
                         guard_env.static_boundary = Some(arm_span);
                     }
-                    self.expect(&mut guard_env, guard, &Ty::Bool);
+                    let _ = self.check_condition_chain(&local, &mut guard_env, guard, false);
+                    local.refinements = guard_env.refinements;
                 } else {
-                    self.expect(&mut local, guard, &Ty::Bool);
-                    self.relate(&mut local, guard, true);
+                    let base = local.clone();
+                    let _ = self.check_condition_chain(&base, &mut local, guard, false);
                 }
             } else {
                 covered.extend(pattern_tags);

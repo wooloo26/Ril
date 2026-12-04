@@ -37,7 +37,7 @@ fn scan_files(
                             Set::insert(mut unknown_seen, code)
                             Array::push(mut unknown_list, "{code} (referenced in {path})")
                         }
-                        else -> ()
+                        _ -> ()
                     }
                     recur(fi + 1)
                 }

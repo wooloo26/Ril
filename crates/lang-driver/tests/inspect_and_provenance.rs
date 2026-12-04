@@ -23,7 +23,7 @@ fn inspect_src(src: &str, unit: Unit, query: &InspectQuery) -> Value {
 fn pure_and_total_functions_including_stdlib_combinators() {
     let src = r#"
 fn clamp(x: int, lo: int, hi: int) -> int {
-    match { x < lo -> lo; x > hi -> hi; else -> x }
+    match { x < lo -> lo; x > hi -> hi; _ -> x }
 }
 
 fn map_plus_one(xs: []int) -> new []int {
@@ -496,7 +496,7 @@ fn ping_pong(a0 |> Nat, b0 |> Nat) -> int {
         match {
             a <= 0 || b <= 0 -> 0
             a > b -> recur(a - 1, b + 100)
-            else -> recur(a + 100, b - 1)
+            _ -> recur(a + 100, b - 1)
         }
     }
 }
@@ -506,7 +506,7 @@ fn lex_decrease(a0 |> Nat, b0 |> Nat) -> int {
         match {
             a <= 0 -> 0
             b > 0 -> recur(a, b - 1)
-            else -> recur(a - 1, 100)
+            _ -> recur(a - 1, 100)
         }
     }
 }

@@ -172,7 +172,7 @@ fn run_compile_fail_wave(
                                         "expected diagnostic {c.expect_code} not found in output",
                                     ),
                                 )
-                                else -> Array::push(
+                                _ -> Array::push(
                                     mut outcomes,
                                     make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
                                 )
@@ -289,7 +289,7 @@ pub fn run_behavior_cases(
                             first_stdout,
                             "JIT/AOT stdout divergence on {c.case_id}",
                         )
-                        else -> recur(bi: bi + 1)
+                        _ -> recur(bi: bi + 1)
                     }
                 }
                 Err(e) -> (first_stdout, "{backend} invocation failed: {e}")
@@ -441,7 +441,7 @@ fn check_interface_verdict(
             0 -> Some(
             "{phase} check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
         )
-        else -> None
+        _ -> None
     }
 }
 
@@ -654,7 +654,7 @@ pub fn run_standalone_cases(
                                     "missing expected code {c.expect_code}",
                                 ),
                             )
-                            else -> Array::push(
+                            _ -> Array::push(
                                 mut outcomes,
                                 make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
                             )
@@ -689,7 +689,7 @@ pub fn run_standalone_cases(
                                     "stdout '{stdout_s}' != '{c.expect_stdout}'",
                                 ),
                             )
-                            else -> Array::push(
+                            _ -> Array::push(
                                 mut outcomes,
                                 make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
                             )
@@ -751,7 +751,7 @@ pub fn run_standalone_cases(
                                     "panic stdout '{stdout_s}' != '{c.expect_stdout}'",
                                 ),
                             )
-                            else -> Array::push(
+                            _ -> Array::push(
                                 mut outcomes,
                                 make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
                             )

@@ -189,8 +189,9 @@ impl Checker<'_> {
             Expr::If {
                 condition, yes, no, ..
             } => {
-                if self.eval_condition(env, slots, condition, fuel)? {
-                    self.evaluate(env, slots, *yes, fuel)
+                let mut local = env.clone();
+                if self.eval_condition(&mut local, slots, condition, fuel)? {
+                    self.evaluate(&mut local, slots, *yes, fuel)
                 } else if let Some(no) = no {
                     self.evaluate(env, slots, *no, fuel)
                 } else {
@@ -450,8 +451,8 @@ impl Checker<'_> {
                 for arm in arms {
                     let mut local = env.clone();
                     if self.bind_pattern_value(&mut local, slots, arm.pattern, &subject, *mode)? {
-                        if let Some(guard) = arm.guard
-                            && self.evaluate(&mut local, slots, guard, fuel)? != Value::Bool(true)
+                        if let Some(guard) = &arm.guard
+                            && !self.eval_condition(&mut local, slots, guard, fuel)?
                         {
                             if let Some(place) = &subject.1 {
                                 subject.0 = place.slot(slots, false)?.clone();
@@ -479,26 +480,13 @@ impl Checker<'_> {
                 }
                 for arm in arms {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(body) => {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
                             return self.evaluate(env, slots, *body, fuel);
                         }
-                        lang_syntax::syntax::GuardArm::Let {
-                            mode,
-                            pattern,
-                            value,
-                            body,
-                        } => {
-                            let subject = self.pattern_subject(env, slots, *value, fuel)?;
-                            let mut local = env.clone();
-                            if self
-                                .bind_pattern_value(&mut local, slots, *pattern, &subject, *mode)?
-                            {
-                                return self.evaluate(&mut local, slots, *body, fuel);
-                            }
-                        }
                         lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            if self.evaluate(env, slots, *condition, fuel)? == Value::Bool(true) {
-                                return self.evaluate(env, slots, *body, fuel);
+                            let mut local = env.clone();
+                            if self.eval_condition(&mut local, slots, condition, fuel)? {
+                                return self.evaluate(&mut local, slots, *body, fuel);
                             }
                         }
                     }
@@ -686,30 +674,48 @@ impl Checker<'_> {
             .collect()
     }
 
-    fn eval_condition(
+    pub(in crate::ty::eval) fn eval_condition(
         &mut self,
         env: &mut Env,
         slots: &mut Frame,
         condition: &Condition,
         fuel: &mut Budget,
     ) -> Eval<bool> {
-        match condition {
-            Condition::Expr(expr) => match self.evaluate(env, slots, *expr, fuel)? {
-                Value::Bool(value) => Ok(value),
-                _ => Err(defect(
-                    self.ast(env.file).expr(*expr).span,
-                    "expected bool in static condition",
-                )),
-            },
-            Condition::Binding {
-                pattern,
-                value,
-                mode,
-            } => {
-                let subject = self.pattern_subject(env, slots, *value, fuel)?;
-                self.bind_pattern_value(env, slots, *pattern, &subject, *mode)
+        let mut local = env.clone();
+        let outer_keys: std::collections::HashSet<_> = slots.locals.keys().copied().collect();
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(expr) => {
+                    match self.evaluate(&mut local, slots, *expr, fuel)? {
+                        Value::Bool(true) => {}
+                        Value::Bool(false) => {
+                            slots.locals.retain(|k, _| outer_keys.contains(k));
+                            return Ok(false);
+                        }
+                        _ => {
+                            return Err(defect(
+                                self.ast(local.file).expr(*expr).span,
+                                "expected bool in static condition",
+                            ));
+                        }
+                    }
+                }
+                lang_syntax::syntax::ConditionItem::Let {
+                    pattern,
+                    value,
+                    mode,
+                    ..
+                } => {
+                    let subject = self.pattern_subject(&mut local, slots, *value, fuel)?;
+                    if !self.bind_pattern_value(&mut local, slots, *pattern, &subject, *mode)? {
+                        slots.locals.retain(|k, _| outer_keys.contains(k));
+                        return Ok(false);
+                    }
+                }
             }
         }
+        *env = local;
+        Ok(true)
     }
 
     fn eval_path(

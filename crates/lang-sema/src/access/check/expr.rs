@@ -1318,41 +1318,44 @@ impl Analyzer<'_> {
     ) -> Datum {
         let ast = self.ast(ctx.file);
         if is_meta && let Some(&taken) = self.program.meta_if_decisions.get(&span) {
-            if let Condition::Expr(test) = condition {
-                let mut meta_ctx = Box::new(Context::new(ast.expr(*test).span));
+            if let Some(test) = condition.as_single_expr() {
+                let mut meta_ctx = Box::new(Context::new(ast.expr(test).span));
                 meta_ctx.file = ctx.file;
                 meta_ctx.hir_scope = ctx.hir_scope;
                 meta_ctx.runtime = false;
                 let mut meta_ledger = Box::new(Ledger::default());
-                let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *test);
+                let _ = self.expr(&mut meta_ctx, &mut meta_ledger, test);
             }
             return if taken {
                 let mut yes_ctx = Box::new(ctx.clone());
                 yes_ctx.scope = ast.expr(yes).span;
-                if let Condition::Binding {
-                    pattern,
-                    value,
-                    mode,
-                } = condition
-                {
-                    let mut meta_ctx = Box::new(Context::new(ast.expr(*value).span));
-                    meta_ctx.file = ctx.file;
-                    meta_ctx.hir_scope = ctx.hir_scope;
-                    meta_ctx.runtime = false;
-                    let mut meta_ledger = Box::new(Ledger::default());
-                    let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *value);
-                    let snap = self.snapshot_value(ast.expr(*value).span);
-                    let _ = self.bind_on_match(
-                        &yes_ctx,
-                        ledger,
-                        *pattern,
-                        &Storage {
-                            mode: *mode,
-                            ..Storage::default()
-                        },
-                        &snap,
-                        BindingSite::ScopedPattern,
-                    );
+                for item in &condition.items {
+                    if let lang_syntax::syntax::ConditionItem::Let {
+                        pattern,
+                        value,
+                        mode,
+                        ..
+                    } = item
+                    {
+                        let mut meta_ctx = Box::new(Context::new(ast.expr(*value).span));
+                        meta_ctx.file = ctx.file;
+                        meta_ctx.hir_scope = ctx.hir_scope;
+                        meta_ctx.runtime = false;
+                        let mut meta_ledger = Box::new(Ledger::default());
+                        let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *value);
+                        let snap = self.snapshot_value(ast.expr(*value).span);
+                        let _ = self.bind_on_match(
+                            &yes_ctx,
+                            ledger,
+                            *pattern,
+                            &Storage {
+                                mode: *mode,
+                                ..Storage::default()
+                            },
+                            &snap,
+                            BindingSite::ScopedPattern,
+                        );
+                    }
                 }
                 let val = self.expr(&mut yes_ctx, ledger, yes);
                 let count = ctx.return_values.len();
@@ -1366,10 +1369,9 @@ impl Analyzer<'_> {
             };
         }
         let before = Box::new(ledger.clone());
-        let literal = match condition {
-            Condition::Expr(test) => self.literal_bool(ctx, *test),
-            _ => None,
-        };
+        let literal = condition
+            .as_single_expr()
+            .and_then(|test| self.literal_bool(ctx, test));
         let mut then_ledger = Box::new((*before).clone());
         then_ledger.take_choice(span, 0);
         let mut yes_ctx = Box::new(ctx.clone());
@@ -1450,24 +1452,15 @@ impl Analyzer<'_> {
             && let Some(arm) = arms.get(chosen)
         {
             return match arm {
-                lang_syntax::syntax::GuardArm::Else(body)
-                | lang_syntax::syntax::GuardArm::Cond { body, .. } => {
+                lang_syntax::syntax::GuardArm::Wildcard(body) => {
                     let val = self.expr(&mut inner, ledger, *body);
                     ctx.return_values = inner.return_values;
                     val
                 }
-                lang_syntax::syntax::GuardArm::Let {
-                    mode,
-                    pattern,
-                    value,
-                    body,
-                } => {
-                    let cond = lang_syntax::syntax::Condition::Binding {
-                        mode: *mode,
-                        pattern: *pattern,
-                        value: *value,
-                    };
-                    let _ = self.condition(&mut inner, ledger, &cond, true);
+                lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                    if condition.has_let() {
+                        let _ = self.condition(&mut inner, ledger, condition, true);
+                    }
                     let val = self.expr(&mut inner, ledger, *body);
                     ctx.return_values = inner.return_values;
                     val
@@ -1483,7 +1476,7 @@ impl Analyzer<'_> {
                 break;
             }
             match arm {
-                lang_syntax::syntax::GuardArm::Else(body) => {
+                lang_syntax::syntax::GuardArm::Wildcard(body) => {
                     let mut arm_ctx = Box::new((*inner).clone());
                     let mut arm_ledger = Box::new((*fallthrough).clone());
                     arm_ledger.take_choice(span, idx);
@@ -1502,45 +1495,11 @@ impl Analyzer<'_> {
                     }
                     fallthrough.no_continuation = true;
                 }
-                lang_syntax::syntax::GuardArm::Let {
-                    mode,
-                    pattern,
-                    value,
-                    body,
-                } => {
-                    let cond = lang_syntax::syntax::Condition::Binding {
-                        mode: *mode,
-                        pattern: *pattern,
-                        value: *value,
-                    };
-                    let mut arm_ctx = Box::new((*inner).clone());
-                    let mut arm_ledger = Box::new((*fallthrough).clone());
-                    arm_ledger.take_choice(span, idx);
-                    let matched = self.condition(&mut arm_ctx, &mut arm_ledger, &cond, true);
-                    if matched && arm_ctx.reachable {
-                        self.consume_dbm_drained_containers(
-                            &mut arm_ledger,
-                            self.ast(ctx.file).expr(*body).span,
-                        );
-                        let val = self.expr(&mut arm_ctx, &mut arm_ledger, *body);
-                        ctx.return_values = arm_ctx.return_values;
-                        if !arm_ledger.no_continuation {
-                            output = Some(match output {
-                                Some(prev) => val.joined(prev),
-                                None => val,
-                            });
-                            alternatives.push(*arm_ledger);
-                        }
-                    }
-                    let mut next_ctx = Box::new((*inner).clone());
-                    let _ = self.condition(&mut next_ctx, &mut fallthrough, &cond, false);
-                }
                 lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                    let cond = lang_syntax::syntax::Condition::Expr(*condition);
                     let mut arm_ctx = Box::new((*inner).clone());
                     let mut arm_ledger = Box::new((*fallthrough).clone());
                     arm_ledger.take_choice(span, idx);
-                    let matched = self.condition(&mut arm_ctx, &mut arm_ledger, &cond, true);
+                    let matched = self.condition(&mut arm_ctx, &mut arm_ledger, condition, true);
                     if matched && arm_ctx.reachable {
                         self.consume_dbm_drained_containers(
                             &mut arm_ledger,
@@ -1557,7 +1516,7 @@ impl Analyzer<'_> {
                         }
                     }
                     let mut next_ctx = Box::new((*inner).clone());
-                    let _ = self.condition(&mut next_ctx, &mut fallthrough, &cond, false);
+                    let _ = self.condition(&mut next_ctx, &mut fallthrough, condition, false);
                 }
             }
         }

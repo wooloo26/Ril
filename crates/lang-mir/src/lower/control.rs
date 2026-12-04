@@ -296,26 +296,31 @@ impl Builder<'_, '_> {
                 .meta_if_decisions
                 .get(&span)
                 .copied()
-                .or_else(|| match condition {
-                    Condition::Expr(test) => {
-                        let test_span = self.ast().expr(*test).span;
+                .or_else(|| {
+                    condition.as_single_expr().and_then(|test| {
+                        let test_span = self.ast().expr(test).span;
                         self.global
                             .typed
                             .static_condition(test_span, &self.statics, &self.types)
-                            .or_else(|| match self.static_expr(*test) {
+                            .or_else(|| match self.static_expr(test) {
                                 Some(Value::Bool(v)) => Some(v),
                                 _ => None,
                             })
-                    }
-                    Condition::Binding { .. } => None,
+                    })
                 });
             if let Some(value) = decision {
                 return if value {
-                    if let Condition::Binding { pattern, value, .. } = condition {
-                        let evaluated = self.expr(*value)?;
-                        self.bind(*pattern, evaluated)?;
+                    let prior = self.locals.clone();
+                    for item in &condition.items {
+                        if let lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } = item
+                        {
+                            let evaluated = self.expr(*value)?;
+                            self.bind(*pattern, evaluated)?;
+                        }
                     }
-                    self.expr(yes)
+                    let res = self.expr(yes);
+                    self.locals.retain(|name, _| prior.contains_key(name));
+                    res
                 } else if let Some(no) = no {
                     self.expr(no)
                 } else {
@@ -324,21 +329,26 @@ impl Builder<'_, '_> {
             }
             return Err(self.unsupported(span, "unresolved meta if condition"));
         }
-        let yes_block = self.block(0);
-        let no_block = self.block(0);
-        let bindings = self.condition(condition, yes_block, no_block)?;
         let saved = self.locals.clone();
         let names: Vec<_> = saved.keys().copied().collect();
-        let join = self.block(1 + names.len());
         let scopes = self.scopes.clone();
-        self.current = Some(yes_block);
-        if let Some((pattern, value)) = bindings {
-            self.bind(pattern, value)?;
-        }
-        let result = self.expr(yes)?;
+        let yes_block = self.block(0);
+        let no_block = self.block(names.len());
+        let join = self.block(1 + names.len());
+        self.lower_condition_chain(condition, &names, yes_block, no_block)?;
+        let result = if self.current.is_some() {
+            self.expr(yes)?
+        } else {
+            self.register()
+        };
         let yes_normal = self.current.is_some();
-        self.join_with(join, &names, result);
-        self.locals.clone_from(&saved);
+        if yes_normal {
+            self.join_with(join, &names, result);
+        }
+        self.locals.clear();
+        for (id, param) in names.iter().copied().zip(self.params(no_block)) {
+            self.locals.insert(id, param);
+        }
         self.scopes.clone_from(&scopes);
         self.current = Some(no_block);
         let result = if let Some(no) = no {
@@ -384,24 +394,61 @@ impl Builder<'_, '_> {
         self.terminate(Terminator::Jump(block, args));
     }
 
-    fn condition(
+    fn lower_condition_chain(
         &mut self,
         condition: &Condition,
+        outer_names: &[lang_sema::hir::DefinitionId],
         yes: BlockId,
         no: BlockId,
-    ) -> Result<Option<(PatternId, Register)>> {
-        match condition {
-            Condition::Expr(expr) => {
-                let condition = self.expr(*expr)?;
-                self.terminate(Terminator::Branch { condition, yes, no });
-                Ok(None)
+    ) -> Result<()> {
+        for (idx, item) in condition.items.iter().enumerate() {
+            if self.current.is_none() {
+                return Ok(());
             }
-            Condition::Binding { value, pattern, .. } => {
-                let value = self.expr(*value)?;
-                self.test_pattern(*pattern, value, yes, no)?;
-                Ok(Some((*pattern, value)))
+            let is_last = idx + 1 == condition.items.len();
+            let next_block = if is_last { yes } else { self.block(0) };
+            let fail_trampoline = self.block(0);
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(expr) => {
+                    let cond_reg = self.expr(*expr)?;
+                    if self.current.is_none() {
+                        return Ok(());
+                    }
+                    let after_locals = self.locals.clone();
+                    self.terminate(Terminator::Branch {
+                        condition: cond_reg,
+                        yes: next_block,
+                        no: fail_trampoline,
+                    });
+                    self.current = Some(fail_trampoline);
+                    let args: Vec<_> = outer_names
+                        .iter()
+                        .filter_map(|id| after_locals.get(id).copied())
+                        .collect();
+                    self.terminate(Terminator::Jump(no, args));
+                    self.locals = after_locals;
+                    self.current = Some(next_block);
+                }
+                lang_syntax::syntax::ConditionItem::Let { value, pattern, .. } => {
+                    let val_reg = self.expr(*value)?;
+                    if self.current.is_none() {
+                        return Ok(());
+                    }
+                    let after_locals = self.locals.clone();
+                    self.test_pattern(*pattern, val_reg, next_block, fail_trampoline)?;
+                    self.current = Some(fail_trampoline);
+                    let args: Vec<_> = outer_names
+                        .iter()
+                        .filter_map(|id| after_locals.get(id).copied())
+                        .collect();
+                    self.terminate(Terminator::Jump(no, args));
+                    self.locals = after_locals;
+                    self.current = Some(next_block);
+                    self.bind(*pattern, val_reg)?;
+                }
             }
         }
+        Ok(())
     }
 
     pub(super) fn recur_loop(
@@ -886,6 +933,17 @@ impl Builder<'_, '_> {
                     };
                     let prior = self.locals.clone();
                     self.bind(arm.pattern, evaluated)?;
+                    if let Some(guard) = &arm.guard {
+                        for item in &guard.items {
+                            if let lang_syntax::syntax::ConditionItem::Let {
+                                pattern, value, ..
+                            } = item
+                            {
+                                let val = self.expr(*value)?;
+                                self.bind(*pattern, val)?;
+                            }
+                        }
+                    }
                     let res = self.expr(arm.body);
                     self.locals.retain(|name, _| prior.contains_key(name));
                     res
@@ -903,24 +961,34 @@ impl Builder<'_, '_> {
         let mut active = false;
         for arm in arms {
             let success = self.block(0);
-            let failure = self.block(0);
-            self.test_pattern(arm.pattern, value, success, failure)?;
+            let pat_fail = self.block(0);
+            let failure = self.block(names.len());
+            let before_arm_locals = self.locals.clone();
+            self.test_pattern(arm.pattern, value, success, pat_fail)?;
+            self.current = Some(pat_fail);
+            let pat_fail_args: Vec<_> = names
+                .iter()
+                .filter_map(|id| before_arm_locals.get(id).copied())
+                .collect();
+            self.terminate(Terminator::Jump(failure, pat_fail_args));
+            self.locals = before_arm_locals;
             self.current = Some(success);
             self.bind(arm.pattern, value)?;
-            if let Some(guard) = arm.guard {
-                let condition = self.expr(guard)?;
+            if let Some(guard) = &arm.guard {
                 let passed = self.block(0);
-                self.terminate(Terminator::Branch {
-                    condition,
-                    yes: passed,
-                    no: failure,
-                });
-                self.current = Some(passed);
+                self.lower_condition_chain(guard, &names, passed, failure)?;
             }
-            let result = self.expr(arm.body)?;
-            active |= self.current.is_some();
-            self.join_with(end, &names, result);
-            self.locals.clone_from(&saved);
+            if self.current.is_some() {
+                let result = self.expr(arm.body)?;
+                active |= self.current.is_some();
+                if self.current.is_some() {
+                    self.join_with(end, &names, result);
+                }
+            }
+            self.locals.clear();
+            for (id, param) in names.iter().copied().zip(self.params(failure)) {
+                self.locals.insert(id, param);
+            }
             self.scopes.clone_from(&scopes);
             self.current = Some(failure);
         }
@@ -955,15 +1023,15 @@ impl Builder<'_, '_> {
             && let Some(arm) = arms.get(chosen)
         {
             let result = match arm {
-                GuardArm::Else(body) | GuardArm::Cond { body, .. } => self.expr(*body)?,
-                GuardArm::Let {
-                    pattern,
-                    value,
-                    body,
-                    ..
-                } => {
-                    let val = self.expr(*value)?;
-                    self.bind(*pattern, val)?;
+                GuardArm::Wildcard(body) => self.expr(*body)?,
+                GuardArm::Cond { condition, body } => {
+                    for item in &condition.items {
+                        if let lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } = item
+                        {
+                            let val = self.expr(*value)?;
+                            self.bind(*pattern, val)?;
+                        }
+                    }
                     self.expr(*body)?
                 }
             };
@@ -977,47 +1045,31 @@ impl Builder<'_, '_> {
         let mut active = false;
         for arm in arms {
             match arm {
-                GuardArm::Else(body) => {
+                GuardArm::Wildcard(body) => {
                     let result = self.expr(*body)?;
                     active |= self.current.is_some();
-                    self.join_with(end, &names, result);
+                    if self.current.is_some() {
+                        self.join_with(end, &names, result);
+                    }
                     self.locals.clone_from(&saved);
                     self.scopes.clone_from(&scopes);
                     break;
                 }
                 GuardArm::Cond { condition, body } => {
-                    let cond = self.expr(*condition)?;
                     let success = self.block(0);
-                    let failure = self.block(0);
-                    self.terminate(Terminator::Branch {
-                        condition: cond,
-                        yes: success,
-                        no: failure,
-                    });
-                    self.current = Some(success);
-                    let result = self.expr(*body)?;
-                    active |= self.current.is_some();
-                    self.join_with(end, &names, result);
-                    self.locals.clone_from(&saved);
-                    self.scopes.clone_from(&scopes);
-                    self.current = Some(failure);
-                }
-                GuardArm::Let {
-                    pattern,
-                    value,
-                    body,
-                    ..
-                } => {
-                    let val = self.expr(*value)?;
-                    let success = self.block(0);
-                    let failure = self.block(0);
-                    self.test_pattern(*pattern, val, success, failure)?;
-                    self.current = Some(success);
-                    self.bind(*pattern, val)?;
-                    let result = self.expr(*body)?;
-                    active |= self.current.is_some();
-                    self.join_with(end, &names, result);
-                    self.locals.clone_from(&saved);
+                    let failure = self.block(names.len());
+                    self.lower_condition_chain(condition, &names, success, failure)?;
+                    if self.current.is_some() {
+                        let result = self.expr(*body)?;
+                        active |= self.current.is_some();
+                        if self.current.is_some() {
+                            self.join_with(end, &names, result);
+                        }
+                    }
+                    self.locals.clear();
+                    for (id, param) in names.iter().copied().zip(self.params(failure)) {
+                        self.locals.insert(id, param);
+                    }
                     self.scopes.clone_from(&scopes);
                     self.current = Some(failure);
                 }

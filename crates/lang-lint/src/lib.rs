@@ -199,8 +199,7 @@ impl<'a> LintContext<'a> {
                                     continue;
                                 }
                                 let body = match arm {
-                                    lang_syntax::syntax::GuardArm::Else(b)
-                                    | lang_syntax::syntax::GuardArm::Let { body: b, .. }
+                                    lang_syntax::syntax::GuardArm::Wildcard(b)
                                     | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
                                 };
                                 let body_span = file.ast.expr(body).span;

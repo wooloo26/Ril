@@ -84,7 +84,7 @@ fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
                 mut b,
                 slice_str(data, i, i + 1),
             )
-            else -> ()
+            _ -> ()
         }
         recur(i + 1)
     }
@@ -171,7 +171,7 @@ fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
                             match {
                                 close == ticks -> after_close
                                 after_close > cur -> recur(after_close)
-                                else -> recur(cur + 1)
+                                _ -> recur(cur + 1)
                             }
                         } else {
                             recur(cur + 1)
@@ -201,7 +201,7 @@ fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
                             ch == 40 -> recur(end + 1, depth + 1)
                             ch == 41 -> if depth == 0 { end } else { recur(end + 1, depth - 1) }
                             (ch == 32 || ch == 9) && depth == 0 -> end
-                            else -> recur(end + 1, depth)
+                            _ -> recur(end + 1, depth)
                         }
                     } else {
                         end
@@ -264,7 +264,7 @@ fn has_url_scheme(target: str) -> bool {
         match {
             c == 58 -> true
             !String::is_ascii_alnum(c) && c != 43 && c != 45 && c != 46 -> false
-            else -> recur(i + 1)
+            _ -> recur(i + 1)
         }
     } else {
         false
@@ -351,7 +351,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
                     )
                     recur(li: li + 1, in_fence: false, fence_char: 0, fence_len: 0)
                 }
-                else -> ()
+                _ -> ()
             }
         }
 
@@ -460,7 +460,7 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read -> new []Ebnf::Di
                     let rel = String::strip_prefix(clean_path_part, "/") ?? clean_path_part
                     Path::join(root, rel)
                 }
-                else -> Path::join(doc_dir, clean_path_part)
+                _ -> Path::join(doc_dir, clean_path_part)
             }
             let resolved = Results::ok(Fs::canonicalize(resolved_raw))
                 ?? Path::normalize(resolved_raw)

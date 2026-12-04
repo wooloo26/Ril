@@ -805,21 +805,75 @@ impl Analyzer<'_> {
                 value.clone(),
                 BindingSite::ScopedPattern,
             );
-            if let Some(guard) = arm.guard {
+            if let Some(guard) = &arm.guard {
                 let consumed_before = inside.linear_consumed.len();
-                self.expr(&mut local_ctx, &mut inside, guard);
-                if inside.linear_consumed.len() > consumed_before {
-                    self.error(
-                        Code::E0548,
-                        ast.expr(guard).span,
-                        "match guard cannot consume a must-consume value",
-                    );
+                let pre_guard_linear: std::collections::BTreeSet<_> =
+                    inside.pending_linear().cloned().collect();
+                let mut guard_takes_arm = true;
+                let mut guard_always_true = true;
+                for item in &guard.items {
+                    match item {
+                        lang_syntax::syntax::ConditionItem::Expr(expr) => {
+                            self.expr(&mut local_ctx, &mut inside, *expr);
+                            if inside.linear_consumed.len() > consumed_before {
+                                self.error(
+                                    Code::E0548,
+                                    ast.expr(*expr).span,
+                                    "match guard cannot consume a must-consume value",
+                                );
+                            }
+                            let truth = self.literal_bool(&local_ctx, *expr);
+                            if truth != Some(true) {
+                                guard_always_true = false;
+                                if !inside.no_continuation {
+                                    self.check_linear(&inside, &pre_guard_linear);
+                                }
+                            }
+                            if truth == Some(false) {
+                                guard_takes_arm = false;
+                                break;
+                            }
+                        }
+                        lang_syntax::syntax::ConditionItem::Let {
+                            mode,
+                            pattern,
+                            value,
+                            ..
+                        } => {
+                            guard_always_true = false;
+                            let val = self.expr(&mut local_ctx, &mut inside, *value);
+                            if inside.linear_consumed.len() > consumed_before {
+                                self.error(
+                                    Code::E0548,
+                                    ast.expr(*value).span,
+                                    "match guard cannot consume a must-consume value",
+                                );
+                            }
+                            if !inside.no_continuation {
+                                self.check_linear(&inside, &pre_guard_linear);
+                            }
+                            self.check_via_pattern(&local_ctx, *pattern, *mode);
+                            if !self.bind_on_match(
+                                &local_ctx,
+                                &mut inside,
+                                *pattern,
+                                &Storage {
+                                    mode: *mode,
+                                    ..Storage::default()
+                                },
+                                &val,
+                                BindingSite::ScopedPattern,
+                            ) {
+                                guard_takes_arm = false;
+                                break;
+                            }
+                        }
+                    }
                 }
-                let truth = self.literal_bool(&local_ctx, guard);
-                if truth != Some(true) && !inside.no_continuation {
+                if !guard_always_true && !inside.no_continuation {
                     missed = results::alternatives(missed, Some(inside.inspected.clone()));
                 }
-                if truth == Some(false) {
+                if !guard_takes_arm {
                     continue;
                 }
             }
@@ -866,42 +920,138 @@ impl Analyzer<'_> {
         condition: &Condition,
         matched: bool,
     ) -> bool {
-        match condition {
-            Condition::Expr(value) => {
-                self.expr(ctx, ledger, *value);
+        if let [single] = condition.items.as_slice() {
+            return match single {
+                lang_syntax::syntax::ConditionItem::Expr(value) => {
+                    self.expr(ctx, ledger, *value);
+                    true
+                }
+                lang_syntax::syntax::ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => {
+                    let value = self.expr(ctx, ledger, *value);
+                    if matched {
+                        self.check_via_pattern(ctx, *pattern, *mode);
+                        return self.bind_on_match(
+                            ctx,
+                            ledger,
+                            *pattern,
+                            &Storage {
+                                mode: *mode,
+                                ..Storage::default()
+                            },
+                            &value,
+                            BindingSite::ScopedPattern,
+                        );
+                    }
+                    let alternatives = self
+                        .pattern_paths(ctx, ledger, *pattern, &value, false)
+                        .into_iter()
+                        .map(|(mut ledger, _)| {
+                            ledger.consume_datum_linear(&value);
+                            ledger
+                        })
+                        .collect();
+                    ledger.continue_at_pattern(alternatives)
+                }
+            };
+        }
+
+        if matched {
+            for item in &condition.items {
+                match item {
+                    lang_syntax::syntax::ConditionItem::Expr(value) => {
+                        self.expr(ctx, ledger, *value);
+                    }
+                    lang_syntax::syntax::ConditionItem::Let {
+                        mode,
+                        pattern,
+                        value,
+                        ..
+                    } => {
+                        let val = self.expr(ctx, ledger, *value);
+                        self.check_via_pattern(ctx, *pattern, *mode);
+                        if !self.bind_on_match(
+                            ctx,
+                            ledger,
+                            *pattern,
+                            &Storage {
+                                mode: *mode,
+                                ..Storage::default()
+                            },
+                            &val,
+                            BindingSite::ScopedPattern,
+                        ) {
+                            return false;
+                        }
+                    }
+                }
             }
-            Condition::Binding {
-                mode,
-                pattern,
-                value,
-            } => {
-                let value = self.expr(ctx, ledger, *value);
-                if matched {
+            return true;
+        }
+
+        // Failure path of a multi-item chain: check each short-circuit failure point for leaked
+        // chain-local linear bindings (E0625) and merge all reachable failure ledgers.
+        let before = ledger.clone();
+        let pre_linear: std::collections::BTreeSet<_> = before.pending_linear().cloned().collect();
+        let mut running = before.clone();
+        let mut failures = Vec::new();
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(value) => {
+                    self.expr(ctx, &mut running, *value);
+                    if !running.no_continuation {
+                        let fail_ledger = running.clone();
+                        if ctx.reachable {
+                            self.check_linear(&fail_ledger, &pre_linear);
+                        }
+                        failures.push(fail_ledger);
+                    }
+                }
+                lang_syntax::syntax::ConditionItem::Let {
+                    mode,
+                    pattern,
+                    value,
+                    ..
+                } => {
+                    let val = self.expr(ctx, &mut running, *value);
+                    let fail_paths = self.pattern_paths(ctx, &running, *pattern, &val, false);
+                    for (mut alt, _) in fail_paths {
+                        alt.consume_datum_linear(&val);
+                        if ctx.reachable && !alt.no_continuation {
+                            self.check_linear(&alt, &pre_linear);
+                        }
+                        if !alt.no_continuation {
+                            failures.push(alt);
+                        }
+                    }
                     self.check_via_pattern(ctx, *pattern, *mode);
-                    return self.bind_on_match(
+                    if !self.bind_on_match(
                         ctx,
-                        ledger,
+                        &mut running,
                         *pattern,
                         &Storage {
                             mode: *mode,
                             ..Storage::default()
                         },
-                        &value,
+                        &val,
                         BindingSite::ScopedPattern,
-                    );
+                    ) {
+                        break;
+                    }
                 }
-                let alternatives = self
-                    .pattern_paths(ctx, ledger, *pattern, &value, false)
-                    .into_iter()
-                    .map(|(mut ledger, _)| {
-                        ledger.consume_datum_linear(&value);
-                        ledger
-                    })
-                    .collect();
-                return ledger.continue_at_pattern(alternatives);
             }
         }
-        true
+        if failures.is_empty() {
+            ledger.no_continuation = true;
+            false
+        } else {
+            ledger.merge(&before, &failures);
+            true
+        }
     }
 
     fn detect_recur_collection_traversal(
@@ -927,14 +1077,11 @@ impl Analyzer<'_> {
                 return None;
             };
             let guard_if_span = ast.expr(if_expr_id).span;
-            let Expr::If {
-                condition: Condition::Expr(cond_id),
-                ..
-            } = &ast.expr(if_expr_id).value
-            else {
+            let Expr::If { condition, .. } = &ast.expr(if_expr_id).value else {
                 return None;
             };
-            let Expr::Binary { left, op, right } = &ast.expr(*cond_id).value else {
+            let cond_id = condition.as_single_expr()?;
+            let Expr::Binary { left, op, right } = &ast.expr(cond_id).value else {
                 return None;
             };
             let (cond_lo, cond_hi) = match op.value.as_str() {
@@ -1132,7 +1279,7 @@ impl Analyzer<'_> {
                     return None;
                 };
                 let Expr::If {
-                    condition: Condition::Expr(cond_id),
+                    condition,
                     yes,
                     no: None,
                     ..
@@ -1140,7 +1287,8 @@ impl Analyzer<'_> {
                 else {
                     return None;
                 };
-                let Expr::Binary { left, op, right } = &ast.expr(*cond_id).value else {
+                let cond_id = condition.as_single_expr()?;
+                let Expr::Binary { left, op, right } = &ast.expr(cond_id).value else {
                     return None;
                 };
                 let expected_op = if inclusive { "<=" } else { "<" };
@@ -1237,11 +1385,12 @@ impl Analyzer<'_> {
                 Expr::If {
                     condition, yes, no, ..
                 } => {
-                    let cond_has = match condition {
-                        Condition::Expr(e) | Condition::Binding { value: e, .. } => {
+                    let cond_has = condition.items.iter().any(|item| match item {
+                        lang_syntax::syntax::ConditionItem::Expr(e)
+                        | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
                             expr_has_transfer_or_recur(ast, *e)
                         }
-                    };
+                    });
                     cond_has
                         || expr_has_transfer_or_recur(ast, *yes)
                         || no.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
@@ -1249,9 +1398,14 @@ impl Analyzer<'_> {
                 Expr::Match { value, arms, .. } => {
                     expr_has_transfer_or_recur(ast, *value)
                         || arms.iter().any(|arm| {
-                            arm.guard
-                                .is_some_and(|g| expr_has_transfer_or_recur(ast, g))
-                                || expr_has_transfer_or_recur(ast, arm.body)
+                            arm.guard.as_ref().is_some_and(|g| {
+                                g.items.iter().any(|item| match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(e)
+                                    | lang_syntax::syntax::ConditionItem::Let {
+                                        value: e, ..
+                                    } => expr_has_transfer_or_recur(ast, *e),
+                                })
+                            }) || expr_has_transfer_or_recur(ast, arm.body)
                         })
                 }
                 Expr::GuardMatch { .. } => true,

@@ -46,7 +46,7 @@ pub fn normalize(path: str) -> str {
                     let _ = Array::pop(mut stack)
                 }
                 !abs && !drive_abs -> Array::push(mut stack, "..")
-                else -> ()
+                _ -> ()
             }
         } else {
             Array::push(mut stack, seg)
@@ -58,11 +58,11 @@ pub fn normalize(path: str) -> str {
         drive != "" -> match {
             drive_abs -> "{drive}/{joined}"
             joined == "" -> "{drive}."
-            else -> "{drive}{joined}"
+            _ -> "{drive}{joined}"
         }
         abs -> "/{joined}"
         joined == "" -> "."
-        else -> joined
+        _ -> joined
     }
 }
 

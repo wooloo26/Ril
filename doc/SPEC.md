@@ -1929,7 +1929,7 @@ fn binary_search(xs: [n]int, target: int) -> new ?(0..n) {
             lo >= hi          -> None
             xs[mid] == target -> Some(mid)
             xs[mid] < target  -> recur(lo: mid + 1)
-            else              -> recur(hi: mid)
+            _                 -> recur(hi: mid)
         where
             let mid = lo + (hi - lo) / 2
         }
@@ -1941,7 +1941,7 @@ fn find_odd_sum() -> int {
         match {
             i > 7      -> acc
             i % 2 == 0 -> recur(i: i + 1)
-            else       -> recur(i + 1, acc + i)
+            _          -> recur(i + 1, acc + i)
         }
     } else {
         acc
@@ -1964,7 +1964,7 @@ assert(find_odd_sum() == 16 && binary_search([2, 5, 9], 5) == Some(1))
 -- recur 0 as i, 0 as acc { let acc = 1; recur(i: i + 1) } -- Error [E0203]: omitted slot 'acc' shadowed by local binding
 ```
 
-- **Conditionals (`E0120`, `E0350`, `E0351`)**: `if cond { a } else { b }` requires `cond: bool` (`E0350`) and a common join type across normal branches (`E0351`). Without `else`, the `then` block must have type `()` or `never`. Multi-way conditional branches use guard `match { cond -> ...; else -> ... }` (or `meta match { ... }` for compile-time branching); chaining `else` directly with `if` or `meta if` fails `E0120`. `if let [mode] pat [: T | |> Pred] = expr` matches a partial or decidable refinement pattern.
+- **Conditionals (`E0120`, `E0350`, `E0351`)**: `if cond { a } else { b }` requires `cond: bool` (`E0350`) and a common join type across normal branches (`E0351`). Without `else`, the `then` block must have type `()` or `never`. Multi-way conditional branches use guard `match { cond -> ...; _ -> ... }` (or `meta match { ... }` for compile-time branching); chaining `else` directly with `if` or `meta if` fails `E0120`. `if let [mode] pat [: T | |> Pred] = expr` matches a partial or decidable refinement pattern.
 - **`recur` Loops (`recur [inits] [LoopSpec] { ... } [else { ... }]` and tight `recur(...)`)**:
   - **State initializers & access modes (`E0120`, `E0410`, `E0510`)**: Each initializer `[mode] expr as pat` evaluates left-to-right once on loop entry. Plain slots bind deeply immutable snapshots (`let`); shared-object slots additionally admit `ref`, `^mut`, `via`, and `new`-only `mut` modes (`var` is prohibited, `E0120`; `mut` rejects already-bound outer sources, `E0510`; value types reject access modes, `E0410`). Zero-argument `recur { ... }` declares a stateless loop driven by tight `recur()`.
   - **Single-cursor & dual-endpoint ranges (`K-RECUR-RANGE`, `E0323`, `E0707`, `E0120`)**:
@@ -2085,7 +2085,7 @@ test_patterns()
 | Pattern rule | Requirement |
 | :--- | :--- |
 | Construction symmetry (`E0120`, `E0314`, `E0349`) | Records and record aliases unpack via `.{ a, b }` (the first `:` inside `.{ ... }` is always the field separator; write `.{ port: p |> PortNum }` to refine a field); sum variants via `Some(x)` / `Shape::Rect(w, h)`; payload nominal/opaque types via `UserId::(id)` / `User::(.{ id })` (`E0314` tuple arity; `E0349` invalid pattern expression or `{expr}` interpolation) |
-| Scrutineeless guard `match` (`E0303`, `E0702`) | `match { cond -> e1; let pat = v -> e2; else -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303`) |
+| Scrutineeless guard `match` (`E0303`, `E0702`) | `match { cond -> e1; let pat = v -> e2; _ -> e3 [where ...] }` (when `{` immediately follows `match`; parenthesize `match ({ ... }) { ... }` to match a block scrutinee) evaluates arms top-to-bottom. Optional trailing `where` hoists `let` bindings and local declarations visible across all arms (`E0702` on disallowed items). Pure `Stable` (or side-effect-free) condition arms feed DBM `unsat` exhaustiveness (`E0303`) |
 | Decidable refinement patterns (`E0364`, `E0817`) | `pat: T` and `pat |> Pred` in `match`, `let ... else`, `if let`, and guard-`match` `let` arms test a refinement type at runtime when `Erase(typeof(e)) equiv Erase(T)` (transparent refinement aliases match directly; nominal wrappers require `Name::(...)`). `Decidable(C; T)` admits only $O(1)$ panic-free checks: homogeneous literal/visible-singleton unions, runtime-bounded integer ranges (`0..n_rt`, `1..=65535`), top-level array length checks (`[n_rt]T`, `[1..]T`), and expandable pure side-effect-free refinements satisfying `E0361`. Predicates containing `Pre<...>`, requiring $O(N)$ element scans (such as refined array element types `[](0..n)`), or opaque predicates fail `E0364`; referencing an erased `0`-quantity index fails `E0817` |
 | Or-patterns, ranges, range-binds & slices (`E0346`–`E0349`) | `P1 \| P2` alternatives bind identical names, types, and modes (`E0346`); no duplicate binders (`E0347`). Constant range patterns `lo..hi` / `lo..=hi` must be non-empty (`E0348`); range-bind patterns `lo..hi` / `lo..=hi` destructure range initializers in `recur`. `[a, ..rest, z]` and `str["pre", ..rest, "suf"]` allow at most one `..` (`E0349`); array `..rest` yields a `new` slice; `str[...]` requires non-empty literal segments with `len(s) >= len(prefix) + len(suffix)` |
 | Exhaustiveness & reachability (`E0303`) | `match` must cover every value — including homogeneous value literal unions (`"GET" \| "POST"`) and DBM-proved residual `unsat` (`E0303`; guarded arms do not contribute coverage). Unreachable arms are flagged by the default `unreachable_match_arm` lint |
@@ -2095,7 +2095,7 @@ test_patterns()
 MatchExpr            ::= [ "meta" ] "match" GuardMatchBlock
                        | [ "meta" ] "match" [ "mut" | "ref" | "^mut" | "via" ] Expression "{" [ MatchArm { Separator MatchArm } [ Separator ] ] "}"
 GuardMatchBlock      ::= "{" [ GuardArm { Separator GuardArm } [ Separator ] ] [ GuardWhereClause ] "}"
-GuardArm             ::= "else" "->" ( Expression | ControlTransfer )
+GuardArm             ::= "_" "->" ( Expression | ControlTransfer )
                        | "let" [ "mut" | "ref" | "^mut" | "via" ] UnmodifiedPattern [ ":" TypeExpression | StaticProof { StaticProof } ] "=" Expression "->" ( Expression | ControlTransfer )
                        | Expression "->" ( Expression | ControlTransfer )
 GuardWhereClause     ::= "where" GuardWhereItem { Separator GuardWhereItem } [ Separator ]

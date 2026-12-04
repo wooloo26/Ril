@@ -1503,15 +1503,7 @@ impl<'a> Builder<'_, 'a> {
                 yes,
                 no: Some(no),
             } => {
-                let cond_ok = match condition {
-                    lang_sema::syntax::Condition::Expr(e) => {
-                        self.span_free_of(ast.expr(*e).span, k_id)
-                    }
-                    lang_sema::syntax::Condition::Binding { value, .. } => {
-                        self.span_free_of(ast.expr(*value).span, k_id)
-                    }
-                };
-                cond_ok
+                self.span_free_of(condition.span, k_id)
                     && self.expr_is_strictly_tail_resumptive(*yes, k_id)
                     && self.expr_is_strictly_tail_resumptive(*no, k_id)
             }
@@ -1526,7 +1518,8 @@ impl<'a> Builder<'_, 'a> {
                 }
                 arms.iter().all(|arm| {
                     arm.guard
-                        .is_none_or(|g| self.span_free_of(ast.expr(g).span, k_id))
+                        .as_ref()
+                        .is_none_or(|g| self.span_free_of(g.span, k_id))
                         && self.expr_is_strictly_tail_resumptive(arm.body, k_id)
                 })
             }

@@ -950,42 +950,44 @@ impl Analyzer<'_> {
                 Expr::If {
                     condition, yes, no, ..
                 } => {
-                    match condition {
-                        Condition::Expr(e) => {
-                            merge_sum(
-                                &mut reads,
-                                walk_expr(
+                    for item in &condition.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(e) => {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *e,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                            }
+                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                                merge_sum(
+                                    &mut reads,
+                                    walk_expr(
+                                        this,
+                                        ast,
+                                        *value,
+                                        mark_ty,
+                                        forbids_drop,
+                                        forbids_dup,
+                                        local_generics,
+                                    ),
+                                );
+                                walk_pattern(
                                     this,
                                     ast,
-                                    *e,
+                                    *pattern,
                                     mark_ty,
                                     forbids_drop,
-                                    forbids_dup,
                                     local_generics,
-                                ),
-                            );
-                        }
-                        Condition::Binding { pattern, value, .. } => {
-                            merge_sum(
-                                &mut reads,
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    *value,
-                                    mark_ty,
-                                    forbids_drop,
-                                    forbids_dup,
-                                    local_generics,
-                                ),
-                            );
-                            walk_pattern(
-                                this,
-                                ast,
-                                *pattern,
-                                mark_ty,
-                                forbids_drop,
-                                local_generics,
-                            );
+                                );
+                            }
                         }
                     }
                     let mut branch_reads = walk_expr(
@@ -1157,19 +1159,51 @@ impl Analyzer<'_> {
                             local_generics,
                         );
                         let mut one = BTreeMap::new();
-                        if let Some(g) = arm.guard {
-                            merge_sum(
-                                &mut one,
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    g,
-                                    mark_ty,
-                                    forbids_drop,
-                                    forbids_dup,
-                                    local_generics,
-                                ),
-                            );
+                        if let Some(g) = &arm.guard {
+                            for item in &g.items {
+                                match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(e) => {
+                                        merge_sum(
+                                            &mut one,
+                                            walk_expr(
+                                                this,
+                                                ast,
+                                                *e,
+                                                mark_ty,
+                                                forbids_drop,
+                                                forbids_dup,
+                                                local_generics,
+                                            ),
+                                        );
+                                    }
+                                    lang_syntax::syntax::ConditionItem::Let {
+                                        pattern,
+                                        value,
+                                        ..
+                                    } => {
+                                        merge_sum(
+                                            &mut one,
+                                            walk_expr(
+                                                this,
+                                                ast,
+                                                *value,
+                                                mark_ty,
+                                                forbids_drop,
+                                                forbids_dup,
+                                                local_generics,
+                                            ),
+                                        );
+                                        walk_pattern(
+                                            this,
+                                            ast,
+                                            *pattern,
+                                            mark_ty,
+                                            forbids_drop,
+                                            local_generics,
+                                        );
+                                    }
+                                }
+                            }
                         }
                         merge_sum(
                             &mut one,
@@ -1238,46 +1272,7 @@ impl Analyzer<'_> {
                     for arm in arms {
                         let mut one = BTreeMap::new();
                         match arm {
-                            lang_syntax::syntax::GuardArm::Else(body) => {
-                                merge_sum(
-                                    &mut one,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *body,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                            lang_syntax::syntax::GuardArm::Let {
-                                pattern,
-                                value,
-                                body,
-                                ..
-                            } => {
-                                merge_sum(
-                                    &mut one,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *value,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                                walk_pattern(
-                                    this,
-                                    ast,
-                                    *pattern,
-                                    mark_ty,
-                                    forbids_drop,
-                                    local_generics,
-                                );
+                            lang_syntax::syntax::GuardArm::Wildcard(body) => {
                                 merge_sum(
                                     &mut one,
                                     walk_expr(
@@ -1292,18 +1287,50 @@ impl Analyzer<'_> {
                                 );
                             }
                             lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                                merge_sum(
-                                    &mut one,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *condition,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
+                                for item in &condition.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(e) => {
+                                            merge_sum(
+                                                &mut one,
+                                                walk_expr(
+                                                    this,
+                                                    ast,
+                                                    *e,
+                                                    mark_ty,
+                                                    forbids_drop,
+                                                    forbids_dup,
+                                                    local_generics,
+                                                ),
+                                            );
+                                        }
+                                        lang_syntax::syntax::ConditionItem::Let {
+                                            pattern,
+                                            value,
+                                            ..
+                                        } => {
+                                            merge_sum(
+                                                &mut one,
+                                                walk_expr(
+                                                    this,
+                                                    ast,
+                                                    *value,
+                                                    mark_ty,
+                                                    forbids_drop,
+                                                    forbids_dup,
+                                                    local_generics,
+                                                ),
+                                            );
+                                            walk_pattern(
+                                                this,
+                                                ast,
+                                                *pattern,
+                                                mark_ty,
+                                                forbids_drop,
+                                                local_generics,
+                                            );
+                                        }
+                                    }
+                                }
                                 merge_sum(
                                     &mut one,
                                     walk_expr(
@@ -1937,9 +1964,12 @@ impl Analyzer<'_> {
                     if *is_meta {
                         *meta = true;
                     }
-                    match condition {
-                        Condition::Expr(e) | Condition::Binding { value: e, .. } => {
-                            walk_expr(ast, *e, holes, meta);
+                    for item in &condition.items {
+                        match item {
+                            lang_syntax::syntax::ConditionItem::Expr(e)
+                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                                walk_expr(ast, *e, holes, meta);
+                            }
                         }
                     }
                     walk_expr(ast, *yes, holes, meta);
@@ -1958,8 +1988,17 @@ impl Analyzer<'_> {
                     }
                     walk_expr(ast, *value, holes, meta);
                     for arm in arms {
-                        if let Some(g) = arm.guard {
-                            walk_expr(ast, g, holes, meta);
+                        if let Some(g) = &arm.guard {
+                            for item in &g.items {
+                                match item {
+                                    lang_syntax::syntax::ConditionItem::Expr(e)
+                                    | lang_syntax::syntax::ConditionItem::Let {
+                                        value: e, ..
+                                    } => {
+                                        walk_expr(ast, *e, holes, meta);
+                                    }
+                                }
+                            }
                         }
                         walk_expr(ast, arm.body, holes, meta);
                     }
@@ -1977,15 +2016,21 @@ impl Analyzer<'_> {
                     }
                     for arm in arms {
                         match arm {
-                            lang_syntax::syntax::GuardArm::Else(b) => {
+                            lang_syntax::syntax::GuardArm::Wildcard(b) => {
                                 walk_expr(ast, *b, holes, meta);
                             }
-                            lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                                walk_expr(ast, *value, holes, meta);
-                                walk_expr(ast, *body, holes, meta);
-                            }
                             lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                                walk_expr(ast, *condition, holes, meta);
+                                for item in &condition.items {
+                                    match item {
+                                        lang_syntax::syntax::ConditionItem::Expr(e)
+                                        | lang_syntax::syntax::ConditionItem::Let {
+                                            value: e,
+                                            ..
+                                        } => {
+                                            walk_expr(ast, *e, holes, meta);
+                                        }
+                                    }
+                                }
                                 walk_expr(ast, *body, holes, meta);
                             }
                         }

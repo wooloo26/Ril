@@ -342,7 +342,7 @@ mod tests {
             "{\n",
             "    match {\n",
             "        i == 0 -> 1\n",
-            "        else -> xs[i]\n",
+            "        _ -> xs[i]\n",
             "    }\n",
             "}\n",
         );
@@ -358,6 +358,27 @@ mod tests {
         );
         assert!(formatted.contains("-> (Len<xs> == n)"), "got:\n{formatted}");
         assert!(formatted.contains("match {"), "got:\n{formatted}");
+        assert!(formatted.contains("_ -> xs[i]"), "got:\n{formatted}");
+    }
+
+    #[test]
+    fn format_preserves_let_chains() {
+        let input = concat!(
+            "fn demo(opt: ?int, pair: (int, ?int)) -> int {\n",
+            "    if let Some(x) = opt && x > 0 {\n",
+            "        match pair {\n",
+            "            (a, b) if a > 0 && let Some(v) = b -> a + v + x\n",
+            "            _ -> x\n",
+            "        }\n",
+            "    } else {\n",
+            "        match {\n",
+            "            let Some(v) = opt && v < 0 -> -v\n",
+            "            _ -> 0\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        );
+        assert_eq!(fmt(input), input);
     }
 
     #[test]

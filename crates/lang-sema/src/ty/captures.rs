@@ -395,11 +395,22 @@ fn walk_condition(
     all_var_defs: &HashSet<DefinitionId>,
     fn_up_captures: &HashMap<DefinitionId, Vec<DefinitionId>>,
     boxed: &mut BTreeSet<DefinitionId>,
-    refs: Option<&mut BTreeSet<DefinitionId>>,
+    mut refs: Option<&mut BTreeSet<DefinitionId>>,
 ) {
-    match condition {
-        Condition::Expr(expr) | Condition::Binding { value: expr, .. } => {
-            walk_expr(hir, ast, *expr, all_var_defs, fn_up_captures, boxed, refs);
+    for item in &condition.items {
+        match item {
+            lang_syntax::syntax::ConditionItem::Expr(expr)
+            | lang_syntax::syntax::ConditionItem::Let { value: expr, .. } => {
+                walk_expr(
+                    hir,
+                    ast,
+                    *expr,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
         }
     }
 }
@@ -914,8 +925,8 @@ fn walk_expr(
                 refs.as_deref_mut(),
             );
             for arm in arms {
-                if let Some(guard) = arm.guard {
-                    walk_expr(
+                if let Some(guard) = &arm.guard {
+                    walk_condition(
                         hir,
                         ast,
                         guard,
@@ -950,34 +961,7 @@ fn walk_expr(
             }
             for arm in arms {
                 match arm {
-                    lang_syntax::syntax::GuardArm::Else(body) => {
-                        walk_expr(
-                            hir,
-                            ast,
-                            *body,
-                            all_var_defs,
-                            fn_up_captures,
-                            boxed,
-                            refs.as_deref_mut(),
-                        );
-                    }
-                    lang_syntax::syntax::GuardArm::Let {
-                        pattern,
-                        value,
-                        body,
-                        ..
-                    } => {
-                        walk_expr(
-                            hir,
-                            ast,
-                            *value,
-                            all_var_defs,
-                            fn_up_captures,
-                            boxed,
-                            refs.as_deref_mut(),
-                        );
-                        let mut pat_vars = HashSet::new();
-                        collect_pattern_defs(hir, ast, *pattern, &mut pat_vars);
+                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
                         walk_expr(
                             hir,
                             ast,
@@ -989,10 +973,10 @@ fn walk_expr(
                         );
                     }
                     lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                        walk_expr(
+                        walk_condition(
                             hir,
                             ast,
-                            *condition,
+                            condition,
                             all_var_defs,
                             fn_up_captures,
                             boxed,

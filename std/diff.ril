@@ -35,7 +35,7 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
                             match {
                                 left[i] == right[j] -> dp[diag] + 1
                                 dp[down] >= dp[right_i] -> dp[down]
-                                else -> dp[right_i]
+                                _ -> dp[right_i]
                             }
                     }
                     recur(j - 1)
@@ -60,7 +60,7 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
                         a >= n -> true
                         down >= 0 && down < len(ref dp) && right_i >= 0 &&
                             right_i < len(ref dp) -> dp[right_i] >= dp[down]
-                        else -> true
+                        _ -> true
                     }
                     if take_insert || a >= n {
                         Array::push(mut ops, LineOp::Insert(right[b]))
@@ -74,7 +74,7 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
                     Array::push(mut ops, LineOp::Delete(left[a]))
                     recur(a + 1, b)
                 }
-                else -> ()
+                _ -> ()
             }
         }
     }

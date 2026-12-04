@@ -352,9 +352,14 @@ impl Checker<'_> {
             syntax::Expr::If {
                 condition, yes, no, ..
             } => {
-                let (syntax::Condition::Expr(e) | syntax::Condition::Binding { value: e, .. }) =
-                    condition;
-                self.collect_captured_locals(file, *e);
+                for item in &condition.items {
+                    match item {
+                        syntax::ConditionItem::Expr(e)
+                        | syntax::ConditionItem::Let { value: e, .. } => {
+                            self.collect_captured_locals(file, *e);
+                        }
+                    }
+                }
                 self.collect_captured_locals(file, *yes);
                 if let Some(n) = no {
                     self.collect_captured_locals(file, *n);
@@ -383,8 +388,15 @@ impl Checker<'_> {
             syntax::Expr::Match { value, arms, .. } => {
                 self.collect_captured_locals(file, *value);
                 for arm in arms {
-                    if let Some(g) = arm.guard {
-                        self.collect_captured_locals(file, g);
+                    if let Some(g) = &arm.guard {
+                        for item in &g.items {
+                            match item {
+                                syntax::ConditionItem::Expr(e)
+                                | syntax::ConditionItem::Let { value: e, .. } => {
+                                    self.collect_captured_locals(file, *e);
+                                }
+                            }
+                        }
                     }
                     self.collect_captured_locals(file, arm.body);
                 }
@@ -393,13 +405,16 @@ impl Checker<'_> {
                 self.collect_captured_block(file, &[], helpers);
                 for arm in arms {
                     match arm {
-                        syntax::GuardArm::Else(b) => self.collect_captured_locals(file, *b),
-                        syntax::GuardArm::Let { value, body, .. } => {
-                            self.collect_captured_locals(file, *value);
-                            self.collect_captured_locals(file, *body);
-                        }
+                        syntax::GuardArm::Wildcard(b) => self.collect_captured_locals(file, *b),
                         syntax::GuardArm::Cond { condition, body } => {
-                            self.collect_captured_locals(file, *condition);
+                            for item in &condition.items {
+                                match item {
+                                    syntax::ConditionItem::Expr(e)
+                                    | syntax::ConditionItem::Let { value: e, .. } => {
+                                        self.collect_captured_locals(file, *e);
+                                    }
+                                }
+                            }
                             self.collect_captured_locals(file, *body);
                         }
                     }

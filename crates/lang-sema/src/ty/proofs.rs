@@ -5,9 +5,7 @@ use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{
-    self, Condition, Expr, ExprId, Member, Pattern, StmtKind, Type, TypeDefinition,
-};
+use lang_syntax::syntax::{self, Expr, ExprId, Member, Pattern, StmtKind, Type, TypeDefinition};
 use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
@@ -893,12 +891,12 @@ impl Checker<'_> {
                 })
             }
             Expr::If {
-                condition: Condition::Expr(cond),
+                condition,
                 yes,
                 no: Some(no),
                 ..
-            } => {
-                let c = self.lower_tf_bool(file, *cond, locals, stack)?;
+            } if let Some(cond) = condition.as_single_expr() => {
+                let c = self.lower_tf_bool(file, cond, locals, stack)?;
                 let y = self.lower_tf_body(file, *yes, locals, stack)?;
                 let n = self.lower_tf_body(file, *no, locals, stack)?;
                 Ok(combine_if_pred(c, y, n))
@@ -5865,11 +5863,12 @@ impl Checker<'_> {
         }
         // Split `if cond { yes } else { no }` so each branch is checked under its narrowed DBM.
         if let Expr::If {
-            condition: Condition::Expr(cond),
+            condition,
             yes,
             no: Some(no),
             ..
         } = self.ast(env.file).expr(body_expr).value.clone()
+            && let Some(cond) = condition.as_single_expr()
         {
             let mut yes_env = env.clone();
             self.relate(&mut yes_env, cond, true);

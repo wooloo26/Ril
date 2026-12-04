@@ -104,7 +104,7 @@ pub fn cmp(a: str, b: str) -> new Ordering {
     match {
         a < b -> Ordering::Less
         a > b -> Ordering::Greater
-        else -> Ordering::Equal
+        _ -> Ordering::Equal
     }
 }
 

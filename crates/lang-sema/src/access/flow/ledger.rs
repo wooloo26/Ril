@@ -830,6 +830,7 @@ impl Ledger {
             created_in: self.choices.clone(),
             is_collection,
         };
+        self.linear_consumed.remove(&occ);
         self.linear_obligations.insert(occ.clone());
         value.linear.insert(occ);
     }

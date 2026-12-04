@@ -980,8 +980,8 @@ impl Walk<'_> {
                 for arm in arms {
                     self.frames.push(Frame::default());
                     self.bind_pattern(arm.pattern, false);
-                    if let Some(guard) = arm.guard {
-                        self.expr(guard);
+                    if let Some(guard) = &arm.guard {
+                        self.condition_items(guard);
                     }
                     self.expr(arm.body);
                     self.frames.pop();
@@ -995,22 +995,9 @@ impl Walk<'_> {
                 }
                 for arm in arms {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(body) => self.expr(*body),
-                        lang_syntax::syntax::GuardArm::Let {
-                            pattern,
-                            value,
-                            body,
-                            ..
-                        } => {
-                            self.expr(*value);
-                            self.frames.push(Frame::default());
-                            self.bind_pattern(*pattern, false);
-                            self.expr(*body);
-                            self.frames.pop();
-                        }
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => self.expr(*body),
                         lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.expr(*condition);
-                            self.expr(*body);
+                            self.condition(condition, *body);
                         }
                     }
                 }
@@ -1100,11 +1087,7 @@ impl Walk<'_> {
                             ..
                         } = &self.ast.expr(*expr).value
                     {
-                        match condition {
-                            Condition::Expr(c) | Condition::Binding { value: c, .. } => {
-                                self.check_recur_tail(*c, false);
-                            }
-                        }
+                        self.check_recur_tail_condition(condition);
                         self.check_recur_tail(*yes, true);
                     } else {
                         self.check_recur_tail(*expr, false);
@@ -1181,11 +1164,7 @@ impl Walk<'_> {
             Expr::If {
                 condition, yes, no, ..
             } => {
-                match condition {
-                    Condition::Expr(c) | Condition::Binding { value: c, .. } => {
-                        self.check_recur_tail(*c, false);
-                    }
-                }
+                self.check_recur_tail_condition(condition);
                 self.check_recur_tail(*yes, in_tail);
                 if let Some(no) = no {
                     self.check_recur_tail(*no, in_tail);
@@ -1194,8 +1173,8 @@ impl Walk<'_> {
             Expr::Match { value, arms, .. } => {
                 self.check_recur_tail(*value, false);
                 for arm in arms {
-                    if let Some(g) = arm.guard {
-                        self.check_recur_tail(g, false);
+                    if let Some(g) = &arm.guard {
+                        self.check_recur_tail_condition(g);
                     }
                     self.check_recur_tail(arm.body, in_tail);
                 }
@@ -1204,15 +1183,11 @@ impl Walk<'_> {
                 self.check_recur_tail_block(&[], helpers, false);
                 for arm in arms {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(body) => {
-                            self.check_recur_tail(*body, in_tail);
-                        }
-                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                            self.check_recur_tail(*value, false);
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
                             self.check_recur_tail(*body, in_tail);
                         }
                         lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.check_recur_tail(*condition, false);
+                            self.check_recur_tail_condition(condition);
                             self.check_recur_tail(*body, in_tail);
                         }
                     }
@@ -1291,15 +1266,32 @@ impl Walk<'_> {
         }
     }
 
-    fn condition(&mut self, condition: &Condition, body: ExprId) {
-        self.frames.push(Frame::default());
-        match condition {
-            Condition::Expr(expr) => self.expr(*expr),
-            Condition::Binding { value, pattern, .. } => {
-                self.expr(*value);
-                self.bind_pattern(*pattern, false);
+    fn check_recur_tail_condition(&mut self, condition: &Condition) {
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(expr)
+                | lang_syntax::syntax::ConditionItem::Let { value: expr, .. } => {
+                    self.check_recur_tail(*expr, false);
+                }
             }
         }
+    }
+
+    fn condition_items(&mut self, condition: &Condition) {
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(expr) => self.expr(*expr),
+                lang_syntax::syntax::ConditionItem::Let { value, pattern, .. } => {
+                    self.expr(*value);
+                    self.bind_pattern(*pattern, false);
+                }
+            }
+        }
+    }
+
+    fn condition(&mut self, condition: &Condition, body: ExprId) {
+        self.frames.push(Frame::default());
+        self.condition_items(condition);
         self.expr(body);
         self.frames.pop();
     }

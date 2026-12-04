@@ -141,7 +141,7 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
                     recur(next_pos, next_pos)
                 }
                 ch < 32 -> Err("unescaped control byte in JSON string at byte {pos}")
-                else -> recur(pos + 1, seg_start)
+                _ -> recur(pos + 1, seg_start)
             }
         } else {
             Err("unterminated JSON string")
@@ -312,7 +312,7 @@ pub fn escape_string(text: str) -> str {
                 let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
                 String::push_str(mut b, "\\u{h}")
             }
-            else -> String::push_str(mut b, String::from_scalar(ch) ?? "")
+            _ -> String::push_str(mut b, String::from_scalar(ch) ?? "")
         }
         recur(i + 1)
     }

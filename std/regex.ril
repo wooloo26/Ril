@@ -155,7 +155,7 @@ fn finish_seq(mut nodes: []Node, seq: []int) -> int {
     match {
         len(seq) == 0 -> push_node(mut nodes, Node::Empty)
         len(seq) == 1 -> seq[0]
-        else -> push_node(mut nodes, Node::Seq(seq))
+        _ -> push_node(mut nodes, Node::Seq(seq))
     }
 }
 
@@ -163,7 +163,7 @@ fn finish_alts(mut nodes: []Node, alts: []int) -> int {
     match {
         len(alts) == 0 -> push_node(mut nodes, Node::Empty)
         len(alts) == 1 -> alts[0]
-        else -> push_node(mut nodes, Node::Alts(alts))
+        _ -> push_node(mut nodes, Node::Alts(alts))
     }
 }
 
@@ -302,7 +302,7 @@ fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
                                 match {
                                     m == 1 -> Array::push(mut work, EmitOp::Visit(items[0]))
                                     m > 1 -> Array::push(mut work, EmitOp::AltBranch(id, 0))
-                                    else -> ()
+                                    _ -> ()
                                 }
                             }
                             Node::Star(inner) -> {

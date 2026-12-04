@@ -118,7 +118,7 @@ fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
         let body_start = match {
             byte_at(data, start + 3) == 13 && byte_at(data, start + 4) == 10 -> start + 5
             byte_at(data, start + 3) == 10 -> start + 4
-            else -> start + 3
+            _ -> start + 3
         }
         return recur body_start as cur {
             if cur >= 0 && cur + 2 < n {
@@ -175,7 +175,7 @@ fn parse_literal_string(data: bytes, start: int) -> new !<(str, int), str> {
         let body_start = match {
             byte_at(data, start + 3) == 13 && byte_at(data, start + 4) == 10 -> start + 5
             byte_at(data, start + 3) == 10 -> start + 4
-            else -> start + 3
+            _ -> start + 3
         }
         return recur body_start as cur {
             if cur >= 0 && cur + 2 < n {
@@ -330,7 +330,7 @@ fn build_d3_leaf(entries: []Entry, k0: str, k1: str) &return(entries) -> new [st
                         Array::push(mut d4_keys, k2)
                     }
                 }
-                else -> ()
+                _ -> ()
             }
         }
         recur(i + 1)
@@ -362,7 +362,7 @@ fn build_d2_table(entries: []Entry, k0: str) &return(entries) -> new [str: Value
                             Array::push(mut d3_keys, k1)
                         }
                     }
-                    else -> ()
+                    _ -> ()
                 }
             }
             Entry::ArrTableNew(path) -> {
@@ -412,7 +412,7 @@ fn insert_d1(entries: []Entry) &return(entries) -> new [str: Value] {
                             Array::push(mut d2_keys, k0)
                         }
                     }
-                    else -> ()
+                    _ -> ()
                 }
             }
             Entry::ArrTableNew(path) -> {
@@ -432,7 +432,7 @@ fn insert_d1(entries: []Entry) &return(entries) -> new [str: Value] {
                             Array::push(mut d2_keys, k0)
                         }
                     }
-                    else -> ()
+                    _ -> ()
                 }
             }
             Entry::ArrTableSet(_, _, _) -> ()
@@ -579,7 +579,7 @@ fn parse_entries(data: bytes) -> new !<[]Entry, str> {
                         )
                         len(current_table) ==
                             0 -> Array::push(mut entries, Entry::Set(key_parts, val))
-                        else -> {
+                        _ -> {
                             let full = Array::concat(current_table, key_parts)
                             Array::push(mut entries, Entry::Set(full, val))
                         }

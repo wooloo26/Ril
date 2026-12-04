@@ -142,10 +142,15 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn assumption(&mut self, env: &mut Env, condition: &Condition, truth: bool) {
-        match condition {
-            Condition::Expr(expr) => self.relate(env, *expr, truth),
-            Condition::Binding { pattern, value, .. } => {
+    pub(super) fn assumption_item(
+        &mut self,
+        env: &mut Env,
+        item: &lang_syntax::syntax::ConditionItem,
+        truth: bool,
+    ) {
+        match item {
+            lang_syntax::syntax::ConditionItem::Expr(expr) => self.relate(env, *expr, truth),
+            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
                 if truth {
                     self.seed_pattern_proofs(env, *pattern, *value);
                 } else {
@@ -166,6 +171,100 @@ impl Checker<'_> {
                     }
                 }
             }
+        }
+    }
+
+    pub(super) fn assumption(&mut self, env: &mut Env, condition: &Condition, truth: bool) {
+        if truth {
+            for item in &condition.items {
+                self.assumption_item(env, item, true);
+            }
+        } else if let [single] = condition.items.as_slice() {
+            self.assumption_item(env, single, false);
+        }
+    }
+
+    pub(super) fn project_out_chain_defs(
+        &self,
+        refinements: &mut Refinements,
+        defs: &HashSet<DefinitionId>,
+    ) {
+        if defs.is_empty() {
+            return;
+        }
+        refinements.options.retain(|p, _| !defs.contains(&p.root));
+        refinements.dbm.project_out(|atom| match atom {
+            Atom::Val(p) | Atom::Len(p) | Atom::EntryVal(p) | Atom::EntryLen(p) => {
+                defs.contains(&p.root)
+            }
+            _ => false,
+        });
+    }
+
+    pub(super) fn collect_pattern_def_ids(
+        &self,
+        file: lang_source::span::FileId,
+        pattern: PatternId,
+        out: &mut HashSet<DefinitionId>,
+    ) {
+        let ast = self.ast(file);
+        match &ast.pattern(pattern).value {
+            Pattern::Binding(_, name) => {
+                if let Some(id) = self.resolve(name.span) {
+                    out.insert(id);
+                }
+            }
+            Pattern::Rest(Some(name)) => {
+                if let Some(id) = self.resolve(name.span) {
+                    out.insert(id);
+                }
+            }
+            Pattern::RangeBind { lo, hi, .. } => {
+                if let Some(id) = self.resolve(lo.span) {
+                    out.insert(id);
+                }
+                if let Some(id) = self.resolve(hi.span) {
+                    out.insert(id);
+                }
+            }
+            Pattern::Tuple(items) | Pattern::Or(items) | Pattern::Wrap(_, items) => {
+                for &item in items {
+                    self.collect_pattern_def_ids(file, item, out);
+                }
+            }
+            Pattern::Slice { elements, .. } => {
+                for &item in elements {
+                    self.collect_pattern_def_ids(file, item, out);
+                }
+            }
+            Pattern::Constructor(_, Some(items)) => {
+                for &item in items {
+                    self.collect_pattern_def_ids(file, item, out);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(pat) = field.pattern {
+                        self.collect_pattern_def_ids(file, pat, out);
+                    } else if let Some(id) = self.resolve(field.name.span) {
+                        out.insert(id);
+                    }
+                }
+            }
+            Pattern::Typed { pattern, .. }
+            | Pattern::Subset {
+                binding: pattern, ..
+            } => {
+                self.collect_pattern_def_ids(file, *pattern, out);
+            }
+            Pattern::Wildcard
+            | Pattern::Unit
+            | Pattern::Literal(_)
+            | Pattern::Range { .. }
+            | Pattern::Rest(None)
+            | Pattern::Constructor(_, None)
+            | Pattern::Type(_)
+            | Pattern::TypeBinding(_) => {}
         }
     }
 
@@ -3102,6 +3201,24 @@ impl Checker<'_> {
         env.refinements.dbm = self.loop_fallback_dbm(env, &env.refinements.dbm, body);
     }
 
+    pub(super) fn collect_condition_mutations(
+        &self,
+        env: &Env,
+        condition: &Condition,
+        mutated_vars: &mut HashSet<DefinitionId>,
+        resized_colls: &mut HashSet<DefinitionId>,
+        has_open: &mut bool,
+    ) {
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(e)
+                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                    self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
+                }
+            }
+        }
+    }
+
     pub(super) fn collect_loop_mutations(
         &self,
         env: &Env,
@@ -3214,11 +3331,13 @@ impl Checker<'_> {
             Expr::If {
                 condition, yes, no, ..
             } => {
-                match condition {
-                    Condition::Expr(e) | Condition::Binding { value: e, .. } => {
-                        self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
-                    }
-                }
+                self.collect_condition_mutations(
+                    env,
+                    condition,
+                    mutated_vars,
+                    resized_colls,
+                    has_open,
+                );
                 self.collect_loop_mutations(env, *yes, mutated_vars, resized_colls, has_open);
                 if let Some(no) = no {
                     self.collect_loop_mutations(env, *no, mutated_vars, resized_colls, has_open);
@@ -3261,8 +3380,14 @@ impl Checker<'_> {
             Expr::Match { value, arms, .. } => {
                 self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
                 for arm in arms {
-                    if let Some(g) = arm.guard {
-                        self.collect_loop_mutations(env, g, mutated_vars, resized_colls, has_open);
+                    if let Some(g) = &arm.guard {
+                        self.collect_condition_mutations(
+                            env,
+                            g,
+                            mutated_vars,
+                            resized_colls,
+                            has_open,
+                        );
                     }
                     self.collect_loop_mutations(
                         env,
@@ -3276,7 +3401,7 @@ impl Checker<'_> {
             Expr::GuardMatch { arms, .. } => {
                 for arm in arms {
                     match arm {
-                        lang_syntax::syntax::GuardArm::Else(b) => {
+                        lang_syntax::syntax::GuardArm::Wildcard(b) => {
                             self.collect_loop_mutations(
                                 env,
                                 *b,
@@ -3285,26 +3410,10 @@ impl Checker<'_> {
                                 has_open,
                             );
                         }
-                        lang_syntax::syntax::GuardArm::Let { value, body, .. } => {
-                            self.collect_loop_mutations(
-                                env,
-                                *value,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
-                            );
-                            self.collect_loop_mutations(
-                                env,
-                                *body,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
-                            );
-                        }
                         lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.collect_loop_mutations(
+                            self.collect_condition_mutations(
                                 env,
-                                *condition,
+                                condition,
                                 mutated_vars,
                                 resized_colls,
                                 has_open,
