@@ -84,7 +84,6 @@ diagnostic_codes! {
     (E0361, DivisionOrShiftDomainError),
     (E0362, UnprovedBoundsError),
     (E0363, NonStableDependencyPathError),
-    (E0364, NonDecidableRefinementPatternError),
     (E0401, ValueTypeReferenceParameterError),
     (E0402, ValueTypeReferenceModeError),
     (E0403, VarParameterProhibitedError),

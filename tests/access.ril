@@ -3595,7 +3595,7 @@ fn use_pool() -> int {
     if let Some(old) = Map::replace(mut pool, "primary", c) {
         let _ = Net::close_connected(old)
     }
-    let _ = Map::contains(ref pool, "primary")
+    let _ = in("primary", pool)
     let ks = Map::keys(ref pool)
     recur 0..len(ks) as i..end {
         if i < end {

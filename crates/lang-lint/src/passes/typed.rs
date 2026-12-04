@@ -1002,21 +1002,6 @@ fn walk_expr(
                 .with_help("consider returning `Err(...)` instead");
             }
 
-            // `prefer_in_contains`: `Map::contains(m, k)` / `Set::contains(s, x)` -> `in(k, m)` / `in(x, s)`
-            if ctx.may_fire(&registry::PREFER_IN_CONTAINS) {
-                check_prefer_in_contains_call(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    span,
-                    *callee,
-                    args,
-                    clean_flags.file_path,
-                );
-            }
-
             // `set_len_via_to_array`: `len(Set::to_array(s))` → `len(s)`
             if args.len() == 1
                 && ctx.may_fire(&registry::SET_LEN_VIA_TO_ARRAY)
@@ -1185,19 +1170,6 @@ fn walk_expr(
             walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
         }
         Expr::Pipeline { value, target, .. } => {
-            if ctx.may_fire(&registry::PREFER_IN_CONTAINS) {
-                check_prefer_in_contains_pipe(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    span,
-                    *value,
-                    *target,
-                    clean_flags.file_path,
-                );
-            }
             walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
             walk_expr(ctx, typed, file_id, ast, src, *target, clean_flags);
         }
@@ -3863,137 +3835,6 @@ fn check_prefer_in_range(
             return;
         }
     }
-}
-
-fn is_map_or_set_contains_callee(typed: &TypedProgram, ast: &Ast, callee: ExprId) -> bool {
-    let Expr::Path(p) = &ast.expr(callee).value else {
-        return false;
-    };
-    let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition()) else {
-        return false;
-    };
-    let def = typed.hir.definition(def_id);
-    if def.name.value != "contains" {
-        return false;
-    }
-    let def_path = typed
-        .hir
-        .file(def.name.span.file)
-        .path
-        .to_string_lossy()
-        .replace('\\', "/");
-    def_path.ends_with("std/set.ril") || def_path.ends_with("std/map.ril")
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_prefer_in_contains_call(
-    ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
-    span: Span,
-    callee: ExprId,
-    args: &[lang_syntax::syntax::Argument],
-    file_path: &str,
-) {
-    if file_path.ends_with("std/map.ril")
-        || file_path.ends_with("std/set.ril")
-        || file_path.ends_with("std/core.ril")
-    {
-        return;
-    }
-    if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
-        return;
-    }
-    if !is_map_or_set_contains_callee(typed, ast, callee) {
-        return;
-    }
-    let (Some(target_arg), Some(key_arg)) = (args.first(), args.get(1)) else {
-        return;
-    };
-    let target_span = ast.expr(target_arg.value).span;
-    let key_span = ast.expr(key_arg.value).span;
-    let (Some(target_txt), Some(key_txt)) = (
-        src.get(target_span.start..target_span.end).map(str::trim),
-        src.get(key_span.start..key_span.end).map(str::trim),
-    ) else {
-        return;
-    };
-    let repl = format!("in({key_txt}, {target_txt})");
-    ctx.report(
-        &registry::PREFER_IN_CONTAINS,
-        span,
-        format!("membership check can be written as `{repl}`"),
-    )
-    .with_help(format!("use `{repl}`"))
-    .with_fix(Fix {
-        id: format!("prefer_in_contains:{}:{}", file_id.0, span.start),
-        title: format!("Replace with `{repl}`"),
-        safety: FixSafety::Safe,
-        kind: FixKind::Lint,
-        is_preferred: true,
-        is_organize_imports: false,
-        edits: vec![TextEdit::new(span, repl)],
-        delta: None,
-    });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_prefer_in_contains_pipe(
-    ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
-    span: Span,
-    value: ExprId,
-    target: ExprId,
-    file_path: &str,
-) {
-    if file_path.ends_with("std/map.ril")
-        || file_path.ends_with("std/set.ril")
-        || file_path.ends_with("std/core.ril")
-    {
-        return;
-    }
-    let Expr::Call { callee, args } = &ast.expr(target).value else {
-        return;
-    };
-    if args.len() != 1 || args.iter().any(|a| a.name.is_some()) {
-        return;
-    }
-    if !is_map_or_set_contains_callee(typed, ast, *callee) {
-        return;
-    }
-    let Some(key_arg) = args.first() else {
-        return;
-    };
-    let target_span = ast.expr(value).span;
-    let key_span = ast.expr(key_arg.value).span;
-    let (Some(target_txt), Some(key_txt)) = (
-        src.get(target_span.start..target_span.end).map(str::trim),
-        src.get(key_span.start..key_span.end).map(str::trim),
-    ) else {
-        return;
-    };
-    let repl = format!("in({key_txt}, {target_txt})");
-    ctx.report(
-        &registry::PREFER_IN_CONTAINS,
-        span,
-        format!("membership check can be written as `{repl}`"),
-    )
-    .with_help(format!("use `{repl}`"))
-    .with_fix(Fix {
-        id: format!("prefer_in_contains:{}:{}", file_id.0, span.start),
-        title: format!("Replace with `{repl}`"),
-        safety: FixSafety::Safe,
-        kind: FixKind::Lint,
-        is_preferred: true,
-        is_organize_imports: false,
-        edits: vec![TextEdit::new(span, repl)],
-        delta: None,
-    });
 }
 
 fn check_recur_string_accum(

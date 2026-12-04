@@ -1644,11 +1644,6 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(fallback) = fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
-                    if let Some(check) = self.global.typed.pattern_checks.get(&node.span).cloned() {
-                        let mid = self.block(0);
-                        self.test_decidable_check(&check, value, mid, bad, node.span)?;
-                        self.current = Some(mid);
-                    }
                     self.test_pattern(*pattern, value, good, bad)?;
                     let prior = self.locals.clone();
                     let scopes = self.scopes.clone();

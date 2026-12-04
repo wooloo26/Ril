@@ -300,12 +300,12 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
             Array::clear(mut xs)
             assert(len(ref xs) == 0 && Array::pop(mut xs) == None)
 
-            -- Map::{get, insert, remove, contains, clear, keys, values}
+            -- Map::{insert, remove, clear, keys, values} & in(...)
             let mut m: [str: int] = [:]
             Map::insert(mut m, "a", 1)
             Map::insert(mut m, "b", 2)
             assert(len(ref m) == 2)
-            assert(Map::contains(ref m, "a") && !Map::contains(ref m, "z"))
+            assert(in("a", m) && !in("z", m))
             assert(m?["b"] == Some(2))
             assert(Map::keys(ref m) == ["a", "b"])
             assert(Map::values(ref m) == [1, 2])
@@ -314,13 +314,13 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
             Map::clear(mut m)
             assert(len(ref m) == 0)
 
-            -- Set::{empty, from_array, insert, remove, contains, clear, to_array}, clone, ==, recur
+            -- Set::{empty, from_array, insert, remove, clear, to_array}, in(...), clone, ==, recur
             let mut s: Set<int> = Set::empty()
             Set::insert(mut s, 10)
             Set::insert(mut s, 20)
             Set::insert(mut s, 10)
             assert(len(ref s) == 2)
-            assert(Set::contains(ref s, 10) && !Set::contains(ref s, 99))
+            assert(in(10, s) && !in(99, s))
             assert(Set::to_array(ref s) == [10, 20])
             let s2 = Set::from_array([20, 10, 20])
             assert(s == s2)
@@ -366,8 +366,8 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
     // Unified len() rejects non-LenTarget values and removed module-specific len() fails resolution.
     for (src, code) in [
         (
-            "fn main() -> () { let _ = Map::contains(\"abc\", \"a\") }\n",
-            Code::E0301,
+            "fn main() -> () { let _ = Map::contains([\"a\": 1], \"a\") }\n",
+            Code::E0209,
         ),
         (
             "fn main() -> () { let _ = Array::len([1, 2]) }\n",
@@ -949,8 +949,8 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
                 Set::insert(mut d, 30)
                 let _ = Set::remove(mut d, 10)
             })
-            assert(len(s0) == 2 && Set::contains(s0, 10) && !Set::contains(s0, 30))
-            assert(len(s1) == 2 && !Set::contains(s1, 10) && Set::contains(s1, 30))
+            assert(len(s0) == 2 && in(10, s0) && !in(30, s0))
+            assert(len(s1) == 2 && !in(10, s1) && in(30, s1))
             assert(String::repr(s1) == "Set([20, 30])")
 
             -- Self-hosted Numeric::to_int_exact

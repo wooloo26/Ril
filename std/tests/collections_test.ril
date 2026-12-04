@@ -36,11 +36,11 @@ fn map_and_set_operations_under_gc_stress() -> () {
     Set::insert(mut s, "alpha")
     Set::insert(mut s, "beta")
     Set::insert(mut s, "alpha")
-    eq(Set::contains(ref s, "alpha"), true)
-    eq(Set::contains(ref s, "gamma"), false)
+    eq(in("alpha", s), true)
+    eq(in("gamma", s), false)
     eq(len(ref s), 2)
     eq(Set::remove(mut s, "alpha"), true)
-    eq(Set::contains(ref s, "alpha"), false)
+    eq(in("alpha", s), false)
 }
 
 meta(Test)

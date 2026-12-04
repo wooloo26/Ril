@@ -23,8 +23,8 @@ fn markdown_parses_headings_anchors_and_code_blocks() -> () {
     )
     let doc = Markdown::parse_document("doc/sample.md", src)
     eq(len(doc.diagnostics), 0)
-    eq(Set::contains(doc.anchors, "top-heading"), true)
-    eq(Set::contains(doc.anchors, "grammar-rules"), true)
+    eq(in("top-heading", doc.anchors), true)
+    eq(in("grammar-rules", doc.anchors), true)
     eq(len(doc.blocks), 1)
     eq(len(doc.links), 1)
 }

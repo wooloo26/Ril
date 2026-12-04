@@ -901,7 +901,7 @@ impl Parser<'_> {
         if self.eat("let") {
             *has_let = true;
             let mode = self.mode(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
-            let pattern = self.pattern_typed(false)?;
+            let pattern = self.pattern(false)?;
             self.require("=")?;
             self.skip_lines();
             let value = self.expression(5, ExprContext::default())?;

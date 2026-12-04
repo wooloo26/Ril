@@ -128,41 +128,6 @@ pub enum TypeRefinement {
     },
 }
 
-#[derive(Clone, Debug)]
-pub enum CheckOperand {
-    Const(i128),
-    Local(DefinitionId, i128),
-    Place(dbm::Place, i128),
-    LenLocal(DefinitionId, i128),
-    LenPlace(dbm::Place, i128),
-    Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
-}
-
-#[derive(Clone, Debug)]
-pub enum DecidableCheck {
-    True,
-    False,
-    IntEq(CheckOperand),
-    IntGe(CheckOperand),
-    IntLe(CheckOperand),
-    IntLt(CheckOperand),
-    IntGt(CheckOperand),
-    FloatFinite,
-    FloatNotNan,
-    FloatGe(u64),
-    FloatLe(u64),
-    FloatLt(u64),
-    FloatGt(u64),
-    EqLit(Value),
-    LenEq(CheckOperand),
-    LenGe(CheckOperand),
-    LenLe(CheckOperand),
-    LenLt(CheckOperand),
-    Not(Box<DecidableCheck>),
-    And(Vec<DecidableCheck>),
-    Or(Vec<DecidableCheck>),
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Ty {
     Unit,
@@ -853,7 +818,6 @@ pub struct TypedProgram {
     pub imported_must_consume_params: HashMap<DefinitionId, Vec<usize>>,
     pub sum_must_consume: HashSet<DefinitionId>,
     pub narrow_drops: Vec<NarrowDrop>,
-    pub pattern_checks: HashMap<Span, DecidableCheck>,
     pub static_values: HashMap<Span, Value>,
     meta_calls: HashMap<Span, staging::MetaCall>,
     static_folds: HashMap<Span, staging::StaticFold>,

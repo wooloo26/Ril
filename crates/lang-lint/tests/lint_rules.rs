@@ -1595,17 +1595,12 @@ fn prefer_let_else_handles_recur_tail_and_collapsible_if_let() -> Result<(), Str
 }
 
 #[test]
-fn prefer_in_range_and_contains_and_redundant_bounds_check_and_manual_result_combinator()
--> Result<(), String> {
+fn prefer_in_range_and_redundant_bounds_check_and_manual_result_combinator() -> Result<(), String> {
     let src = concat!(
-        "use std/set\n",
-        "use std/map\n",
-        "pub fn checks(x: int, n: int, s: Set<int>, m: Map<str, int>) -> bool {\n",
+        "pub fn checks(x: int, n: int) -> bool {\n",
         "    let r1 = x >= 0 && x < n\n",
         "    let r2 = x >= 1 && x <= 10\n",
-        "    let c1 = Set::contains(ref s, x)\n",
-        "    let c2 = Map::contains(ref m, \"k\")\n",
-        "    r1 && r2 && c1 && c2\n",
+        "    r1 && r2\n",
         "}\n",
         "\n",
         "pub fn proved_check(n |> Nat) -> int {\n",
@@ -1633,7 +1628,6 @@ fn prefer_in_range_and_contains_and_redundant_bounds_check_and_manual_result_com
             .collect::<Vec<_>>()
     };
     assert_eq!(rules_of("prefer_in_range").len(), 2);
-    assert_eq!(rules_of("prefer_in_contains").len(), 2);
     assert_eq!(rules_of("redundant_bounds_check").len(), 1);
     assert_eq!(rules_of("manual_result_combinator").len(), 1);
     assert_eq!(
@@ -1644,8 +1638,6 @@ fn prefer_in_range_and_contains_and_redundant_bounds_check_and_manual_result_com
     let fixed = apply_safe_fixes(src, &report);
     assert!(fixed.contains("in(x, 0..n)"), "got:\n{fixed}");
     assert!(fixed.contains("in(x, 1..=10)"), "got:\n{fixed}");
-    assert!(fixed.contains("in(x, s)"), "got:\n{fixed}");
-    assert!(fixed.contains("in(\"k\", m)"), "got:\n{fixed}");
     Ok(())
 }
 

@@ -911,16 +911,6 @@ pub const PREFER_IN_RANGE: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
-pub const PREFER_IN_CONTAINS: LintDescriptor = LintDescriptor {
-    id: "prefer_in_contains",
-    category: LintCategory::Idiom,
-    default_level: LintLevel::Warn,
-    stage: LintStage::Typed,
-    summary: "`Map::contains(m, k)` / `Set::contains(s, x)` can use `in(k, m)` / `in(x, s)`",
-    fix_safety: Some(FixSafety::Safe),
-    tags: NO_TAGS,
-    is_pedantic: false,
-};
 pub const REDUNDANT_BOUNDS_CHECK: LintDescriptor = LintDescriptor {
     id: "redundant_bounds_check",
     category: LintCategory::Idiom,
@@ -1070,7 +1060,6 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &COGNITIVE_COMPLEXITY,
     &NESTED_MATCH_TO_TUPLE,
     &PREFER_IN_RANGE,
-    &PREFER_IN_CONTAINS,
     &REDUNDANT_BOUNDS_CHECK,
     &MANUAL_RESULT_COMBINATOR,
     &REDUNDANT_INLINE_PREDICATE,

@@ -394,7 +394,7 @@ runtime_functions! {
                 map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false))
                     .is_some(),
             ),
-            _ => rt.checked(Err("Map::contains requires a map")),
+            _ => rt.checked(Err("in(...) requires a map or set")),
         }
     }
     fn lrt_map_keys(rt, target: Value) -> Value {

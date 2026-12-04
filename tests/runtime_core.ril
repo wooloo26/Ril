@@ -1476,7 +1476,7 @@ fn main() -> () {
     assert(r == 7 && c2 == Shape::Circle(7))
 
     let s = Set::from_array([3, 1, 3])
-    assert(len(s) == 2 && Set::contains(s, 3))
+    assert(len(s) == 2 && in(3, s))
 }
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
@@ -1549,7 +1549,7 @@ fn main() -> () {
     if let Some(old) = Map::replace(mut pool, "b", c2) {
         let _ = Net::close(old)
     }
-    assert(Map::contains(ref pool, "a") && !Map::contains(ref pool, "z"))
+    assert(in("a", pool) && !in("z", pool))
     assert(Map::keys(ref pool) == ["a", "b"])
 
     let ks = Map::keys(ref pool)
@@ -1597,7 +1597,7 @@ fn main() -> () {
 
     let static_check = meta {
         let mut m: [str: int] = ["x": 1, "y": 2]
-        let has_x = Map::contains(ref m, "x")
+        let has_x = in("x", m)
         let ks = Map::keys(ref m)
         let popped = Map::pop_entry(mut m)
         has_x && ks == ["x", "y"] && popped == Some(("y", 2)) && len(ref m) == 1
@@ -1875,16 +1875,17 @@ fn classify(x: int, opt: ?int) -> str {
 }
 
 fn validate_port(raw: int) -> int {
-    let p: Port = raw else {
+    if !in(raw, 1..=65535) {
         return -1
     }
+    let p = Port::(raw)
     p::_
 }
 
 fn safe_lookup(xs: []int, raw: int) -> int {
     let n = len(xs)
     match raw {
-        i |> 0..n -> xs[i]
+        0..n -> xs[raw]
         _ -> -1
     }
 }
@@ -2297,23 +2298,31 @@ fn main() -> () {
     let 0..bound = idx else { panic("expected in range") }
 }
 
--- @case decidable_named_guard_and_nominal_patterns_runtime run-pass backend=both
-type Port(int) |> Between<1, 65535>
+-- @case range_pattern_and_singleton_bool_narrowing_runtime run-pass backend=both
+type Port(1..=65535)
+fn is_nonzero(n: int) -> NonZero<n> { n != 0 }
 fn div_or_zero(x: int) -> int {
-    match x {
-        n |> NonZero -> 100 / n
+    match {
+        is_nonzero(x) -> 100 / x
         _ -> 0
     }
 }
 fn parse_port(raw: int) -> int {
-    let p: Port = raw else { return -1 }
+    if !in(raw, 1..=65535) { return -1 }
+    let p = Port::(raw)
     p::_
 }
 fn band_check(x: int, limit: int) -> int {
     match x {
-        n |> In<0..limit> -> 1
-        n |> Positive -> 2
+        0..limit -> 1
+        1.. -> 2
         _ -> 0
+    }
+}
+fn unit_float_check(x: f64) -> f64 |> 0.0..=1.0 {
+    match x {
+        0.0..=1.0 -> x
+        _ -> 0.0
     }
 }
 fn main() -> () {
@@ -2325,6 +2334,9 @@ fn main() -> () {
     assert(band_check(3, 5) == 1)
     assert(band_check(7, 5) == 2)
     assert(band_check(-2, 5) == 0)
+    assert(unit_float_check(0.5) == 0.5)
+    assert(unit_float_check(1.5) == 0.0)
+    assert(unit_float_check(0.0 / 0.0) == 0.0)
 }
 
 -- @case batch_d_selfhosted_stdlib_and_mir_generalizations run-pass backend=both
@@ -2370,7 +2382,7 @@ fn main() -> () {
     Array::insert(mut xs, 5, 5)
     assert(xs == [0, 1, 2, 3, 4, 5])
     let m = ["k": 42]
-    assert(Map::contains(m, "k") && !Map::contains(m, "z"))
+    assert(in("k", m) && !in("z", m))
     let repr_fn = String::repr<int>
     assert(repr_fn(42) == "42")
     assert(ctl_pipeline_and_guard_match() == 30)
@@ -2402,7 +2414,7 @@ fn build_mut_map() -> new [str: mut Counter] {
 fn main() -> () {
     assert(meta static_named_derive() == 15)
     let mut m = build_mut_map()
-    if Map::contains(ref m, "only") {
+    if in("only", m) {
         m["only"].n += 2
         assert(m["only"].n == 10)
     } else {

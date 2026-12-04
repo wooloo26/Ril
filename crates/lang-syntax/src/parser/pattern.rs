@@ -18,15 +18,7 @@ impl Parser<'_> {
     pub(super) fn pattern(&mut self, modified: bool) -> Result<PatternId> {
         self.pattern_ctx(PatternContext {
             modified,
-            allow_typed: modified,
-            allow_range_bind: false,
-        })
-    }
-
-    pub(super) fn pattern_typed(&mut self, modified: bool) -> Result<PatternId> {
-        self.pattern_ctx(PatternContext {
-            modified,
-            allow_typed: true,
+            allow_typed: false,
             allow_range_bind: false,
         })
     }
@@ -136,7 +128,7 @@ impl Parser<'_> {
     fn pattern_atom(&mut self, modified: bool) -> Result<PatternId> {
         self.pattern_atom_ctx(PatternContext {
             modified,
-            allow_typed: modified,
+            allow_typed: false,
             allow_range_bind: false,
         })
     }

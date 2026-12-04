@@ -666,86 +666,42 @@ impl Checker<'_> {
                 } else {
                     None
                 };
-                let binding_refinement_target = if fallback.is_some()
-                    && let Some(ref ty) = expect
-                {
-                    let norm_ty = self.normalize(ty);
-                    match &norm_ty {
-                        Ty::Refined(..) | Ty::Literal(_) => Some(norm_ty),
-                        Ty::Array(item)
-                            if matches!(
-                                self.normalize(&item.ty),
-                                Ty::Refined(..) | Ty::Literal(_)
-                            ) =>
-                        {
-                            Some(norm_ty)
-                        }
-                        Ty::Adt(adt)
-                            if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque)
-                                && self.has_type_invariants(adt.definition) =>
-                        {
-                            Some(norm_ty)
-                        }
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
+                let has_static_refinement = !guards.is_empty()
+                    || ty.is_some_and(|ty_id| {
+                        matches!(
+                            self.ast(local.file).ty(ty_id).value,
+                            syntax::Type::Refined(..)
+                        )
+                    });
+                if fallback.is_some() && has_static_refinement {
+                    let diag_span = guards
+                        .first()
+                        .map(|g| g.span)
+                        .or_else(|| ty.map(|ty_id| self.ast(local.file).ty(ty_id).span))
+                        .unwrap_or(node.span);
+                    self.error(
+                        Code::E0810,
+                        diag_span,
+                        "static refinement '|>' cannot be tested in 'let ... else'; use 'if in(...)' or a runtime predicate function",
+                    );
+                }
                 let inferred = match (value, &expect) {
                     (Some(expr), Some(ty)) => {
-                        if let Some(ref ref_target) = binding_refinement_target {
-                            let val_ty = self.expr(local, *expr, None);
-                            let val_norm = self.normalize(&val_ty);
-                            let fits_refinement = match ref_target {
-                                Ty::Adt(adt) => {
-                                    self.fits(local, &val_norm, ref_target)
-                                        || self.representation(local, adt).is_some_and(|rep| {
-                                            self.fits(local, &val_norm, &rep.erased_base())
-                                        })
-                                }
-                                _ => self.fits(local, &val_norm, &ref_target.erased_base()),
-                            };
-                            if !fits_refinement {
-                                let expr_span = self.ast(local.file).expr(*expr).span;
-                                self.require(local, expr_span, &val_norm, ref_target);
-                            }
-                            if !local.shadow {
-                                let pat_span = self.ast(local.file).pattern(*pattern).span;
-                                match self.lower_ty_to_decidable_check(local, ref_target, pat_span)
-                                {
-                                    Ok(check) => {
-                                        self.pattern_checks.insert(node.span, check);
-                                    }
-                                    Err(code) => {
-                                        self.error(
-                                            code,
-                                            pat_span,
-                                            if code == Code::E0817 {
-                                                "refinement pattern cannot depend on an erased index; bind a runtime value instead"
-                                            } else {
-                                                "refinement type is not runtime-decidable in a pattern; use an explicit guard or runtime check"
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                            ref_target.clone()
-                        } else {
-                            let res = self.receive(local, *expr, ty);
-                            if !local.shadow
-                                && matches!(self.normalize(ty), Ty::Refined(..) | Ty::Literal(_))
-                            {
-                                let expr_span = self.ast(local.file).expr(*expr).span;
-                                self.verify_ty_refinements(
-                                    local,
-                                    *expr,
-                                    ty,
-                                    expr_span,
-                                    "binding value does not satisfy refined type",
-                                );
-                            }
-                            res
+                        let res = self.receive(local, *expr, ty);
+                        if !local.shadow
+                            && fallback.is_none()
+                            && matches!(self.normalize(ty), Ty::Refined(..) | Ty::Literal(_))
+                        {
+                            let expr_span = self.ast(local.file).expr(*expr).span;
+                            self.verify_ty_refinements(
+                                local,
+                                *expr,
+                                ty,
+                                expr_span,
+                                "binding value does not satisfy refined type",
+                            );
                         }
+                        res
                     }
                     (Some(expr), None) => self.expr(local, *expr, None),
                     (None, Some(ty)) => ty.clone(),

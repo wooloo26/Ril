@@ -932,8 +932,8 @@ fn lookup_proved(m: [str: int], k: str |> In<m>) -> int {
     m[k]
 }
 
-fn lookup_via_contains(m: [str: int], k: str) -> int {
-    if Map::contains(m, k) {
+fn lookup_via_in(m: [str: int], k: str) -> int {
+    if in(k, m) {
         lookup_proved(m, k) + m[k]
     } else {
         0
@@ -957,7 +957,7 @@ fn mutate_proved_map(mut m: [str: int], k: str) -> int {
     recur 0..len(ks) as i..end, m[k] + sum as total {
         if i < end {
             let key = ks[i]
-            let next = if Map::contains(ref m, key) { total + m[key] } else { total }
+            let next = if in(key, m) { total + m[key] } else { total }
             recur((i + 1)..end, next)
         } else {
             total
@@ -966,7 +966,7 @@ fn mutate_proved_map(mut m: [str: int], k: str) -> int {
 }
 
 fn set_in_proof(s: Set<str>, x: str |> In<s>) -> bool {
-    Set::contains(s, x)
+    in(x, s)
 }
 
 fn set_membership_flow(mut s: Set<str>, x: str) -> bool {
@@ -977,7 +977,7 @@ fn set_membership_flow(mut s: Set<str>, x: str) -> bool {
     recur 0..len(items) as i..end {
         if i < end {
             let item = items[i]
-            if Set::contains(snap, item) {
+            if in(item, snap) {
                 let _ = set_in_proof(snap, item)
             }
             recur((i + 1)..end)
@@ -1010,7 +1010,7 @@ fn bad_pop(mut m: [str: int]) -> int {
 }
 
 -- @case set_remove_invalidates_in_proof compile-fail E0323
-fn need_in(s: Set<str>, x: str |> In<s>) -> bool { Set::contains(s, x) }
+fn need_in(s: Set<str>, x: str |> In<s>) -> bool { in(x, s) }
 fn bad_set(mut s: Set<str>, x: str) -> bool {
     Set::insert(mut s, x)
     let _ = Set::remove(mut s, x)
@@ -1091,7 +1091,7 @@ fn ensure_key(mut m: [str: int], k: str) -> ()
 where
     -> In<k, m>
 {
-    if !Map::contains(ref m, k) {
+    if !in(k, m) {
         m[k] = 0
     }
 }
@@ -1419,7 +1419,7 @@ fn caller(xs: []int, m: [str: int], k: str) -> int {
     } else {
         0
     }
-    let c = if Map::contains(m, k) {
+    let c = if in(k, m) {
         lookup_explicit(m, k)
     } else {
         0
@@ -1575,7 +1575,7 @@ fn insert_absent(mut m: [str: int], k |> Absent<m>, v: int) -> () {
 fn caller(mut m: [str: int]) -> int {
     let a = take_pos_at_most(5)
     let b = take_match_pos(3)
-    if !Map::contains(ref m, "fresh") {
+    if !in("fresh", m) {
         insert_absent(mut m, "fresh", 1)
     }
     a + b
@@ -1895,7 +1895,7 @@ fn run_store() -> int {
     let mut m: [str: int] = [:]
     with {
         Store::ensure = \mut tbl, key -> {
-            if !Map::contains(ref tbl, key) {
+            if !in(key, tbl) {
                 tbl[key] = 7
             }
         }
@@ -1909,7 +1909,7 @@ fn ensure_key(mut m: [str: int], k: str) -> ()
 where
     -> In<k, m>
 {
-    if !Map::contains(ref m, k) {
+    if !in(k, m) {
         m[k] = 0
     }
 }
@@ -1964,7 +1964,7 @@ fn run_kv() -> int {
     let mut m: [str: int] = [:]
     with {
         KvStore::ensure = \mut tbl, key -> {
-            if !Map::contains(ref tbl, key) {
+            if !in(key, tbl) {
                 tbl[key] = 9
             }
         }
@@ -2134,9 +2134,9 @@ fn bad_unit(x |> Finite) -> f64 {
 type BadLen = \xs: []int -> len(xs) > 0
 --                          ^ E0810
 
--- @case runtime_map_contains_in_proof_type_is_e0810 compile-fail E0810
-type BadHas = \m: [str: int], k: str -> Map::contains(m, k)
---                                      ^ E0810
+-- @case runtime_array_contains_in_proof_type_is_e0810 compile-fail E0810
+type BadHas = \xs: []int, k: int -> Array::contains(xs, k)
+--                                  ^ E0810
 
 -- @case phase2_first_class_ranges_and_sized_arrays_compile_pass compile-pass
 type Port(1..=65535)
@@ -2275,30 +2275,40 @@ fn sign(x: int) -> int {
     }
 }
 
--- @case phase2_refinement_patterns_and_let_else_compile_pass compile-pass
+-- @case phase2_range_pattern_and_in_narrowing_compile_pass compile-pass
 type Port(1..=65535)
 
 fn parse_port(raw: int) -> int {
-    let p: Port = raw else {
+    if !in(raw, 1..=65535) {
         return 0
     }
+    let p = Port::(raw)
     100 / p::_
 }
 
 fn index_or_zero(xs: []int, raw: int) -> int {
     let n = len(xs)
     match raw {
-        i |> 0..n -> xs[i]
+        0..n -> xs[raw]
         _ -> 0
     }
 }
 
--- @case phase2_refinement_pattern_erased_index_is_e0817 compile-fail E0817
+fn need_unit(x |> 0.0..=1.0) -> f64 { x }
+
+fn unit_or_zero(raw: f64) -> f64 {
+    match raw {
+        0.0..=1.0 -> need_unit(raw)
+        _ -> 0.0
+    }
+}
+
+-- @case phase2_range_pattern_erased_index_is_e0817 compile-fail E0817
 fn bad_pattern_erased(xs: [n]int, raw: int) -> int {
     let _ = xs
     match raw {
-        i |> 0..n -> i
-        --   ^ E0817
+        0..n -> 1
+        -- ^ E0817
         _ -> 0
     }
 }
@@ -2322,14 +2332,14 @@ fn take_slice(xs: []int, lo: int, hi: int) -> new []int {
     }
 }
 
--- @case phase2_non_decidable_refinement_pattern_is_e0364 compile-fail E0364
-fn bad_non_decidable(raw: []int, target: []int) -> int {
-    let n = len(target)
-    let checked: [](0..n) = raw else {
-        --       ^ E0364
+-- @case phase2_let_else_static_refinement_is_e0810 compile-fail E0810
+type Even = \n: int -> n % 2 == 0
+fn bad_let_else_refinement(raw: int) -> int {
+    let x |> Even = raw else {
+        --   ^ E0810
         return 0
     }
-    len(checked)
+    x
 }
 
 -- @case phase3_recur_binary_search_and_k_recur_range_compile_pass compile-pass
@@ -2887,14 +2897,14 @@ fn call_higher_order(n |> Positive, x |> Nat) -> int {
     }
 }
 
-fn map_and_set_iff_in(m: [str: int], s: Set<str>, k: str) -> int {
-    let a = if Map::contains(m, k) { m[k] } else { 0 }
-    let b = if !Map::contains(m, k) {
+fn map_and_set_in_narrowing(m: [str: int], s: Set<str>, k: str) -> int {
+    let a = if in(k, m) { m[k] } else { 0 }
+    let b = if !in(k, m) {
         0
     } else {
         m[k]
     }
-    let _ = if Set::contains(s, k) {
+    let _ = if in(k, s) {
         let _: str |> In<s> = k
         1
     } else {
@@ -2995,18 +3005,19 @@ pub fn ok_call() -> int { Defs::use_pos(5) }
 pub fn bad_call() -> int { Defs::use_pos(0) }
 --                                       ^ E0323
 
--- @case decidable_named_guard_and_multi_typed_arms_compile_pass compile-pass
-type Port(int) |> Between<1, 65535>
+-- @case range_pattern_and_singleton_bool_narrowing_compile_pass compile-pass
+type Port(1..=65535)
+fn is_nonzero(n: int) -> NonZero<n> { n != 0 }
 fn safe_div(x: int) -> int {
-    match x {
-        n |> NonZero -> 100 / n
+    match {
+        is_nonzero(x) -> 100 / x
         _ -> 0
     }
 }
-fn classify_two_typed(x: int) -> int {
+fn classify_two_ranges(x: int) -> int {
     match x {
-        n |> In<0..10> -> n
-        n |> Positive -> n
+        0..10 -> x
+        1.. -> x
         _ -> 0
     }
 }
@@ -3023,14 +3034,15 @@ fn exhaustive_small_range(d |> 0..3) -> int {
         2 -> 30
     }
 }
-fn negated_typed_pattern_proves_nonzero(x: int) -> int {
+fn negated_range_pattern_proves_nonzero(x: int) -> int {
     match x {
-        n: int |> Nat -> n
-        n: int -> 100 / n
+        0.. -> x
+        _ -> 100 / x
     }
 }
-fn port_let_else(raw: int) -> int {
-    let p: Port = raw else { return 0 }
+fn port_in_guard(raw: int) -> int {
+    if !in(raw, 1..=65535) { return 0 }
+    let p = Port::(raw)
     p::_
 }
 
@@ -3054,7 +3066,7 @@ fn float_transitivity(a: f64, b: f64, c: f64) -> f64 |> 0.0..=1.0 {
 }
 fn match_float_range(x: f64) -> f64 |> 0.0..=1.0 {
     match x {
-        u |> 0.0..=1.0 -> u
+        0.0..=1.0 -> x
         _ -> 0.0
     }
 }

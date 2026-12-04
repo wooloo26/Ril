@@ -168,7 +168,7 @@ impl Checker<'_> {
                         self.error(
                             Code::E0362,
                             span,
-                            "map key is not statically proved present; use '?[k]', 'if Map::contains(m, k)', 'if m?[k] != None', or require '|> In<m>'",
+                            "map key is not statically proved present; use '?[k]', 'if in(k, m)', 'if m?[k] != None', or require '|> In<m>'",
                         );
                     }
                 } else if self.is_proved_map_index(env, base_expr, index) {
