@@ -27,15 +27,42 @@ fn contains_code(text: str, code: str) -> bool {
     String::contains(text, code)
 }
 
-fn make_outcome(
+fn pass_outcome(
     case_id: str,
     tier: str,
-    status: str,
-    reason: str,
     verified_code: str = "",
     stdout_text: str = "",
 ) -> new Model::Outcome {
-    Model::Outcome.{ case_id, tier, status, reason, verified_code, stdout_text }
+    Model::Outcome.{
+        case_id,
+        tier,
+        status: "pass",
+        reason: "",
+        verified_code,
+        stdout_text,
+    }
+}
+
+fn fail_outcome(case_id: str, tier: str, reason: str) -> new Model::Outcome {
+    Model::Outcome.{
+        case_id,
+        tier,
+        status: "fail",
+        reason,
+        verified_code: "",
+        stdout_text: "",
+    }
+}
+
+fn skip_outcome(case_id: str, tier: str, reason: str) -> new Model::Outcome {
+    Model::Outcome.{
+        case_id,
+        tier,
+        status: "skip",
+        reason,
+        verified_code: "",
+        stdout_text: "",
+    }
 }
 
 fn run_cmd(
@@ -72,117 +99,21 @@ fn eval_compile_fail_output(
     let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
     match {
         out.status ==
-            0 -> make_outcome(
+            0 -> fail_outcome(
             c.case_id,
             c.tier,
-            "fail",
             "expected compile failure {c.expect_code}, but check succeeded",
         )
         !contains_code(
             combined,
             c.expect_code,
-        ) -> make_outcome(
+        ) -> fail_outcome(
             c.case_id,
             c.tier,
-            "fail",
             "expected diagnostic {c.expect_code} not found in output",
         )
-        _ -> make_outcome(c.case_id, c.tier, "pass", "", c.expect_code)
+        _ -> pass_outcome(c.case_id, c.tier, c.expect_code)
     }
-}
-
--- Spawns and drains one wave of up to `max_workers` concurrent `compile-fail` checks.
-fn run_compile_fail_wave(
-    ril_bin: str,
-    profile: Model::Profile,
-    cases: []Model::CompileFailCase,
-    start: int,
-    max_workers: int,
-    tmp_root: str,
-    opt_stack_promote: bool,
-    mut outcomes: []Model::Outcome,
-) @io -> int {
-    with Fs::with_host
-    let total = len(cases)
-    let mut active_children: []Process::Child = []
-    defer {
-        recur {
-            if let Some(child) = Array::pop(mut active_children) {
-                Process::cleanup_child(child)
-                recur()
-            }
-        }
-    }
-    let mut wave_cases: []Model::CompileFailCase = []
-    let cursor = recur start as cursor, 0 as spawned {
-        if in(cursor, 0..total) && spawned < max_workers {
-            let c = cases[cursor]
-            let next_cursor = cursor + 1
-            let fname = Path::join(tmp_root, "cf_{next_cursor}.ril")
-            match Fs::write_text(fname, c.code) {
-                Ok() -> {
-                    let args: []str = {
-                        let mut a: []str = ["check", "--unit", c.unit]
-                        if c.stage != "" && profile.stages {
-                            Array::push(mut a, "--stage")
-                            Array::push(mut a, c.stage)
-                        }
-                        if opt_stack_promote && profile.stack_promote {
-                            Array::push(mut a, "--opt-stack-promote")
-                        }
-                        Array::push(mut a, fname)
-                        a
-                    }
-                    let cmd = Process::Command::(
-                        .{
-                            program: ril_bin,
-                            args,
-                            timeout_ms: Some(15000),
-                        },
-                    )
-                    match Process::spawn(cmd) {
-                        Ok(child) -> {
-                            Array::push(mut active_children, child)
-                            Array::push(mut wave_cases, c)
-                            recur(next_cursor, spawned + 1)
-                        }
-                        Err(e) -> {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "fail", "spawn failed: {e}"),
-                            )
-                            recur(next_cursor, spawned)
-                        }
-                    }
-                }
-                Err(e) -> {
-                    Array::push(
-                        mut outcomes,
-                        make_outcome(c.case_id, c.tier, "fail", "write failed: {e}"),
-                    )
-                    recur(next_cursor, spawned)
-                }
-            }
-        }
-        cursor
-    }
-    -- Drain every spawned linear `Child` handle via `Array::pop` (statically proved zero leaks).
-    recur {
-        if let Some(child) = Array::pop(mut active_children) {
-            match Array::pop(mut wave_cases) {
-                Some(c) -> {
-                    let outcome = match Process::wait(child, Some(15000)) {
-                        Ok(out) -> eval_compile_fail_output(c, out)
-                        Err(e) -> make_outcome(c.case_id, c.tier, "fail", "wait failed: {e}")
-                    }
-                    Array::push(mut outcomes, outcome)
-                }
-                None -> Process::cleanup_child(child)
-            }
-            recur()
-        }
-    }
-    cursor
 }
 
 -- Runs a batch of `compile-fail` snippets concurrently using up to `jobs` linear `Process::Child` handles.
@@ -195,7 +126,7 @@ pub fn run_compile_fail_batch(
 ) @io -> new []Model::Outcome {
     let td = match Fs::temp_dir("conf_cf_") {
         Ok(d) -> d
-        Err(e) -> return [make_outcome("compile-fail", "T0", "fail", "temp_dir failed: {e}")]
+        Err(e) -> return [fail_outcome("compile-fail", "T0", "temp_dir failed: {e}")]
     }
     defer Fs::cleanup_temp_dir(td)
     let tmp_root = Fs::temp_path(ref td)
@@ -206,20 +137,95 @@ pub fn run_compile_fail_batch(
 
     recur 0 as cursor {
         if in(cursor, 0..total) {
-            let next = run_compile_fail_wave(
-                ril_bin,
-                profile,
-                cases,
-                cursor,
-                max_workers,
-                tmp_root,
-                opt_stack_promote,
-                mut outcomes,
-            )
+            let next = run_compile_fail_wave(cursor)
             recur(next)
         }
     }
     outcomes
+-- Spawns and drains one wave of up to `max_workers` concurrent `compile-fail` checks.
+where
+    fn run_compile_fail_wave(start: int) @io &up(mut outcomes) -> int {
+        with Fs::with_host
+        let mut active_children: []Process::Child = []
+        defer {
+            recur {
+                if let Some(child) = Array::pop(mut active_children) {
+                    Process::cleanup_child(child)
+                    recur()
+                }
+            }
+        }
+        let mut wave_cases: []Model::CompileFailCase = []
+        let cursor = recur start as cursor, 0 as spawned {
+            if in(cursor, 0..total) && spawned < max_workers {
+                let c = cases[cursor]
+                let next_cursor = cursor + 1
+                let fname = Path::join(tmp_root, "cf_{next_cursor}.ril")
+                match Fs::write_text(fname, c.code) {
+                    Ok() -> {
+                        let args: []str = {
+                            let mut a: []str = ["check", "--unit", c.unit]
+                            if c.stage != "" && profile.stages {
+                                Array::push(mut a, "--stage")
+                                Array::push(mut a, c.stage)
+                            }
+                            if opt_stack_promote && profile.stack_promote {
+                                Array::push(mut a, "--opt-stack-promote")
+                            }
+                            Array::push(mut a, fname)
+                            a
+                        }
+                        let cmd = Process::Command::(
+                            .{
+                                program: ril_bin,
+                                args,
+                                timeout_ms: Some(15000),
+                            },
+                        )
+                        match Process::spawn(cmd) {
+                            Ok(child) -> {
+                                Array::push(mut active_children, child)
+                                Array::push(mut wave_cases, c)
+                                recur(next_cursor, spawned + 1)
+                            }
+                            Err(e) -> {
+                                Array::push(
+                                    mut outcomes,
+                                    fail_outcome(c.case_id, c.tier, "spawn failed: {e}"),
+                                )
+                                recur(next_cursor, spawned)
+                            }
+                        }
+                    }
+                    Err(e) -> {
+                        Array::push(
+                            mut outcomes,
+                            fail_outcome(c.case_id, c.tier, "write failed: {e}"),
+                        )
+                        recur(next_cursor, spawned)
+                    }
+                }
+            }
+            cursor
+        }
+        -- Drain every spawned linear `Child` handle via `Array::pop` (statically proved zero leaks).
+        recur {
+            if let Some(child) = Array::pop(mut active_children) {
+                match Array::pop(mut wave_cases) {
+                    Some(c) -> {
+                        let outcome = match Process::wait(child, Some(15000)) {
+                            Ok(out) -> eval_compile_fail_output(c, out)
+                            Err(e) -> fail_outcome(c.case_id, c.tier, "wait failed: {e}")
+                        }
+                        Array::push(mut outcomes, outcome)
+                    }
+                    None -> Process::cleanup_child(child)
+                }
+                recur()
+            }
+        }
+        cursor
+    }
 }
 
 -- Runs all `behavior/*.ril` cases across enabled backends (`jit`, `aot`).
@@ -291,10 +297,10 @@ pub fn run_behavior_cases(
         if failed_reason == "" {
             Array::push(
                 mut outcomes,
-                make_outcome(c.case_id, c.tier, "pass", "", "", first_stdout),
+                pass_outcome(c.case_id, c.tier, "", first_stdout),
             )
         } else {
-            Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", failed_reason))
+            Array::push(mut outcomes, fail_outcome(c.case_id, c.tier, failed_reason))
         }
         recur(ci + 1)
     }
@@ -333,7 +339,7 @@ fn run_inspect_case(
     c: Model::StandaloneCase,
 ) @Process::Ops -> new Model::Outcome {
     if !profile.inspect {
-        return make_outcome(c.case_id, c.tier, "skip", "CUT profile disables inspect")
+        return skip_outcome(c.case_id, c.tier, "CUT profile disables inspect")
     }
     let entry_path = Path::join(c.dir, c.entry)
     let args: []str = {
@@ -347,22 +353,21 @@ fn run_inspect_case(
     }
     let out = match run_cmd(ril_bin, args) {
         Ok(o) -> o
-        Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "inspect failed: {e}")
+        Err(e) -> return fail_outcome(c.case_id, c.tier, "inspect failed: {e}")
     }
     if out.status != 0 {
-        return make_outcome(c.case_id, c.tier, "fail", "inspect exited {out.status}")
+        return fail_outcome(c.case_id, c.tier, "inspect exited {out.status}")
     }
     let parsed = match Json::parse(Process::stdout_text(ref out)) {
         Ok(v) -> v
-        Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "invalid inspect JSON: {e}")
+        Err(e) -> return fail_outcome(c.case_id, c.tier, "invalid inspect JSON: {e}")
     }
     let items = match Json::get(parsed, "symbols") {
         Some(v) -> match Json::as_array(v) {
             Some(xs) -> xs
-            None ->
-                return make_outcome(c.case_id, c.tier, "fail", "inspect JSON 'symbols' not array")
+            None -> return fail_outcome(c.case_id, c.tier, "inspect JSON 'symbols' not array")
         }
-        None -> return make_outcome(c.case_id, c.tier, "fail", "inspect JSON missing 'symbols'")
+        None -> return fail_outcome(c.case_id, c.tier, "inspect JSON missing 'symbols'")
     }
     let checks = c.inspect_checks
     recur 0..len(checks) as ci {
@@ -380,35 +385,34 @@ fn run_inspect_case(
                 recur(ii + 1)
             }
             if let Some(m) = check_bool_field(item, "pure", expect.pure) {
-                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                return fail_outcome(c.case_id, c.tier, "{expect.symbol}: {m}")
             }
             if let Some(m) = check_bool_field(item, "total", expect.total) {
-                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                return fail_outcome(c.case_id, c.tier, "{expect.symbol}: {m}")
             }
             if let Some(m) = check_bool_field(item, "may_panic", expect.may_panic) {
-                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                return fail_outcome(c.case_id, c.tier, "{expect.symbol}: {m}")
             }
             if let Some(m) = check_bool_field(item, "may_abort", expect.may_abort) {
-                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                return fail_outcome(c.case_id, c.tier, "{expect.symbol}: {m}")
             }
             if let Some(m) = check_bool_field(item, "may_diverge", expect.may_diverge) {
-                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+                return fail_outcome(c.case_id, c.tier, "{expect.symbol}: {m}")
             }
             true
         } else {
             false
         }
         if !found {
-            return make_outcome(
+            return fail_outcome(
                 c.case_id,
                 c.tier,
-                "fail",
                 "inspect output missing symbol '{expect.symbol}'",
             )
         }
         recur(ci + 1)
     }
-    make_outcome(c.case_id, c.tier, "pass", "")
+    pass_outcome(c.case_id, c.tier)
 }
 
 fn check_interface_verdict(
@@ -441,18 +445,18 @@ fn run_interface_equiv_case(
     c: Model::StandaloneCase,
 ) @io -> new Model::Outcome {
     if !profile.interfaces {
-        return make_outcome(c.case_id, c.tier, "skip", "CUT profile disables interfaces")
+        return skip_outcome(c.case_id, c.tier, "CUT profile disables interfaces")
     }
     let td = match Fs::temp_dir("conf_iface_") {
         Ok(d) -> d
-        Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "temp_dir failed: {e}")
+        Err(e) -> return fail_outcome(c.case_id, c.tier, "temp_dir failed: {e}")
     }
     defer Fs::cleanup_temp_dir(td)
     let work = Path::join(Fs::temp_path(ref td), "case")
     with Os::with_host
     match Fs::copy_dir_all(c.dir, work) {
         Ok() -> ()
-        Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "copy_dir_all failed: {e}")
+        Err(e) -> return fail_outcome(c.case_id, c.tier, "copy_dir_all failed: {e}")
     }
 
     -- 1. Check consumer against full provider source.
@@ -467,32 +471,30 @@ fn run_interface_equiv_case(
     ]
     let src_out = match run_cmd(ril_bin, check_args) {
         Ok(o) -> o
-        Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "source check failed: {e}")
+        Err(e) -> return fail_outcome(c.case_id, c.tier, "source check failed: {e}")
     }
     if let Some(err) = check_interface_verdict("source", c, src_out) {
-        return make_outcome(c.case_id, c.tier, "fail", err)
+        return fail_outcome(c.case_id, c.tier, err)
     }
 
     var src_stdout = ""
     if c.consumer_kind == "run-pass" {
         let run_out = match run_cmd(ril_bin, ["run", consumer_path]) {
             Ok(o) -> o
-            Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "source run failed: {e}")
+            Err(e) -> return fail_outcome(c.case_id, c.tier, "source run failed: {e}")
         }
         if run_out.status != 0 {
-            return make_outcome(
+            return fail_outcome(
                 c.case_id,
                 c.tier,
-                "fail",
                 "source run exited {run_out.status}: {String::trim(Process::stderr_text(ref run_out))}",
             )
         }
         src_stdout = normalize_newlines(Process::stdout_text(ref run_out))
         if c.expect_stdout != "" && src_stdout != c.expect_stdout {
-            return make_outcome(
+            return fail_outcome(
                 c.case_id,
                 c.tier,
-                "fail",
                 "source stdout '{src_stdout}' != expected '{c.expect_stdout}'",
             )
         }
@@ -522,13 +524,12 @@ fn run_interface_equiv_case(
             ],
         ) {
             Ok(o) -> o
-            Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "emit-interface failed: {e}")
+            Err(e) -> return fail_outcome(c.case_id, c.tier, "emit-interface failed: {e}")
         }
         if emit_out.status != 0 || !Fs::exists(rili_path) {
-            return make_outcome(
+            return fail_outcome(
                 c.case_id,
                 c.tier,
-                "fail",
                 "emit-interface exited {emit_out.status} on {rel_mod}",
             )
         }
@@ -539,7 +540,7 @@ fn run_interface_equiv_case(
         let mod_path = Path::join(work, rel_mod)
         match Fs::remove_file(mod_path) {
             Ok() -> ()
-            Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "remove {rel_mod} failed: {e}")
+            Err(e) -> return fail_outcome(c.case_id, c.tier, "remove {rel_mod} failed: {e}")
         }
         recur(i + 1)
     }
@@ -547,13 +548,13 @@ fn run_interface_equiv_case(
     -- 3. Re-check consumer against `.rili` interfaces alone.
     let iface_out = match run_cmd(ril_bin, check_args) {
         Ok(o) -> o
-        Err(e) -> return make_outcome(c.case_id, c.tier, "fail", "interface check failed: {e}")
+        Err(e) -> return fail_outcome(c.case_id, c.tier, "interface check failed: {e}")
     }
     if let Some(err) = check_interface_verdict("rili-only", c, iface_out) {
-        return make_outcome(c.case_id, c.tier, "fail", err)
+        return fail_outcome(c.case_id, c.tier, err)
     }
     let verified = if c.consumer_kind == "compile-fail" { c.expect_code } else { "" }
-    make_outcome(c.case_id, c.tier, "pass", "", verified, src_stdout)
+    pass_outcome(c.case_id, c.tier, verified, src_stdout)
 }
 
 pub fn run_standalone_cases(
@@ -588,23 +589,19 @@ pub fn run_standalone_cases(
                 match run_cmd(ril_bin, args) {
                     Ok(out) -> {
                         if out.status == 0 {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", ""),
-                            )
+                            Array::push(mut outcomes, pass_outcome(c.case_id, c.tier))
                         } else {
                             Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "check exited {out.status}: {String::trim(Process::stderr_text(ref out))}",
                                 ),
                             )
                         }
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                    Err(e) -> Array::push(mut outcomes, fail_outcome(c.case_id, c.tier, e))
                 }
             }
             "compile-fail" -> {
@@ -624,12 +621,7 @@ pub fn run_standalone_cases(
                             out.status ==
                                 0 -> Array::push(
                                 mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "expected compile failure",
-                                ),
+                                fail_outcome(c.case_id, c.tier, "expected compile failure"),
                             )
                             c.expect_code != "" &&
                                 !contains_code(
@@ -637,20 +629,19 @@ pub fn run_standalone_cases(
                                     c.expect_code,
                                 ) -> Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "missing expected code {c.expect_code}",
                                 ),
                             )
                             _ -> Array::push(
                                 mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
+                                pass_outcome(c.case_id, c.tier, c.expect_code),
                             )
                         }
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                    Err(e) -> Array::push(mut outcomes, fail_outcome(c.case_id, c.tier, e))
                 }
             }
             "run-pass" -> {
@@ -661,10 +652,9 @@ pub fn run_standalone_cases(
                             out.status !=
                                 c.expect_exit -> Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "exit {out.status} != {c.expect_exit}: {String::trim(Process::stderr_text(ref out))}",
                                 ),
                             )
@@ -672,20 +662,19 @@ pub fn run_standalone_cases(
                                 stdout_s !=
                                     c.expect_stdout -> Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "stdout '{stdout_s}' != '{c.expect_stdout}'",
                                 ),
                             )
                             _ -> Array::push(
                                 mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
+                                pass_outcome(c.case_id, c.tier, "", stdout_s),
                             )
                         }
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                    Err(e) -> Array::push(mut outcomes, fail_outcome(c.case_id, c.tier, e))
                 }
             }
             "run-panic" -> {
@@ -701,19 +690,13 @@ pub fn run_standalone_cases(
                             out.status ==
                                 0 -> Array::push(
                                 mut outcomes,
-                                make_outcome(
-                                    c.case_id,
-                                    c.tier,
-                                    "fail",
-                                    "expected panic, exited 0",
-                                ),
+                                fail_outcome(c.case_id, c.tier, "expected panic, exited 0"),
                             )
                             !panic_matched -> Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "stderr did not match panic regex: {String::trim(stderr_s)}",
                                 ),
                             )
@@ -723,10 +706,9 @@ pub fn run_standalone_cases(
                                     c.expect_panic,
                                 ) -> Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "panic stderr missing '{c.expect_panic}'",
                                 ),
                             )
@@ -734,26 +716,25 @@ pub fn run_standalone_cases(
                                 stdout_s !=
                                     c.expect_stdout -> Array::push(
                                 mut outcomes,
-                                make_outcome(
+                                fail_outcome(
                                     c.case_id,
                                     c.tier,
-                                    "fail",
                                     "panic stdout '{stdout_s}' != '{c.expect_stdout}'",
                                 ),
                             )
                             _ -> Array::push(
                                 mut outcomes,
-                                make_outcome(c.case_id, c.tier, "pass", "", "", stdout_s),
+                                pass_outcome(c.case_id, c.tier, "", stdout_s),
                             )
                         }
                     }
-                    Err(e) -> Array::push(mut outcomes, make_outcome(c.case_id, c.tier, "fail", e))
+                    Err(e) -> Array::push(mut outcomes, fail_outcome(c.case_id, c.tier, e))
                 }
             }
             _ ->
                 Array::push(
                     mut outcomes,
-                    make_outcome(c.case_id, c.tier, "skip", "unsupported kind {c.kind}"),
+                    skip_outcome(c.case_id, c.tier, "unsupported kind {c.kind}"),
                 )
         }
         recur(i + 1)

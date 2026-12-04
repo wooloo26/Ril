@@ -177,57 +177,6 @@ fn merge_order_run<
     }
 }
 
-fn merge_order_run_by<
-    T,
->(
-    ref xs: []T,
-    mut order: []int,
-    left |> Nat,
-    mid |> Nat,
-    right |> Nat,
-    via cmp: fn(T, T) @& -> Ordering,
-) -> () {
-    if mid <= left || right <= mid || right > Core::len(ref order) {
-        return ()
-    }
-    let mut merged: []int = []
-    recur 0..(right - left) as step, left as i, mid as j
-    where
-        (i >= left)
-        (j >= mid)
-    {
-        let take_right = if i < mid && i < Core::len(ref order) && j < right &&
-            j < Core::len(ref order) {
-            let ia = order[i]
-            let ib = order[j]
-            if in(ia, 0..Core::len(ref xs)) && ib >= 0 && ib < Core::len(ref xs) {
-                cmp(xs[ia], xs[ib]) == Ordering::Greater
-            } else {
-                false
-            }
-        } else {
-            i >= mid
-        }
-        match {
-            take_right && j < right && j < Core::len(ref order) -> {
-                push(mut merged, order[j])
-                recur(step: step + 1, j: j + 1)
-            }
-            i < mid && i < Core::len(ref order) -> {
-                push(mut merged, order[i])
-                recur(step: step + 1, i: i + 1)
-            }
-            _ -> recur(step: step + 1)
-        }
-    }
-    recur 0..Core::len(ref merged) as k {
-        if left + k < Core::len(ref order) {
-            order[left + k] = merged[k]
-        }
-        recur(k + 1)
-    }
-}
-
 -- Sorts `xs` in ascending order in place (stable O(n log n) merge sort; `f64` `NaN` sorts last).
 pub fn sort<T: Orderable>(mut xs: []T) -> () {
     let n = Core::len(ref xs)
@@ -272,7 +221,7 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
                 let mid = min_int(left + width, n)
                 let right = min_int(left + width * 2, n)
                 if mid >= 0 && right >= 0 {
-                    merge_order_run_by(ref xs, mut order, left, mid, right, cmp)
+                    merge_run(left, mid, right, cmp)
                 }
                 recur(width, left + width * 2)
             }
@@ -280,6 +229,53 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
         }
     }
     apply_permutation(mut xs, ref order)
+where
+    fn merge_run(
+        left |> Nat,
+        mid |> Nat,
+        right |> Nat,
+        via compare: fn(T, T) @& -> Ordering,
+    ) &up(ref xs, mut order) -> () {
+        if mid <= left || right <= mid || right > Core::len(ref order) {
+            return ()
+        }
+        let mut merged: []int = []
+        recur 0..(right - left) as step, left as i, mid as j
+        where
+            (i >= left)
+            (j >= mid)
+        {
+            let take_right = if i < mid && i < Core::len(ref order) && j < right &&
+                j < Core::len(ref order) {
+                let ia = order[i]
+                let ib = order[j]
+                if in(ia, 0..Core::len(ref xs)) && ib >= 0 && ib < Core::len(ref xs) {
+                    compare(xs[ia], xs[ib]) == Ordering::Greater
+                } else {
+                    false
+                }
+            } else {
+                i >= mid
+            }
+            match {
+                take_right && j < right && j < Core::len(ref order) -> {
+                    push(mut merged, order[j])
+                    recur(step: step + 1, j: j + 1)
+                }
+                i < mid && i < Core::len(ref order) -> {
+                    push(mut merged, order[i])
+                    recur(step: step + 1, i: i + 1)
+                }
+                _ -> recur(step: step + 1)
+            }
+        }
+        recur 0..Core::len(ref merged) as k {
+            if left + k < Core::len(ref order) {
+                order[left + k] = merged[k]
+            }
+            recur(k + 1)
+        }
+    }
 }
 
 -- Reports whether `xs` contains an element equal to `target`.

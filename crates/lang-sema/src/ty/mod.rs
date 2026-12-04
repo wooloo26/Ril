@@ -806,7 +806,7 @@ pub struct TypedProgram {
     pub unreachable_match_arms: Vec<Span>,
     static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
     static_budget: u64,
-    pub(crate) meta_parameters: HashSet<DefinitionId>,
+    pub meta_parameters: HashSet<DefinitionId>,
     inspection_scopes: HashMap<Span, ScopeId>,
     pub narrowings: HashMap<Span, usize>,
     pub proved_ops: HashSet<Span>,

@@ -148,7 +148,7 @@ pub struct LintOptions {
 impl Default for LintOptions {
     fn default() -> Self {
         Self {
-            max_args: 7,
+            max_args: 5,
             max_nesting: 4,
             max_lines: 100,
             max_effects: default_max_effects(),

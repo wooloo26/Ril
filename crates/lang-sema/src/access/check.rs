@@ -243,6 +243,12 @@ struct CaptureConflict {
     message: &'static str,
 }
 
+#[derive(Clone, Copy)]
+struct OuterSlotInfo {
+    mode: Mode,
+    live: bool,
+}
+
 struct DefinitionCheck {
     owner: Span,
     id: DefinitionId,
@@ -257,7 +263,7 @@ struct DefinitionCheck {
     member_axes: Vec<(usize, Region)>,
     returned_new: bool,
     capture_names: BTreeSet<Span>,
-    outer_slots: BTreeMap<Span, (bool, Mode)>,
+    outer_slots: BTreeMap<Span, OuterSlotInfo>,
     is_meta: bool,
     has_holes: bool,
     has_pruned_meta: bool,

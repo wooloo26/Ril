@@ -1278,10 +1278,27 @@ impl Analyzer<'_> {
             if ctx.in_function
                 && decl.start < ctx.owner.start
                 && !ctx.formals.contains(&Some(decl))
-                && self
-                    .definition(span)
-                    .is_some_and(|id| self.program.hir.definition(id).kind == DefinitionKind::Local)
+                && definition.kind == DefinitionKind::Local
             {
+                if let Some(modes) = &ctx.capture_modes
+                    && !modes.contains_key(&decl)
+                    && let Some(ty) = self.program.bindings.get(&id)
+                {
+                    if self.program.is_must_consume(ty) {
+                        self.error(
+                            Code::E0625,
+                            span,
+                            "named local function cannot capture a must-consume value",
+                        );
+                    }
+                    if ty.contains_any_open_effect_callable() {
+                        self.error(
+                            Code::E0547,
+                            span,
+                            "named local function cannot capture an open-effect callable via '&up(...)'; pass it as a parameter, use a closure, or declare '<@E>'",
+                        );
+                    }
+                }
                 self.seed(ctx, Obligation::ReadUp(decl));
             }
             let mut value = slot.value.clone();
@@ -1311,6 +1328,9 @@ impl Analyzer<'_> {
                     root.snapshot_provider = Some(decl);
                 }
                 value.live_callable_state = self.named_value_has_live_state(id, ctx, ledger);
+                if self.named_captures_outer_local(id, ledger) {
+                    value.environments.insert(decl);
+                }
             }
             value
         } else {

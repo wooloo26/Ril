@@ -539,4 +539,36 @@ impl Analyzer<'_> {
                     })
         })
     }
+
+    pub(super) fn named_captures_outer_local(&self, id: DefinitionId, ledger: &Ledger) -> bool {
+        let def = self.program.hir.definition(id);
+        let Some(stmt_id) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let ast = self.ast(file);
+        let fn_span = ast.stmt(stmt_id).span;
+        let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind else {
+            return false;
+        };
+        let Some(body_id) = fun.body else {
+            return false;
+        };
+        let body_span = ast.expr(body_id).span;
+        self.program
+            .hir
+            .references_within(body_span)
+            .any(|(_, ref_id)| {
+                if self.program.meta_parameters.contains(&ref_id) {
+                    return false;
+                }
+                let rdef = self.program.hir.definition(ref_id);
+                let rspan = rdef.name.span;
+                rdef.kind == DefinitionKind::Local
+                    && !(rspan.file == fn_span.file
+                        && rspan.start >= fn_span.start
+                        && rspan.end <= fn_span.end)
+                    && ledger.slots.contains_key(&rspan)
+            })
+    }
 }

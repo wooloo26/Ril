@@ -51,81 +51,6 @@ fn subset_enabled(only: Set<str>, name: str) -> bool {
     in("all", only) || in("conformance", only) || in(name, only)
 }
 
-fn run_for_cut(
-    root: str,
-    ril_bin: str,
-    profile: Model::Profile,
-    only: Set<str>,
-    max_tier: str,
-    filter_sub: str,
-    jobs: int,
-    opt_stack_promote: bool,
-) @io -> new !<[]Model::Outcome, str> {
-    with Os::with_host
-    let frozen: []Model::Outcome = {
-        let mut all: []Model::Outcome = []
-        if subset_enabled(only, "behavior") {
-            let discovered = Model::discover_behavior(root)?
-            let selected: []Model::BehaviorCase = {
-                let mut xs: []Model::BehaviorCase = []
-                recur 0..len(discovered) as i {
-                    let c = discovered[i]
-                    if Model::tier_allowed(c.tier, max_tier) &&
-                        (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
-                        Array::push(mut xs, c)
-                    }
-                    recur(i + 1)
-                }
-                xs
-            }
-            let res = Runner::run_behavior_cases(ril_bin, profile, selected, opt_stack_promote)
-            Array::extend(mut all, res)
-        }
-        if subset_enabled(only, "compile-fail") {
-            let discovered = Model::discover_compile_fail(root)?
-            let selected: []Model::CompileFailCase = {
-                let mut xs: []Model::CompileFailCase = []
-                recur 0..len(discovered) as i {
-                    let c = discovered[i]
-                    if Model::tier_allowed(c.tier, max_tier) &&
-                        (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
-                        Array::push(mut xs, c)
-                    }
-                    recur(i + 1)
-                }
-                xs
-            }
-            let res = Runner::run_compile_fail_batch(
-                ril_bin,
-                profile,
-                selected,
-                jobs,
-                opt_stack_promote,
-            )
-            Array::extend(mut all, res)
-        }
-        if subset_enabled(only, "cases") {
-            let discovered = Model::discover_cases(root)?
-            let selected: []Model::StandaloneCase = {
-                let mut xs: []Model::StandaloneCase = []
-                recur 0..len(discovered) as i {
-                    let c = discovered[i]
-                    if Model::tier_allowed(c.tier, max_tier) &&
-                        (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
-                        Array::push(mut xs, c)
-                    }
-                    recur(i + 1)
-                }
-                xs
-            }
-            let res = Runner::run_standalone_cases(ril_bin, profile, selected)
-            Array::extend(mut all, res)
-        }
-        all
-    }
-    Ok(frozen)
-}
-
 fn print_summary(
     ril_bin: str,
     profile_name: str,
@@ -299,69 +224,119 @@ fn main() @io -> () {
     }
     let opt_sp = Cli::has_flag(ref parsed, "opt-stack-promote")
 
-    let outcomes = match run_for_cut(
-        root,
-        ril_bin,
-        profile,
-        only_set,
-        max_tier,
-        filter_sub,
-        jobs,
-        opt_sp,
-    ) {
-        Ok(xs) -> xs
-        Err(e) -> {
-            Io::eprintln("conformance_check: {e}")
-            Process::exit(2)
-        }
-    }
-
-    let elapsed = Time::elapsed_ms(t0)
-    var fail_count = print_summary(ril_bin, profile.name, outcomes, elapsed)
-
-    if let Some(card_path) = Cli::get_opt(ref parsed, "scorecard") {
-        let card = Runner::build_scorecard_json(ril_bin, profile.name, outcomes, elapsed)
-        match Fs::write_text(card_path, "{card}\n") {
-            Ok() -> Io::println("wrote scorecard to {card_path}")
-            Err(e) -> {
-                Io::eprintln("conformance_check: failed to write scorecard: {e}")
-                Process::exit(1)
-            }
-        }
-    }
-
-    if let Some(ref_bin) = Cli::get_opt(ref parsed, "diff") {
-        let ref_outcomes = match run_for_cut(
-            root,
-            ref_bin,
-            profile,
-            only_set,
-            max_tier,
-            filter_sub,
-            jobs,
-            opt_sp,
-        ) {
+    {
+        let outcomes = match run_for_cut(ril_bin) {
             Ok(xs) -> xs
             Err(e) -> {
-                Io::eprintln("conformance_check --diff: {e}")
+                Io::eprintln("conformance_check: {e}")
                 Process::exit(2)
             }
         }
-        let diffs = diff_outcomes(outcomes, ref_outcomes)
-        if len(diffs) > 0 {
-            Io::eprintln("\nDifferential mismatches ({len(diffs)}):")
-            recur 0..len(diffs) as i {
-                let d = diffs[i]
-                Io::eprintln("  DIFF: {d}")
-                recur(i + 1)
-            }
-            fail_count += len(diffs)
-        } else {
-            Io::println("Differential equivalence: 0 mismatches against {ref_bin}")
-        }
-    }
 
-    if fail_count > 0 {
-        Process::exit(1)
+        let elapsed = Time::elapsed_ms(t0)
+        var fail_count = print_summary(ril_bin, profile.name, outcomes, elapsed)
+
+        if let Some(card_path) = Cli::get_opt(ref parsed, "scorecard") {
+            let card = Runner::build_scorecard_json(ril_bin, profile.name, outcomes, elapsed)
+            match Fs::write_text(card_path, "{card}\n") {
+                Ok() -> Io::println("wrote scorecard to {card_path}")
+                Err(e) -> {
+                    Io::eprintln("conformance_check: failed to write scorecard: {e}")
+                    Process::exit(1)
+                }
+            }
+        }
+
+        if let Some(ref_bin) = Cli::get_opt(ref parsed, "diff") {
+            let ref_outcomes = match run_for_cut(ref_bin) {
+                Ok(xs) -> xs
+                Err(e) -> {
+                    Io::eprintln("conformance_check --diff: {e}")
+                    Process::exit(2)
+                }
+            }
+            let diffs = diff_outcomes(outcomes, ref_outcomes)
+            if len(diffs) > 0 {
+                Io::eprintln("\nDifferential mismatches ({len(diffs)}):")
+                recur 0..len(diffs) as i {
+                    let d = diffs[i]
+                    Io::eprintln("  DIFF: {d}")
+                    recur(i + 1)
+                }
+                fail_count += len(diffs)
+            } else {
+                Io::println("Differential equivalence: 0 mismatches against {ref_bin}")
+            }
+        }
+
+        if fail_count > 0 {
+            Process::exit(1)
+        }
+    where
+        fn run_for_cut(compiler_bin: str) @io -> new !<[]Model::Outcome, str> {
+            with Os::with_host
+            let frozen: []Model::Outcome = {
+                let mut all: []Model::Outcome = []
+                if subset_enabled(only_set, "behavior") {
+                    let discovered = Model::discover_behavior(root)?
+                    let selected: []Model::BehaviorCase = {
+                        let mut xs: []Model::BehaviorCase = []
+                        recur 0..len(discovered) as i {
+                            let c = discovered[i]
+                            if Model::tier_allowed(c.tier, max_tier) &&
+                                (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
+                                Array::push(mut xs, c)
+                            }
+                            recur(i + 1)
+                        }
+                        xs
+                    }
+                    let res = Runner::run_behavior_cases(compiler_bin, profile, selected, opt_sp)
+                    Array::extend(mut all, res)
+                }
+                if subset_enabled(only_set, "compile-fail") {
+                    let discovered = Model::discover_compile_fail(root)?
+                    let selected: []Model::CompileFailCase = {
+                        let mut xs: []Model::CompileFailCase = []
+                        recur 0..len(discovered) as i {
+                            let c = discovered[i]
+                            if Model::tier_allowed(c.tier, max_tier) &&
+                                (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
+                                Array::push(mut xs, c)
+                            }
+                            recur(i + 1)
+                        }
+                        xs
+                    }
+                    let res = Runner::run_compile_fail_batch(
+                        compiler_bin,
+                        profile,
+                        selected,
+                        jobs,
+                        opt_sp,
+                    )
+                    Array::extend(mut all, res)
+                }
+                if subset_enabled(only_set, "cases") {
+                    let discovered = Model::discover_cases(root)?
+                    let selected: []Model::StandaloneCase = {
+                        let mut xs: []Model::StandaloneCase = []
+                        recur 0..len(discovered) as i {
+                            let c = discovered[i]
+                            if Model::tier_allowed(c.tier, max_tier) &&
+                                (filter_sub == "" || String::contains(c.case_id, filter_sub)) {
+                                Array::push(mut xs, c)
+                            }
+                            recur(i + 1)
+                        }
+                        xs
+                    }
+                    let res = Runner::run_standalone_cases(compiler_bin, profile, selected)
+                    Array::extend(mut all, res)
+                }
+                all
+            }
+            Ok(frozen)
+        }
     }
 }

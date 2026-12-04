@@ -551,8 +551,8 @@ pub const DEEP_NESTING: LintDescriptor = LintDescriptor {
 pub const TOO_MANY_ARGUMENTS: LintDescriptor = LintDescriptor {
     id: "too_many_arguments",
     category: LintCategory::Complexity,
-    default_level: LintLevel::Allow,
-    stage: LintStage::Syntax,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Hir,
     summary: "Function parameter count exceeds `lint.options.max_args`",
     fix_safety: None,
     tags: NO_TAGS,

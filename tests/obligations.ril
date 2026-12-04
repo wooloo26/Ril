@@ -1848,7 +1848,7 @@ fn bad_env_proof() -> int {
     read_first()
     -- ^ E0323
 where
-    fn read_first() &up(xs) -> int
+    fn read_first() -> int
     where
         NonEmpty<xs>
     {

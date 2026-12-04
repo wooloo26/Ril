@@ -405,49 +405,6 @@ pub fn compile(pattern: str, ignore_case: bool = false) -> new !<Regex, str> {
     Ok(Regex::(.{ insts, ignore_case }))
 }
 
-fn add_state(
-    insts: []Inst,
-    start_pc: int,
-    pos: int,
-    text_len: int,
-    mut list: []int,
-    mut visited: []int,
-    gen: int,
-) -> () {
-    let mut stack: []int = [start_pc]
-    let n_insts = len(insts)
-    recur {
-        if let Some(pc) = Array::pop(mut stack) {
-            if pc < 0 || pc >= n_insts || pc >= len(ref visited) {
-                recur()
-            }
-            if visited[pc] == gen {
-                recur()
-            }
-            visited[pc] = gen
-            match insts[pc] {
-                Inst::Jmp(target) -> Array::push(mut stack, target)
-                Inst::Split(a, b) -> {
-                    Array::push(mut stack, b)
-                    Array::push(mut stack, a)
-                }
-                Inst::AnchorStart -> {
-                    if pos == 0 {
-                        Array::push(mut stack, pc + 1)
-                    }
-                }
-                Inst::AnchorEnd -> {
-                    if pos == text_len {
-                        Array::push(mut stack, pc + 1)
-                    }
-                }
-                _ -> Array::push(mut list, pc)
-            }
-            recur()
-        }
-    }
-}
-
 fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> bool {
     let c = if ignore_case { lower_ascii(b) } else { b }
     let hit = recur 0..len(ranges) as i {
@@ -477,50 +434,6 @@ fn has_match(insts: []Inst, states: []int) -> bool {
     }
 }
 
-fn step_states(
-    insts: []Inst,
-    cur: []int,
-    b: int,
-    pos: int,
-    n: int,
-    ic: bool,
-    mut visited: []int,
-    gen: int,
-) -> new []int {
-    let n_insts = len(insts)
-    let mut nxt: []int = []
-    recur 0..len(cur) as ci {
-        let pc = cur[ci]
-        if in(pc, 0..n_insts) {
-            match insts[pc] {
-                Inst::Byte(expected) -> {
-                    let ok = if ic {
-                        lower_ascii(b) == lower_ascii(expected)
-                    } else {
-                        b == expected
-                    }
-                    if ok {
-                        add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                    }
-                }
-                Inst::Any -> {
-                    if b != 10 {
-                        add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                    }
-                }
-                Inst::Class(neg, ranges) -> {
-                    if matches_class(b, neg, ranges, ic) {
-                        add_state(insts, pc + 1, pos + 1, n, mut nxt, mut visited, gen)
-                    }
-                }
-                _ -> ()
-            }
-        }
-        recur(ci + 1)
-    }
-    nxt
-}
-
 -- Reports whether `re` matches anywhere inside `text` (`O(len(text) * len(re))`).
 pub fn is_match(re: Regex, text: str) -> bool {
     let inner = re::_
@@ -534,7 +447,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
     recur 0..=n as start_pos {
         let init_cur: []int = {
             let mut init: []int = []
-            add_state(insts, 0, start_pos, n, mut init, mut visited, gen)
+            add_state(0, start_pos, mut init)
             init
         }
         gen += 1
@@ -543,7 +456,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
         }
         let matched = recur start_pos as pos, init_cur as cur {
             if in(pos, 0..n) && len(cur) > 0 {
-                let next = step_states(insts, cur, data[pos], pos, n, ic, mut visited, gen)
+                let next = step_states(cur, data[pos], pos)
                 gen += 1
                 if has_match(insts, next) {
                     true
@@ -560,5 +473,73 @@ pub fn is_match(re: Regex, text: str) -> bool {
         recur(start_pos + 1)
     } else {
         false
+    }
+where
+    fn add_state(start_pc: int, pos: int, mut list: []int) &up(mut visited, gen) -> () {
+        let mut stack: []int = [start_pc]
+        recur {
+            if let Some(pc) = Array::pop(mut stack) {
+                if pc < 0 || pc >= len(insts) || pc >= len(ref visited) {
+                    recur()
+                }
+                if visited[pc] == gen {
+                    recur()
+                }
+                visited[pc] = gen
+                match insts[pc] {
+                    Inst::Jmp(target) -> Array::push(mut stack, target)
+                    Inst::Split(a, b) -> {
+                        Array::push(mut stack, b)
+                        Array::push(mut stack, a)
+                    }
+                    Inst::AnchorStart -> {
+                        if pos == 0 {
+                            Array::push(mut stack, pc + 1)
+                        }
+                    }
+                    Inst::AnchorEnd -> {
+                        if pos == n {
+                            Array::push(mut stack, pc + 1)
+                        }
+                    }
+                    _ -> Array::push(mut list, pc)
+                }
+                recur()
+            }
+        }
+    }
+
+    fn step_states(cur: []int, b: int, pos: int) -> new []int {
+        let mut nxt: []int = []
+        recur 0..len(cur) as ci {
+            let pc = cur[ci]
+            if in(pc, 0..len(insts)) {
+                match insts[pc] {
+                    Inst::Byte(expected) -> {
+                        let ok = if ic {
+                            lower_ascii(b) == lower_ascii(expected)
+                        } else {
+                            b == expected
+                        }
+                        if ok {
+                            add_state(pc + 1, pos + 1, mut nxt)
+                        }
+                    }
+                    Inst::Any -> {
+                        if b != 10 {
+                            add_state(pc + 1, pos + 1, mut nxt)
+                        }
+                    }
+                    Inst::Class(neg, ranges) -> {
+                        if matches_class(b, neg, ranges, ic) {
+                            add_state(pc + 1, pos + 1, mut nxt)
+                        }
+                    }
+                    _ -> ()
+                }
+            }
+            recur(ci + 1)
+        }
+        nxt
     }
 }

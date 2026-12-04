@@ -11,19 +11,75 @@ use crate::{FunctionId, Instruction, Register, Target};
 
 impl Builder<'_, '_> {
     pub(super) fn named_captures(&self, id: DefinitionId) -> Vec<DefinitionId> {
-        self.global
-            .declaration(id)
-            .into_iter()
-            .flat_map(|fun| {
-                fun.signature
-                    .obligations
-                    .state
-                    .iter()
-                    .filter(|clause| clause.kind == lang_sema::syntax::StateKind::Environment)
-                    .flat_map(|clause| &clause.bindings)
-            })
-            .filter_map(|(_, path)| self.global.resolve(path.span))
-            .collect()
+        let hir = &self.global.typed.hir;
+        let def = hir.definition(id);
+        let Some(root_stmt) = def.stmt else {
+            return Vec::new();
+        };
+        let root_file = def.name.span.file;
+        let root_ast = &hir.file(root_file).ast;
+        let root_fn_span = root_ast.stmt(root_stmt).span;
+        let mut captures = BTreeSet::new();
+        let mut visited_fns = BTreeSet::new();
+        let mut work = vec![id];
+        while let Some(cur_id) = work.pop() {
+            if !visited_fns.insert(cur_id) {
+                continue;
+            }
+            let cur_def = hir.definition(cur_id);
+            let Some(stmt_id) = cur_def.stmt else {
+                continue;
+            };
+            let cur_file = cur_def.name.span.file;
+            if cur_file != root_file {
+                continue;
+            }
+            let ast = &hir.file(cur_file).ast;
+            let cur_stmt_span = ast.stmt(stmt_id).span;
+            let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind else {
+                continue;
+            };
+            let mut spans = Vec::new();
+            if let Some(body_id) = fun.body {
+                spans.push(ast.expr(body_id).span);
+            }
+            for &h in &fun.helpers {
+                spans.push(ast.stmt(h).span);
+            }
+            for span in spans {
+                for (_, ref_def_id) in hir.references_within(span) {
+                    if self.global.typed.meta_parameters.contains(&ref_def_id) {
+                        continue;
+                    }
+                    let ref_def = hir.definition(ref_def_id);
+                    let rspan = ref_def.name.span;
+                    match ref_def.kind {
+                        lang_sema::hir::DefinitionKind::Local => {
+                            let inside_cur = rspan.file == cur_file
+                                && rspan.start >= cur_stmt_span.start
+                                && rspan.end <= cur_stmt_span.end;
+                            let inside_root = rspan.file == root_file
+                                && rspan.start >= root_fn_span.start
+                                && rspan.end <= root_fn_span.end;
+                            if !inside_cur && !inside_root && rspan.file == root_file {
+                                captures.insert(ref_def_id);
+                            }
+                        }
+                        lang_sema::hir::DefinitionKind::Function => {
+                            // Only traverse nested/sibling local functions in the same file.
+                            if let Some(target_stmt) = ref_def.stmt
+                                && rspan.file == root_file
+                                && !ast.items.contains(&target_stmt)
+                            {
+                                work.push(ref_def_id);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        captures.into_iter().collect()
     }
 
     pub(super) fn environment(&mut self, captures: &[DefinitionId]) -> Register {
@@ -84,20 +140,9 @@ impl Builder<'_, '_> {
                 capture.insert(def);
             } else if visited_fns.insert(def) {
                 let info = self.global.typed.hir.definition(def);
-                if let Some(stmt_id) = info.stmt {
-                    let ast = &self.global.typed.hir.file(info.name.span.file).ast;
-                    if let StmtKind::Function(fun) = &ast.stmt(stmt_id).value.kind {
-                        for (_, up_path) in fun
-                            .signature
-                            .obligations
-                            .state
-                            .iter()
-                            .flat_map(|clause| &clause.bindings)
-                        {
-                            if let Some(up_def) = self.global.resolve(up_path.span) {
-                                referenced.push(up_def);
-                            }
-                        }
+                if matches!(info.kind, lang_sema::hir::DefinitionKind::Function) {
+                    for up_def in self.named_captures(def) {
+                        referenced.push(up_def);
                     }
                 }
             }

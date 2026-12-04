@@ -42,92 +42,6 @@ pub fn get_multi(via p: Parsed, name: str) -> new []str {
     out
 }
 
-fn parse_long_opt(
-    argv: []str,
-    i |> Nat,
-    long_body: str,
-    flag_set: Set<str>,
-    opt_set: Set<str>,
-    multi_set: Set<str>,
-    mut flags: Set<str>,
-    mut options: [str: str],
-    mut multi: [str: []str],
-) -> new !<bool, str> {
-    let n = len(argv)
-    let (name, inline_val) = match String::split_once(long_body, "=") {
-        Some((k, v)) -> (k, Some(v))
-        None -> (long_body, None)
-    }
-    if in(name, flag_set) {
-        if inline_val != None {
-            return Err("flag '--{name}' does not accept a value")
-        }
-        Set::insert(mut flags, name)
-        return Ok(false)
-    }
-    if in(name, opt_set) {
-        match inline_val {
-            Some(v) -> {
-                options[name] = v
-                return Ok(false)
-            }
-            None -> {
-                if i + 1 >= n {
-                    return Err("option '--{name}' requires a value")
-                }
-                options[name] = argv[i + 1]
-                return Ok(true)
-            }
-        }
-    }
-    if in(name, multi_set) {
-        let (val, consumed_next) = match inline_val {
-            Some(v) -> (v, false)
-            None -> {
-                if i + 1 >= n {
-                    return Err("option '--{name}' requires a value")
-                }
-                (argv[i + 1], true)
-            }
-        }
-        let updated = {
-            let mut prev: []str = []
-            if let Some(xs) = multi?[name] {
-                Array::extend(mut prev, xs)
-            }
-            Array::push(mut prev, val)
-            prev
-        }
-        multi[name] = updated
-        return Ok(consumed_next)
-    }
-    Err("unknown option '--{name}'")
-}
-
-fn parse_short_opt(
-    argv: []str,
-    i |> Nat,
-    tok: str,
-    flag_set: Set<str>,
-    opt_set: Set<str>,
-    mut flags: Set<str>,
-    mut options: [str: str],
-) -> new !<bool, str> {
-    let short = String::strip_prefix(tok, "-") ?? ""
-    if in(short, flag_set) {
-        Set::insert(mut flags, short)
-        return Ok(false)
-    }
-    if in(short, opt_set) {
-        if i + 1 >= len(argv) {
-            return Err("option '-{short}' requires a value")
-        }
-        options[short] = argv[i + 1]
-        return Ok(true)
-    }
-    Err("unknown option '-{short}'")
-}
-
 -- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
 pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
     let flag_set = Set::from_array(spec.flags)
@@ -151,32 +65,14 @@ pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
                 recur(i + 1, true)
             }
             if let Some(long_body) = String::strip_prefix(tok, "--") {
-                let consumed_next = parse_long_opt(
-                    argv,
-                    i,
-                    long_body,
-                    flag_set,
-                    opt_set,
-                    multi_set,
-                    mut flags,
-                    mut options,
-                    mut multi,
-                )?
+                let consumed_next = parse_long_opt(i, long_body)?
                 if consumed_next {
                     recur(i + 2, rest_positional)
                 }
                 recur(i + 1, rest_positional)
             }
             if String::starts_with(tok, "-") && len(tok) > 1 {
-                let consumed_next = parse_short_opt(
-                    argv,
-                    i,
-                    tok,
-                    flag_set,
-                    opt_set,
-                    mut flags,
-                    mut options,
-                )?
+                let consumed_next = parse_short_opt(i, tok)?
                 if consumed_next {
                     recur(i + 2, rest_positional)
                 }
@@ -187,6 +83,79 @@ pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
         }
 
         Parsed.{ flags, options, multi, positionals }
+    where
+        fn parse_long_opt(
+            i |> Nat,
+            long_body: str,
+        ) &up(mut flags, mut options, mut multi) -> new !<bool, str> {
+            let (name, inline_val) = match String::split_once(long_body, "=") {
+                Some((k, v)) -> (k, Some(v))
+                None -> (long_body, None)
+            }
+            if in(name, flag_set) {
+                if inline_val != None {
+                    return Err("flag '--{name}' does not accept a value")
+                }
+                Set::insert(mut flags, name)
+                return Ok(false)
+            }
+            if in(name, opt_set) {
+                match inline_val {
+                    Some(v) -> {
+                        options[name] = v
+                        return Ok(false)
+                    }
+                    None -> {
+                        if i + 1 >= len(argv) {
+                            return Err("option '--{name}' requires a value")
+                        }
+                        options[name] = argv[i + 1]
+                        return Ok(true)
+                    }
+                }
+            }
+            if in(name, multi_set) {
+                let (val, consumed_next) = match inline_val {
+                    Some(v) -> (v, false)
+                    None -> {
+                        if i + 1 >= len(argv) {
+                            return Err("option '--{name}' requires a value")
+                        }
+                        (argv[i + 1], true)
+                    }
+                }
+                let updated = {
+                    let mut prev: []str = []
+                    if let Some(xs) = multi?[name] {
+                        Array::extend(mut prev, xs)
+                    }
+                    Array::push(mut prev, val)
+                    prev
+                }
+                multi[name] = updated
+                return Ok(consumed_next)
+            }
+            Err("unknown option '--{name}'")
+        }
+
+        fn parse_short_opt(
+            i |> Nat,
+            tok: str,
+        ) &up(mut flags, mut options) -> new !<bool, str> {
+            let short = String::strip_prefix(tok, "-") ?? ""
+            if in(short, flag_set) {
+                Set::insert(mut flags, short)
+                return Ok(false)
+            }
+            if in(short, opt_set) {
+                if i + 1 >= len(argv) {
+                    return Err("option '-{short}' requires a value")
+                }
+                options[short] = argv[i + 1]
+                return Ok(true)
+            }
+            Err("unknown option '-{short}'")
+        }
     }
     Ok(parsed)
 }

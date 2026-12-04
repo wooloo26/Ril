@@ -177,7 +177,7 @@ fn proof_placement_signature_mode_checks_param_and_lightweight_exit() -> Result<
         "pub fn ok_env_where(xs: []int |> NonEmpty) -> int {\n",
         "    read_first()\n",
         "where\n",
-        "    fn read_first() &up(xs) -> int\n",
+        "    fn read_first() -> int\n",
         "    where\n",
         "        NonEmpty<xs>\n",
         "    {\n",
@@ -1744,6 +1744,79 @@ fn pedantic_rules_fire_only_when_enabled_with_compact_notes() -> Result<(), Stri
         compact.contains("warn[cognitive_complexity]")
             && compact.contains("| note: hotspot at line"),
         "unexpected compact line: {compact}"
+    );
+    Ok(())
+}
+
+#[test]
+fn too_many_arguments_routes_single_caller_private_helpers_to_where() -> Result<(), String> {
+    let src = concat!(
+        "fn step(a: int, b: int, c: int, d: int, e: int, f: int) -> int {\n",
+        "    a + b + c + d + e + f\n",
+        "}\n",
+        "pub fn driver(x: int) -> int {\n",
+        "    step(x, 1, 2, 3, 4, 5)\n",
+        "}\n",
+        "pub fn wide_pub(a: int, b: int, c: int, d: int, e: int, f: int) -> int {\n",
+        "    a + b + c + d + e + f\n",
+        "}\n",
+        "pub fn with_wide_where(x: int) -> int {\n",
+        "    inner(x, 1, 2, 3, 4, 5)\n",
+        "where\n",
+        "    fn inner(a: int, b: int, c: int, d: int, e: int, f: int) -> int {\n",
+        "        a + b + c + d + e + f\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "too_many_arguments")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        3,
+        "expected 3 too_many_arguments hits, got: {hits:?}"
+    );
+
+    let step_hit = hits
+        .iter()
+        .find(|d| d.message.contains("`step`"))
+        .expect("missing step hit");
+    assert!(
+        step_hit
+            .help
+            .iter()
+            .any(|h| h.contains("`driver`'s `where` block") && h.contains("&up(...)")),
+        "single-caller private helper should route to caller's where block: {:?}",
+        step_hit.help
+    );
+
+    let pub_hit = hits
+        .iter()
+        .find(|d| d.message.contains("`wide_pub`"))
+        .expect("missing wide_pub hit");
+    assert!(
+        pub_hit
+            .help
+            .iter()
+            .any(|h| h.contains("cohesive domain record") && !h.contains("`where` block")),
+        "pub function should recommend cohesive domain record: {:?}",
+        pub_hit.help
+    );
+
+    let where_hit = hits
+        .iter()
+        .find(|d| d.message.contains("`inner`"))
+        .expect("missing inner hit");
+    assert!(
+        where_hit
+            .help
+            .iter()
+            .any(|h| h.contains("read outer immutable `let` bindings directly")),
+        "where helper should suggest direct outer let / &up(...): {:?}",
+        where_hit.help
     );
     Ok(())
 }

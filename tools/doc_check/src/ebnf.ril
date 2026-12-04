@@ -400,28 +400,6 @@ fn match_production_header(line: str) -> new ?(str, str, int) {
     None
 }
 
-fn finish_production(
-    body: str,
-    line: int,
-    col: int,
-    path: str,
-    name: str,
-    mut prods: []Production,
-    mut diags: []Diag,
-) -> () {
-    let toks = match tokenize_body(body, line, col, path, name) {
-        Ok(t) -> t
-        Err(d) -> {
-            Array::push(mut diags, d)
-            return ()
-        }
-    }
-    match validate_tokens(toks, path, name) {
-        Ok(refs) -> Array::push(mut prods, Production.{ name, path, line, refs })
-        Err(d) -> Array::push(mut diags, d)
-    }
-}
-
 fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> () {
     let lines = String::lines(block.content)
     let n = len(lines)
@@ -441,15 +419,7 @@ fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> 
             Some((name, rest, start_col)) -> {
                 if active {
                     let body = String::finish_builder(mut cur_body)
-                    finish_production(
-                        body,
-                        cur_line,
-                        cur_col,
-                        block.path,
-                        cur_name,
-                        mut prods,
-                        mut diags,
-                    )
+                    finish_production(body, cur_line, cur_col, cur_name)
                 }
                 cur_body = String::builder()
                 String::push_str(mut cur_body, rest)
@@ -493,7 +463,26 @@ fn parse_block(block: CodeBlock, mut prods: []Production, mut diags: []Diag) -> 
 
     if active {
         let body = String::finish_builder(mut cur_body)
-        finish_production(body, cur_line, cur_col, block.path, cur_name, mut prods, mut diags)
+        finish_production(body, cur_line, cur_col, cur_name)
+    }
+where
+    fn finish_production(
+        body: str,
+        line: int,
+        col: int,
+        name: str,
+    ) &up(mut prods, mut diags) -> () {
+        let toks = match tokenize_body(body, line, col, block.path, name) {
+            Ok(t) -> t
+            Err(d) -> {
+                Array::push(mut diags, d)
+                return ()
+            }
+        }
+        match validate_tokens(toks, block.path, name) {
+            Ok(refs) -> Array::push(mut prods, Production.{ name, path: block.path, line, refs })
+            Err(d) -> Array::push(mut diags, d)
+        }
     }
 }
 

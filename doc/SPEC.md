@@ -1878,7 +1878,7 @@ fn compute_tree() -> int {
     sum(Tree::Node(Tree::Leaf(1), Tree::Leaf(2))) -- Returning 'Tree::Leaf(1)' from 'compute_tree' would fail E0315
 where
     type Tree { Leaf(int); Node(Tree, Tree) }
-    fn sum(t: Tree) &up(base) -> int {
+    fn sum(t: Tree) -> int {
         match t {
             Tree::Leaf(v)    -> v + base
             Tree::Node(l, r) -> sum(l) + sum(r)
@@ -2702,7 +2702,7 @@ assert(reset_node(Node.{ val: 9 }) == 0)
 
 ### State Groups and Captured Layers
 
-Block-local named `fn` declarations in `BlockWhereClause` spell `&up(...)` for captured outer local bindings, while pure module/`sub` constants require no annotation:
+Block-local named `fn` declarations in `BlockWhereClause` spell `&up(...)` for captured outer **live** bindings (`var`, `ref`, `mut`, `^mut`, `via`, or bindings containing live authority). Reading outer pure immutable `let` bindings and module/`sub` constants requires no `&up(...)` annotation (declaring `&up` on a pure immutable `let` fails `E0529`):
 
 ```ril
 let global_factor = 3                  -- Pure module constant
@@ -2721,19 +2721,19 @@ fn scale_all(xs: []int, offset: int) -> new []int {
     assert(total == 17)
     out
 where
-    fn transform(x: int) &up(offset) -> int {
-        x * global_factor + offset     -- global_factor needs no '&up'; outer local 'offset' uses '&up(offset)'
+    fn transform(x: int) -> int {
+        x * global_factor + offset     -- Pure module constant and immutable outer 'let' need no '&up'
     }
     fn add_total(n: int) &up(var total) -> () {
         total += n                     -- Reassigning outer 'var' spells '&up(var total)'
     }
-    -- fn bad_up(x: int) &up(ghost) -> int { x }  -- Error [E0538]: unknown outer source 'ghost' in '&up(...)'
-    -- fn idle_up(x: int) &up(offset) -> int { x } -- Error [E0529]: excessive '&up(offset)' not read by body
+    -- fn bad_up(x: int) &up(ghost) -> int { x }      -- Error [E0538]: unknown outer source 'ghost' in '&up(...)'
+    -- fn idle_up(x: int) &up(offset) -> int { x }    -- Error [E0529]: '&up(offset)' is redundant for immutable 'let'
 }
 assert(scale_all([1, 2], 4) == [7, 10])
 ```
 
-- **Local capture forms (`&up(...)`, `E0538`, `E0529`)**: List captured outer bindings with their mode: `&up(limit)` (plain/`var` read), `&up(var acc)` (`var` reassignment), `&up(ref view)`, `&up(mut buf)`, `&up(^mut shared)`. Empty `&up()`/`&return()` or malformed groups fail `E0538`; unused items fail `E0529`.
+- **Local capture forms (`&up(...)`, `E0538`, `E0529`)**: List captured outer live bindings with their mode: `&up(limit)` (`var` read), `&up(var acc)` (`var` reassignment), `&up(ref view)`, `&up(mut buf)`, `&up(^mut shared)`. Empty `&up()`/`&return()` or malformed groups fail `E0538`; unused items or pure immutable outer `let` bindings in `&up(...)` fail `E0529`. Returning or storing a local `where` helper that captures any enclosing runtime local still requires `&capture` on the enclosing function (`E0510`).
 - **Module & `sub` constants (`E0906`)**: Module-level and `sub`-level functions never carry `&up(...)` because top-level forbids mutable or live state (`E0906`) and reading pure `let` / `meta let` constants requires no state annotation.
 
 ```ebnf

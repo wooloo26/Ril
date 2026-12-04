@@ -297,3 +297,37 @@ fn fix_dry_run_does_not_mutate_package_and_inspect_fix_hints_works() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn fix_syncs_where_helper_up_adds_live_and_strips_immutable() -> Result<(), String> {
+    let src = concat!(
+        "use std/array\n\n",
+        "pub fn collect(scale: int) -> new []int {\n",
+        "    let mut out: []int = []\n",
+        "    add_scaled(3)\n",
+        "    out\n",
+        "where\n",
+        "    fn add_scaled(v: int) &up(scale) -> () {\n",
+        "        Array::push(mut out, v * scale)\n",
+        "    }\n",
+        "}\n",
+    );
+    let compiler = Compiler::new(CompileOptions::default());
+    let mut pkg = make_pkg(Unit::Lib, src);
+    let report = fix_virtual_package(
+        &compiler,
+        &mut pkg,
+        &FixOptions::default(),
+        &LintConfig::default(),
+    );
+    assert!(
+        report.remaining_errors.is_empty(),
+        "expected 0 remaining errors after fixing &up, got: {report:#?}"
+    );
+    let fixed = pkg_text(&pkg)?;
+    assert!(
+        fixed.contains("&up(mut out)") && !fixed.contains("&up(scale)"),
+        "expected `&up(mut out)` and stripped `&up(scale)`, got:\n{fixed}"
+    );
+    Ok(())
+}

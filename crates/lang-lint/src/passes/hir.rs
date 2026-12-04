@@ -77,6 +77,155 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 &mut outer_live,
             );
         }
+
+        if ctx.may_fire(&registry::TOO_MANY_ARGUMENTS) {
+            check_too_many_arguments(ctx, hir, file_id, &ast, is_executable);
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum CallerAttribution {
+    None,
+    Single {
+        def_id: DefinitionId,
+        name: String,
+        name_span: Span,
+    },
+    MultipleOrExternal,
+}
+
+fn collect_non_where_fns(
+    hir: &Program,
+    ast: &Ast,
+    stmts: &[StmtId],
+    non_where_spans: &mut BTreeSet<Span>,
+    fn_spans: &mut Vec<(Span, DefinitionId, String, Span)>,
+) {
+    for &stmt_id in stmts {
+        let spanned = ast.stmt(stmt_id);
+        match &spanned.value.kind {
+            StmtKind::Function(fun) => {
+                non_where_spans.insert(spanned.span);
+                if let Some(def_id) = find_def_at(hir, fun.name.span) {
+                    fn_spans.push((spanned.span, def_id, fun.name.value.clone(), fun.name.span));
+                }
+            }
+            StmtKind::Sub { items, .. } => {
+                collect_non_where_fns(hir, ast, items, non_where_spans, fn_spans);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_too_many_arguments(
+    ctx: &mut LintContext<'_>,
+    hir: &Program,
+    file_id: FileId,
+    ast: &Ast,
+    is_executable: bool,
+) {
+    let max_args = ctx.config.options.max_args;
+    let mut non_where_spans = BTreeSet::new();
+    let mut fn_spans: Vec<(Span, DefinitionId, String, Span)> = Vec::new();
+    collect_non_where_fns(hir, ast, &ast.items, &mut non_where_spans, &mut fn_spans);
+    fn_spans.sort_by_key(|(span, ..)| span.start);
+
+    let mut callers: BTreeMap<DefinitionId, CallerAttribution> = BTreeMap::new();
+    for (&ref_span, &res) in hir.resolutions() {
+        let Some(target_id) = res.definition() else {
+            continue;
+        };
+        let target_def = hir.definition(target_id);
+        if target_def.kind != DefinitionKind::Function
+            || target_def.name.span.file != file_id
+            || target_def.name.span == ref_span
+        {
+            continue;
+        }
+        // Ignore self-recursion inside the target function's own body.
+        if let Some(target_stmt) = target_def.stmt {
+            let target_stmt_span = ast.stmt(target_stmt).span;
+            if ref_span.file == file_id
+                && ref_span.start >= target_stmt_span.start
+                && ref_span.end <= target_stmt_span.end
+            {
+                continue;
+            }
+        }
+        let entry = callers.entry(target_id).or_insert(CallerAttribution::None);
+        if matches!(entry, CallerAttribution::MultipleOrExternal) {
+            continue;
+        }
+        if ref_span.file != file_id {
+            *entry = CallerAttribution::MultipleOrExternal;
+            continue;
+        }
+        let idx = fn_spans.partition_point(|(s, ..)| s.start <= ref_span.start);
+        let enclosing = idx
+            .checked_sub(1)
+            .and_then(|i| fn_spans.get(i))
+            .filter(|(s, ..)| ref_span.end <= s.end);
+        match enclosing {
+            Some((_, caller_id, caller_name, caller_span)) => match entry {
+                CallerAttribution::None => {
+                    *entry = CallerAttribution::Single {
+                        def_id: *caller_id,
+                        name: caller_name.clone(),
+                        name_span: *caller_span,
+                    };
+                }
+                CallerAttribution::Single { def_id, .. } if *def_id == *caller_id => {}
+                _ => *entry = CallerAttribution::MultipleOrExternal,
+            },
+            None => *entry = CallerAttribution::MultipleOrExternal,
+        }
+    }
+
+    for spanned in ast.statements() {
+        let StmtKind::Function(fun) = &spanned.value.kind else {
+            continue;
+        };
+        if fun.body.is_none() || fun.signature.params.len() <= max_args {
+            continue;
+        }
+        let is_where_helper = !non_where_spans.contains(&spanned.span);
+        let is_main = !is_where_helper && is_executable && fun.name.value == "main";
+        let is_test = !is_where_helper && hir.stmt_has_test_attr(file_id, &spanned.value);
+        let param_count = fun.signature.params.len();
+        let msg = format!(
+            "function `{}` has {param_count} parameters (max configured: {max_args})",
+            fun.name.value
+        );
+        if is_where_helper {
+            ctx.report(&registry::TOO_MANY_ARGUMENTS, fun.name.span, msg).with_help(
+                "read outer immutable `let` bindings directly or capture outer live state via `&up(...)`, or group related parameters into a cohesive record",
+            );
+            continue;
+        }
+        if spanned.value.visibility == Visibility::Private
+            && !is_main
+            && !is_test
+            && let Some(def_id) = find_def_at(hir, fun.name.span)
+            && let Some(CallerAttribution::Single {
+                name: caller_name,
+                name_span: caller_span,
+                ..
+            }) = callers.get(&def_id)
+        {
+            ctx.report(&registry::TOO_MANY_ARGUMENTS, fun.name.span, msg)
+                .with_label(*caller_span, format!("only referenced by `{caller_name}`"))
+                .with_help(format!(
+                    "move `{}` into `{caller_name}`'s `where` block (reading outer `let` bindings directly and capturing live state via `&up(...)`), or group related parameters into a cohesive domain record",
+                    fun.name.value
+                ));
+            continue;
+        }
+        ctx.report(&registry::TOO_MANY_ARGUMENTS, fun.name.span, msg)
+            .with_help(
+                "group related parameters into a cohesive domain record (avoid an uncohesive catch-all context record)",
+            );
     }
 }
 

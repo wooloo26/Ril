@@ -16,39 +16,6 @@ pub type TraceReport = .{
     errors: []str,
 }
 
-fn scan_files(
-    paths: []str,
-    spec_set: Set<str>,
-    mut covered: Set<str>,
-    mut unknown_seen: Set<str>,
-    mut unknown_list: []str,
-    mut errors: []str,
-) @Fs::Read -> int {
-    recur 0..len(paths) as pi {
-        let path = paths[pi]
-        match Fs::read_text(path) {
-            Ok(text) -> {
-                let found = Spec::scan_codes(text)
-                recur 0..len(found) as fi {
-                    let code = found[fi]
-                    match {
-                        in(code, spec_set) -> Set::insert(mut covered, code)
-                        !in(code, unknown_seen) -> {
-                            Set::insert(mut unknown_seen, code)
-                            Array::push(mut unknown_list, "{code} (referenced in {path})")
-                        }
-                        _ -> ()
-                    }
-                    recur(fi + 1)
-                }
-            }
-            Err(err) -> Array::push(mut errors, "could not read {path}: {err}")
-        }
-        recur(pi + 1)
-    }
-    len(paths)
-}
-
 pub fn analyze_traceability(
     spec_codes: []str,
     rust_codes: []str,
@@ -82,30 +49,9 @@ pub fn analyze_traceability(
         recur(i + 1)
     }
 
-    let suite_files = scan_files(
-        suite_paths,
-        spec_set,
-        mut covered,
-        mut unknown_seen,
-        mut unknown_codes,
-        mut errors,
-    )
-    let compile_fail_files = scan_files(
-        compile_fail_paths,
-        spec_set,
-        mut covered,
-        mut unknown_seen,
-        mut unknown_codes,
-        mut errors,
-    )
-    let case_files = scan_files(
-        case_paths,
-        spec_set,
-        mut covered,
-        mut unknown_seen,
-        mut unknown_codes,
-        mut errors,
-    )
+    let suite_files = scan_files(suite_paths)
+    let compile_fail_files = scan_files(compile_fail_paths)
+    let case_files = scan_files(case_paths)
 
     let mut uncovered_codes: []str = []
     let covered_code_count = recur 0..len(spec_codes) as i, 0 as count {
@@ -129,5 +75,33 @@ pub fn analyze_traceability(
         uncovered_codes,
         unknown_codes,
         errors,
+    }
+where
+    fn scan_files(
+        paths: []str,
+    ) @Fs::Read &up(mut covered, mut unknown_seen, mut unknown_codes, mut errors) -> int {
+        recur 0..len(paths) as pi {
+            let path = paths[pi]
+            match Fs::read_text(path) {
+                Ok(text) -> {
+                    let found = Spec::scan_codes(text)
+                    recur 0..len(found) as fi {
+                        let code = found[fi]
+                        match {
+                            in(code, spec_set) -> Set::insert(mut covered, code)
+                            !in(code, unknown_seen) -> {
+                                Set::insert(mut unknown_seen, code)
+                                Array::push(mut unknown_codes, "{code} (referenced in {path})")
+                            }
+                            _ -> ()
+                        }
+                        recur(fi + 1)
+                    }
+                }
+                Err(err) -> Array::push(mut errors, "could not read {path}: {err}")
+            }
+            recur(pi + 1)
+        }
+        len(paths)
     }
 }

@@ -178,22 +178,6 @@ fn walk_stmt(
 
     match &stmt.kind {
         StmtKind::Function(fun) => {
-            if fun.body.is_some()
-                && fun.signature.params.len() > ctx.config.options.max_args
-                && ctx.may_fire(&registry::TOO_MANY_ARGUMENTS)
-            {
-                ctx.report(
-                    &registry::TOO_MANY_ARGUMENTS,
-                    fun.name.span,
-                    format!(
-                        "function `{}` has {} parameters (max configured: {})",
-                        fun.name.value,
-                        fun.signature.params.len(),
-                        ctx.config.options.max_args
-                    ),
-                )
-                .with_help("consider grouping related parameters into a record parameter");
-            }
             check_decl_name(ctx, &fun.name, Word::Value);
             for g in &fun.generics {
                 if !g.is_effect && g.name.value != "_" {

@@ -343,7 +343,32 @@ impl Analyzer<'_> {
         let outer_slots = outer
             .slots
             .iter()
-            .map(|(&decl, slot)| (decl, (slot.variable, slot.mode)))
+            .map(|(&decl, slot)| {
+                let def_ty = self
+                    .definition(decl)
+                    .and_then(|def_id| self.program.bindings.get(&def_id));
+                let live = slot.variable
+                    || slot.mode != Mode::Plain
+                    || def_ty.is_some_and(|ty| {
+                        self.program.is_must_consume(ty) || ty.contains_any_open_effect_callable()
+                    })
+                    || slot.value.contains_live_callable_environment()
+                    || !slot.value.all_linear().is_empty()
+                    || slot.value.latent_open_effect
+                    || slot.value.latent_direct_open_effect
+                    || !slot.value.latent_effect_vars.is_empty()
+                    || slot
+                        .value
+                        .origins()
+                        .any(|o| o.mode != Access::Immutable || o.draft || o.confined.is_some());
+                (
+                    decl,
+                    OuterSlotInfo {
+                        mode: slot.mode,
+                        live,
+                    },
+                )
+            })
             .collect();
         self.functions.push(DefinitionCheck {
             owner: ctx.owner,
@@ -476,7 +501,9 @@ impl Analyzer<'_> {
                     }
                 }
                 Obligation::ReadUp(span) => {
-                    up.insert(*span);
+                    if fun.outer_slots.get(span).is_none_or(|info| info.live) {
+                        up.insert(*span);
+                    }
                 }
                 Obligation::Invoke(span) => {
                     if let Some(formal) = fun.formals.iter().position(|decl| *decl == Some(*span)) {
@@ -1772,6 +1799,9 @@ impl Analyzer<'_> {
 
         let mut up_captures = Vec::new();
         for span in up_spans {
+            if fun.outer_slots.get(&span).is_some_and(|info| !info.live) {
+                continue;
+            }
             let name = self
                 .definition(span)
                 .map(|id| self.program.hir.definition(id).name.value.clone())
@@ -1779,21 +1809,26 @@ impl Analyzer<'_> {
             if name.is_empty() {
                 continue;
             }
-            let (_, outer_mode) = fun
+            let outer_info = fun
                 .outer_slots
                 .get(&span)
                 .copied()
-                .unwrap_or((false, Mode::Plain));
+                .unwrap_or(OuterSlotInfo {
+                    mode: Mode::Plain,
+                    live: true,
+                });
             let variable = up_replaced.contains(&span);
             let mode = if up_shared.contains(&span) {
                 Mode::Shared
             } else if up_written.contains(&span) {
-                if outer_mode == Mode::Shared {
+                if outer_info.mode == Mode::Shared {
                     Mode::Shared
                 } else {
                     Mode::Mut
                 }
-            } else if outer_mode != Mode::Plain {
+            } else if variable {
+                outer_info.mode
+            } else if outer_info.mode != Mode::Plain {
                 Mode::Ref
             } else {
                 Mode::Plain

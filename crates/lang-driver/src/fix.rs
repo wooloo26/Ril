@@ -1095,6 +1095,9 @@ fn synthesize_signature_fixes(
             .map(|(st, p)| format_binding_spec(st.variable, st.mode, &p.segments_text()))
             .collect();
         let target_up: Vec<String> = if inferred.is_local_where {
+            fn binding_name(spec: &str) -> &str {
+                spec.split_whitespace().last().unwrap_or(spec)
+            }
             let mut items: Vec<String> = inferred
                 .up_captures
                 .iter()
@@ -1102,7 +1105,8 @@ fn synthesize_signature_fixes(
                 .collect();
             if !can_strip {
                 for existing in &declared_up {
-                    if !items.contains(existing) {
+                    let existing_name = binding_name(existing);
+                    if !items.iter().any(|it| binding_name(it) == existing_name) {
                         items.push(existing.clone());
                     }
                 }

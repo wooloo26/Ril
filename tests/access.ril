@@ -807,21 +807,43 @@ pub fn retain(^mut left: Cell, ^mut right: Cell) &^mut &return(^mut left, ^mut r
     Pair.{ left: ^mut left, right: ^mut right }
 }
 
--- @case a_named_helper_must_declare_its_capture compile-fail E0510
+-- @case a_named_helper_must_declare_its_live_capture compile-fail E0510
 fn run() -> int {
-    let number = 3
+    var number = 3
+    number += 1
     read()
     where
         fn read() -> int { number }
         -- ^ E0510
 }
 
--- @case a_named_helper_can_declare_a_pure_capture compile-pass
+-- @case a_named_helper_omits_up_for_pure_immutable_local run-pass backend=both
+fn run() -> int {
+    let number = 3
+    let xs = [10, 20]
+    read()
+    where
+        fn read() -> int { number + xs[0] }
+}
+fn main() -> () {
+    assert(run() == 13)
+}
+
+-- @case a_named_helper_rejects_redundant_up_for_pure_immutable_local compile-fail E0529
 fn run() -> int {
     let number = 3
     read()
     where
         fn read() &up(number) -> int { number }
+        -- ^ E0529
+}
+
+-- @case returning_capturing_named_helper_requires_capture compile-fail E0510
+fn make(offset: int) -> fn(int) -> int {
+-- ^ E0510
+    add
+    where
+        fn add(x: int) -> int { x + offset }
 }
 
 -- @case a_named_helper_cannot_declare_an_unused_pure_capture compile-fail E0529
