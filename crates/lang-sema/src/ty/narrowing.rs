@@ -880,7 +880,9 @@ impl Checker<'_> {
                         (true, true) => dbm.unsat = true,
                         (true, false) => dbm.assume(&hi_neg),
                         (false, true) => dbm.assume(&lo_neg),
-                        (false, false) => {}
+                        (false, false) => {
+                            dbm.assume(&crate::ty::dbm::ProofPred::or(vec![lo_neg, hi_neg]));
+                        }
                     }
                 }
                 (Some((_, lo_neg)), None) => dbm.assume(&lo_neg),
@@ -1032,28 +1034,15 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
+                    && let [k_arg, c_arg] = args.as_slice()
+                    && let Some(c_place) = self.resolve_place(env, c_arg.value)
+                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                        && let [k_arg, c_arg] = args.as_slice()
-                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
-                    {
-                        if truth {
-                            dbm.add_contains(Atom::Val(c_place), k_atom);
-                        } else {
-                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
-                        }
-                    } else if (self.hir.intrinsic(id) == Some(Intrinsic::MapContains)
-                        || self.is_set_stdlib_callee(id, "contains"))
-                        && let [c_arg, k_arg] = args.as_slice()
-                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
-                    {
-                        if truth {
-                            dbm.add_contains(Atom::Val(c_place), k_atom);
-                        } else {
-                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
-                        }
+                    if truth {
+                        dbm.add_contains(Atom::Val(c_place), k_atom);
+                    } else {
+                        dbm.add_not_contains(Atom::Val(c_place), k_atom);
                     }
                 }
                 if let Expr::Path(path) = &ast.expr(*callee).value

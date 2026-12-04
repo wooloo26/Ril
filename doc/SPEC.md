@@ -534,6 +534,7 @@ TypeAtom              ::= PrimitiveType
                         | RecordType
                         | MappedRecordType
                         | CallableType
+                        | TypeFnType
                         | ParenTypeOrStaticExpr
                         | "<" Expression ">"
                         | "typeof" UnaryExpr
@@ -556,6 +557,7 @@ StaticUnary           ::= ( "-" | "!" | "~" ) StaticUnary | StaticPostfix
 StaticPostfix         ::= StaticPrimary { "(" [ ArgumentList ] ")" | "[" Expression "]" | "." ( FieldLabel | TupleIndex ) | "::_" }
 StaticPrimary         ::= Literal | QualifiedName [ GenericArgs ] | "(" TypeStaticExpr ")"
 ResultType            ::= "!<" TypeExpression "," TypeExpression [ "," ] ">"
+TypeFnType            ::= "type" "(" [ TypeExpression { "," TypeExpression } [ "," ] ] ")" "->" TypeExpression
 TypeReference         ::= QualifiedName [ GenericArgs ]
 ```
 
@@ -3307,6 +3309,7 @@ TypePatternInner      ::= "_"
                         | TypeArrayPattern
                         | TypeMapPattern
                         | TypeCallablePattern
+                        | TypeFnPattern
                         | TypeNominalPattern
                         | TypeSumPattern
                         | RigidNominalPattern
@@ -3318,6 +3321,7 @@ TypeSumVariantList    ::= ".."
                         | TypeSumVariant { "," TypeSumVariant } [ "," ".." ] [ "," ]
 TypeSumVariant        ::= PascalCase [ "(" [ TypePatternInner { "," TypePatternInner } [ "," ] ] ")" ]
 TypeCallablePattern   ::= ( "fn" | "ctl" ) "(" [ ".." | TypeCallableParam { "," TypeCallableParam } [ "," ] ] ")" [ CallableAnnot ] "->" [ "new" | "ref" | "^mut" ] TypePatternInner
+TypeFnPattern         ::= "type" "(" [ ".." | TypePatternInner { "," TypePatternInner } [ "," ] ] ")" "->" TypePatternInner
 TypeCallableParam     ::= [ ParameterMode ] TypePatternInner
 TypeResultPattern     ::= "!<" TypePatternInner "," TypePatternInner [ "," ] ">"
 TypeTuplePattern      ::= "(" ")"
@@ -3455,7 +3459,7 @@ fn main() @io -> new !<(), str> {
 
 The implicit prelude encloses every compilation unit and inline `sub`:
 - **Types & effects**: Primitive types, range aliases `Nat` (`0..`) and `Positive` (`1..`), the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
-- **Static checks & erased `std/core` type functions**: `LenTarget`, `KeyType`, the three core erased built-in type functions (`Len`, `Pre`, `In`), standard self-hosted erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `LenEq`, `SameLen`, `InBounds`, `WithinLen`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`), and `Meta::*` checks (`Meta::SharedObject`, `Meta::InTarget`, `Meta::KeyOf`).
+- **Static checks & erased `std/core` type functions**: `LenTarget`, `KeyType`, `InElem`, the two public and one package-internal irreducible erased built-in type functions (`Len`, `Pre`, `pkg KeyIn`), the self-hosted statically polymorphic `In` (`type(T) -> bool`, ranges, maps, `Set<T>`, `Derived<T>`) and higher-order predicate combinators (`Not`, `And`, `Or`, `IffIn`), standard self-hosted erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `LenEq`, `SameLen`, `InBounds`, `WithinLen`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`), and `Meta::*` checks (`Meta::SharedObject`, `Meta::InTarget`, `Meta::KeyOf`).
 - **Core modules**: `Ctl` (`Ctl::unwind`, exported via `pub sub Ctl` in `std/core`), `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::try_each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::contains`, `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `KeyType`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
 - **Explicit standard imports**: `use std/panic`, `use std/io` (`@Io::Ops`, `Io::with_host`, `Io::with_capture`), `use std/fs` (`@Fs::Read`, `@Fs::Write`, `@Fs::Ops`, `Fs::with_host`, `Fs::with_read_host`, `Fs::with_memory`), `use std/env` (`@Env::Ops`, `Env::with_host`, `Env::with_fake`), `use std/time` (`@Time::Clock`, `@Time::Sleep`, `@Time::Ops`, `Time::with_host`, `Time::with_fake_clock`, `Time::with_fake_sleep`), `use std/process` (`@Process::Ops`, `Process::with_host`, `Process::with_fake`, `Process::exit`), `use std/os` (`@Os::Ops`, `Os::with_host`), and `use std/platform`.
 
@@ -3466,7 +3470,7 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | `len` | `pub fn len<T \|> LenTarget>(via item: T) -> int` | Dual-phase: scalar count of `str`, byte count of `bytes`, element/entry count of `[]T`, `[K: V]`, `Set<T>` (and `Derived` wrappers thereof; admits `ref` on collections at runtime; `E0401` on `ref str`; erased static-layer equivalent is `Len<xs>`) |
 | `clone` | `pub fn clone<T \|> Meta::SharedObject>(via value: T) -> new T` | Dual-phase: deep copy of a clonable `SharedObject` graph into isolated `new T` (`E0301` on value-type or callable roots and graphs containing `ctl(...)` or `Derived` handles, `E0530` on live callable environments) |
 | `derive` | `pub fn derive<T \|> Meta::SharedObject>(base: T, via update: fn(mut Derived<T>) @fn & -> ()) -> T` | Dual-phase: path-targeted functional update on immutable `SharedObject` (`E0536`, `E0607`, `E0616`) |
-| `Len` / `Pre` / `In` (`std/core`) & `in(...)` | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pub type In<key: KeyType<C>, c: C, C> -> bool` | Static layer (Exit B, erased; `E0810` in runtime expressions): the three irreducible erased built-in type functions for symbolic length, call-entry state, and `Map`/`Set`/range (`In<x, lo..hi>`, `In<x, lo..=hi>`) membership. The keyword special form `in(x, target)` (and pipeline sugar `x |> in(target)`) is the runtime/`meta` dual of `In<x, target>`, testing `O(1)` membership in `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set`/`Derived` (read-only observation), and `meta` closed type-sets (`in(<T>, <Orderable>)`, with `meta if` domain narrowing); `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden |
+| `Len` / `Pre` / `KeyIn` / `In` (`std/core`) & `in(...)` | `pub type Len<xs: T, T \|> LenTarget> -> int`<br>`pub type Pre<x: T, T> -> T`<br>`pkg type KeyIn<key: KeyType<C>, c: C, C> -> bool`<br>`pub type In = \x: InElem<Target>, target: Target, Target -> ...` | Static layer (Exit B, erased; `E0810` in runtime expressions): `Len`, `Pre`, and `pkg KeyIn` are the three irreducible erased primitives; `In` is self-hosted via static polymorphism and higher-order static type functions (`type(T) -> bool`, strictly static-only, `E0810` in runtime/`meta` positions; second-order non-recursive expansion). In the static type layer, ranges (`lo..hi`, `lo..=hi`, `lo..`, `..hi`, `..=hi`) lower as anonymous unary `type(int \| f64) -> bool` predicates (including `Finite` on `f64`), so `In<x, target>` accepts any range, named unary predicate (`Nat`, `Positive`, `Even`), or `Map`/`Set`/`Derived` container (and composes with `Not`, `And`, `Or`, `IffIn`). `Map::contains` and `Set::contains` carry `-> \|> IffIn<...>`. The keyword special form `in(x, target)` (and pipeline sugar `x \|> in(target)`) is the runtime/`meta` counterpart for `int`/`f64` ranges (NaN-safe, single evaluation of `x`), `Map`/`Set`/`Derived`, and `meta` closed type-sets (`in(<T>, <Orderable>)`, with `meta if` domain narrowing); runtime `in(x, PredicateTypeFn)` is rejected (`E0810`), and `Array`/`str`/`bytes`, bare `..`, user overloading, and first-class `in` values are forbidden |
 | `Ctl::unwind` (`std/core`) | `pub fn unwind<T>(k: T) -> ()` | Runtime (exported via `pub sub Ctl` in `std/core` and prelude `Ctl`): synchronously unwinds `ctl(...)` continuation `k`'s armed `defer` stack frames LIFO and returns `()` (`E0810` in static eval; `E0301` on non-`ctl(...)`; `no_ctl`, legal inside `defer`; charges residual `&S`, `@io`, and `fn`-op `@Eff` labels) |
 | `Panic::recover` (`std/panic`) | `pub fn recover<T>(via action: fn() @& -> infer T) -> infer !<T, Panic::Error>` | Runtime: panic-isolated containment (`E0608`) |
 | `Panic::message` (`std/panic`) | `pub fn message(report: Panic::Report) -> str` | Runtime: extracts human-readable message from `Panic::Report` (`E0810` in static eval) |

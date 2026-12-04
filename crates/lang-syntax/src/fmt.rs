@@ -399,6 +399,20 @@ mod tests {
     }
 
     #[test]
+    fn format_preserves_higher_order_type_fn_types() {
+        let input = concat!(
+            "type ElemOf = \\Target -> match <Target> {\n",
+            "    <type(let Elem) -> bool> -> <Elem>\n",
+            "    <type(..) -> bool> -> <int>\n",
+            "    _ -> <()>\n",
+            "}\n",
+            "\n",
+            "type Neg = \\x: T, p: type(T) -> bool, T -> !p<x>\n",
+        );
+        assert_eq!(fmt(input), input);
+    }
+
+    #[test]
     fn unified_diff_reports_hunks() {
         let diff = unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n");
         assert!(diff.contains("--- a/pkg/a.ril"));

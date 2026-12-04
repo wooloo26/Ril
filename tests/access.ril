@@ -3844,3 +3844,28 @@ fn bad() -> () {
     loop_use(2, t)
     -- ^ E0548
 }
+
+-- @case recur_collection_traversal_with_in_range_guard compile-pass
+type Box = .{ var value: int }
+fn bump_all(mut xs: [mut]Box) -> () {
+    recur 0..len(ref xs) as i..n {
+        if in(i, 0..n) {
+            xs[i].value += 1
+            recur((i + 1)..n)
+        }
+    }
+}
+
+-- @case recur_const_unroll_with_in_range_guard compile-pass
+type Box = .{ var value: int }
+fn bump_three(mut xs: [mut]Box) -> ()
+where
+    (Len<xs> == 3)
+{
+    recur 0..3 as i..n {
+        if in(i, 0..n) {
+            xs[i].value += 1
+            recur((i + 1)..n)
+        }
+    }
+}

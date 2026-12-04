@@ -2848,3 +2848,103 @@ fn bad_impure(x: int) @Tick -> int {
         _ -> 0
     }
 }
+
+-- @case higher_order_typefn_selfhosted_in_and_combinators_compile_pass compile-pass
+type Small = \n: int -> n < 100
+type Large = \n: int -> n >= 100
+type InRange = \x: int, p: type(int) -> bool -> In<x, p>
+
+type ExtractElem = \Target -> match <Target> {
+    <type(let Elem) -> bool> -> <Elem>
+    _ -> <()>
+}
+
+fn check_in_named_and_range(
+    a |> In<Nat>,
+    b |> In<Positive>,
+    c |> In<Small>,
+    d |> In<0..10>,
+    e |> Not<0..10>,
+    f |> And<Positive, Small>,
+    g |> Or<Small, Large>,
+    h |> InRange<1..=5>,
+) -> int {
+    let _: ExtractElem<type(int) -> bool> = a
+    let q = 100 / b
+    let r = 100 / f
+    let s = if e < 0 { -e } else { e - 10 }
+    let t = 100 / h
+    let _ = (c, d, g)
+    q + r + s + t
+}
+
+fn call_higher_order(n |> Positive, x |> Nat) -> int {
+    let ok = check_in_named_and_range(0, n, 42, 3, 15, 7, 200, 3)
+    if in(x, 0..10) {
+        ok + x
+    } else {
+        check_in_named_and_range(1, 2, 5, 0, x, 10, x, 5)
+    }
+}
+
+fn map_and_set_iff_in(m: [str: int], s: Set<str>, k: str) -> int {
+    let a = if Map::contains(m, k) { m[k] } else { 0 }
+    let b = if !Map::contains(m, k) {
+        0
+    } else {
+        m[k]
+    }
+    let _ = if Set::contains(s, k) {
+        let _: str |> In<s> = k
+        1
+    } else {
+        0
+    }
+    a + b
+}
+
+-- @case higher_order_in_not_violation_const_e0323 compile-fail E0323
+fn need_outside(x |> Not<0..10>) -> int { x }
+fn bad_const() -> int {
+    need_outside(5)
+    --           ^ E0323
+}
+
+-- @case higher_order_in_named_predicate_violation_e0323 compile-fail E0323
+type Small = \n: int -> n < 10
+fn need_small(x |> In<Small>) -> int { x }
+fn bad_small() -> int {
+    need_small(20)
+    --         ^ E0323
+}
+
+-- @case higher_order_in_invalid_target_e0301 compile-fail E0301
+fn bad_target(x: int |> In<42>) -> int {
+    --                  ^ E0301
+    x
+}
+
+-- @case typefn_type_in_runtime_param_e0810 compile-fail E0810
+fn bad_param(p: type(int) -> bool) -> () {
+    --          ^ E0810
+    let _ = p
+}
+
+-- @case typefn_type_in_runtime_return_e0810 compile-fail E0810
+fn bad_ret() -> type(int) -> bool {
+    --          ^ E0810
+    panic("unreachable")
+}
+
+-- @case runtime_in_predicate_tf_rejected_e0810 compile-fail E0810
+type Small = \n: int -> n < 10
+fn bad_runtime_in(x: int) -> bool {
+    in(x, Small)
+    --    ^ E0810
+}
+
+-- @case runtime_in_range_alias_rejected_e0810 compile-fail E0810
+fn bad_runtime_in_nat(x: int) -> bool {
+    in(x, Nat)
+    --    ^ E0810
+}

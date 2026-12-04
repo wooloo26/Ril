@@ -1,6 +1,6 @@
 -- Standard Set module: ordered set self-hosted over Map.
 
-use std/core::(LenEq, None, SameLen, len)
+use std/core::(IffIn, LenEq, None, SameLen, len)
 pub use std/core::Set
 use std/map
 
@@ -30,7 +30,7 @@ pub fn remove<T>(mut set: Set<T>, value: T) -> bool {
 }
 
 -- Reports whether `set` contains `value`.
-pub fn contains<T>(via set: Set<T>, value: T) -> bool {
+pub fn contains<T>(via set: Set<T>, value: T) -> |> IffIn<value, set> {
     set::_?[value] != None
 }
 

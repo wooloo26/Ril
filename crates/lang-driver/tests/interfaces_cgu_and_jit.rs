@@ -580,3 +580,55 @@ pub fn accept(x |> 1..=10) -> 0..=20 { x }
     );
     Ok(())
 }
+
+#[test]
+fn higher_order_in_and_combinator_proofs_roundtrip_via_rili() -> Result<(), String> {
+    let lib = lib_package(
+        r#"
+pub fn bounded(n: int, x |> In<0..n>) -> int |> In<Nat> { x }
+pub fn outside(x |> Not<0..10>) -> int { x }
+"#,
+    );
+    let iface = Driver
+        .interface(&lib)
+        .map_err(|diags| format!("unexpected lib diagnostics: {diags:?}"))?;
+    let bin = iface.encode().map_err(|e| e.to_string())?;
+
+    let mut ok_pkg = bin_package(
+        r#"
+use dep/lib
+fn main() -> () {
+    let y = Lib::bounded(5, 2)
+    let _ = 1 << y
+    let _ = Lib::outside(12)
+}
+"#,
+    );
+    ok_pkg.insert("dep/lib.rili".into(), bin.clone());
+    let ok = Driver.check(&ok_pkg, Stage::Access);
+    assert!(
+        ok.result.diagnostics.is_empty(),
+        "expected .rili consumer to pass, got {:?}",
+        ok.result.diagnostics
+    );
+
+    let mut bad_pkg = bin_package(
+        r#"
+use dep/lib
+fn main() -> () {
+    let _ = Lib::outside(5)
+}
+"#,
+    );
+    bad_pkg.insert("dep/lib.rili".into(), bin);
+    let bad = Driver.check(&bad_pkg, Stage::Access);
+    assert!(
+        bad.result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
+        "expected E0323 for Not<0..10> violation across .rili, got {:?}",
+        bad.result.diagnostics
+    );
+    Ok(())
+}

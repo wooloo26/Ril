@@ -1095,12 +1095,35 @@ impl Analyzer<'_> {
                 return None;
             };
             let cond_id = condition.as_single_expr()?;
-            let Expr::Binary { left, op, right } = &ast.expr(cond_id).value else {
-                return None;
-            };
-            let (cond_lo, cond_hi) = match op.value.as_str() {
-                "<" => (*left, *right),
-                ">" => (*right, *left),
+            let (cond_lo, cond_hi) = match &ast.expr(cond_id).value {
+                Expr::Binary { left, op, right } => match op.value.as_str() {
+                    "<" => (*left, *right),
+                    ">" => (*right, *left),
+                    _ => return None,
+                },
+                Expr::In {
+                    value,
+                    target:
+                        lang_syntax::syntax::InTarget::Range {
+                            start,
+                            end: Some(hi_expr),
+                            inclusive: false,
+                            ..
+                        },
+                    ..
+                } => {
+                    let lo_ok = match start {
+                        None => true,
+                        Some(lo_e) => matches!(
+                            &ast.expr(*lo_e).value,
+                            Expr::Literal(lit) if lit.kind == LiteralKind::Int && lit.text == "0"
+                        ),
+                    };
+                    if !lo_ok {
+                        return None;
+                    }
+                    (*value, *hi_expr)
+                }
                 _ => return None,
             };
             let Expr::Path(cond_lo_path) = &ast.expr(cond_lo).value else {
@@ -1302,17 +1325,50 @@ impl Analyzer<'_> {
                     return None;
                 };
                 let cond_id = condition.as_single_expr()?;
-                let Expr::Binary { left, op, right } = &ast.expr(cond_id).value else {
+                let (cond_lo, cond_hi) = match &ast.expr(cond_id).value {
+                    Expr::Binary { left, op, right } => {
+                        let expected_op = if inclusive { "<=" } else { "<" };
+                        if op.value != expected_op {
+                            return None;
+                        }
+                        (*left, *right)
+                    }
+                    Expr::In {
+                        value,
+                        target:
+                            lang_syntax::syntax::InTarget::Range {
+                                start,
+                                end: Some(hi_expr),
+                                inclusive: in_inc,
+                                ..
+                            },
+                        ..
+                    } => {
+                        if *in_inc != inclusive {
+                            return None;
+                        }
+                        let lo_ok = match start {
+                            None => true,
+                            Some(lo_e) => match &ast.expr(*lo_e).value {
+                                Expr::Literal(lit) if lit.kind == LiteralKind::Int => lit
+                                    .text
+                                    .replace('_', "")
+                                    .parse::<i64>()
+                                    .is_ok_and(|v| v <= start_val),
+                                _ => false,
+                            },
+                        };
+                        if !lo_ok {
+                            return None;
+                        }
+                        (*value, *hi_expr)
+                    }
+                    _ => return None,
+                };
+                let Expr::Path(lp) = &ast.expr(cond_lo).value else {
                     return None;
                 };
-                let expected_op = if inclusive { "<=" } else { "<" };
-                if op.value != expected_op {
-                    return None;
-                }
-                let Expr::Path(lp) = &ast.expr(*left).value else {
-                    return None;
-                };
-                let Expr::Path(rp) = &ast.expr(*right).value else {
+                let Expr::Path(rp) = &ast.expr(cond_hi).value else {
                     return None;
                 };
                 if self.declaration(lp.span) != Some(lo_name.span)

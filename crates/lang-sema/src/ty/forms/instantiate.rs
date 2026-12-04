@@ -35,7 +35,10 @@ impl Checker<'_> {
             )
         });
         let prev_domain = env.allow_domain;
-        if !is_type_fn {
+        let prev_phase = env.phase;
+        if is_type_fn {
+            env.phase = Phase::TypeEval;
+        } else {
             env.allow_domain = false;
         }
         let mut values = Vec::new();
@@ -63,6 +66,7 @@ impl Checker<'_> {
             values.push(value);
         }
         env.allow_domain = prev_domain;
+        env.phase = prev_phase;
         (values, local)
     }
 

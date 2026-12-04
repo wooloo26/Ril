@@ -1880,6 +1880,25 @@ impl Dbm {
         }
     }
 
+    fn same_container_atom(a: &Atom, b: &Atom) -> bool {
+        if a == b {
+            return true;
+        }
+        fn strip_inner(p: &Place) -> (DefinitionId, &[String]) {
+            let mut path = p.path.as_slice();
+            while let Some((last, rest)) = path.split_last()
+                && last == "#inner"
+            {
+                path = rest;
+            }
+            (p.root, path)
+        }
+        match (a, b) {
+            (Atom::Val(pa), Atom::Val(pb)) => strip_inner(pa) == strip_inner(pb),
+            _ => false,
+        }
+    }
+
     pub(super) fn add_contains(&mut self, container: Atom, key: Atom) {
         if self.unsat {
             return;
@@ -1887,7 +1906,7 @@ impl Dbm {
         if self
             .not_contains
             .iter()
-            .any(|(c, k)| c == &container && self.atom_same_key(k, &key))
+            .any(|(c, k)| Self::same_container_atom(c, &container) && self.atom_same_key(k, &key))
         {
             self.unsat = true;
             return;
@@ -1908,7 +1927,7 @@ impl Dbm {
         if self
             .contains
             .iter()
-            .any(|(c, k)| c == &container && self.atom_same_key(k, &key))
+            .any(|(c, k)| Self::same_container_atom(c, &container) && self.atom_same_key(k, &key))
         {
             self.unsat = true;
             return;
@@ -1922,7 +1941,7 @@ impl Dbm {
         }
         self.contains
             .iter()
-            .any(|(c, k)| c == container && self.atom_same_key(k, key))
+            .any(|(c, k)| Self::same_container_atom(c, container) && self.atom_same_key(k, key))
     }
 
     pub(super) fn entails_not_contains(&self, container: &Atom, key: &Atom) -> bool {
@@ -1934,7 +1953,7 @@ impl Dbm {
         }
         self.not_contains
             .iter()
-            .any(|(c, k)| c == container && self.atom_same_key(k, key))
+            .any(|(c, k)| Self::same_container_atom(c, container) && self.atom_same_key(k, key))
     }
 
     /// Sound update after `m[k] = v` / `Map::insert` / `Set::insert`.
@@ -1953,7 +1972,8 @@ impl Dbm {
             .not_contains
             .iter()
             .filter(|(c, k)| {
-                c != container || key.is_some_and(|ins| self.atom_distinct_key(k, ins))
+                !Self::same_container_atom(c, container)
+                    || key.is_some_and(|ins| self.atom_distinct_key(k, ins))
             })
             .cloned()
             .collect();
@@ -1979,7 +1999,8 @@ impl Dbm {
             .contains
             .iter()
             .filter(|(c, k)| {
-                c != container || key.is_some_and(|rem| self.atom_distinct_key(k, rem))
+                !Self::same_container_atom(c, container)
+                    || key.is_some_and(|rem| self.atom_distinct_key(k, rem))
             })
             .cloned()
             .collect();
@@ -1990,7 +2011,8 @@ impl Dbm {
     }
 
     pub(super) fn invalidate_container_clear(&mut self, container: &Atom) {
-        self.contains.retain(|(c, _)| c != container);
+        self.contains
+            .retain(|(c, _)| !Self::same_container_atom(c, container));
     }
 
     pub(super) fn copy_container_membership(&mut self, dst: &Atom, src: &Atom) {
@@ -2000,7 +2022,7 @@ impl Dbm {
         let new_in: Vec<Atom> = self
             .contains
             .iter()
-            .filter(|(c, _)| c == src)
+            .filter(|(c, _)| Self::same_container_atom(c, src))
             .map(|(_, k)| k.clone())
             .collect();
         let new_out: Vec<Atom> = self

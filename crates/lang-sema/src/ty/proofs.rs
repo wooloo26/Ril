@@ -4657,32 +4657,36 @@ impl Checker<'_> {
                 }
             },
             Expr::Call { callee, args } => {
+                if let Some(proofs) = env.refinements.call_proofs.get(&expr) {
+                    for cp in proofs {
+                        if cp.is_payload || !cp.pred.mentions_subject_as_bool() {
+                            continue;
+                        }
+                        let p_true = cp.pred.subst_subject_bool(true);
+                        let p_false = cp.pred.subst_subject_bool(false);
+                        if p_true != ProofPred::True
+                            && p_false == p_true.negate()
+                            && let Some(pred) = p_true.map_atoms(&mut |ra| match ra {
+                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                _ => None,
+                            })
+                        {
+                            return Some(pred);
+                        }
+                    }
+                }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
+                    && let [k_arg, c_arg] = args.as_slice()
+                    && let Some(c_place) = self.resolve_place(env, c_arg.value)
+                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                        && let [k_arg, c_arg] = args.as_slice()
-                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
-                    {
-                        return Some(ProofPred::Contains {
-                            container: Atom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
-                    }
-                    if (self.hir.intrinsic(id) == Some(Intrinsic::MapContains)
-                        || self.is_set_stdlib_callee(id, "contains"))
-                        && let [c_arg, k_arg] = args.as_slice()
-                        && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                        && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
-                    {
-                        return Some(ProofPred::Contains {
-                            container: Atom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
-                    }
+                    return Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    });
                 }
                 None
             }
