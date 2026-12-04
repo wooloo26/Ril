@@ -937,7 +937,7 @@ impl Checker<'_> {
             }
             Expr::Path(_) => {
                 if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, test)
-                    && intr == Intrinsic::HasKey
+                    && intr == Intrinsic::KeyIn
                     && let [k_arg, c_arg] = val_args.as_slice()
                     && let Some(c_place) = self.resolve_place(env, *c_arg)
                     && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
@@ -1033,7 +1033,7 @@ impl Checker<'_> {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
+                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
                         && let [k_arg, c_arg] = args.as_slice()
                         && let Some(c_place) = self.resolve_place(env, c_arg.value)
                         && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)

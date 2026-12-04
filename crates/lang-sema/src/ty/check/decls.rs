@@ -144,6 +144,13 @@ impl Checker<'_> {
         local.mode_scope = Some(call.has_via_inputs() || env.mode_scope == Some(true));
         let span = fun.name.span;
         if fun.is_meta {
+            if call.result.contains_type_fn() {
+                self.error(
+                    Code::E0810,
+                    span,
+                    "type function type 'type(...) -> ...' is only valid in the static type layer",
+                );
+            }
             if call.result.contains_type_value() {
                 self.error(Code::E0812, span, "meta fn cannot return a type value");
             }
@@ -163,6 +170,12 @@ impl Checker<'_> {
             {
                 self.error(Code::E0813, span, "meta fn must be pure");
             }
+        } else if call.result.contains_type_fn() {
+            self.error(
+                Code::E0810,
+                span,
+                "type function type 'type(...) -> ...' is only valid in the static type layer",
+            );
         } else if call.result.contains_type_value() {
             self.error(
                 Code::E0816,
@@ -786,7 +799,15 @@ impl Checker<'_> {
                         );
                     }
                 }
-                if inferred.contains_type_value() && (*is_meta || local.phase == Phase::Runtime) {
+                if inferred.contains_type_fn() && (*is_meta || local.phase == Phase::Runtime) {
+                    self.error(
+                        Code::E0810,
+                        node.span,
+                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                    );
+                } else if inferred.contains_type_value()
+                    && (*is_meta || local.phase == Phase::Runtime)
+                {
                     self.error(
                         Code::E0816,
                         node.span,

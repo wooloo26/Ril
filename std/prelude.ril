@@ -4,6 +4,7 @@
 pub use std/array
 pub use std/bytes
 pub use std/core::(
+    And,
     AtLeast,
     AtLeastLen,
     AtMost,
@@ -13,8 +14,10 @@ pub use std/core::(
     Derived,
     Err,
     Finite,
+    IffIn,
     In,
     InBounds,
+    InElem,
     KeyType,
     Len,
     LenEq,
@@ -26,8 +29,10 @@ pub use std/core::(
     NonZero,
     NonZeroF,
     None,
+    Not,
     Ok,
     Option,
+    Or,
     Orderable,
     Ordering,
     Positive,

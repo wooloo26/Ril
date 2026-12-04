@@ -66,6 +66,12 @@ pub enum ValueUnionMember {
     },
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProofAstArg {
+    Expr(lang_syntax::syntax::ExprId),
+    TypeFnRef(DefinitionId),
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BoolSingletonPred {
     Has {
@@ -74,7 +80,7 @@ pub enum BoolSingletonPred {
     },
     Named {
         tf_id: DefinitionId,
-        value_args: Vec<Option<lang_syntax::syntax::ExprId>>,
+        value_args: Vec<Option<ProofAstArg>>,
     },
     Expr(lang_syntax::syntax::ExprId),
 }
@@ -100,7 +106,7 @@ pub enum TypeRefinement {
     NamedGuard {
         tf_id: DefinitionId,
         file: lang_source::span::FileId,
-        value_args: Vec<Option<lang_syntax::syntax::ExprId>>,
+        value_args: Vec<Option<ProofAstArg>>,
         span: Span,
     },
     ExprGuard {
@@ -155,6 +161,7 @@ pub enum Ty {
     Array(Box<Member>),
     Map(Box<Ty>, Box<Member>),
     Callable(Arc<Callable>),
+    TypeFn { params: Vec<Ty>, result: Box<Ty> },
     TypeValue(Option<Box<Ty>>),
     Domain(Vec<Ty>),
     Draft(Box<Ty>),
@@ -273,6 +280,10 @@ impl Ty {
                 Self::Callable(Arc::new(erased))
             }
             Self::Draft(inner) => Self::Draft(Box::new(inner.erased_base())),
+            Self::TypeFn { params, result } => Self::TypeFn {
+                params: params.iter().map(Self::erased_base).collect(),
+                result: Box::new(result.erased_base()),
+            },
             Self::TypeValue(inner) => {
                 Self::TypeValue(inner.as_ref().map(|t| Box::new(t.erased_base())))
             }
@@ -376,6 +387,32 @@ impl Ty {
             Self::Callable(sig) => {
                 sig.result.contains_type_value()
                     || sig.parameters.iter().any(|p| p.ty.contains_type_value())
+            }
+            Self::TypeFn { params, result } => {
+                result.contains_type_value() || params.iter().any(Self::contains_type_value)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn contains_type_fn(&self) -> bool {
+        match self {
+            Self::TypeFn { .. } => true,
+            Self::Refined(base, _) => base.contains_type_fn(),
+            Self::Array(item) => item.ty.contains_type_fn(),
+            Self::Map(key, item) => key.contains_type_fn() || item.ty.contains_type_fn(),
+            Self::Tuple(items) => items.iter().any(|m| m.ty.contains_type_fn()),
+            Self::Record(items, _) => items.values().any(|m| m.ty.contains_type_fn()),
+            Self::Projection(inner, _) | Self::Draft(inner) => inner.contains_type_fn(),
+            Self::TypeValue(Some(inner)) => inner.contains_type_fn(),
+            Self::Domain(items) => items.iter().any(Self::contains_type_fn),
+            Self::Adt(adt) => adt
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, GenericValue::Type(ty) if ty.contains_type_fn())),
+            Self::Callable(sig) => {
+                sig.result.contains_type_fn()
+                    || sig.parameters.iter().any(|p| p.ty.contains_type_fn())
             }
             _ => false,
         }
@@ -1378,6 +1415,14 @@ impl fmt::Display for Display<'_> {
                     },
                 )?;
                 write!(f, "{}", show(&call.result))
+            }
+            Ty::TypeFn { params, result } => {
+                f.write_str("type(")?;
+                for (index, p) in params.iter().enumerate() {
+                    comma(f, index)?;
+                    write!(f, "{}", show(p))?;
+                }
+                write!(f, ") -> {}", show(result))
             }
             Ty::TypeValue(Some(ty)) => write!(f, "Type<{}>", show(ty)),
             Ty::TypeValue(None) => f.write_str("Type"),

@@ -627,6 +627,7 @@ impl Parser<'_> {
                 Type::Callable(Box::new(self.signature(false, true, true)?))
             }
             "ctl" if pattern => self.callable_pattern(true)?,
+            "type" => self.type_fn_type(pattern)?,
             "<" if !pattern => {
                 self.open("<", ">", Layout::List)?;
                 let value = self.expression(
@@ -728,6 +729,35 @@ impl Parser<'_> {
         Ok(ty)
     }
 
+    fn type_fn_type(&mut self, pattern: bool) -> Result<Type> {
+        self.bump(); // consume `type`
+        self.open("(", ")", Layout::List)?;
+        self.skip_lines();
+        let mut any_params = false;
+        let mut params = Vec::new();
+        if pattern && self.eat("..") {
+            any_params = true;
+            self.skip_lines();
+        } else {
+            while !self.at_end(")") {
+                params.push(self.type_expr(pattern)?);
+                self.skip_lines();
+                if !self.eat(",") {
+                    break;
+                }
+                self.skip_lines();
+            }
+        }
+        self.close(")")?;
+        self.require("->")?;
+        let result = self.type_expr(pattern)?;
+        Ok(Type::TypeFn {
+            any_params,
+            params,
+            result,
+        })
+    }
+
     fn paren_type_or_static_expr(&mut self, pattern: bool) -> Result<Type> {
         self.open("(", ")", Layout::List)?;
         self.skip_lines();
@@ -761,7 +791,8 @@ impl Parser<'_> {
                         has_comma = true;
                         break;
                     }
-                    "|" | "|>" | ".." | "..=" | "->" | "fn" | "ctl" | "?" | "??" | "typeof" => {
+                    "|" | "|>" | ".." | "..=" | "->" | "fn" | "ctl" | "type" | "?" | "??"
+                    | "typeof" => {
                         has_type_only = true;
                     }
                     "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "==" | "!=" | "<=" | ">="

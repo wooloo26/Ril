@@ -1427,6 +1427,12 @@ impl Walk<'_> {
                 self.signature(signature);
                 self.frames.pop();
             }
+            Type::TypeFn { params, result, .. } => {
+                for &param in params {
+                    self.ty(param);
+                }
+                self.ty(*result);
+            }
             Type::Unquote(expr) | Type::TypeOf(expr) => self.expr(*expr),
             Type::Project { base, field } => {
                 self.ty(*base);
@@ -1665,6 +1671,12 @@ impl Walk<'_> {
                 if let Some(FieldTail::Named(name)) = tail {
                     self.bind_type_pattern_name(name, alias, seen);
                 }
+            }
+            Type::TypeFn { params, result, .. } => {
+                for &ty in params {
+                    self.ty_pattern(ty, alias, seen);
+                }
+                self.ty_pattern(*result, alias, seen);
             }
             Type::CallablePattern {
                 params,

@@ -315,7 +315,7 @@ pub(super) enum Phase {
 pub(super) struct PendingClosureParamProof {
     pub(super) cb_param_idx: usize,
     pub(super) tf_id: DefinitionId,
-    pub(super) extra: Vec<Option<syntax::ExprId>>,
+    pub(super) extra: Vec<Option<super::ProofAstArg>>,
     pub(super) def_file: FileId,
     pub(super) formal_to_caller: HashMap<DefinitionId, syntax::ExprId>,
 }
@@ -1044,6 +1044,7 @@ impl<'a> Checker<'a> {
             | Ty::Bytes
             | Ty::Never
             | Ty::Callable(_)
+            | Ty::TypeFn { .. }
             | Ty::Draft(_)
             | Ty::TypeValue(_)
             | Ty::Domain(_) => Some(false),
@@ -1266,6 +1267,7 @@ impl<'a> Checker<'a> {
                 body_ok
             }
             Ty::Callable(_)
+            | Ty::TypeFn { .. }
             | Ty::Draft(_)
             | Ty::Param(_)
             | Ty::Domain(_)
@@ -1450,6 +1452,20 @@ impl<'a> Checker<'a> {
                     })
             }
             (Ty::Callable(a), Ty::Callable(b)) => self.callable_fits(env, a, b),
+            (
+                Ty::TypeFn {
+                    params: ap,
+                    result: ar,
+                },
+                Ty::TypeFn {
+                    params: ep,
+                    result: er,
+                },
+            ) => {
+                ap.len() == ep.len()
+                    && ap.iter().zip(ep).all(|(a, e)| self.fits(env, e, a))
+                    && self.fits(env, ar, er)
+            }
             (Ty::Adt(a), Ty::Adt(b)) if a.definition == b.definition => {
                 let covariant = matches!(
                     self.hir.std_type(a.definition),
@@ -1550,6 +1566,20 @@ impl<'a> Checker<'a> {
                         .all(|(k, xv)| y.get(k).is_some_and(|yv| self.member_equiv(env, xv, yv)))
             }
             (Ty::Callable(x), Ty::Callable(y)) => self.callable_equiv(env, x, y),
+            (
+                Ty::TypeFn {
+                    params: xp,
+                    result: xr,
+                },
+                Ty::TypeFn {
+                    params: yp,
+                    result: yr,
+                },
+            ) => {
+                xp.len() == yp.len()
+                    && xp.iter().zip(yp).all(|(a, b)| self.equiv(env, a, b))
+                    && self.equiv(env, xr, yr)
+            }
             (Ty::Adt(x), Ty::Adt(y)) if x.definition == y.definition => {
                 x.arguments.len() == y.arguments.len()
                     && x.arguments
@@ -2035,6 +2065,10 @@ pub(super) fn transform(ty: &Ty, f: &mut impl FnMut(&Ty) -> Option<Ty>) -> Ty {
         Ty::Draft(ty) => Ty::Draft(wrap(ty, f)),
         Ty::Projection(ty, key) => Ty::Projection(wrap(ty, f), *key),
         Ty::TypeValue(Some(ty)) => Ty::TypeValue(Some(wrap(ty, f))),
+        Ty::TypeFn { params, result } => Ty::TypeFn {
+            params: params.iter().map(|p| transform(p, f)).collect(),
+            result: wrap(result, f),
+        },
         Ty::Domain(items) => Ty::Domain(items.iter().map(|ty| transform(ty, f)).collect()),
         Ty::Refined(base, refs) => Ty::Refined(wrap(base, f), refs.clone()),
         Ty::Callable(call) => Ty::Callable(Arc::new(Callable {

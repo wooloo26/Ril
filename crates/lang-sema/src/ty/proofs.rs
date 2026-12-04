@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    GenericValue, Ty, Value,
+    GenericValue, ProofAstArg, Ty, Value,
     check::{Checker, Env, Phase},
     dbm::{
         Atom, Dbm, FloatConstraint, KeyConst, Place, ProofAtom, ProofPlace, ProofPred, preds_entail,
@@ -525,6 +525,13 @@ pub(in crate::ty) enum TfLocal {
     Lin(LinExpr<ProofAtom>),
     Pred(ProofPred<ProofAtom>),
     Const(KeyConst),
+    Range {
+        lo: Option<Box<TfLocal>>,
+        hi: Option<Box<TfLocal>>,
+        inclusive: bool,
+        is_float: bool,
+    },
+    TypeFnRef(DefinitionId),
 }
 
 /// An argument supplied to a static proof during instantiation.
@@ -536,12 +543,508 @@ pub(super) enum ProofArgVal {
     TupleExprs(Vec<ExprId>),
     Const(i128),
     KeyConst(KeyConst),
+    Range {
+        lo: Option<Box<ProofArgVal>>,
+        hi: Option<Box<ProofArgVal>>,
+        inclusive: bool,
+        is_float: bool,
+    },
+    TypeFnRef(DefinitionId),
+}
+
+pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
+    match opt {
+        Some(ProofAstArg::Expr(e)) => ProofArgVal::Expr(e),
+        Some(ProofAstArg::TypeFnRef(id)) => ProofArgVal::TypeFnRef(id),
+        None => ProofArgVal::Const(0),
+    }
+}
+
+fn lower_range_pred(
+    subject: &TfLocal,
+    lo: Option<&TfLocal>,
+    hi: Option<&TfLocal>,
+    inclusive: bool,
+    is_float: bool,
+    span: Span,
+) -> Result<ProofPred<ProofAtom>, LowerError> {
+    let treat_as_float = is_float
+        || matches!(subject, TfLocal::FloatPlace(_))
+        || matches!(
+            lo,
+            Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+        )
+        || matches!(
+            hi,
+            Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+        );
+    if treat_as_float {
+        let to_atom = |v: &TfLocal| -> Option<ProofAtom> {
+            match v {
+                TfLocal::Place(p) | TfLocal::FloatPlace(p) => Some(ProofAtom::Val(p.clone())),
+                TfLocal::Const(kc) => Some(ProofAtom::Const(kc.clone())),
+                _ => None,
+            }
+        };
+        let subj_atom = to_atom(subject).ok_or(LowerError {
+            span,
+            reason: "float range subject is outside the decidable proof fragment",
+        })?;
+        let mut parts = vec![ProofPred::FloatBound {
+            atom: subj_atom.clone(),
+            constraint: FloatConstraint::Finite,
+            rhs: None,
+            negated: false,
+        }];
+        if let Some(lo_v) = lo {
+            let lo_atom = to_atom(lo_v).ok_or(LowerError {
+                span,
+                reason: "float range lower bound is outside the decidable proof fragment",
+            })?;
+            parts.push(ProofPred::FloatBound {
+                atom: subj_atom.clone(),
+                constraint: FloatConstraint::Ge,
+                rhs: Some(lo_atom),
+                negated: false,
+            });
+        }
+        if let Some(hi_v) = hi {
+            let hi_atom = to_atom(hi_v).ok_or(LowerError {
+                span,
+                reason: "float range upper bound is outside the decidable proof fragment",
+            })?;
+            parts.push(ProofPred::FloatBound {
+                atom: subj_atom,
+                constraint: if inclusive {
+                    FloatConstraint::Le
+                } else {
+                    FloatConstraint::Lt
+                },
+                rhs: Some(hi_atom),
+                negated: false,
+            });
+        }
+        return Ok(ProofPred::and(parts));
+    }
+    let to_lin = |v: &TfLocal| -> Option<LinExpr<ProofAtom>> {
+        match v {
+            TfLocal::Place(p) => Some(LinExpr::Pos {
+                atom: ProofAtom::Val(p.clone()),
+                offset: 0,
+            }),
+            TfLocal::Lin(l) => Some(l.clone()),
+            TfLocal::Const(KeyConst::Int(c)) => Some(LinExpr::Const(*c)),
+            _ => None,
+        }
+    };
+    let subj_lin = to_lin(subject).ok_or(LowerError {
+        span,
+        reason: "integer range subject is outside the decidable proof fragment",
+    })?;
+    let mut parts = Vec::new();
+    if let Some(lo_v) = lo {
+        let lo_lin = to_lin(lo_v).ok_or(LowerError {
+            span,
+            reason: "integer range lower bound is outside the decidable proof fragment",
+        })?;
+        parts.push(
+            LinExpr::compare(">=", subj_lin.clone(), lo_lin).ok_or(LowerError {
+                span,
+                reason: "non-linear range comparison",
+            })?,
+        );
+    }
+    if let Some(hi_v) = hi {
+        let hi_lin = to_lin(hi_v).ok_or(LowerError {
+            span,
+            reason: "integer range upper bound is outside the decidable proof fragment",
+        })?;
+        let op = if inclusive { "<=" } else { "<" };
+        parts.push(LinExpr::compare(op, subj_lin, hi_lin).ok_or(LowerError {
+            span,
+            reason: "non-linear range comparison",
+        })?);
+    }
+    Ok(ProofPred::and(parts))
 }
 
 impl Checker<'_> {
     // -------------------------------------------------------------------------
     // 1. Type-Function AST -> NNF ProofPred Lowering (cached per DefinitionId)
     // -------------------------------------------------------------------------
+
+    pub(crate) fn tf_needs_call_specialization(&self, tf_id: DefinitionId) -> bool {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return false;
+        };
+        let TypeDefinition::Function(params, body) = &decl.definition else {
+            return false;
+        };
+        let has_tf_param = params.iter().any(|p| {
+            p.bound
+                .iter()
+                .any(|&b| matches!(self.ast(file).ty(b).value, Type::TypeFn { .. }))
+        });
+        if has_tf_param {
+            return true;
+        }
+        self.expr_needs_tf_specialization(file, *body)
+    }
+
+    fn expr_needs_tf_specialization(&self, file: FileId, expr: ExprId) -> bool {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            Expr::Match { value, arms, .. } => {
+                matches!(ast.expr(*value).value, Expr::Quote(_))
+                    || self.expr_needs_tf_specialization(file, *value)
+                    || arms
+                        .iter()
+                        .any(|a| self.expr_needs_tf_specialization(file, a.body))
+            }
+            Expr::Path(path) => {
+                if path
+                    .segments
+                    .last()
+                    .is_some_and(|s| !s.arguments.is_empty())
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.definition(id).kind != lang_hir::DefinitionKind::Type
+                {
+                    return true;
+                }
+                false
+            }
+            Expr::Block { statements, .. } => {
+                statements.iter().any(|&s| match &ast.stmt(s).value.kind {
+                    StmtKind::Expr(e) => self.expr_needs_tf_specialization(file, *e),
+                    StmtKind::Binding { value: Some(e), .. } => {
+                        self.expr_needs_tf_specialization(file, *e)
+                    }
+                    _ => false,
+                })
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                condition
+                    .as_single_expr()
+                    .is_some_and(|c| self.expr_needs_tf_specialization(file, c))
+                    || self.expr_needs_tf_specialization(file, *yes)
+                    || no.is_some_and(|n| self.expr_needs_tf_specialization(file, n))
+            }
+            Expr::Unary { value, .. } => self.expr_needs_tf_specialization(file, *value),
+            Expr::Binary { left, right, .. } => {
+                self.expr_needs_tf_specialization(file, *left)
+                    || self.expr_needs_tf_specialization(file, *right)
+            }
+            _ => false,
+        }
+    }
+
+    fn proof_arg_is_f64(&self, env: &Env, arg: &ProofArgVal) -> bool {
+        match arg {
+            ProofArgVal::Expr(e) => self
+                .types
+                .get(&self.ast(env.file).expr(*e).span)
+                .is_some_and(|t| t.erased_base() == Ty::F64),
+            ProofArgVal::Place(p) => {
+                p.path.is_empty()
+                    && self
+                        .bindings
+                        .get(&p.root)
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+            }
+            ProofArgVal::KeyConst(KeyConst::F64(_)) => true,
+            _ => false,
+        }
+    }
+
+    pub(super) fn lower_and_instantiate_proof(
+        &mut self,
+        env: &Env,
+        dbm: &mut Dbm,
+        tf_id: DefinitionId,
+        arg_vals: &[ProofArgVal],
+    ) -> Result<Option<ProofPred<Atom>>, LowerError> {
+        if !self.tf_needs_call_specialization(tf_id) {
+            let lowered = self.lower_type_fn(tf_id)?;
+            return Ok(self.instantiate_proof_pred(env, dbm, &lowered.pred, arg_vals));
+        }
+        let mut extended = arg_vals.to_vec();
+        let mut tf_args = Vec::with_capacity(arg_vals.len());
+        let subject_is_f64 = arg_vals
+            .first()
+            .is_some_and(|a| self.proof_arg_is_f64(env, a));
+        for (idx, arg) in arg_vals.iter().enumerate() {
+            match arg {
+                ProofArgVal::TypeFnRef(pred_id) => {
+                    tf_args.push(TfLocal::TypeFnRef(*pred_id));
+                }
+                ProofArgVal::Range {
+                    lo,
+                    hi,
+                    inclusive,
+                    is_float,
+                } => {
+                    let treat_float = *is_float || subject_is_f64;
+                    let lo_tf = lo.as_deref().map(|v| {
+                        let slot = extended.len();
+                        extended.push(v.clone());
+                        let place = ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        };
+                        Box::new(if treat_float {
+                            TfLocal::FloatPlace(place)
+                        } else {
+                            TfLocal::Place(place)
+                        })
+                    });
+                    let hi_tf = hi.as_deref().map(|v| {
+                        let slot = extended.len();
+                        extended.push(v.clone());
+                        let place = ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        };
+                        Box::new(if treat_float {
+                            TfLocal::FloatPlace(place)
+                        } else {
+                            TfLocal::Place(place)
+                        })
+                    });
+                    tf_args.push(TfLocal::Range {
+                        lo: lo_tf,
+                        hi: hi_tf,
+                        inclusive: *inclusive,
+                        is_float: treat_float,
+                    });
+                }
+                ProofArgVal::Expr(e)
+                    if let Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = self.ast(env.file).expr(*e).value =>
+                {
+                    let treat_float = subject_is_f64
+                        || start.into_iter().chain(end).any(|b| {
+                            self.types
+                                .get(&self.ast(env.file).expr(b).span)
+                                .is_some_and(|t| t.erased_base() == Ty::F64)
+                        });
+                    let lo_tf = start.map(|lo_e| {
+                        let slot = extended.len();
+                        extended.push(ProofArgVal::Expr(lo_e));
+                        let place = ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        };
+                        Box::new(if treat_float {
+                            TfLocal::FloatPlace(place)
+                        } else {
+                            TfLocal::Place(place)
+                        })
+                    });
+                    let hi_tf = end.map(|hi_e| {
+                        let slot = extended.len();
+                        extended.push(ProofArgVal::Expr(hi_e));
+                        let place = ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        };
+                        Box::new(if treat_float {
+                            TfLocal::FloatPlace(place)
+                        } else {
+                            TfLocal::Place(place)
+                        })
+                    });
+                    tf_args.push(TfLocal::Range {
+                        lo: lo_tf,
+                        hi: hi_tf,
+                        inclusive,
+                        is_float: treat_float,
+                    });
+                }
+                _ => {
+                    let place = ProofPlace {
+                        param_idx: idx,
+                        path: Vec::new(),
+                        is_entry: false,
+                    };
+                    if self.proof_arg_is_f64(env, arg) {
+                        tf_args.push(TfLocal::FloatPlace(place));
+                    } else {
+                        tf_args.push(TfLocal::Place(place));
+                    }
+                }
+            }
+        }
+        let mut stack = HashSet::new();
+        let pred = self.lower_type_fn_with_tf_args(tf_id, &tf_args, &mut stack)?;
+        Ok(self.instantiate_proof_pred(env, dbm, &pred, &extended))
+    }
+
+    pub(crate) fn lower_type_fn_with_tf_args(
+        &mut self,
+        tf_id: DefinitionId,
+        tf_args: &[TfLocal],
+        stack: &mut HashSet<DefinitionId>,
+    ) -> Result<ProofPred<ProofAtom>, LowerError> {
+        let span = self.hir.definition(tf_id).name.span;
+        if !self.tf_needs_call_specialization(tf_id) {
+            let lowered = if stack.is_empty() {
+                self.lower_type_fn(tf_id)?
+            } else {
+                self.lower_type_fn_inner(tf_id, stack)?
+            };
+            return substitute_tf_pred(&lowered.pred, tf_args).ok_or(LowerError {
+                span,
+                reason: "could not substitute arguments into proof type function",
+            });
+        }
+        if !stack.insert(tf_id) {
+            return Err(LowerError {
+                span,
+                reason: "recursive type function cannot be lowered to a symbolic runtime proof",
+            });
+        }
+        let result = (|| {
+            let def = self.hir.definition(tf_id);
+            let Some(stmt) = def.stmt else {
+                return Err(LowerError {
+                    span,
+                    reason: "type function has no body",
+                });
+            };
+            let file = def.name.span.file;
+            let scope = def.scope;
+            let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+                return Err(LowerError {
+                    span,
+                    reason: "expected a type function declaration",
+                });
+            };
+            let TypeDefinition::Function(params, body) = &decl.definition else {
+                return Err(LowerError {
+                    span,
+                    reason: "expected a type function",
+                });
+            };
+            let params = params.clone();
+            let body = *body;
+            let (_, Some(subject), trailing) = partition_type_fn_params(&params) else {
+                return Err(LowerError {
+                    span,
+                    reason: "proof type function requires a value subject parameter",
+                });
+            };
+            let mut value_params: Vec<&syntax::GenericParam> =
+                Vec::with_capacity(1 + trailing.len());
+            value_params.push(subject);
+            value_params.extend(trailing.iter());
+
+            let mut locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
+            let mut type_bindings: HashMap<DefinitionId, Ty> = HashMap::new();
+            let def_env = Env::new(file, scope);
+            for (idx, vp) in value_params.iter().enumerate() {
+                let Some(arg) = tf_args.get(idx) else {
+                    return Err(LowerError {
+                        span,
+                        reason: "missing argument for higher-order proof type function",
+                    });
+                };
+                if let Some(id) = self.resolve(vp.name.span) {
+                    let is_bool = vp.bound.first().is_some_and(|&ty_id| {
+                        matches!(
+                            &self.ast(file).ty(ty_id).value,
+                            Type::Named(path)
+                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "bool")
+                        )
+                    });
+                    let is_f64 = vp.bound.first().is_some_and(|&ty_id| {
+                        matches!(
+                            &self.ast(file).ty(ty_id).value,
+                            Type::Named(path)
+                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "f64")
+                        )
+                    });
+                    let bound_local = match arg {
+                        TfLocal::Place(p) if is_bool => TfLocal::Pred(ProofPred::Bool {
+                            atom: ProofAtom::Val(p.clone()),
+                            negated: false,
+                        }),
+                        TfLocal::Place(p) if is_f64 => TfLocal::FloatPlace(p.clone()),
+                        other => other.clone(),
+                    };
+                    locals.insert(id, bound_local);
+                }
+                if let Some(&ty_id) = vp.bound.first()
+                    && let Type::Named(path) = &self.ast(file).ty(ty_id).value
+                    && let Some(tp_id) = self.resolve(path.span)
+                    && self.hir.definition(tp_id).kind == lang_hir::DefinitionKind::Generic
+                {
+                    let deduced = match arg {
+                        TfLocal::Range { is_float, .. } => Ty::TypeFn {
+                            params: vec![if *is_float { Ty::F64 } else { Ty::Int }],
+                            result: Box::new(Ty::Bool),
+                        },
+                        TfLocal::TypeFnRef(pred_id) => self
+                            .type_fn_as_value_ty(&def_env, *pred_id)
+                            .unwrap_or(Ty::TypeFn {
+                                params: vec![Ty::Unknown],
+                                result: Box::new(Ty::Bool),
+                            }),
+                        _ => Ty::Unknown,
+                    };
+                    type_bindings.insert(tp_id, deduced);
+                }
+            }
+
+            let mut conjuncts = Vec::new();
+            for (idx, vp) in value_params.iter().enumerate() {
+                for guard_path in &vp.guards {
+                    if let Some(sub_id) = self.resolve(guard_path.span)
+                        && let Some(subj_local) = tf_args.get(idx)
+                    {
+                        let mut extra_places: Vec<TfLocal> = vec![subj_local.clone()];
+                        if let Some(seg) = guard_path.segments.last() {
+                            for arg in &seg.arguments {
+                                if let Some(val) = self.lower_tf_generic_arg(
+                                    file,
+                                    arg,
+                                    &locals,
+                                    &type_bindings,
+                                    stack,
+                                )? {
+                                    extra_places.push(val);
+                                }
+                            }
+                        }
+                        conjuncts.push(self.lower_type_fn_with_tf_args(
+                            sub_id,
+                            &extra_places,
+                            stack,
+                        )?);
+                    }
+                }
+            }
+            let body_pred =
+                self.lower_tf_body_with_types(file, body, &locals, &type_bindings, stack)?;
+            conjuncts.push(body_pred);
+            Ok(ProofPred::and(conjuncts))
+        })();
+        stack.remove(&tf_id);
+        result
+    }
 
     pub(crate) fn lower_type_fn(
         &mut self,
@@ -714,7 +1217,7 @@ impl Checker<'_> {
             if let TypeDefinition::BuiltinFunction(params, _) = &decl.definition {
                 let param_count = params.iter().filter(|p| !p.bound.is_empty()).count();
                 let pred = match self.hir.intrinsic(tf_id) {
-                    Some(Intrinsic::HasKey) if param_count >= 2 => ProofPred::Contains {
+                    Some(Intrinsic::KeyIn) if param_count >= 2 => ProofPred::Contains {
                         container: ProofAtom::Val(ProofPlace {
                             param_idx: 1,
                             path: Vec::new(),
@@ -797,11 +1300,11 @@ impl Checker<'_> {
             }
 
             // Conjoin any `|>` static checks attached directly to the TF's own value parameters.
+            let empty_types = HashMap::new();
             let mut conjuncts = Vec::new();
             for (idx, vp) in value_params.iter().enumerate() {
                 for guard_path in &vp.guards {
                     if let Some(sub_id) = self.resolve(guard_path.span) {
-                        let sub_lowered = self.lower_type_fn_inner(sub_id, stack)?;
                         let mut extra_places: Vec<TfLocal> = Vec::new();
                         extra_places.push(TfLocal::Place(ProofPlace {
                             param_idx: idx,
@@ -810,23 +1313,28 @@ impl Checker<'_> {
                         }));
                         if let Some(seg) = guard_path.segments.last() {
                             for arg in &seg.arguments {
-                                if let syntax::GenericArg::Value(expr) = arg {
-                                    extra_places
-                                        .push(self.lower_tf_arg(file, *expr, &locals, stack)?);
+                                if let Some(val) = self.lower_tf_generic_arg(
+                                    file,
+                                    arg,
+                                    &locals,
+                                    &empty_types,
+                                    stack,
+                                )? {
+                                    extra_places.push(val);
                                 }
                             }
                         }
-                        let substituted = substitute_tf_pred(&sub_lowered.pred, &extra_places)
-                            .ok_or(LowerError {
-                                span: guard_path.span,
-                                reason: "could not substitute nested proof constraint",
-                            })?;
-                        conjuncts.push(substituted);
+                        conjuncts.push(self.lower_type_fn_with_tf_args(
+                            sub_id,
+                            &extra_places,
+                            stack,
+                        )?);
                     }
                 }
             }
 
-            let body_pred = self.lower_tf_body(file, body, &locals, stack)?;
+            let body_pred =
+                self.lower_tf_body_with_types(file, body, &locals, &empty_types, stack)?;
             conjuncts.push(body_pred);
             Ok(LoweredTypeFn {
                 pred: ProofPred::and(conjuncts),
@@ -837,11 +1345,12 @@ impl Checker<'_> {
         result
     }
 
-    fn lower_tf_body(
+    fn lower_tf_body_with_types(
         &mut self,
         file: FileId,
         expr: ExprId,
         locals: &HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
         stack: &mut HashSet<DefinitionId>,
     ) -> Result<ProofPred<ProofAtom>, LowerError> {
         let ast = self.ast(file);
@@ -870,12 +1379,24 @@ impl Checker<'_> {
                                 });
                             };
                             if let Some(id) = self.resolve(name.span) {
-                                let val = self.lower_tf_arg(file, *rhs, &local_env, stack)?;
+                                let val = self.lower_tf_arg_with_types(
+                                    file,
+                                    *rhs,
+                                    &local_env,
+                                    type_bindings,
+                                    stack,
+                                )?;
                                 local_env.insert(id, val);
                             }
                         }
                         StmtKind::Expr(e) if is_last => {
-                            tail_pred = Some(self.lower_tf_body(file, *e, &local_env, stack)?);
+                            tail_pred = Some(self.lower_tf_body_with_types(
+                                file,
+                                *e,
+                                &local_env,
+                                type_bindings,
+                                stack,
+                            )?);
                         }
                         _ => {
                             return Err(LowerError {
@@ -896,15 +1417,78 @@ impl Checker<'_> {
                 no: Some(no),
                 ..
             } if let Some(cond) = condition.as_single_expr() => {
-                let c = self.lower_tf_bool(file, cond, locals, stack)?;
-                let y = self.lower_tf_body(file, *yes, locals, stack)?;
-                let n = self.lower_tf_body(file, *no, locals, stack)?;
+                let c = self.lower_tf_bool_with_types(file, cond, locals, type_bindings, stack)?;
+                let y = self.lower_tf_body_with_types(file, *yes, locals, type_bindings, stack)?;
+                let n = self.lower_tf_body_with_types(file, *no, locals, type_bindings, stack)?;
                 Ok(combine_if_pred(c, y, n))
             }
             Expr::Match { value, arms, .. } => {
                 let scrut = *value;
                 let arms = arms.clone();
-                if let Ok(scrut_pred) = self.lower_tf_bool(file, scrut, locals, stack) {
+                // Static type dispatch `match <Target> { <type(_) -> bool> -> ...; _ -> ... }`.
+                if let Expr::Quote(quoted_ty) = self.ast(file).expr(scrut).value {
+                    let actual_ty = match &self.ast(file).ty(quoted_ty).value {
+                        Type::Named(path) => self
+                            .resolve(path.span)
+                            .and_then(|pid| type_bindings.get(&pid))
+                            .cloned()
+                            .unwrap_or(Ty::Unknown),
+                        _ => Ty::Unknown,
+                    };
+                    for arm in &arms {
+                        if arm.guard.is_some() {
+                            return Err(LowerError {
+                                span,
+                                reason: "guarded match arm is outside the decidable proof fragment",
+                            });
+                        }
+                        let matched = match &self.ast(file).pattern(arm.pattern).value {
+                            Pattern::Wildcard | Pattern::Binding(_, _) => true,
+                            Pattern::Type(pat_ty) => match &self.ast(file).ty(*pat_ty).value {
+                                Type::TypeFn {
+                                    any_params,
+                                    params: pat_params,
+                                    result: pat_res,
+                                } => match &actual_ty {
+                                    Ty::TypeFn {
+                                        params: act_params,
+                                        result: act_res,
+                                    } => {
+                                        let arity_ok =
+                                            *any_params || pat_params.len() == act_params.len();
+                                        let res_ok = match &self.ast(file).ty(*pat_res).value {
+                                            Type::PatternWildcard | Type::PatternBinding(_) => true,
+                                            Type::Named(p) if matches!(p.segments.as_slice(), [s] if s.name.value == "bool") => {
+                                                **act_res == Ty::Bool
+                                            }
+                                            _ => true,
+                                        };
+                                        arity_ok && res_ok
+                                    }
+                                    _ => false,
+                                },
+                                _ => false,
+                            },
+                            _ => false,
+                        };
+                        if matched {
+                            return self.lower_tf_body_with_types(
+                                file,
+                                arm.body,
+                                locals,
+                                type_bindings,
+                                stack,
+                            );
+                        }
+                    }
+                    return Err(LowerError {
+                        span,
+                        reason: "type match in proof type function had no matching arm",
+                    });
+                }
+                if let Ok(scrut_pred) =
+                    self.lower_tf_bool_with_types(file, scrut, locals, type_bindings, stack)
+                {
                     // Compositional `match Positive<n> { true -> ..., false -> ... }`.
                     let mut true_branch = None;
                     let mut false_branch = None;
@@ -915,7 +1499,13 @@ impl Checker<'_> {
                                 reason: "guarded match arm is outside the decidable proof fragment",
                             });
                         }
-                        let body_p = self.lower_tf_body(file, arm.body, locals, stack)?;
+                        let body_p = self.lower_tf_body_with_types(
+                            file,
+                            arm.body,
+                            locals,
+                            type_bindings,
+                            stack,
+                        )?;
                         match &self.ast(file).pattern(arm.pattern).value {
                             Pattern::Literal(lit) => match super::literal(lit) {
                                 Ok(Value::Bool(true)) => {
@@ -960,7 +1550,13 @@ impl Checker<'_> {
                         }
                         let pat_pred =
                             self.lower_tf_int_pattern(file, arm.pattern, &lin, locals)?;
-                        let body_p = self.lower_tf_body(file, arm.body, locals, stack)?;
+                        let body_p = self.lower_tf_body_with_types(
+                            file,
+                            arm.body,
+                            locals,
+                            type_bindings,
+                            stack,
+                        )?;
                         let mut branch = prior_neg.clone();
                         branch.push(pat_pred.clone());
                         branch.push(body_p);
@@ -1000,26 +1596,136 @@ impl Checker<'_> {
                         return Ok(ProofPred::False);
                     }
                 }
-                self.lower_tf_bool(file, expr, locals, stack)
+                self.lower_tf_bool_with_types(file, expr, locals, type_bindings, stack)
             }
-            _ => self.lower_tf_bool(file, expr, locals, stack),
+            _ => self.lower_tf_bool_with_types(file, expr, locals, type_bindings, stack),
         }
     }
 
-    fn lower_tf_arg(
+    fn lower_tf_generic_arg(
+        &mut self,
+        file: FileId,
+        arg: &syntax::GenericArg,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
+        stack: &mut HashSet<DefinitionId>,
+    ) -> Result<Option<TfLocal>, LowerError> {
+        match arg {
+            syntax::GenericArg::Value(expr) => Ok(Some(self.lower_tf_arg_with_types(
+                file,
+                *expr,
+                locals,
+                type_bindings,
+                stack,
+            )?)),
+            syntax::GenericArg::Type(ty_id) => {
+                if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
+                    return Ok(Some(TfLocal::TypeFnRef(sub_id)));
+                }
+                if let Some((sub_id, sub_path)) = self.value_type_fn_in_type_arg(file, *ty_id) {
+                    if self.hir.intrinsic(sub_id) == Some(Intrinsic::ProofLen)
+                        && let Some(seg) = sub_path.segments.last()
+                        && let [syntax::GenericArg::Value(inner)] = seg.arguments.as_slice()
+                        && let Some(place) = self.lower_tf_place(file, *inner, locals)
+                    {
+                        return Ok(Some(TfLocal::Lin(LinExpr::Pos {
+                            atom: ProofAtom::Len(place),
+                            offset: 0,
+                        })));
+                    }
+                    if self.hir.intrinsic(sub_id) == Some(Intrinsic::Pre)
+                        && let Some(seg) = sub_path.segments.last()
+                        && let [syntax::GenericArg::Value(inner)] = seg.arguments.as_slice()
+                        && let Some(mut place) = self.lower_tf_place(file, *inner, locals)
+                    {
+                        place.is_entry = true;
+                        return Ok(Some(TfLocal::Place(place)));
+                    }
+                }
+                Ok(None)
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn lower_tf_arg_with_types(
         &mut self,
         file: FileId,
         expr: ExprId,
         locals: &HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
         stack: &mut HashSet<DefinitionId>,
     ) -> Result<TfLocal, LowerError> {
+        match &self.ast(file).expr(expr).value.clone() {
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let lo = match start {
+                    Some(e) => Some(Box::new(self.lower_tf_arg_with_types(
+                        file,
+                        *e,
+                        locals,
+                        type_bindings,
+                        stack,
+                    )?)),
+                    None => None,
+                };
+                let hi = match end {
+                    Some(e) => Some(Box::new(self.lower_tf_arg_with_types(
+                        file,
+                        *e,
+                        locals,
+                        type_bindings,
+                        stack,
+                    )?)),
+                    None => None,
+                };
+                let is_float = matches!(
+                    lo.as_deref(),
+                    Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+                ) || matches!(
+                    hi.as_deref(),
+                    Some(TfLocal::FloatPlace(_) | TfLocal::Const(KeyConst::F64(_)))
+                ) || (*start).into_iter().chain(*end).any(|b| {
+                    self.types
+                        .get(&self.ast(file).expr(b).span)
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                });
+                return Ok(TfLocal::Range {
+                    lo,
+                    hi,
+                    inclusive: *inclusive,
+                    is_float,
+                });
+            }
+            Expr::Path(path) if path.segments.last().is_some_and(|s| s.arguments.is_empty()) => {
+                if let Some(id) = self.resolve(path.span) {
+                    if let Some(
+                        val @ (TfLocal::Range { .. }
+                        | TfLocal::TypeFnRef(_)
+                        | TfLocal::FloatPlace(_)),
+                    ) = locals.get(&id)
+                    {
+                        return Ok(val.clone());
+                    }
+                    if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
+                        && self.is_value_type_fn_readonly(id)
+                    {
+                        return Ok(TfLocal::TypeFnRef(id));
+                    }
+                }
+            }
+            _ => {}
+        }
         if let Some(place) = self.lower_tf_place(file, expr, locals) {
             return Ok(TfLocal::Place(place));
         }
         if let Ok(lin) = self.lower_tf_lin(file, expr, locals) {
             return Ok(TfLocal::Lin(lin));
         }
-        if let Ok(pred) = self.lower_tf_bool(file, expr, locals, stack) {
+        if let Ok(pred) = self.lower_tf_bool_with_types(file, expr, locals, type_bindings, stack) {
             return Ok(TfLocal::Pred(pred));
         }
         if let Some(kc) = self.lower_tf_key_const(file, expr) {
@@ -1160,6 +1866,18 @@ impl Checker<'_> {
         locals: &HashMap<DefinitionId, TfLocal>,
         stack: &mut HashSet<DefinitionId>,
     ) -> Result<ProofPred<ProofAtom>, LowerError> {
+        let empty = HashMap::new();
+        self.lower_tf_bool_with_types(file, expr, locals, &empty, stack)
+    }
+
+    fn lower_tf_bool_with_types(
+        &mut self,
+        file: FileId,
+        expr: ExprId,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
+        stack: &mut HashSet<DefinitionId>,
+    ) -> Result<ProofPred<ProofAtom>, LowerError> {
         let node_val = self.ast(file).expr(expr).value.clone();
         let span = self.ast(file).expr(expr).span;
         match &node_val {
@@ -1173,6 +1891,63 @@ impl Checker<'_> {
             },
             Expr::Path(path) => {
                 if let Some(id) = self.resolve(path.span) {
+                    if let Some(seg) = path.segments.last()
+                        && !seg.arguments.is_empty()
+                    {
+                        match locals.get(&id).cloned() {
+                            Some(TfLocal::Range {
+                                lo,
+                                hi,
+                                inclusive,
+                                is_float,
+                            }) => {
+                                let Some(arg0) = seg.arguments.first() else {
+                                    return Err(LowerError {
+                                        span,
+                                        reason: "range type function requires 1 argument",
+                                    });
+                                };
+                                let Some(subj) = self.lower_tf_generic_arg(
+                                    file,
+                                    arg0,
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                )?
+                                else {
+                                    return Err(LowerError {
+                                        span,
+                                        reason: "range argument is outside the decidable proof fragment",
+                                    });
+                                };
+                                return lower_range_pred(
+                                    &subj,
+                                    lo.as_deref(),
+                                    hi.as_deref(),
+                                    inclusive,
+                                    is_float,
+                                    span,
+                                );
+                            }
+                            Some(TfLocal::TypeFnRef(pred_tf_id)) => {
+                                let mut call_args = Vec::with_capacity(seg.arguments.len());
+                                for arg in &seg.arguments {
+                                    if let Some(val) = self.lower_tf_generic_arg(
+                                        file,
+                                        arg,
+                                        locals,
+                                        type_bindings,
+                                        stack,
+                                    )? {
+                                        call_args.push(val);
+                                    }
+                                }
+                                return self
+                                    .lower_type_fn_with_tf_args(pred_tf_id, &call_args, stack);
+                            }
+                            _ => {}
+                        }
+                    }
                     match locals.get(&id) {
                         Some(TfLocal::Pred(p)) => return Ok(p.clone()),
                         Some(TfLocal::Place(p)) => {
@@ -1191,7 +1966,7 @@ impl Checker<'_> {
                         });
                     }
                     if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr)
-                        && intr == Intrinsic::HasKey
+                        && intr == Intrinsic::KeyIn
                         && let [k_arg, c_arg] = val_args.as_slice()
                         && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
                         && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
@@ -1228,20 +2003,21 @@ impl Checker<'_> {
                                 )
                         )
                     {
-                        let sub = self.lower_type_fn_inner(id, stack)?;
                         let mut val_args = Vec::new();
                         if let Some(seg) = path.segments.last() {
                             for arg in &seg.arguments {
-                                if let syntax::GenericArg::Value(arg_expr) = arg {
-                                    val_args
-                                        .push(self.lower_tf_arg(file, *arg_expr, locals, stack)?);
+                                if let Some(val) = self.lower_tf_generic_arg(
+                                    file,
+                                    arg,
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                )? {
+                                    val_args.push(val);
                                 }
                             }
                         }
-                        return substitute_tf_pred(&sub.pred, &val_args).ok_or(LowerError {
-                            span,
-                            reason: "could not substitute arguments into nested proof type function",
-                        });
+                        return self.lower_type_fn_with_tf_args(id, &val_args, stack);
                     }
                 }
                 Err(LowerError {
@@ -1261,17 +2037,17 @@ impl Checker<'_> {
                     reason: "boolean field access is outside the decidable proof fragment",
                 })
             }
-            Expr::Unary { op, value } if op.value == "!" => {
-                Ok(self.lower_tf_bool(file, *value, locals, stack)?.negate())
-            }
+            Expr::Unary { op, value } if op.value == "!" => Ok(self
+                .lower_tf_bool_with_types(file, *value, locals, type_bindings, stack)?
+                .negate()),
             Expr::Binary { op, left, right } => match op.value.as_str() {
                 "&&" => Ok(ProofPred::and(vec![
-                    self.lower_tf_bool(file, *left, locals, stack)?,
-                    self.lower_tf_bool(file, *right, locals, stack)?,
+                    self.lower_tf_bool_with_types(file, *left, locals, type_bindings, stack)?,
+                    self.lower_tf_bool_with_types(file, *right, locals, type_bindings, stack)?,
                 ])),
                 "||" => Ok(ProofPred::or(vec![
-                    self.lower_tf_bool(file, *left, locals, stack)?,
-                    self.lower_tf_bool(file, *right, locals, stack)?,
+                    self.lower_tf_bool_with_types(file, *left, locals, type_bindings, stack)?,
+                    self.lower_tf_bool_with_types(file, *right, locals, type_bindings, stack)?,
                 ])),
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     if let (Ok(l), Ok(r)) = (
@@ -1408,8 +2184,20 @@ impl Checker<'_> {
                     }
                     if matches!(op.value.as_str(), "==" | "!=")
                         && let (Ok(l), Ok(r)) = (
-                            self.lower_tf_bool(file, *left, locals, stack),
-                            self.lower_tf_bool(file, *right, locals, stack),
+                            self.lower_tf_bool_with_types(
+                                file,
+                                *left,
+                                locals,
+                                type_bindings,
+                                stack,
+                            ),
+                            self.lower_tf_bool_with_types(
+                                file,
+                                *right,
+                                locals,
+                                type_bindings,
+                                stack,
+                            ),
                         )
                     {
                         return Ok(if op.value == "==" {
@@ -1517,7 +2305,7 @@ impl Checker<'_> {
             Expr::Call { callee, args } => {
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
                     && let [k_arg, c_arg] = args.as_slice()
                     && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
                     && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
@@ -1591,7 +2379,7 @@ impl Checker<'_> {
         let intr = self.hir.intrinsic(id)?;
         if !matches!(
             intr,
-            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::HasKey
+            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::KeyIn
         ) {
             return None;
         }
@@ -1735,12 +2523,14 @@ impl Checker<'_> {
                             offset: 0,
                         }),
                         TfLocal::Lin(l) => Ok(l.clone()),
-                        TfLocal::Pred(_) | TfLocal::Const(_) | TfLocal::FloatPlace(_) => {
-                            Err(LowerError {
-                                span,
-                                reason: "non-integer value used in integer expression",
-                            })
-                        }
+                        TfLocal::Pred(_)
+                        | TfLocal::Const(_)
+                        | TfLocal::FloatPlace(_)
+                        | TfLocal::Range { .. }
+                        | TfLocal::TypeFnRef(_) => Err(LowerError {
+                            span,
+                            reason: "non-integer value used in integer expression",
+                        }),
                     };
                 }
                 if let Some(Value::Int(n)) = self.static_constant_value(id)
@@ -1823,9 +2613,10 @@ impl Checker<'_> {
 
     pub(super) fn extract_static_proof_angle_args(
         &self,
+        file: FileId,
         tf_id: DefinitionId,
         angle_args: &[syntax::GenericArg],
-    ) -> Option<Vec<Option<ExprId>>> {
+    ) -> Option<Vec<Option<ProofAstArg>>> {
         let def = self.hir.definition(tf_id);
         let stmt = def.stmt?;
         let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
@@ -1848,10 +2639,18 @@ impl Checker<'_> {
         let (_, Some(_), trailing) = partition_type_fn_params(tf_params) else {
             return None;
         };
-        let mut bound: Vec<Option<ExprId>> = vec![None; trailing.len()];
+        let mut bound: Vec<Option<ProofAstArg>> = vec![None; trailing.len()];
         for (idx, slot) in bound.iter_mut().enumerate() {
-            if let Some(syntax::GenericArg::Value(expr)) = angle_args.get(idx) {
-                *slot = Some(*expr);
+            match angle_args.get(idx) {
+                Some(syntax::GenericArg::Value(expr)) => {
+                    *slot = Some(ProofAstArg::Expr(*expr));
+                }
+                Some(syntax::GenericArg::Type(ty_id)) => {
+                    if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
+                        *slot = Some(ProofAstArg::TypeFnRef(sub_id));
+                    }
+                }
+                _ => {}
             }
         }
         Some(bound)
@@ -1861,14 +2660,14 @@ impl Checker<'_> {
     pub(super) fn extract_static_proof_guard(
         &self,
         guard: &syntax::Path,
-    ) -> Option<(DefinitionId, Vec<Option<ExprId>>)> {
+    ) -> Option<(DefinitionId, Vec<Option<ProofAstArg>>)> {
         let tf_id = self.hir.resolve_static_proof_guard(guard)?;
         let angle_args = guard
             .segments
             .last()
             .map(|s| s.arguments.as_slice())
             .unwrap_or(&[]);
-        let bound = self.extract_static_proof_angle_args(tf_id, angle_args)?;
+        let bound = self.extract_static_proof_angle_args(guard.span.file, tf_id, angle_args)?;
         Some((tf_id, bound))
     }
 
@@ -1876,13 +2675,14 @@ impl Checker<'_> {
     pub(super) fn extract_where_proof(
         &self,
         path: &syntax::Path,
-    ) -> Option<(DefinitionId, Vec<Option<ExprId>>)> {
+    ) -> Option<(DefinitionId, Vec<Option<ProofAstArg>>)> {
         let tf_id = self.hir.resolve_static_proof_guard(path)?;
         let def = self.hir.definition(tf_id);
         let stmt = def.stmt?;
         let StmtKind::Type(decl) = &self.ast(def.name.span.file).stmt(stmt).value.kind else {
             return None;
         };
+        let file = path.span.file;
         if let TypeDefinition::Data(ty_id) = &decl.definition
             && decl.kind == syntax::TypeKind::Alias
             && matches!(
@@ -1896,7 +2696,7 @@ impl Checker<'_> {
                 .map(|s| s.arguments.as_slice())
                 .unwrap_or(&[]);
             let arg0 = match angle_args.first() {
-                Some(syntax::GenericArg::Value(expr)) => Some(*expr),
+                Some(syntax::GenericArg::Value(expr)) => Some(ProofAstArg::Expr(*expr)),
                 _ => None,
             };
             return Some((tf_id, vec![arg0]));
@@ -1914,10 +2714,18 @@ impl Checker<'_> {
             .last()
             .map(|s| s.arguments.as_slice())
             .unwrap_or(&[]);
-        let mut bound: Vec<Option<ExprId>> = vec![None; 1 + trailing.len()];
+        let mut bound: Vec<Option<ProofAstArg>> = vec![None; 1 + trailing.len()];
         for (idx, slot) in bound.iter_mut().enumerate() {
-            if let Some(syntax::GenericArg::Value(expr)) = angle_args.get(idx) {
-                *slot = Some(*expr);
+            match angle_args.get(idx) {
+                Some(syntax::GenericArg::Value(expr)) => {
+                    *slot = Some(ProofAstArg::Expr(*expr));
+                }
+                Some(syntax::GenericArg::Type(ty_id)) => {
+                    if let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(file, *ty_id) {
+                        *slot = Some(ProofAstArg::TypeFnRef(sub_id));
+                    }
+                }
+                _ => {}
             }
         }
         Some((tf_id, bound))
@@ -1927,7 +2735,7 @@ impl Checker<'_> {
         &self,
         sig: &syntax::Signature,
         is_exit: bool,
-    ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
+    ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
         for wp in &sig.where_proofs {
             if wp.is_exit == is_exit
@@ -1960,7 +2768,7 @@ impl Checker<'_> {
         &self,
         file: FileId,
         param: &syntax::Parameter,
-    ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
+    ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
         for guard in &param.guards {
             if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
@@ -1985,7 +2793,7 @@ impl Checker<'_> {
         &self,
         _file: FileId,
         sig: &syntax::Signature,
-    ) -> Vec<(DefinitionId, Vec<Option<ExprId>>, Span)> {
+    ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
         for guard in &sig.guards {
             if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
@@ -2009,21 +2817,14 @@ impl Checker<'_> {
                 self.seed_ty_refinements(env, &param_place, &param_ty);
             }
             for (tf_id, extra, _) in self.param_static_proofs(env.file, p) {
-                let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                    continue;
-                };
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Place(Place::local(param_id)));
                 for opt in extra {
-                    if let Some(e) = opt {
-                        arg_vals.push(ProofArgVal::Expr(e));
-                    } else {
-                        arg_vals.push(ProofArgVal::Const(0));
-                    }
+                    arg_vals.push(ast_arg_to_proof_val(opt));
                 }
                 let mut scratch = env.refinements.dbm.clone();
-                if let Some(pred) =
-                    self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+                if let Ok(Some(pred)) =
+                    self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
                 {
                     scratch.assume(&pred);
                     scratch.forget_temps();
@@ -2032,16 +2833,10 @@ impl Checker<'_> {
             }
         }
         for (tf_id, args, _) in self.where_proofs_of(&fun.signature, false) {
-            let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                continue;
-            };
-            let arg_vals: Vec<ProofArgVal> = args
-                .into_iter()
-                .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                .collect();
+            let arg_vals: Vec<ProofArgVal> = args.into_iter().map(ast_arg_to_proof_val).collect();
             let mut scratch = env.refinements.dbm.clone();
-            if let Some(pred) =
-                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+            if let Ok(Some(pred)) =
+                self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
             {
                 scratch.assume(&pred);
                 scratch.forget_temps();
@@ -2094,11 +2889,7 @@ impl Checker<'_> {
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(ProofArgVal::Expr(value_expr));
             for opt in extra {
-                if let Some(e) = opt {
-                    arg_vals.push(ProofArgVal::Expr(e));
-                } else {
-                    arg_vals.push(ProofArgVal::Const(0));
-                }
+                arg_vals.push(ast_arg_to_proof_val(opt));
             }
             self.verify_proof_obligation(
                 env,
@@ -2127,21 +2918,14 @@ impl Checker<'_> {
             let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) else {
                 continue;
             };
-            let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                continue;
-            };
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(ProofArgVal::Place(Place::local(local_id)));
             for opt in extra {
-                if let Some(e) = opt {
-                    arg_vals.push(ProofArgVal::Expr(e));
-                } else {
-                    arg_vals.push(ProofArgVal::Const(0));
-                }
+                arg_vals.push(ast_arg_to_proof_val(opt));
             }
             let mut scratch = env.refinements.dbm.clone();
-            if let Some(pred) =
-                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+            if let Ok(Some(pred)) =
+                self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
             {
                 scratch.assume(&pred);
                 scratch.forget_temps();
@@ -2168,11 +2952,7 @@ impl Checker<'_> {
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(ProofArgVal::Expr(default_expr));
             for opt in extra {
-                if let Some(e) = opt {
-                    arg_vals.push(ProofArgVal::Expr(e));
-                } else {
-                    arg_vals.push(ProofArgVal::Const(0));
-                }
+                arg_vals.push(ast_arg_to_proof_val(opt));
             }
             self.verify_proof_obligation(
                 env,
@@ -2250,7 +3030,11 @@ impl Checker<'_> {
                 continue;
             };
             let guard_span = guard.span;
-            let lowered_opt = self.lower_type_fn(tf_id).ok();
+            let lowered_opt = if !self.tf_needs_call_specialization(tf_id) {
+                self.lower_type_fn(tf_id).ok()
+            } else {
+                None
+            };
             // Case 1: Subject-independent unconditional postcondition (e.g. `Always<cond>`).
             // Checked unconditionally on every return path (including `None` / `Err` / implicit `()`).
             if let Some(ref lowered) = lowered_opt
@@ -2259,11 +3043,7 @@ impl Checker<'_> {
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Const(0));
                 for opt in extra {
-                    if let Some(e) = opt {
-                        arg_vals.push(ProofArgVal::Expr(e));
-                    } else {
-                        arg_vals.push(ProofArgVal::Const(0));
-                    }
+                    arg_vals.push(ast_arg_to_proof_val(opt));
                 }
                 let mut scratch = exit_env.refinements.dbm.clone();
                 let ok = self
@@ -2293,11 +3073,7 @@ impl Checker<'_> {
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Const(0));
                 for opt in extra {
-                    if let Some(e) = opt {
-                        arg_vals.push(ProofArgVal::Expr(e));
-                    } else {
-                        arg_vals.push(ProofArgVal::Const(0));
-                    }
+                    arg_vals.push(ast_arg_to_proof_val(opt));
                 }
                 let tf_name = self.hir.definition(tf_id).name.value.clone();
                 if goal_true != ProofPred::True {
@@ -2407,11 +3183,7 @@ impl Checker<'_> {
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(ProofArgVal::Expr(subject_expr));
             for opt in extra {
-                if let Some(e) = opt {
-                    arg_vals.push(ProofArgVal::Expr(e));
-                } else {
-                    arg_vals.push(ProofArgVal::Const(0));
-                }
+                arg_vals.push(ast_arg_to_proof_val(opt));
             }
             self.verify_proof_obligation(
                 &mut exit_env,
@@ -2442,10 +3214,8 @@ impl Checker<'_> {
                     let Some((tf_id, args)) = self.extract_where_proof(&guard) else {
                         continue;
                     };
-                    let arg_vals: Vec<ProofArgVal> = args
-                        .into_iter()
-                        .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                        .collect();
+                    let arg_vals: Vec<ProofArgVal> =
+                        args.into_iter().map(ast_arg_to_proof_val).collect();
                     self.verify_proof_obligation(
                         &mut exit_env,
                         tf_id,
@@ -2501,12 +3271,9 @@ impl Checker<'_> {
         env: &mut Env,
         expr: ExprId,
         tf_id: DefinitionId,
-        extra: &[Option<ExprId>],
+        extra: &[Option<ProofAstArg>],
     ) -> bool {
         let Some(call_proofs) = env.refinements.call_proofs.get(&expr).cloned() else {
-            return false;
-        };
-        let Ok(lowered) = self.lower_type_fn(tf_id) else {
             return false;
         };
         let mut scratch = env.refinements.dbm.clone();
@@ -2527,13 +3294,11 @@ impl Checker<'_> {
         let mut arg_vals = Vec::with_capacity(1 + extra.len());
         arg_vals.push(ProofArgVal::Atom(temp_atom));
         for opt in extra {
-            if let Some(e) = opt {
-                arg_vals.push(ProofArgVal::Expr(*e));
-            } else {
-                arg_vals.push(ProofArgVal::Const(0));
-            }
+            arg_vals.push(ast_arg_to_proof_val(*opt));
         }
-        self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+        self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
+            .ok()
+            .flatten()
             .is_some_and(|goal| scratch.entails(&goal))
     }
 
@@ -2906,19 +3671,121 @@ impl Checker<'_> {
             }
         }
         for (tf_id, extra, _) in ret_proofs {
-            let Ok(lowered) = self.lower_type_fn(tf_id) else {
+            let mut extra_resolved: Vec<Option<CallerArgRef>> = Vec::new();
+            let mut tf_args: Vec<TfLocal> = Vec::with_capacity(1 + extra.len());
+            let ret_is_f64 = self
+                .types
+                .get(&self.ast(env.file).expr(call_expr).span)
+                .is_some_and(|t| t.erased_base() == Ty::F64);
+            let subj_place = ProofPlace {
+                param_idx: 0,
+                path: Vec::new(),
+                is_entry: false,
+            };
+            tf_args.push(if ret_is_f64 {
+                TfLocal::FloatPlace(subj_place)
+            } else {
+                TfLocal::Place(subj_place)
+            });
+            for opt in extra {
+                match opt {
+                    Some(ProofAstArg::TypeFnRef(pred_id)) => {
+                        tf_args.push(TfLocal::TypeFnRef(pred_id));
+                    }
+                    Some(ProofAstArg::Expr(e))
+                        if let Expr::Range {
+                            start,
+                            end,
+                            inclusive,
+                        } = self.ast(def_file).expr(e).value =>
+                    {
+                        let is_float = ret_is_f64
+                            || start.into_iter().chain(end).any(|b| {
+                                self.types
+                                    .get(&self.ast(def_file).expr(b).span)
+                                    .is_some_and(|t| t.erased_base() == Ty::F64)
+                            });
+                        let lo_tf = start.map(|lo_e| {
+                            let resolved = self.resolve_callee_guard_arg_for_return(
+                                env,
+                                def_file,
+                                lo_e,
+                                &formal_to_caller,
+                            );
+                            let slot = 1 + extra_resolved.len();
+                            extra_resolved.push(resolved);
+                            let place = ProofPlace {
+                                param_idx: slot,
+                                path: Vec::new(),
+                                is_entry: false,
+                            };
+                            Box::new(if is_float {
+                                TfLocal::FloatPlace(place)
+                            } else {
+                                TfLocal::Place(place)
+                            })
+                        });
+                        let hi_tf = end.map(|hi_e| {
+                            let resolved = self.resolve_callee_guard_arg_for_return(
+                                env,
+                                def_file,
+                                hi_e,
+                                &formal_to_caller,
+                            );
+                            let slot = 1 + extra_resolved.len();
+                            extra_resolved.push(resolved);
+                            let place = ProofPlace {
+                                param_idx: slot,
+                                path: Vec::new(),
+                                is_entry: false,
+                            };
+                            Box::new(if is_float {
+                                TfLocal::FloatPlace(place)
+                            } else {
+                                TfLocal::Place(place)
+                            })
+                        });
+                        tf_args.push(TfLocal::Range {
+                            lo: lo_tf,
+                            hi: hi_tf,
+                            inclusive,
+                            is_float,
+                        });
+                    }
+                    Some(ProofAstArg::Expr(e)) => {
+                        let resolved = self.resolve_callee_guard_arg_for_return(
+                            env,
+                            def_file,
+                            e,
+                            &formal_to_caller,
+                        );
+                        let slot = 1 + extra_resolved.len();
+                        extra_resolved.push(resolved);
+                        tf_args.push(TfLocal::Place(ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }));
+                    }
+                    None => {
+                        let slot = 1 + extra_resolved.len();
+                        extra_resolved.push(None);
+                        tf_args.push(TfLocal::Place(ProofPlace {
+                            param_idx: slot,
+                            path: Vec::new(),
+                            is_entry: false,
+                        }));
+                    }
+                }
+            }
+            let Ok(lowered_pred) =
+                self.lower_type_fn_with_tf_args(tf_id, &tf_args, &mut HashSet::new())
+            else {
                 continue;
             };
-            // Resolve each extra arg to a caller-side `CallerArgRef` (Place / Const / Len / Atom / Pred).
-            let mut extra_resolved: Vec<Option<CallerArgRef>> = Vec::with_capacity(extra.len());
-            for opt in extra {
-                extra_resolved.push(opt.and_then(|e| {
-                    self.resolve_callee_guard_arg_for_return(env, def_file, e, &formal_to_caller)
-                }));
-            }
             if let Some(pred) = instantiate_return_proof_pred(
                 &mut env.refinements.dbm,
-                &lowered.pred,
+                &lowered_pred,
                 &extra_resolved,
             ) {
                 if !pred.mentions_subject() {
@@ -2941,9 +3808,6 @@ impl Checker<'_> {
             env.refinements.call_proofs.insert(call_expr, instantiated);
         }
         for (tf_id, args, _) in exit_where_proofs {
-            let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                continue;
-            };
             let mut arg_vals = Vec::with_capacity(args.len());
             let mut ok = true;
             for opt in args {
@@ -2962,8 +3826,8 @@ impl Checker<'_> {
             }
             if ok {
                 let mut scratch = env.refinements.dbm.clone();
-                if let Some(pred) =
-                    self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+                if let Ok(Some(pred)) =
+                    self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
                 {
                     scratch.assume(&pred);
                     scratch.forget_temps();
@@ -3066,8 +3930,8 @@ impl Checker<'_> {
             );
         }
         // Mode B: Symbolic DBM verification.
-        let lowered = match self.lower_type_fn(tf_id) {
-            Ok(l) => l,
+        let goal = match self.lower_and_instantiate_proof(env, scratch, tf_id, arg_vals) {
+            Ok(g) => g,
             Err(err) => {
                 let diag = Diagnostic::error(
                     Code::E0306,
@@ -3083,7 +3947,6 @@ impl Checker<'_> {
                 return false;
             }
         };
-        let goal = self.instantiate_proof_pred(env, scratch, &lowered.pred, arg_vals);
         let satisfied = goal.as_ref().is_some_and(|g| scratch.entails(g));
         if !satisfied {
             let tf_name = self.hir.definition(tf_id).name.value.clone();
@@ -3129,8 +3992,57 @@ impl Checker<'_> {
                     let c = dbm.exact(&Atom::Val(p.clone()))?;
                     out.push(Value::Int(c.into()));
                 }
+                ProofArgVal::TypeFnRef(id) => out.push(Value::TypeFnRef(*id)),
+                ProofArgVal::Range {
+                    lo, hi, inclusive, ..
+                } => {
+                    let lo_v = match lo.as_deref() {
+                        Some(v) => Some(Box::new(
+                            self.try_const_proof_args(env, dbm, std::slice::from_ref(v))?
+                                .pop()?,
+                        )),
+                        None => None,
+                    };
+                    let hi_v = match hi.as_deref() {
+                        Some(v) => Some(Box::new(
+                            self.try_const_proof_args(env, dbm, std::slice::from_ref(v))?
+                                .pop()?,
+                        )),
+                        None => None,
+                    };
+                    out.push(Value::Range {
+                        lo: lo_v,
+                        hi: hi_v,
+                        inclusive: *inclusive,
+                    });
+                }
                 ProofArgVal::Expr(e) => {
-                    if let Some(c) = self.const_int_in_dbm(env, dbm, *e) {
+                    if let Expr::Range {
+                        start,
+                        end,
+                        inclusive,
+                    } = self.ast(env.file).expr(*e).value
+                    {
+                        let lo_v = match start {
+                            Some(lo_e) => Some(Box::new(
+                                self.try_const_proof_args(env, dbm, &[ProofArgVal::Expr(lo_e)])?
+                                    .pop()?,
+                            )),
+                            None => None,
+                        };
+                        let hi_v = match end {
+                            Some(hi_e) => Some(Box::new(
+                                self.try_const_proof_args(env, dbm, &[ProofArgVal::Expr(hi_e)])?
+                                    .pop()?,
+                            )),
+                            None => None,
+                        };
+                        out.push(Value::Range {
+                            lo: lo_v,
+                            hi: hi_v,
+                            inclusive,
+                        });
+                    } else if let Some(c) = self.const_int_in_dbm(env, dbm, *e) {
                         out.push(Value::Int(c.into()));
                     } else if let Some(val) =
                         self.static_values.get(&self.ast(env.file).expr(*e).span)
@@ -3234,7 +4146,7 @@ impl Checker<'_> {
         }
         if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _)) {
             let prim_name = match self.hir.intrinsic(tf_id) {
-                Some(Intrinsic::HasKey) => "in",
+                Some(Intrinsic::KeyIn) => "in",
                 _ => return true,
             };
             return match self.eval_primitive(env, prim_name, const_values, report_span) {
@@ -3267,26 +4179,45 @@ impl Checker<'_> {
         local.phase = Phase::TypeEval;
         local.caller_scope = Some(env.effective_scope());
         local.error_span = Some(report_span);
+        let mut subst = HashMap::new();
+        let mut type_param_ids = Vec::new();
         for tp in type_params {
             if let Some(pid) = self.resolve(tp.name.span) {
-                local.generics.insert(pid, GenericValue::Type(self.fresh()));
+                let gv = GenericValue::Type(self.fresh());
+                subst.insert(pid, gv.clone());
+                local.generics.insert(pid, gv);
+                type_param_ids.push(pid);
             }
         }
+        let mut value_params: Vec<&syntax::GenericParam> = Vec::with_capacity(1 + trailing.len());
+        value_params.push(subject);
+        value_params.extend(trailing.iter());
         let mut bound_params: Vec<(&syntax::GenericParam, GenericValue)> = Vec::new();
-        if let Some(id) = self.resolve(subject.name.span)
-            && let Some(val) = const_values.first()
-        {
-            let gv = GenericValue::Data(val.clone());
-            local.generics.insert(id, gv.clone());
-            bound_params.push((subject, gv));
-        }
-        for (idx, param) in trailing.iter().enumerate() {
+        for (idx, param) in value_params.iter().enumerate() {
             if let Some(id) = self.resolve(param.name.span)
-                && let Some(val) = const_values.get(idx + 1)
+                && let Some(val) = const_values.get(idx)
             {
+                if !type_param_ids.is_empty() {
+                    let actual_ty = self.value_static_ty(env, val);
+                    if actual_ty != Ty::Unknown {
+                        let param_ty = self
+                            .value_generic_param_type(&mut local, param)
+                            .unwrap_or(Ty::Unknown);
+                        let expected_ty = super::check::substitute(&param_ty, &subst);
+                        let _ = self.fits(&local, &actual_ty, &expected_ty);
+                    }
+                }
                 let gv = GenericValue::Data(val.clone());
                 local.generics.insert(id, gv.clone());
                 bound_params.push((param, gv));
+            }
+        }
+        for pid in type_param_ids {
+            if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
+                let norm = self.normalize(actual);
+                if !matches!(norm, Ty::Infer(_)) {
+                    local.generics.insert(pid, GenericValue::Type(norm));
+                }
             }
         }
         let diags_before = self.diagnostics.len();
@@ -3316,25 +4247,26 @@ impl Checker<'_> {
             }
             Err(super::eval::Signal::Dependent(_)) => {
                 // Fall back to Mode B if static eval hit a dependent type parameter.
-                let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                    return true;
-                };
                 let mut scratch = env.refinements.dbm.clone();
                 let arg_vals: Vec<ProofArgVal> = const_values
                     .iter()
                     .filter_map(|v| match v {
                         Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
+                        Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
                         Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
                         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
                         Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
                         Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                        Value::TypeFnRef(id) => Some(ProofArgVal::TypeFnRef(*id)),
                         _ => None,
                     })
                     .collect();
                 if arg_vals.len() != const_values.len() {
                     return true;
                 }
-                self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+                self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
+                    .ok()
+                    .flatten()
                     .is_some_and(|g| scratch.entails(&g))
             }
             other => {
@@ -3405,83 +4337,11 @@ impl Checker<'_> {
                 container,
                 key,
                 negated,
-            } => {
-                if let ProofAtom::Val(pp) = container
-                    && pp.path.is_empty()
-                    && let Some(ProofArgVal::Expr(range_expr)) = arg_vals.get(pp.param_idx)
-                    && let Expr::Range {
-                        start,
-                        end,
-                        inclusive,
-                    } = self.ast(env.file).expr(*range_expr).value
-                {
-                    let is_float = start.into_iter().chain(end).any(|b| {
-                        self.types
-                            .get(&self.ast(env.file).expr(b).span)
-                            .is_some_and(|t| t.erased_base() == Ty::F64)
-                    }) || matches!(
-                        key,
-                        ProofAtom::Val(kp) if kp.path.is_empty() && matches!(
-                            arg_vals.get(kp.param_idx),
-                            Some(ProofArgVal::Expr(ke)) if self.types.get(&self.ast(env.file).expr(*ke).span).is_some_and(|t| t.erased_base() == Ty::F64)
-                        )
-                    );
-                    let pred = if is_float {
-                        let key_atom =
-                            self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?;
-                        let mut parts = Vec::new();
-                        if let Some(lo) = start {
-                            let lo_atom = self.key_expr_to_atom(env, dbm, lo)?;
-                            parts.push(ProofPred::FloatBound {
-                                atom: key_atom.clone(),
-                                constraint: FloatConstraint::Ge,
-                                rhs: Some(lo_atom),
-                                negated: false,
-                            });
-                        }
-                        if let Some(hi) = end {
-                            let hi_atom = self.key_expr_to_atom(env, dbm, hi)?;
-                            parts.push(ProofPred::FloatBound {
-                                atom: key_atom,
-                                constraint: if inclusive {
-                                    FloatConstraint::Le
-                                } else {
-                                    FloatConstraint::Lt
-                                },
-                                rhs: Some(hi_atom),
-                                negated: false,
-                            });
-                        }
-                        ProofPred::and(parts)
-                    } else {
-                        let key_atom =
-                            self.resolve_cached_proof_atom(env, dbm, key, arg_vals, cache)?;
-                        let key_lin = LinExpr::Pos {
-                            atom: key_atom,
-                            offset: 0,
-                        };
-                        let mut parts = Vec::new();
-                        if let Some(lo) = start {
-                            let lo_lin = self.lower_proof_expr_to_lin(env, dbm, lo)?;
-                            parts.push(LinExpr::compare(">=", key_lin.clone(), lo_lin)?);
-                        }
-                        if let Some(hi) = end {
-                            let hi_lin = self.lower_proof_expr_to_lin(env, dbm, hi)?;
-                            let op = if inclusive { "<=" } else { "<" };
-                            parts.push(LinExpr::compare(op, key_lin, hi_lin)?);
-                        }
-                        ProofPred::and(parts)
-                    };
-                    if *negated { pred.negate() } else { pred }
-                } else {
-                    ProofPred::Contains {
-                        container: self
-                            .resolve_proof_membership_atom(env, dbm, container, arg_vals)?,
-                        key: self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?,
-                        negated: *negated,
-                    }
-                }
-            }
+            } => ProofPred::Contains {
+                container: self.resolve_proof_membership_atom(env, dbm, container, arg_vals)?,
+                key: self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?,
+                negated: *negated,
+            },
             ProofPred::Bool { atom, negated } => {
                 let p = self.resolve_proof_bool_pred(env, dbm, atom, arg_vals)?;
                 if *negated { p.negate() } else { p }
@@ -3800,7 +4660,7 @@ impl Checker<'_> {
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
-                    if self.hir.intrinsic(id) == Some(Intrinsic::HasKey)
+                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
                         && let [k_arg, c_arg] = args.as_slice()
                         && let Some(c_place) = self.resolve_place(env, c_arg.value)
                         && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
@@ -3828,7 +4688,7 @@ impl Checker<'_> {
             }
             Expr::Path(path) => {
                 if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr)
-                    && intr == Intrinsic::HasKey
+                    && intr == Intrinsic::KeyIn
                     && let [k_arg, c_arg] = val_args.as_slice()
                     && let Some(c_place) = self.resolve_place(env, *c_arg)
                     && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
@@ -4407,13 +5267,53 @@ impl Checker<'_> {
         &self,
         env: &Env,
         def_file: FileId,
-        guard_arg: ExprId,
+        guard_arg: ProofAstArg,
         formal_to_caller: &HashMap<DefinitionId, ExprId>,
     ) -> Option<ProofArgVal> {
+        let guard_arg = match guard_arg {
+            ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
+            ProofAstArg::Expr(e) => e,
+        };
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let is_float = (*start).into_iter().chain(*end).any(|b| {
+                    self.types
+                        .get(&ast.expr(b).span)
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                });
+                let lo = match start {
+                    Some(e) => Some(Box::new(self.eval_callee_guard_arg(
+                        env,
+                        def_file,
+                        ProofAstArg::Expr(*e),
+                        formal_to_caller,
+                    )?)),
+                    None => None,
+                };
+                let hi = match end {
+                    Some(e) => Some(Box::new(self.eval_callee_guard_arg(
+                        env,
+                        def_file,
+                        ProofAstArg::Expr(*e),
+                        formal_to_caller,
+                    )?)),
+                    None => None,
+                };
+                Some(ProofArgVal::Range {
+                    lo,
+                    hi,
+                    inclusive: *inclusive,
+                    is_float,
+                })
+            }
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(bits))),
                 Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s))),
                 Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(b))),
                 Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b))),
@@ -4428,6 +5328,7 @@ impl Checker<'_> {
                 if let Some(val) = self.static_constant_value(id) {
                     return match val {
                         Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                        Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
                         Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
                         Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
                         Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
@@ -4445,8 +5346,12 @@ impl Checker<'_> {
                 member,
                 safe: false,
             } => {
-                let base_val =
-                    self.eval_callee_guard_arg(env, def_file, *base, formal_to_caller)?;
+                let base_val = self.eval_callee_guard_arg(
+                    env,
+                    def_file,
+                    ProofAstArg::Expr(*base),
+                    formal_to_caller,
+                )?;
                 let seg = match member {
                     Member::Name(n) | Member::Index(n) => n.value.clone(),
                     Member::Computed(_) => return None,
@@ -4469,9 +5374,17 @@ impl Checker<'_> {
                 }
             }
             Expr::Unary { op, value } if op.value == "-" => {
-                let inner = self.eval_callee_guard_arg(env, def_file, *value, formal_to_caller)?;
+                let inner = self.eval_callee_guard_arg(
+                    env,
+                    def_file,
+                    ProofAstArg::Expr(*value),
+                    formal_to_caller,
+                )?;
                 match inner {
                     ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
+                    ProofArgVal::KeyConst(KeyConst::F64(bits)) => Some(ProofArgVal::KeyConst(
+                        KeyConst::F64((-f64::from_bits(bits)).to_bits()),
+                    )),
                     _ => None,
                 }
             }
@@ -4482,13 +5395,51 @@ impl Checker<'_> {
     pub(super) fn eval_mapped_guard_arg(
         &self,
         def_file: FileId,
-        guard_arg: ExprId,
+        guard_arg: ProofAstArg,
         formal_to_local: &HashMap<DefinitionId, DefinitionId>,
     ) -> Option<ProofArgVal> {
+        let guard_arg = match guard_arg {
+            ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
+            ProofAstArg::Expr(e) => e,
+        };
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let is_float = (*start).into_iter().chain(*end).any(|b| {
+                    self.types
+                        .get(&ast.expr(b).span)
+                        .is_some_and(|t| t.erased_base() == Ty::F64)
+                });
+                let lo = match start {
+                    Some(e) => Some(Box::new(self.eval_mapped_guard_arg(
+                        def_file,
+                        ProofAstArg::Expr(*e),
+                        formal_to_local,
+                    )?)),
+                    None => None,
+                };
+                let hi = match end {
+                    Some(e) => Some(Box::new(self.eval_mapped_guard_arg(
+                        def_file,
+                        ProofAstArg::Expr(*e),
+                        formal_to_local,
+                    )?)),
+                    None => None,
+                };
+                Some(ProofArgVal::Range {
+                    lo,
+                    hi,
+                    inclusive: *inclusive,
+                    is_float,
+                })
+            }
             Expr::Literal(lit) => match super::literal(lit).ok()? {
                 Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(bits))),
                 Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s))),
                 Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(b))),
                 Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b))),
@@ -4502,6 +5453,7 @@ impl Checker<'_> {
                 }
                 match self.static_constant_value(id)? {
                     Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                    Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
                     Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
                     Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
                     Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
@@ -4514,7 +5466,11 @@ impl Checker<'_> {
                 member,
                 safe: false,
             } => {
-                let base_val = self.eval_mapped_guard_arg(def_file, *base, formal_to_local)?;
+                let base_val = self.eval_mapped_guard_arg(
+                    def_file,
+                    ProofAstArg::Expr(*base),
+                    formal_to_local,
+                )?;
                 let seg = match member {
                     Member::Name(n) | Member::Index(n) => n.value.clone(),
                     Member::Computed(_) => return None,
@@ -4528,9 +5484,16 @@ impl Checker<'_> {
                 }
             }
             Expr::Unary { op, value } if op.value == "-" => {
-                let inner = self.eval_mapped_guard_arg(def_file, *value, formal_to_local)?;
+                let inner = self.eval_mapped_guard_arg(
+                    def_file,
+                    ProofAstArg::Expr(*value),
+                    formal_to_local,
+                )?;
                 match inner {
                     ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
+                    ProofArgVal::KeyConst(KeyConst::F64(bits)) => Some(ProofArgVal::KeyConst(
+                        KeyConst::F64((-f64::from_bits(bits)).to_bits()),
+                    )),
                     _ => None,
                 }
             }
@@ -4572,9 +5535,6 @@ impl Checker<'_> {
                 continue;
             };
             for (tf_id, extra, _) in self.param_static_proofs(pending.op_file, op_param) {
-                let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                    continue;
-                };
                 let mut scratch = local.refinements.dbm.clone();
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Place(Place::local(*cl_param_id)));
@@ -4594,8 +5554,8 @@ impl Checker<'_> {
                     }
                 }
                 if ok
-                    && let Some(pred) =
-                        self.instantiate_proof_pred(local, &mut scratch, &lowered.pred, &arg_vals)
+                    && let Ok(Some(pred)) =
+                        self.lower_and_instantiate_proof(local, &mut scratch, tf_id, &arg_vals)
                 {
                     scratch.assume(&pred);
                     scratch.forget_temps();
@@ -4604,9 +5564,6 @@ impl Checker<'_> {
             }
         }
         for (tf_id, args, _) in self.where_proofs_of(&op_fun.signature, false) {
-            let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                continue;
-            };
             let mut scratch = local.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(args.len());
             let mut ok = true;
@@ -4625,8 +5582,8 @@ impl Checker<'_> {
                 }
             }
             if ok
-                && let Some(pred) =
-                    self.instantiate_proof_pred(local, &mut scratch, &lowered.pred, &arg_vals)
+                && let Ok(Some(pred)) =
+                    self.lower_and_instantiate_proof(local, &mut scratch, tf_id, &arg_vals)
             {
                 scratch.assume(&pred);
                 scratch.forget_temps();
@@ -4682,10 +5639,13 @@ impl Checker<'_> {
             self.invalidate_loop_mutations(&mut exit_env, defer_expr);
         }
         for (tf_id, extra, guard_span) in ret_proofs {
-            let mentions_p0 = self
-                .lower_type_fn(tf_id)
-                .ok()
-                .is_none_or(|l| l.pred.mentions_param0());
+            let mentions_p0 = if self.tf_needs_call_specialization(tf_id) {
+                true
+            } else {
+                self.lower_type_fn(tf_id)
+                    .ok()
+                    .is_none_or(|l| l.pred.mentions_param0())
+            };
             let subject_expr = if is_fallible && mentions_p0 {
                 match self.extract_fallible_return_payload(&exit_env, value_expr) {
                     FalliblePayload::Vacuous => continue,
@@ -5208,6 +6168,7 @@ fn substitute_tf_pred(
                     })
                 }
                 TfLocal::Lin(lin) if pp.path.is_empty() => Some(lin.clone()),
+                TfLocal::Const(KeyConst::Int(c)) if pp.path.is_empty() => Some(LinExpr::Const(*c)),
                 _ => None,
             },
             ProofAtom::Len(pp) => match args.get(pp.param_idx)? {
@@ -5710,9 +6671,6 @@ impl Checker<'_> {
                             else {
                                 continue;
                             };
-                            let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                                continue;
-                            };
                             for target in &targets {
                                 if env.refinements.dbm.atom_count() >= 56 {
                                     break;
@@ -5739,10 +6697,10 @@ impl Checker<'_> {
                                     }
                                 }
                                 if ok
-                                    && let Some(pred) = self.instantiate_proof_pred(
+                                    && let Ok(Some(pred)) = self.lower_and_instantiate_proof(
                                         env,
                                         &mut scratch,
-                                        &lowered.pred,
+                                        tf_id,
                                         &arg_vals,
                                     )
                                 {
@@ -5813,79 +6771,6 @@ impl Checker<'_> {
         }
     }
 
-    fn export_has_key_range(
-        &self,
-        file: FileId,
-        subject: &TfLocal,
-        range_expr: ExprId,
-        locals: &HashMap<DefinitionId, TfLocal>,
-    ) -> Option<ProofPred<ProofAtom>> {
-        let Expr::Range {
-            start,
-            end,
-            inclusive,
-        } = self.ast(file).expr(range_expr).value
-        else {
-            return None;
-        };
-        let is_float = start.into_iter().chain(end).any(|b| {
-            self.types
-                .get(&self.ast(file).expr(b).span)
-                .is_some_and(|t| t.erased_base() == Ty::F64)
-        });
-        if is_float {
-            let subj_atom = match subject {
-                TfLocal::Place(p) => ProofAtom::Val(p.clone()),
-                TfLocal::Const(kc) => ProofAtom::Const(kc.clone()),
-                _ => return None,
-            };
-            let mut parts = Vec::new();
-            if let Some(lo) = start {
-                let lo_atom = self.lower_tf_key_atom(file, lo, locals)?;
-                parts.push(ProofPred::FloatBound {
-                    atom: subj_atom.clone(),
-                    constraint: FloatConstraint::Ge,
-                    rhs: Some(lo_atom),
-                    negated: false,
-                });
-            }
-            if let Some(hi) = end {
-                let hi_atom = self.lower_tf_key_atom(file, hi, locals)?;
-                parts.push(ProofPred::FloatBound {
-                    atom: subj_atom,
-                    constraint: if inclusive {
-                        FloatConstraint::Le
-                    } else {
-                        FloatConstraint::Lt
-                    },
-                    rhs: Some(hi_atom),
-                    negated: false,
-                });
-            }
-            return Some(ProofPred::and(parts));
-        }
-        let subj_lin = match subject {
-            TfLocal::Place(p) => LinExpr::Pos {
-                atom: ProofAtom::Val(p.clone()),
-                offset: 0,
-            },
-            TfLocal::Lin(l) => l.clone(),
-            TfLocal::Const(KeyConst::Int(c)) => LinExpr::Const(*c),
-            _ => return None,
-        };
-        let mut parts = Vec::new();
-        if let Some(lo) = start {
-            let lo_lin = self.lower_tf_lin(file, lo, locals).ok()?;
-            parts.push(LinExpr::compare(">=", subj_lin.clone(), lo_lin)?);
-        }
-        if let Some(hi) = end {
-            let hi_lin = self.lower_tf_lin(file, hi, locals).ok()?;
-            let op = if inclusive { "<=" } else { "<" };
-            parts.push(LinExpr::compare(op, subj_lin, hi_lin)?);
-        }
-        Some(ProofPred::and(parts))
-    }
-
     pub(in crate::ty) fn export_single_guard(
         &mut self,
         file: FileId,
@@ -5895,9 +6780,22 @@ impl Checker<'_> {
         is_fallible_return: bool,
     ) -> ExportProof {
         if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
-            if self.hir.intrinsic(tf_id) == Some(Intrinsic::HasKey)
-                && let [Some(range_expr)] = extra.as_slice()
-                && let Some(pred) = self.export_has_key_range(file, &subject, *range_expr, locals)
+            let mut tf_args = Vec::with_capacity(1 + extra.len());
+            tf_args.push(subject);
+            let mut all_lowered = true;
+            for opt in extra {
+                if let Some(arg) = opt
+                    && let Some(val) = self.lower_export_arg_ast(file, arg, locals)
+                {
+                    tf_args.push(val);
+                } else {
+                    all_lowered = false;
+                    break;
+                }
+            }
+            if all_lowered
+                && let Ok(pred) =
+                    self.lower_type_fn_with_tf_args(tf_id, &tf_args, &mut HashSet::new())
             {
                 let is_payload = is_fallible_return && pred.mentions_param0();
                 return ExportProof {
@@ -5905,29 +6803,6 @@ impl Checker<'_> {
                     fallback: String::new(),
                     is_payload,
                 };
-            }
-            if let Ok(lowered) = self.lower_type_fn(tf_id) {
-                let mut tf_args = Vec::with_capacity(1 + extra.len());
-                tf_args.push(subject);
-                let mut all_lowered = true;
-                for opt in extra {
-                    if let Some(expr) = opt
-                        && let Some(val) = self.lower_export_arg(file, expr, locals)
-                    {
-                        tf_args.push(val);
-                    } else {
-                        all_lowered = false;
-                        break;
-                    }
-                }
-                if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
-                    let is_payload = is_fallible_return && pred.mentions_param0();
-                    return ExportProof {
-                        pred: Some(pred),
-                        fallback: String::new(),
-                        is_payload,
-                    };
-                }
             }
         }
         let span = guard.span;
@@ -5950,37 +6825,27 @@ impl Checker<'_> {
         locals: &HashMap<DefinitionId, TfLocal>,
     ) -> ExportProof {
         if let Some((tf_id, args)) = self.extract_where_proof(path) {
-            if self.hir.intrinsic(tf_id) == Some(Intrinsic::HasKey)
-                && let [Some(key_expr), Some(range_expr)] = args.as_slice()
-                && let Some(key_val) = self.lower_export_arg(file, *key_expr, locals)
-                && let Some(pred) = self.export_has_key_range(file, &key_val, *range_expr, locals)
+            let mut tf_args = Vec::with_capacity(args.len());
+            let mut all_lowered = true;
+            for opt in args {
+                if let Some(arg) = opt
+                    && let Some(val) = self.lower_export_arg_ast(file, arg, locals)
+                {
+                    tf_args.push(val);
+                } else {
+                    all_lowered = false;
+                    break;
+                }
+            }
+            if all_lowered
+                && let Ok(pred) =
+                    self.lower_type_fn_with_tf_args(tf_id, &tf_args, &mut HashSet::new())
             {
                 return ExportProof {
                     pred: Some(pred),
                     fallback: String::new(),
                     is_payload: false,
                 };
-            }
-            if let Ok(lowered) = self.lower_type_fn(tf_id) {
-                let mut tf_args = Vec::with_capacity(args.len());
-                let mut all_lowered = true;
-                for opt in args {
-                    if let Some(expr) = opt
-                        && let Some(val) = self.lower_export_arg(file, expr, locals)
-                    {
-                        tf_args.push(val);
-                    } else {
-                        all_lowered = false;
-                        break;
-                    }
-                }
-                if all_lowered && let Some(pred) = substitute_tf_pred(&lowered.pred, &tf_args) {
-                    return ExportProof {
-                        pred: Some(pred),
-                        fallback: String::new(),
-                        is_payload: false,
-                    };
-                }
             }
         }
         let span = path.span;
@@ -6290,10 +7155,8 @@ impl Checker<'_> {
                     let Some((tf_id, args)) = self.extract_where_proof(path) else {
                         continue;
                     };
-                    let arg_vals: Vec<ProofArgVal> = args
-                        .into_iter()
-                        .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                        .collect();
+                    let arg_vals: Vec<ProofArgVal> =
+                        args.into_iter().map(ast_arg_to_proof_val).collect();
                     self.verify_proof_obligation(
                         env,
                         tf_id,
@@ -6327,16 +7190,11 @@ impl Checker<'_> {
                     let Some((tf_id, args)) = self.extract_where_proof(path) else {
                         continue;
                     };
-                    let Ok(lowered) = self.lower_type_fn(tf_id) else {
-                        continue;
-                    };
-                    let arg_vals: Vec<ProofArgVal> = args
-                        .into_iter()
-                        .map(|opt| opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr))
-                        .collect();
+                    let arg_vals: Vec<ProofArgVal> =
+                        args.into_iter().map(ast_arg_to_proof_val).collect();
                     let mut scratch = dbm.clone();
-                    if let Some(pred) =
-                        self.instantiate_proof_pred(env, &mut scratch, &lowered.pred, &arg_vals)
+                    if let Ok(Some(pred)) =
+                        self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
                     {
                         scratch.assume(&pred);
                         scratch.forget_temps();
@@ -6408,6 +7266,46 @@ impl Checker<'_> {
             *diag = diag
                 .clone()
                 .with_note(format!("known here: {}", known.join(", ")));
+        }
+    }
+
+    fn lower_export_arg_ast(
+        &mut self,
+        file: FileId,
+        arg: ProofAstArg,
+        locals: &HashMap<DefinitionId, TfLocal>,
+    ) -> Option<TfLocal> {
+        match arg {
+            ProofAstArg::TypeFnRef(id) => Some(TfLocal::TypeFnRef(id)),
+            ProofAstArg::Expr(expr) => {
+                if let Expr::Range {
+                    start,
+                    end,
+                    inclusive,
+                } = self.ast(file).expr(expr).value
+                {
+                    let is_float = start.into_iter().chain(end).any(|b| {
+                        self.types
+                            .get(&self.ast(file).expr(b).span)
+                            .is_some_and(|t| t.erased_base() == Ty::F64)
+                    });
+                    let lo = match start {
+                        Some(e) => Some(Box::new(self.lower_export_arg(file, e, locals)?)),
+                        None => None,
+                    };
+                    let hi = match end {
+                        Some(e) => Some(Box::new(self.lower_export_arg(file, e, locals)?)),
+                        None => None,
+                    };
+                    return Some(TfLocal::Range {
+                        lo,
+                        hi,
+                        inclusive,
+                        is_float,
+                    });
+                }
+                self.lower_export_arg(file, expr, locals)
+            }
         }
     }
 
@@ -6655,19 +7553,16 @@ impl Checker<'_> {
                             value_args,
                             ..
                         } if *file == env.file => {
-                            let Ok(lowered) = self.lower_type_fn(*tf_id) else {
-                                continue;
-                            };
                             let mut arg_vals = Vec::with_capacity(1 + value_args.len());
                             arg_vals.push(ProofArgVal::Place(place.clone()));
                             for opt in value_args {
-                                arg_vals.push(opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr));
+                                arg_vals.push(ast_arg_to_proof_val(*opt));
                             }
                             let mut scratch = env.refinements.dbm.clone();
-                            if let Some(pred) = self.instantiate_proof_pred(
+                            if let Ok(Some(pred)) = self.lower_and_instantiate_proof(
                                 env,
                                 &mut scratch,
-                                &lowered.pred,
+                                *tf_id,
                                 &arg_vals,
                             ) {
                                 scratch.assume(&pred);
@@ -7062,7 +7957,7 @@ impl Checker<'_> {
                             let mut arg_vals = Vec::with_capacity(1 + value_args.len());
                             arg_vals.push(ProofArgVal::Expr(expr));
                             for opt in value_args {
-                                arg_vals.push(opt.map_or(ProofArgVal::Const(0), ProofArgVal::Expr));
+                                arg_vals.push(ast_arg_to_proof_val(*opt));
                             }
                             self.verify_proof_obligation(
                                 env,
@@ -7808,9 +8703,6 @@ impl Checker<'_> {
                                     )
                                 }
                                 super::BoolSingletonPred::Named { tf_id, value_args } => {
-                                    let Ok(lowered) = self.lower_type_fn(*tf_id) else {
-                                        continue;
-                                    };
                                     let mut arg_vals = Vec::with_capacity(value_args.len());
                                     let mut ok = true;
                                     for opt in value_args {
@@ -7832,12 +8724,14 @@ impl Checker<'_> {
                                     }
                                     if ok {
                                         let mut scratch = env.refinements.dbm.clone();
-                                        self.instantiate_proof_pred(
+                                        self.lower_and_instantiate_proof(
                                             env,
                                             &mut scratch,
-                                            &lowered.pred,
+                                            *tf_id,
                                             &arg_vals,
                                         )
+                                        .ok()
+                                        .flatten()
                                     } else {
                                         None
                                     }

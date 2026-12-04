@@ -205,6 +205,54 @@ impl Checker<'_> {
                 env.allow_domain = prev_domain;
                 out
             }
+            Type::TypeFn {
+                any_params,
+                params,
+                result,
+            } => {
+                if env.phase != Phase::TypeEval && !env.allow_domain {
+                    self.error(
+                        Code::E0810,
+                        node.span,
+                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                    );
+                    return Ty::Unknown;
+                }
+                if *any_params {
+                    self.error(
+                        Code::E0306,
+                        node.span,
+                        "'type(..) -> ...' wildcard parameter list is only valid inside a type pattern",
+                    );
+                    return Ty::Unknown;
+                }
+                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let mut lowered_params = Vec::with_capacity(params.len());
+                for &p in params {
+                    let pt = self.type_expr(env, p);
+                    if pt.contains_type_fn() {
+                        self.error(
+                            Code::E0306,
+                            self.ast(env.file).ty(p).span,
+                            "nested higher-order type function types are not supported",
+                        );
+                    }
+                    lowered_params.push(pt);
+                }
+                let lowered_result = self.type_expr(env, *result);
+                if lowered_result.contains_type_fn() {
+                    self.error(
+                        Code::E0306,
+                        self.ast(env.file).ty(*result).span,
+                        "type function cannot return a type function type",
+                    );
+                }
+                env.allow_domain = prev_domain;
+                Ty::TypeFn {
+                    params: lowered_params,
+                    result: Box::new(lowered_result),
+                }
+            }
             Type::TypeOf(expr) => {
                 let mut shadow = env.clone();
                 shadow.shadow = true;
@@ -316,7 +364,7 @@ impl Checker<'_> {
                                     env, tf_id, angle_args, path.span, &base_ty,
                                 );
                                 let value_args = self
-                                    .extract_static_proof_angle_args(tf_id, angle_args)
+                                    .extract_static_proof_angle_args(env.file, tf_id, angle_args)
                                     .unwrap_or_default();
                                 refinements.push(TypeRefinement::NamedGuard {
                                     tf_id,
@@ -639,7 +687,7 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
-                    StdType::KeyOf | StdType::Len | StdType::Pre | StdType::In => {
+                    StdType::KeyOf | StdType::Len | StdType::Pre | StdType::KeyIn => {
                         self.error(
                             Code::E0306,
                             path.span,
@@ -1255,7 +1303,7 @@ impl Checker<'_> {
         tf_id: DefinitionId,
         angle_args: &[syntax::GenericArg],
     ) -> BoolSingletonPred {
-        if self.hir.intrinsic(tf_id) == Some(lang_hir::Intrinsic::HasKey)
+        if self.hir.intrinsic(tf_id) == Some(lang_hir::Intrinsic::KeyIn)
             && let [
                 syntax::GenericArg::Value(k_e),
                 syntax::GenericArg::Value(c_e),
@@ -1270,7 +1318,10 @@ impl Checker<'_> {
         let value_args = angle_args
             .iter()
             .map(|a| match a {
-                syntax::GenericArg::Value(e) => Some(*e),
+                syntax::GenericArg::Value(e) => Some(crate::ty::ProofAstArg::Expr(*e)),
+                syntax::GenericArg::Type(ty_id) => self
+                    .unapplied_type_fn_in_type_arg(env.file, *ty_id)
+                    .map(|(id, _)| crate::ty::ProofAstArg::TypeFnRef(id)),
                 _ => None,
             })
             .collect();

@@ -492,6 +492,12 @@ fn walk_type(ctx: &mut LintContext<'_>, file_id: FileId, ast: &Ast, src: &str, t
                 walk_type(ctx, file_id, ast, src, res);
             }
         }
+        Type::TypeFn { params, result, .. } => {
+            for &p in params {
+                walk_type(ctx, file_id, ast, src, p);
+            }
+            walk_type(ctx, file_id, ast, src, *result);
+        }
         Type::Project { base, .. } => walk_type(ctx, file_id, ast, src, *base),
         Type::TypeSet(members) => {
             for &m in members {

@@ -1027,7 +1027,43 @@ impl Checker<'_> {
             Pattern::Type(ty) if !self.is_pattern_only_type(local, *ty) => {
                 expand_type(self, local, *ty)
             }
-            Pattern::Type(_) => Vec::new(),
+            Pattern::Type(ty_id) => {
+                if let Type::TypeFn {
+                    any_params: false,
+                    params,
+                    result,
+                } = ast.ty(*ty_id).value.clone()
+                {
+                    let mut refined_params = Vec::with_capacity(params.len());
+                    for p in params {
+                        let pt = match &self.ast(local.file).ty(p).value {
+                            Type::PatternWildcard => Ty::Unknown,
+                            Type::PatternBinding(name) => {
+                                self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
+                            }
+                            _ if !self.is_pattern_only_type(local, p) => self.type_expr(local, p),
+                            _ => Ty::Unknown,
+                        };
+                        refined_params.push(pt);
+                    }
+                    let refined_res = match &self.ast(local.file).ty(result).value {
+                        Type::PatternWildcard => Ty::Unknown,
+                        Type::PatternBinding(name) => {
+                            self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
+                        }
+                        _ if !self.is_pattern_only_type(local, result) => {
+                            self.type_expr(local, result)
+                        }
+                        _ => Ty::Unknown,
+                    };
+                    vec![Ty::TypeFn {
+                        params: refined_params,
+                        result: Box::new(refined_res),
+                    }]
+                } else {
+                    Vec::new()
+                }
+            }
             Pattern::Or(items) => {
                 let ids: Vec<_> = items
                     .iter()
@@ -1107,6 +1143,15 @@ impl Checker<'_> {
                     })
             }
             Type::NominalPattern { .. } | Type::SumPattern { .. } => true,
+            Type::TypeFn {
+                any_params,
+                params,
+                result,
+            } => {
+                *any_params
+                    || params.iter().any(|&p| self.is_pattern_only_type(env, p))
+                    || self.is_pattern_only_type(env, *result)
+            }
             Type::Named(path) => {
                 if let Some(def_id) = self.resolve(path.span)
                     && self.hir.std_type(def_id) == Some(lang_hir::StdType::KeyOf)
@@ -1175,6 +1220,22 @@ impl Checker<'_> {
             Type::PatternLiteral(lit) => lit.text.clone(),
             Type::Unit => "()".into(),
             Type::TupleAny => "(..)".into(),
+            Type::TypeFn {
+                any_params,
+                params,
+                result,
+            } => {
+                let p = if *any_params {
+                    "..".to_owned()
+                } else {
+                    params
+                        .iter()
+                        .map(|&ty| self.type_pattern_shape_key(env, ty))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                };
+                format!("type({p}) -> {}", self.type_pattern_shape_key(env, *result))
+            }
             Type::CallablePattern {
                 is_ctl,
                 any_params,
@@ -1424,6 +1485,12 @@ impl Checker<'_> {
             Type::NominalPattern { payload, .. } => {
                 self.check_type_pattern_syntax(env, *payload);
             }
+            Type::TypeFn { params, result, .. } => {
+                for &p in params {
+                    self.check_type_pattern_syntax(env, p);
+                }
+                self.check_type_pattern_syntax(env, *result);
+            }
             Type::SumPattern { variants, .. } => {
                 for variant in variants {
                     for &ty in variant.payload.iter().flatten() {
@@ -1570,6 +1637,29 @@ impl Checker<'_> {
                 }
             }
             (Type::TupleAny, Ty::Tuple(_)) => Ok(true),
+            (
+                Type::TypeFn {
+                    any_params,
+                    params,
+                    result,
+                },
+                Ty::TypeFn {
+                    params: target_params,
+                    result: target_result,
+                },
+            ) => {
+                if !*any_params {
+                    if params.len() != target_params.len() {
+                        return Ok(false);
+                    }
+                    for (&pat_p, target_p) in params.iter().zip(target_params) {
+                        if !self.match_type_pattern_inner(env, pat_p, target_p, strict_eval)? {
+                            return Ok(false);
+                        }
+                    }
+                }
+                self.match_type_pattern_inner(env, *result, target_result, strict_eval)
+            }
             (
                 Type::CallablePattern {
                     is_ctl,

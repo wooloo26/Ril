@@ -35,6 +35,12 @@ pub enum Value {
     Tag(String, Vec<Self>),
     Type(Box<Ty>),
     Closure(Box<StaticCallable>),
+    Range {
+        lo: Option<Box<Self>>,
+        hi: Option<Box<Self>>,
+        inclusive: bool,
+    },
+    TypeFnRef(DefinitionId),
 }
 
 impl Value {
@@ -185,6 +191,15 @@ pub fn render(value: &Value) -> String {
         Value::Tag(name, values) => format!("{name}({})", render_list(values)),
         Value::Type(_) => "<type>".into(),
         Value::Closure(_) => "<fn>".into(),
+        Value::Range { lo, hi, inclusive } => {
+            let op = if *inclusive { "..=" } else { ".." };
+            format!(
+                "{}{op}{}",
+                lo.as_deref().map(render).unwrap_or_default(),
+                hi.as_deref().map(render).unwrap_or_default()
+            )
+        }
+        Value::TypeFnRef(_) => "<type-fn>".into(),
     }
 }
 

@@ -1791,7 +1791,7 @@ impl<'a> Builder<'_, 'a> {
                     .collect::<Result<Vec<_>>>()?;
                 self.tag(tag, items)
             }
-            Value::Type(_) | Value::Closure(_) => {
+            Value::Type(_) | Value::Closure(_) | Value::Range { .. } | Value::TypeFnRef(_) => {
                 return Err(self.unsupported(span, "static-only value in runtime code"));
             }
         })

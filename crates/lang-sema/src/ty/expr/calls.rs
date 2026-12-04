@@ -238,42 +238,40 @@ impl Checker<'_> {
                 }
                 if let [param_id] = ids.as_slice() {
                     for p in pending_cb_proofs.iter().filter(|p| p.cb_param_idx == index) {
-                        if let Ok(lowered) = self.lower_type_fn(p.tf_id) {
-                            let mut scratch = local.refinements.dbm.clone();
-                            let mut arg_vals = Vec::with_capacity(1 + p.extra.len());
-                            arg_vals.push(crate::ty::proofs::ProofArgVal::Place(
-                                crate::ty::dbm::Place::local(*param_id),
-                            ));
-                            let mut ok = true;
-                            for opt in &p.extra {
-                                if let Some(e) = opt {
-                                    if let Some(v) = self.eval_callee_guard_arg(
-                                        env,
-                                        p.def_file,
-                                        *e,
-                                        &p.formal_to_caller,
-                                    ) {
-                                        arg_vals.push(v);
-                                    } else {
-                                        ok = false;
-                                        break;
-                                    }
+                        let mut scratch = local.refinements.dbm.clone();
+                        let mut arg_vals = Vec::with_capacity(1 + p.extra.len());
+                        arg_vals.push(crate::ty::proofs::ProofArgVal::Place(
+                            crate::ty::dbm::Place::local(*param_id),
+                        ));
+                        let mut ok = true;
+                        for opt in &p.extra {
+                            if let Some(a) = opt {
+                                if let Some(v) = self.eval_callee_guard_arg(
+                                    env,
+                                    p.def_file,
+                                    *a,
+                                    &p.formal_to_caller,
+                                ) {
+                                    arg_vals.push(v);
                                 } else {
-                                    arg_vals.push(crate::ty::proofs::ProofArgVal::Const(0));
+                                    ok = false;
+                                    break;
                                 }
+                            } else {
+                                arg_vals.push(crate::ty::proofs::ProofArgVal::Const(0));
                             }
-                            if ok
-                                && let Some(pred) = self.instantiate_proof_pred(
-                                    &local,
-                                    &mut scratch,
-                                    &lowered.pred,
-                                    &arg_vals,
-                                )
-                            {
-                                scratch.assume(&pred);
-                                scratch.forget_temps();
-                                local.refinements.dbm = scratch;
-                            }
+                        }
+                        if ok
+                            && let Ok(Some(pred)) = self.lower_and_instantiate_proof(
+                                &local,
+                                &mut scratch,
+                                p.tf_id,
+                                &arg_vals,
+                            )
+                        {
+                            scratch.assume(&pred);
+                            scratch.forget_temps();
+                            local.refinements.dbm = scratch;
                         }
                     }
                 }
@@ -346,7 +344,6 @@ impl Checker<'_> {
                     self.check_guard(&mut local, guard, &norm_ty);
                 }
                 if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
-                    && let Ok(lowered) = self.lower_type_fn(tf_id)
                     && let Some(Some(pid)) = closure_param_ids.get(*idx)
                 {
                     let mut scratch = local.refinements.dbm.clone();
@@ -355,13 +352,10 @@ impl Checker<'_> {
                         crate::ty::dbm::Place::local(*pid),
                     ));
                     for opt in extra {
-                        arg_vals.push(opt.map_or(
-                            crate::ty::proofs::ProofArgVal::Const(0),
-                            crate::ty::proofs::ProofArgVal::Expr,
-                        ));
+                        arg_vals.push(crate::ty::proofs::ast_arg_to_proof_val(opt));
                     }
-                    if let Some(pred) =
-                        self.instantiate_proof_pred(&local, &mut scratch, &lowered.pred, &arg_vals)
+                    if let Ok(Some(pred)) =
+                        self.lower_and_instantiate_proof(&local, &mut scratch, tf_id, &arg_vals)
                     {
                         scratch.assume(&pred);
                         scratch.forget_temps();
@@ -1130,11 +1124,7 @@ impl Checker<'_> {
                         let mut arg_vals = Vec::with_capacity(1 + extra.len());
                         arg_vals.push(crate::ty::proofs::ProofArgVal::Expr(*subject_expr));
                         for opt in extra {
-                            if let Some(e) = opt {
-                                arg_vals.push(crate::ty::proofs::ProofArgVal::Expr(e));
-                            } else {
-                                arg_vals.push(crate::ty::proofs::ProofArgVal::Const(0));
-                            }
+                            arg_vals.push(crate::ty::proofs::ast_arg_to_proof_val(opt));
                         }
                         self.verify_proof_obligation_with_scratch_code(
                             env,

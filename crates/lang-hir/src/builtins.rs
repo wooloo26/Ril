@@ -77,7 +77,7 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Core", "Set", Set, None),
         ptype("Core", "Len", Len, None),
         ptype("Core", "Pre", Pre, None),
-        ptype("Core", "In", In, None),
+        ptype("Core", "KeyIn", KeyIn, None),
     ]
 };
 

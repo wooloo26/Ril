@@ -67,8 +67,38 @@ pub type Len<xs: T, T |> LenTarget> -> int
 -- Erased static-layer operator referring to a parameter's call-entry state in postconditions.
 pub type Pre<x: T, T> -> T
 
--- Erased static-layer membership predicate asserting `key` is a present member of map or `Set<T>` `c`.
-pub type In<key: KeyType<C>, c: C, C> -> bool
+-- Erased static-layer membership primitive asserting `key` is a present member of map or `Set<T>` `c`.
+pkg type KeyIn<key: KeyType<C>, c: C, C> -> bool
+
+-- Static type function extracting the element or key type of an `In` target:
+-- unary predicate type function (`type(Elem) -> bool`), range, map, `Set<T>`, or `Derived<T>`.
+pub type InElem = \Target -> match <Target> {
+    <type(let Elem) -> bool> -> <Elem>
+    <Derived<let Payload>> -> <InElem<Payload>>
+    <[let Key: _]> -> <Key>
+    <Set<let Elem>> -> <Elem>
+    _ -> compile_error_code("E0301", "In requires a predicate type function, range, map, or Set")
+}
+
+-- Erased static-layer membership predicate accepting any unary predicate type function
+-- (including static ranges `lo..hi` / `lo..=hi` and named predicates like `Nat` or `Even`),
+-- or a map / `Set<T>` / `Derived<T>` container.
+pub type In = \x: InElem<Target>, target: Target, Target -> match <Target> {
+    <type(_) -> bool> -> target<x>
+    _ -> KeyIn<x, target>
+}
+
+-- Higher-order static predicate negation: holds iff `!p<x>`.
+pub type Not = \x: T, p: type(T) -> bool, T -> !p<x>
+
+-- Higher-order static predicate conjunction: holds iff `p<x> && q<x>`.
+pub type And = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> && q<x>
+
+-- Higher-order static predicate disjunction: holds iff `p<x> || q<x>`.
+pub type Or = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> || q<x>
+
+-- Bi-conditional membership postcondition on a `bool` result: `ok == KeyIn<k, c>`.
+pub type IffIn = \ok: bool, k: KeyType<C>, c: C, C -> if ok { KeyIn<k, c> } else { !KeyIn<k, c> }
 
 -- Static predicate that `n != 0`.
 pub type NonZero = \n: int -> n != 0
@@ -86,7 +116,7 @@ pub type AtLeast = \n: int, lo: int -> n >= lo
 pub type AtMost = \n: int, hi: int -> n <= hi
 
 -- Static predicate that `lo <= n && n <= hi`.
-pub type Between = \n: int, lo: int, hi: int -> n >= lo && n <= hi
+pub type Between = \n: int, lo: int, hi: int -> In<n, lo..=hi>
 
 -- Static predicate that `Len<xs> > 0`.
 pub type NonEmpty = \xs: T, T |> LenTarget -> Len<xs> > 0
@@ -98,10 +128,10 @@ pub type LenEq = \xs: T, n: int, T |> LenTarget -> Len<xs> == n
 pub type SameLen = \xs: A, ys: B, A |> LenTarget, B |> LenTarget -> Len<xs> == Len<ys>
 
 -- Static predicate that `0 <= i && i < Len<xs>`.
-pub type InBounds = \i: int, xs: T, T |> LenTarget -> i >= 0 && i < Len<xs>
+pub type InBounds = \i: int, xs: T, T |> LenTarget -> In<i, 0..Len<xs>>
 
 -- Static predicate that `0 <= i && i <= Len<xs>`.
-pub type WithinLen = \i: int, xs: T, T |> LenTarget -> i >= 0 && i <= Len<xs>
+pub type WithinLen = \i: int, xs: T, T |> LenTarget -> In<i, 0..=Len<xs>>
 
 -- Static predicate that `x` is not IEEE-754 NaN (`x == x`).
 pub type NonNaN = \x: f64 -> x == x
@@ -119,10 +149,10 @@ pub type PositiveF = \x: f64 -> Finite<x> && x > 0.0
 pub type NonNegF = \x: f64 -> Finite<x> && x >= 0.0
 
 -- Static predicate that `x` is finite and satisfies `lo <= x && x <= hi`.
-pub type BetweenF = \x: f64, lo: f64, hi: f64 -> Finite<x> && x >= lo && x <= hi
+pub type BetweenF = \x: f64, lo: f64, hi: f64 -> In<x, lo..=hi>
 
 -- Static predicate that `x` is finite and in the unit interval `[0.0, 1.0]`.
-pub type UnitInterval = \x: f64 -> BetweenF<x, 0.0, 1.0>
+pub type UnitInterval = \x: f64 -> In<x, 0.0..=1.0>
 
 -- Static predicate that `Len<a> >= Len<b>`.
 pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= Len<b>

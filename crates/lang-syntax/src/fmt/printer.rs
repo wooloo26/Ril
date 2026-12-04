@@ -1574,6 +1574,27 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let rest = self.print_signature_parts(&sig, span.start, true, false);
                 self.arena.group_concat(&[kw, rest])
             }
+            Type::TypeFn {
+                any_params,
+                params,
+                result,
+            } => {
+                let mut parts = Vec::new();
+                parts.push(self.arena.text("type("));
+                if any_params {
+                    parts.push(self.arena.text(".."));
+                } else {
+                    for (idx, ty) in params.iter().enumerate() {
+                        if idx > 0 {
+                            parts.push(self.arena.text(", "));
+                        }
+                        parts.push(self.print_type(*ty));
+                    }
+                }
+                parts.push(self.arena.text(") -> "));
+                parts.push(self.print_type(result));
+                self.arena.concat(&parts)
+            }
             Type::CallablePattern {
                 is_ctl,
                 any_params,

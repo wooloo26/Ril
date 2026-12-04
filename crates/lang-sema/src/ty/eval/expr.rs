@@ -541,6 +541,25 @@ impl Checker<'_> {
                 self.eval_index(env, slots, base, *index, fuel)?
                     .ok_or_else(|| defect(span, "static index is out of bounds"))
             }
+            Expr::Range {
+                start,
+                end,
+                inclusive,
+            } if env.phase == crate::ty::check::Phase::TypeEval => {
+                let lo = match start {
+                    Some(e) => Some(Box::new(self.evaluate(env, slots, *e, fuel)?)),
+                    None => None,
+                };
+                let hi = match end {
+                    Some(e) => Some(Box::new(self.evaluate(env, slots, *e, fuel)?)),
+                    None => None,
+                };
+                Ok(Value::Range {
+                    lo,
+                    hi,
+                    inclusive: *inclusive,
+                })
+            }
             Expr::Range { .. } | Expr::With { .. } => Err(nonstatic(span)),
             Expr::Tuple(items) => self.eval_list(env, slots, items, fuel).map(Value::Tuple),
             Expr::Array(items) => self.eval_list(env, slots, items, fuel).map(Value::Array),
@@ -731,13 +750,291 @@ impl Checker<'_> {
         let id = self
             .resolve(path.span)
             .ok_or_else(|| nonstatic(path.span))?;
+        let has_args = path
+            .segments
+            .last()
+            .is_some_and(|s| !s.arguments.is_empty());
         if env.phase == crate::ty::check::Phase::TypeEval
             && self.hir.definition(id).kind == DefinitionKind::Type
             && self.is_value_type_fn_readonly(id)
         {
+            if !has_args {
+                return Ok(Value::TypeFnRef(id));
+            }
             return self.eval_value_type_fn(env, slots, id, path, fuel);
         }
-        self.eval_def(env, slots, id, path.span, fuel)
+        let base = self.eval_def(env, slots, id, path.span, fuel)?;
+        if env.phase == crate::ty::check::Phase::TypeEval
+            && has_args
+            && let Some(seg) = path.segments.last()
+        {
+            let mut arg_vals = Vec::with_capacity(seg.arguments.len());
+            for arg in &seg.arguments {
+                match arg {
+                    syntax::GenericArg::Value(arg_expr) => {
+                        arg_vals.push(self.evaluate(env, slots, *arg_expr, fuel)?);
+                    }
+                    syntax::GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_path)) =
+                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        arg_vals
+                            .push(self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?);
+                    }
+                    syntax::GenericArg::Type(ty_id)
+                        if let Some((sub_id, _)) =
+                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        arg_vals.push(Value::TypeFnRef(sub_id));
+                    }
+                    _ => return Err(nonstatic(path.span)),
+                }
+            }
+            return self.apply_static_type_fn_value(env, &base, &arg_vals, path.span, fuel);
+        }
+        Ok(base)
+    }
+
+    pub(in crate::ty) fn value_static_ty(&mut self, env: &Env, val: &Value) -> Ty {
+        match val {
+            Value::Unit => Ty::Unit,
+            Value::Bool(_) => Ty::Bool,
+            Value::Int(_) => Ty::Int,
+            Value::F64(_) => Ty::F64,
+            Value::Str(_) => Ty::Str,
+            Value::Bytes(_) => Ty::Bytes,
+            Value::Array(_) => Ty::Array(Box::new(crate::ty::Member::plain(Ty::Unknown))),
+            Value::Map(_) => Ty::Map(
+                Box::new(Ty::Unknown),
+                Box::new(crate::ty::Member::plain(Ty::Unknown)),
+            ),
+            Value::Range { lo, hi, .. } => {
+                let is_float = matches!(lo.as_deref(), Some(Value::F64(_)))
+                    || matches!(hi.as_deref(), Some(Value::F64(_)));
+                Ty::TypeFn {
+                    params: vec![if is_float { Ty::F64 } else { Ty::Int }],
+                    result: Box::new(Ty::Bool),
+                }
+            }
+            Value::TypeFnRef(tf_id) => {
+                self.type_fn_as_value_ty(env, *tf_id).unwrap_or(Ty::TypeFn {
+                    params: vec![Ty::Unknown],
+                    result: Box::new(Ty::Bool),
+                })
+            }
+            Value::Type(inner) => Ty::TypeValue(Some(inner.clone())),
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn apply_static_type_fn_value(
+        &mut self,
+        env: &mut Env,
+        callee: &Value,
+        args: &[Value],
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        match callee {
+            Value::Range { lo, hi, inclusive } => {
+                let Some(arg0) = args.first() else {
+                    return Err(nonstatic(span));
+                };
+                match arg0 {
+                    Value::Int(val) => {
+                        let lo_ok = match lo.as_deref() {
+                            Some(Value::Int(a)) => val >= a,
+                            None => true,
+                            _ => return Err(nonstatic(span)),
+                        };
+                        let hi_ok = match hi.as_deref() {
+                            Some(Value::Int(b)) => {
+                                if *inclusive {
+                                    val <= b
+                                } else {
+                                    val < b
+                                }
+                            }
+                            None => true,
+                            _ => return Err(nonstatic(span)),
+                        };
+                        Ok(Value::Bool(lo_ok && hi_ok))
+                    }
+                    Value::F64(bits) => {
+                        let val = f64::from_bits(*bits);
+                        if !val.is_finite() {
+                            return Ok(Value::Bool(false));
+                        }
+                        let lo_ok = match lo.as_deref() {
+                            Some(Value::F64(a)) => val >= f64::from_bits(*a),
+                            None => true,
+                            _ => return Err(nonstatic(span)),
+                        };
+                        let hi_ok = match hi.as_deref() {
+                            Some(Value::F64(b)) => {
+                                let b = f64::from_bits(*b);
+                                if *inclusive { val <= b } else { val < b }
+                            }
+                            None => true,
+                            _ => return Err(nonstatic(span)),
+                        };
+                        Ok(Value::Bool(lo_ok && hi_ok))
+                    }
+                    _ => Err(nonstatic(span)),
+                }
+            }
+            Value::TypeFnRef(target_id) => {
+                self.eval_value_type_fn_with_values(env, *target_id, args, span, fuel)
+            }
+            _ => Err(nonstatic(span)),
+        }
+    }
+
+    fn eval_value_type_fn_with_values(
+        &mut self,
+        env: &mut Env,
+        id: DefinitionId,
+        values: &[Value],
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+            return Err(Signal::Error(
+                Code::E0811,
+                span,
+                "static type function exceeded the evaluation budget",
+            ));
+        }
+        let def = self.hir.definition(id);
+        let stmt = def.stmt.ok_or_else(|| nonstatic(span))?;
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Err(nonstatic(span));
+        };
+        if let syntax::TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && let syntax::Type::Range {
+                start,
+                end,
+                inclusive,
+            } = &self.ast(def_file).ty(*ty_id).value
+        {
+            let Some(Value::Int(val)) = values.first() else {
+                return Err(nonstatic(span));
+            };
+            let eval_bound = |e: syntax::ExprId| -> Option<num_bigint::BigInt> {
+                match &self.ast(def_file).expr(e).value {
+                    Expr::Literal(lit) => match super::super::literal(lit).ok()? {
+                        Value::Int(n) => Some(n),
+                        _ => None,
+                    },
+                    Expr::Unary { op, value } if op.value == "-" => {
+                        if let Expr::Literal(lit) = &self.ast(def_file).expr(*value).value
+                            && let Ok(Value::Int(n)) = super::super::literal(lit)
+                        {
+                            Some(-n)
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                }
+            };
+            let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= &lo);
+            let hi_ok = end
+                .and_then(eval_bound)
+                .is_none_or(|hi| if *inclusive { val <= &hi } else { val < &hi });
+            return Ok(Value::Bool(lo_ok && hi_ok));
+        }
+        if matches!(
+            decl.definition,
+            syntax::TypeDefinition::BuiltinFunction(_, _)
+        ) {
+            let prim_name = match self.hir.intrinsic(id) {
+                Some(lang_hir::Intrinsic::ProofLen) => "len",
+                Some(lang_hir::Intrinsic::KeyIn) => "in",
+                Some(lang_hir::Intrinsic::Pre) => "pre",
+                _ => return Err(nonstatic(span)),
+            };
+            return self.eval_primitive(env, prim_name, values.to_vec(), span);
+        }
+        let syntax::TypeDefinition::Function(tf_params, tf_body) = &decl.definition else {
+            return Err(nonstatic(span));
+        };
+        let tf_params = tf_params.clone();
+        let tf_body = *tf_body;
+        let mut local = Env::new(def_file, def_scope);
+        local.phase = crate::ty::check::Phase::TypeEval;
+        local.caller_scope = Some(env.effective_scope());
+        local.error_span = Some(env.error_span.unwrap_or(span));
+        local.domains = env.domains.clone();
+
+        let (type_params, subject_opt, trailing_params) =
+            crate::ty::forms::partition_type_fn_params(&tf_params);
+        let mut value_params: Vec<&syntax::GenericParam> = Vec::new();
+        if let Some(subject) = subject_opt {
+            value_params.push(subject);
+            value_params.extend(trailing_params.iter());
+        }
+        let mut subst = std::collections::HashMap::new();
+        let mut type_param_ids = Vec::new();
+        for tp in type_params {
+            if let Some(pid) = self.resolve(tp.name.span) {
+                let gv = GenericValue::Type(self.fresh());
+                subst.insert(pid, gv.clone());
+                local.generics.insert(pid, gv);
+                type_param_ids.push(pid);
+            }
+        }
+        let mut bound_values: Vec<(&syntax::GenericParam, GenericValue)> = Vec::new();
+        for (idx, param) in value_params.iter().enumerate() {
+            let val = if let Some(v) = values.get(idx) {
+                v.clone()
+            } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
+                self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
+            } else {
+                return Err(nonstatic(span));
+            };
+            if !type_param_ids.is_empty() {
+                let actual_ty = self.value_static_ty(env, &val);
+                if actual_ty != Ty::Unknown {
+                    let param_ty = self
+                        .value_generic_param_type(&mut local, param)
+                        .unwrap_or(Ty::Unknown);
+                    let expected_ty = crate::ty::check::substitute(&param_ty, &subst);
+                    let _ = self.fits(&local, &actual_ty, &expected_ty);
+                }
+            }
+            let gv = GenericValue::Data(val);
+            if let Some(pid) = self.resolve(param.name.span) {
+                local.generics.insert(pid, gv.clone());
+            }
+            bound_values.push((param, gv));
+        }
+        for pid in type_param_ids {
+            if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
+                let norm = self.normalize(actual);
+                if !matches!(norm, Ty::Infer(_)) {
+                    local.generics.insert(pid, GenericValue::Type(norm));
+                }
+            }
+        }
+        let diags_before = self.diagnostics.len();
+        for (param, val) in bound_values {
+            self.validate_static_checks(&mut local, param, &val, span);
+        }
+        if self.diagnostics.len() > diags_before {
+            self.diagnostics.truncate(diags_before);
+            return Ok(Value::Bool(false));
+        }
+        self.stack.push(id);
+        let result = self.evaluate(&mut local, &mut Frame::default(), tf_body, fuel);
+        self.stack.pop();
+        match result {
+            Ok(v) | Err(Signal::Return(v)) => Ok(v),
+            Err(sig) => Err(sig),
+        }
     }
 
     fn eval_value_type_fn(
@@ -826,7 +1123,7 @@ impl Checker<'_> {
             }
             let prim_name = match self.hir.intrinsic(id) {
                 Some(lang_hir::Intrinsic::ProofLen) => "len",
-                Some(lang_hir::Intrinsic::HasKey) => "in",
+                Some(lang_hir::Intrinsic::KeyIn) => "in",
                 Some(lang_hir::Intrinsic::Pre) => "pre",
                 _ => return Err(nonstatic(path.span)),
             };
@@ -852,6 +1149,21 @@ impl Checker<'_> {
         }
         let mut bound_values: Vec<(&syntax::GenericParam, GenericValue)> = Vec::new();
         if !value_params.is_empty() {
+            let explicit_type_args = angle_args.get(value_params.len()..).unwrap_or(&[]);
+            let mut subst = std::collections::HashMap::new();
+            let mut inferred_type_param_ids = Vec::new();
+            for (idx, tp) in type_params.iter().enumerate() {
+                if let Some(pid) = self.resolve(tp.name.span) {
+                    let gv = if let Some(arg) = explicit_type_args.get(idx) {
+                        self.generic_argument(env, tp, arg, path.span)
+                    } else {
+                        inferred_type_param_ids.push(pid);
+                        GenericValue::Type(self.fresh())
+                    };
+                    subst.insert(pid, gv.clone());
+                    local.generics.insert(pid, gv);
+                }
+            }
             for (idx, param) in value_params.iter().enumerate() {
                 let val = if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.get(idx) {
                     self.evaluate(env, slots, *arg_expr, fuel)?
@@ -860,26 +1172,39 @@ impl Checker<'_> {
                         self.value_type_fn_in_type_arg(env.file, *ty_id)
                 {
                     self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?
+                } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
+                    && let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(env.file, *ty_id)
+                {
+                    Value::TypeFnRef(sub_id)
                 } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
                     self.evaluate(&mut local, &mut Frame::default(), *def_expr, fuel)?
                 } else {
                     return Err(nonstatic(path.span));
                 };
+                if !inferred_type_param_ids.is_empty() {
+                    let actual_ty = self.value_static_ty(env, &val);
+                    if actual_ty != Ty::Unknown {
+                        let param_ty = self
+                            .value_generic_param_type(&mut local, param)
+                            .unwrap_or(Ty::Unknown);
+                        let expected_ty = crate::ty::check::substitute(&param_ty, &subst);
+                        let _ = self.fits(&local, &actual_ty, &expected_ty);
+                    }
+                }
                 let gv = GenericValue::Data(val);
                 if let Some(pid) = self.resolve(param.name.span) {
                     local.generics.insert(pid, gv.clone());
                 }
                 bound_values.push((param, gv));
             }
-            let explicit_type_args = angle_args.get(value_params.len()..).unwrap_or(&[]);
-            for (idx, tp) in type_params.iter().enumerate() {
-                if let Some(pid) = self.resolve(tp.name.span) {
-                    let gv = if let Some(arg) = explicit_type_args.get(idx) {
-                        self.generic_argument(env, tp, arg, path.span)
+            for pid in inferred_type_param_ids {
+                if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
+                    let norm = self.normalize(actual);
+                    if !matches!(norm, Ty::Infer(_)) {
+                        local.generics.insert(pid, GenericValue::Type(norm));
                     } else {
-                        GenericValue::Type(crate::ty::Ty::Unknown)
-                    };
-                    local.generics.insert(pid, gv);
+                        local.generics.insert(pid, GenericValue::Type(Ty::Unknown));
+                    }
                 }
             }
         } else {

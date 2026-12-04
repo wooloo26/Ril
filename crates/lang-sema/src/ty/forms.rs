@@ -264,7 +264,7 @@ impl Checker<'_> {
         }
     }
 
-    fn infer_range_proof_elem_ty(
+    pub(in crate::ty) fn infer_range_proof_elem_ty(
         &mut self,
         env: &Env,
         start: Option<syntax::ExprId>,
@@ -297,32 +297,6 @@ impl Checker<'_> {
         Ty::Int
     }
 
-    fn check_range_proof_bounds(
-        &mut self,
-        env: &Env,
-        range_expr: syntax::ExprId,
-        start: Option<syntax::ExprId>,
-        end: Option<syntax::ExprId>,
-        elem_ty: &Ty,
-    ) {
-        self.validate_static_proof_arg_expr(env.file, range_expr);
-        for bound in start.into_iter().chain(end) {
-            let bound_span = self.ast(env.file).expr(bound).span;
-            let mut arg_env = env.clone();
-            arg_env.phase = Phase::TypeEval;
-            arg_env.shadow = true;
-            arg_env.clear_effects_seen();
-            let _ = self.expect(&mut arg_env, bound, elem_ty);
-            if arg_env.has_effects_seen() {
-                self.error(
-                    Code::E0409,
-                    bound_span,
-                    "static proof argument expression must be pure",
-                );
-            }
-        }
-    }
-
     pub(in crate::ty) fn check_static_proof_args(
         &mut self,
         env: &mut Env,
@@ -331,16 +305,6 @@ impl Checker<'_> {
         span: Span,
         subject: &Ty,
     ) {
-        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::HasKey)
-            && let [GenericArg::Value(range_expr)] = angle_args
-            && let syntax::Expr::Range { start, end, .. } =
-                self.ast(env.file).expr(*range_expr).value
-        {
-            let elem_ty = self.infer_range_proof_elem_ty(env, start, end, Some(subject));
-            self.require(env, span, subject, &elem_ty);
-            self.check_range_proof_bounds(env, *range_expr, start, end, &elem_ty);
-            return;
-        }
         let def = self.hir.definition(id);
         let Some(stmt) = def.stmt else { return };
         let def_file = def.name.span.file;
@@ -482,6 +446,20 @@ impl Checker<'_> {
                             self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
                         self.require(&arg_env, sub_path.span, &actual, &expected_arg);
                     }
+                    GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_span)) =
+                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
+                            self.require(env, sub_span, &actual, &expected_arg);
+                        } else {
+                            self.error(
+                                Code::E0314,
+                                sub_span,
+                                "expected value argument for static proof parameter",
+                            );
+                        }
+                    }
                     _ => {
                         self.error(
                             Code::E0314,
@@ -545,37 +523,6 @@ impl Checker<'_> {
             return;
         };
         let span = path.span;
-        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::HasKey) {
-            let angle_args: Vec<GenericArg> = path
-                .segments
-                .last()
-                .map(|s| s.arguments.clone())
-                .unwrap_or_default();
-            if let [GenericArg::Value(key_expr), GenericArg::Value(range_expr)] =
-                angle_args.as_slice()
-                && let syntax::Expr::Range { start, end, .. } =
-                    self.ast(env.file).expr(*range_expr).value
-            {
-                self.validate_static_proof_arg_expr(env.file, *key_expr);
-                let key_span = self.ast(env.file).expr(*key_expr).span;
-                let mut key_env = env.clone();
-                key_env.phase = Phase::TypeEval;
-                key_env.shadow = true;
-                key_env.clear_effects_seen();
-                let key_ty = self.expr(&mut key_env, *key_expr, None);
-                if key_env.has_effects_seen() {
-                    self.error(
-                        Code::E0409,
-                        key_span,
-                        "static proof argument expression must be pure",
-                    );
-                }
-                let elem_ty = self.infer_range_proof_elem_ty(env, start, end, Some(&key_ty));
-                self.require(env, key_span, &key_ty, &elem_ty);
-                self.check_range_proof_bounds(env, *range_expr, start, end, &elem_ty);
-                return;
-            }
-        }
         let def = self.hir.definition(id);
         let Some(stmt) = def.stmt else { return };
         let def_file = def.name.span.file;
@@ -737,6 +684,24 @@ impl Checker<'_> {
                             self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
                         self.require(&arg_env, sub_path.span, &actual, &expected_arg);
                     }
+                    GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_span)) =
+                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        let param_ty = self
+                            .value_generic_param_type(&mut tf_env, param)
+                            .unwrap_or(Ty::Unknown);
+                        let expected_arg = super::check::substitute(&param_ty, &subst);
+                        if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
+                            self.require(env, sub_span, &actual, &expected_arg);
+                        } else {
+                            self.error(
+                                Code::E0314,
+                                sub_span,
+                                "expected value argument for static proof parameter",
+                            );
+                        }
+                    }
                     _ => {
                         self.error(
                             Code::E0314,
@@ -833,6 +798,13 @@ impl Checker<'_> {
         let Type::Named(path) = &self.ast(file).ty(ty_id).value else {
             return None;
         };
+        if path
+            .segments
+            .last()
+            .is_none_or(|seg| seg.arguments.is_empty())
+        {
+            return None;
+        }
         let id = self.resolve(path.span)?;
         if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
             && self.is_value_type_fn_readonly(id)
@@ -840,6 +812,147 @@ impl Checker<'_> {
             Some((id, path.clone()))
         } else {
             None
+        }
+    }
+
+    pub(in crate::ty) fn unapplied_type_fn_in_type_arg(
+        &self,
+        file: lang_source::span::FileId,
+        ty_id: syntax::TypeId,
+    ) -> Option<(DefinitionId, Span)> {
+        let Type::Named(path) = &self.ast(file).ty(ty_id).value else {
+            return None;
+        };
+        if !path
+            .segments
+            .last()
+            .is_some_and(|seg| seg.arguments.is_empty())
+        {
+            return None;
+        }
+        let id = self.resolve(path.span)?;
+        if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
+            && self.is_value_type_fn_readonly(id)
+        {
+            Some((id, path.span))
+        } else {
+            None
+        }
+    }
+
+    pub(in crate::ty) fn type_fn_as_value_ty(
+        &mut self,
+        env: &Env,
+        tf_id: DefinitionId,
+    ) -> Option<Ty> {
+        let def = self.hir.definition(tf_id);
+        let stmt = def.stmt?;
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return None;
+        };
+        match &decl.definition {
+            TypeDefinition::Data(ty_id) if decl.kind == syntax::TypeKind::Alias => {
+                match &self.ast(def_file).ty(*ty_id).value {
+                    syntax::Type::Range { .. } => Some(Ty::TypeFn {
+                        params: vec![Ty::Int],
+                        result: Box::new(Ty::Bool),
+                    }),
+                    syntax::Type::Refined(..) => {
+                        let mut alias_env = Env::new(def_file, def_scope);
+                        let base = self.type_expr(&mut alias_env, *ty_id).erased_base();
+                        Some(Ty::TypeFn {
+                            params: vec![base],
+                            result: Box::new(Ty::Bool),
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            TypeDefinition::Function(params, body) => {
+                if !self.is_value_type_fn(tf_id) {
+                    return None;
+                }
+                let params = params.clone();
+                let body = *body;
+                let (type_params, Some(subject), trailing) = partition_type_fn_params(&params)
+                else {
+                    return None;
+                };
+                let mut tf_env = Env::new(def_file, def_scope);
+                tf_env.phase = Phase::TypeEval;
+                tf_env.caller_scope = Some(env.effective_scope());
+                for tp in type_params {
+                    if let Some(pid) = self.resolve(tp.name.span) {
+                        tf_env
+                            .generics
+                            .insert(pid, GenericValue::Type(self.fresh()));
+                    }
+                }
+                let mut param_tys = Vec::with_capacity(1 + trailing.len());
+                param_tys.push(
+                    self.value_generic_param_type(&mut tf_env, subject)
+                        .unwrap_or(Ty::Unknown),
+                );
+                for p in trailing {
+                    param_tys.push(
+                        self.value_generic_param_type(&mut tf_env, p)
+                            .unwrap_or(Ty::Unknown),
+                    );
+                }
+                let body_span = self.ast(def_file).expr(body).span;
+                let result = self
+                    .types
+                    .get(&body_span)
+                    .map(|t| self.normalize(t))
+                    .unwrap_or_else(|| {
+                        if self.is_bool_proof_tf_readonly(tf_id) {
+                            Ty::Bool
+                        } else {
+                            Ty::Unknown
+                        }
+                    });
+                Some(Ty::TypeFn {
+                    params: param_tys,
+                    result: Box::new(result),
+                })
+            }
+            TypeDefinition::BuiltinFunction(params, ret) => {
+                let params = params.clone();
+                let ret = *ret;
+                let (type_params, Some(subject), trailing) = partition_type_fn_params(&params)
+                else {
+                    return None;
+                };
+                let mut tf_env = Env::new(def_file, def_scope);
+                tf_env.phase = Phase::TypeEval;
+                tf_env.caller_scope = Some(env.effective_scope());
+                for tp in type_params {
+                    if let Some(pid) = self.resolve(tp.name.span) {
+                        tf_env
+                            .generics
+                            .insert(pid, GenericValue::Type(self.fresh()));
+                    }
+                }
+                let mut param_tys = Vec::with_capacity(1 + trailing.len());
+                param_tys.push(
+                    self.value_generic_param_type(&mut tf_env, subject)
+                        .unwrap_or(Ty::Unknown),
+                );
+                for p in trailing {
+                    param_tys.push(
+                        self.value_generic_param_type(&mut tf_env, p)
+                            .unwrap_or(Ty::Unknown),
+                    );
+                }
+                let result = self.type_expr(&mut tf_env, ret);
+                Some(Ty::TypeFn {
+                    params: param_tys,
+                    result: Box::new(result),
+                })
+            }
+            _ => None,
         }
     }
 
@@ -1382,6 +1495,14 @@ impl Checker<'_> {
                         },
                     );
                 }
+                if named && ty.contains_type_fn() && env.phase != Phase::TypeEval {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(
+                        Code::E0810,
+                        span,
+                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                    );
+                }
                 if named
                     && !param.is_meta
                     && env.phase == Phase::Runtime
@@ -1605,13 +1726,6 @@ impl Checker<'_> {
             return None;
         }
         let result = (|| {
-            if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::HasKey)
-                && let [GenericArg::Value(range_expr)] = angle_args
-                && let syntax::Expr::Range { start, end, .. } =
-                    self.ast(env.file).expr(*range_expr).value
-            {
-                return Some(self.infer_range_proof_elem_ty(env, start, end, None));
-            }
             let def = self.hir.definition(id);
             let stmt = def.stmt?;
             let def_file = def.name.span.file;
@@ -1663,17 +1777,43 @@ impl Checker<'_> {
                 tf_env.generics.insert(pid, gv);
                 type_param_ids.push(pid);
             }
-            // Match trailing value arguments (e.g., `m` in `In<m>` or `xs` in `InBounds<xs>`)
-            // so trailing type parameters like `C` in `In<key: KeyType<C>, c: C, C>` can be deduced.
+            // Match trailing value arguments (e.g., `m` in `In<m>`, `0..n` in `In<0..n>`,
+            // `Nat` in `In<Nat>`, or `xs` in `InBounds<xs>`) so trailing type parameters
+            // like `Target` or `C` can be deduced.
             for (idx, param) in trailing_params.iter().enumerate() {
-                if let Some(GenericArg::Value(arg_expr)) = angle_args.get(idx) {
+                if let Some(arg) = angle_args.get(idx) {
                     let param_ty = self
                         .value_generic_param_type(&mut tf_env, param)
                         .unwrap_or(Ty::Unknown);
                     let expected_arg = super::check::substitute(&param_ty, &subst);
-                    let mut arg_env = caller_env.clone();
-                    arg_env.shadow = true;
-                    let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
+                    match arg {
+                        GenericArg::Value(arg_expr) => {
+                            let mut arg_env = caller_env.clone();
+                            arg_env.phase = Phase::TypeEval;
+                            arg_env.shadow = true;
+                            let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
+                        }
+                        GenericArg::Type(ty_id)
+                            if let Some((sub_id, _)) =
+                                self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                        {
+                            if let Some(actual) = self.type_fn_as_value_ty(&caller_env, sub_id) {
+                                let _ = self.fits(&caller_env, &actual, &expected_arg);
+                            }
+                        }
+                        GenericArg::Type(ty_id)
+                            if let Some((sub_id, sub_path)) =
+                                self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                        {
+                            let mut arg_env = caller_env.clone();
+                            arg_env.phase = Phase::TypeEval;
+                            arg_env.shadow = true;
+                            let actual =
+                                self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
+                            let _ = self.fits(&arg_env, &actual, &expected_arg);
+                        }
+                        _ => {}
+                    }
                 }
             }
             let mut unbound = HashSet::new();

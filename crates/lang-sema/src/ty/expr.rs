@@ -192,15 +192,30 @@ impl Checker<'_> {
                 ty
             }
             Expr::Range { start, end, .. } => {
-                for &value in start.iter().chain(end) {
-                    self.expect(env, value, &Ty::Int);
+                if env.phase == Phase::TypeEval {
+                    let hint = match expected {
+                        Some(Ty::TypeFn { params, .. }) => params.first(),
+                        _ => None,
+                    };
+                    let elem_ty = self.infer_range_proof_elem_ty(env, *start, *end, hint);
+                    for &value in start.iter().chain(end) {
+                        self.expect(env, value, &elem_ty);
+                    }
+                    Ty::TypeFn {
+                        params: vec![elem_ty],
+                        result: Box::new(Ty::Bool),
+                    }
+                } else {
+                    for &value in start.iter().chain(end) {
+                        self.expect(env, value, &Ty::Int);
+                    }
+                    self.error(
+                        Code::E0301,
+                        span,
+                        "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
+                    );
+                    Ty::Unknown
                 }
-                self.error(
-                    Code::E0301,
-                    span,
-                    "range syntax '..' / '..=' is only valid in 'in(...)', 'recur' loops, slices, and match patterns",
-                );
-                Ty::Unknown
             }
             Expr::In { value, target, .. } => self.check_in_expr(env, *value, target, span),
             Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, span),
@@ -709,6 +724,13 @@ impl Checker<'_> {
             }
             if !called && def.kind == DefinitionKind::Type && self.is_value_type_fn(id) {
                 if env.phase == Phase::TypeEval {
+                    let has_args = path
+                        .segments
+                        .last()
+                        .is_some_and(|s| !s.arguments.is_empty());
+                    if !has_args && let Some(tf_ty) = self.type_fn_as_value_ty(env, id) {
+                        return tf_ty;
+                    }
                     return self.check_inline_value_tf_call(env, id, path);
                 }
                 if !env.shadow {
@@ -721,7 +743,70 @@ impl Checker<'_> {
                 return Ty::Unknown;
             }
             let ty = self.def_type(env, id, path.span, called);
-            substitute(&ty, &env.generics)
+            let ty = substitute(&ty, &env.generics);
+            if !called
+                && let Some(seg) = path.segments.last()
+                && !seg.arguments.is_empty()
+            {
+                let norm = self.normalize(&ty);
+                if let Ty::TypeFn { params, result } = norm {
+                    if env.phase != Phase::TypeEval {
+                        if !env.shadow {
+                            self.error(
+                                Code::E0810,
+                                path.span,
+                                "erased type function cannot be evaluated in runtime or meta value context",
+                            );
+                        }
+                        return Ty::Unknown;
+                    }
+                    if seg.arguments.len() != params.len() {
+                        self.error(
+                            Code::E0340,
+                            path.span,
+                            "incorrect number of arguments for static type function",
+                        );
+                    }
+                    for (arg, expected_param) in seg.arguments.iter().zip(&params) {
+                        match arg {
+                            syntax::GenericArg::Value(arg_expr) => {
+                                let _ = self.expect(env, *arg_expr, expected_param);
+                            }
+                            syntax::GenericArg::Type(ty_id)
+                                if let Some((sub_id, sub_path)) =
+                                    self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                            {
+                                let actual =
+                                    self.check_inline_value_tf_call(env, sub_id, &sub_path);
+                                self.require(env, sub_path.span, &actual, expected_param);
+                            }
+                            syntax::GenericArg::Type(ty_id)
+                                if let Some((sub_id, sub_span)) =
+                                    self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                            {
+                                if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
+                                    self.require(env, sub_span, &actual, expected_param);
+                                } else {
+                                    self.error(
+                                        Code::E0314,
+                                        sub_span,
+                                        "expected value argument for static type function parameter",
+                                    );
+                                }
+                            }
+                            _ => {
+                                self.error(
+                                    Code::E0314,
+                                    path.span,
+                                    "expected value argument for static type function parameter",
+                                );
+                            }
+                        }
+                    }
+                    return *result;
+                }
+            }
+            ty
         } else {
             if matches!(self.hir.resolve(path.span), Some(Resolution::Module(_))) {
                 self.error(Code::E0319, path.span, "module cannot be used as a value");
@@ -829,6 +914,7 @@ impl Checker<'_> {
             tf_env.generics.insert(pid, gv);
             type_param_ids.push((idx, pid));
         }
+        let mut deferred_checks: Vec<(usize, syntax::ExprId)> = Vec::new();
         for (idx, param) in value_params.iter().enumerate() {
             if let Some(arg) = angle_args.get(idx) {
                 let param_ty = self
@@ -837,7 +923,13 @@ impl Checker<'_> {
                 let expected_arg = substitute(&param_ty, &subst);
                 match arg {
                     syntax::GenericArg::Value(arg_expr) => {
-                        let _ = self.expect(env, *arg_expr, &expected_arg);
+                        if param_ty == Ty::Unknown
+                            && (!param.bound.is_empty() || !param.guards.is_empty())
+                        {
+                            deferred_checks.push((idx, *arg_expr));
+                        } else {
+                            let _ = self.expect(env, *arg_expr, &expected_arg);
+                        }
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
@@ -845,6 +937,20 @@ impl Checker<'_> {
                     {
                         let actual = self.check_inline_value_tf_call(env, sub_id, &sub_path);
                         self.require(env, sub_path.span, &actual, &expected_arg);
+                    }
+                    syntax::GenericArg::Type(ty_id)
+                        if let Some((sub_id, sub_span)) =
+                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                    {
+                        if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
+                            self.require(env, sub_span, &actual, &expected_arg);
+                        } else {
+                            self.error(
+                                Code::E0314,
+                                sub_span,
+                                "expected value argument for static type function parameter",
+                            );
+                        }
                     }
                     _ => {
                         self.error(
@@ -879,6 +985,14 @@ impl Checker<'_> {
                         path.span,
                     );
                 }
+            }
+        }
+        for (idx, arg_expr) in deferred_checks {
+            if let Some(param) = value_params.get(idx) {
+                let param_ty = self
+                    .value_generic_param_type(&mut tf_env, param)
+                    .unwrap_or(Ty::Unknown);
+                let _ = self.expect(env, arg_expr, &param_ty);
             }
         }
         if let Some(ret_id) = builtin_ret {

@@ -492,6 +492,11 @@ pub enum Type {
         field: TypeId,
     },
     Callable(Box<Signature>),
+    TypeFn {
+        any_params: bool,
+        params: Vec<TypeId>,
+        result: TypeId,
+    },
     CallablePattern {
         is_ctl: bool,
         any_params: bool,

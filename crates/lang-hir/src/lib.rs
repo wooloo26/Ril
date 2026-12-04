@@ -56,7 +56,7 @@ pub enum Intrinsic {
     Fields,
     SumTags,
     CompileErrorCode,
-    HasKey,
+    KeyIn,
     Pre,
     ProofLen,
     Panic,
@@ -140,7 +140,7 @@ impl Intrinsic {
         matches!(
             self,
             Panic
-                | HasKey
+                | KeyIn
                 | Pre
                 | ProofLen
                 | CompileErrorCode
@@ -235,7 +235,7 @@ pub enum StdType {
     PanicError,
     Len,
     Pre,
-    In,
+    KeyIn,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,7 +548,7 @@ impl Program {
         match self.std_type(id)? {
             StdType::Len => Some(Intrinsic::ProofLen),
             StdType::Pre => Some(Intrinsic::Pre),
-            StdType::In => Some(Intrinsic::HasKey),
+            StdType::KeyIn => Some(Intrinsic::KeyIn),
             _ => None,
         }
     }
