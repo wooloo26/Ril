@@ -23,10 +23,11 @@ pub enum FileKind {
 
 /// Token-level detection of whether a source file defines a top-level ordinary `fn main`.
 ///
-/// Ignores comments, string literals, nested blocks, and `meta fn main`.
+/// Ignores comments, string literals, nested blocks, signature `where` clauses, and `meta`/`proof` `fn main`.
 pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
     let mut depth = 0usize;
     let mut prev_was_phase = false;
+    let mut where_needs_body: Vec<bool> = Vec::new();
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
         if tok.kind == Kind::Newline {
@@ -35,7 +36,20 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
         }
         let text = tok.text(source);
         match text {
-            "{" | ".{" => {
+            "{" => {
+                if depth == 0
+                    && let Some(needs_body) = where_needs_body.last_mut()
+                {
+                    if *needs_body {
+                        *needs_body = false;
+                    } else {
+                        where_needs_body.pop();
+                    }
+                }
+                depth += 1;
+                prev_was_phase = false;
+            }
+            ".{" => {
                 depth += 1;
                 prev_was_phase = false;
             }
@@ -43,24 +57,35 @@ pub fn infer_file_kind(source: &SourceFile, tokens: &[Token]) -> FileKind {
                 depth = depth.saturating_sub(1);
                 prev_was_phase = false;
             }
-            "meta" if depth == 0 => {
+            "where" if depth == 0 => {
+                where_needs_body.push(false);
+                prev_was_phase = false;
+            }
+            "meta" | "proof" if depth == 0 => {
                 prev_was_phase = true;
             }
-            "fn" if depth == 0 && !prev_was_phase => {
-                let mut next_idx = i + 1;
-                while tokens
-                    .get(next_idx)
-                    .is_some_and(|t| t.kind == Kind::Newline)
-                {
-                    next_idx += 1;
+            "fn" if depth == 0 => {
+                if let Some(needs_body) = where_needs_body.last_mut() {
+                    *needs_body = true;
+                    prev_was_phase = false;
+                } else if !prev_was_phase {
+                    let mut next_idx = i + 1;
+                    while tokens
+                        .get(next_idx)
+                        .is_some_and(|t| t.kind == Kind::Newline)
+                    {
+                        next_idx += 1;
+                    }
+                    if tokens
+                        .get(next_idx)
+                        .is_some_and(|next| next.text(source) == "main")
+                    {
+                        return FileKind::Executable;
+                    }
+                    prev_was_phase = false;
+                } else {
+                    prev_was_phase = false;
                 }
-                if tokens
-                    .get(next_idx)
-                    .is_some_and(|next| next.text(source) == "main")
-                {
-                    return FileKind::Executable;
-                }
-                prev_was_phase = false;
             }
             _ => {
                 prev_was_phase = false;
@@ -329,7 +354,13 @@ impl Parser<'_> {
     }
 
     fn open(&mut self, text: &str, close: &'static str, layout: Layout) -> Result<Span> {
-        let opening = self.require(text)?.span;
+        let opening = if text == "<" && self.text() == "<<" {
+            let span = self.current().span;
+            self.consume_prefix();
+            Span::new(span.file, span.start, span.start + 1)
+        } else {
+            self.require(text)?.span
+        };
         self.delimiters.push(Delimiter {
             close,
             opening,
@@ -423,7 +454,7 @@ impl Parser<'_> {
             } else {
                 self.name(None, false)?
             };
-            let arguments = if self.is("<")
+            let arguments = if (self.is("<") || self.is("<<"))
                 && match angle {
                     Angle::Type => true,
                     Angle::Expression => self.current().tight_left && self.matching_angle(),
@@ -488,6 +519,7 @@ impl Parser<'_> {
                 }
                 _ if !groups.is_empty() => {}
                 "<" if idx == 0 || token.tight_left => depth += 1,
+                "<<" if idx == 0 || token.tight_left => depth += 2,
                 "!<" => depth += 1,
                 ">" | ">>" | ">=" | ">>=" => {
                     let count = token

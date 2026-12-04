@@ -568,14 +568,55 @@ impl Program {
         )
     }
 
+    /// Follows transparent non-generic `type Alias = Target` chains to reach the
+    /// underlying syntactic type node.
+    pub fn resolve_alias_ty(
+        &self,
+        mut file: FileId,
+        mut ty: lang_syntax::syntax::TypeId,
+    ) -> (FileId, lang_syntax::syntax::TypeId) {
+        let mut visited = BTreeSet::new();
+        loop {
+            let lang_syntax::syntax::Type::Named(path) = &self.file(file).ast.ty(ty).value else {
+                return (file, ty);
+            };
+            if path.segments.iter().any(|s| !s.arguments.is_empty()) {
+                return (file, ty);
+            }
+            let Some(def_id) = self.resolve(path.span).and_then(Resolution::definition) else {
+                return (file, ty);
+            };
+            if !visited.insert(def_id) {
+                return (file, ty);
+            }
+            let def = self.definition(def_id);
+            let Some(stmt) = def.stmt else {
+                return (file, ty);
+            };
+            let def_file = def.name.span.file;
+            let StmtKind::Type(decl) = &self.file(def_file).ast.stmt(stmt).value.kind else {
+                return (file, ty);
+            };
+            if decl.kind != lang_syntax::syntax::TypeKind::Alias || !decl.generics.is_empty() {
+                return (file, ty);
+            }
+            let lang_syntax::syntax::TypeDefinition::Data(target) = decl.definition else {
+                return (file, ty);
+            };
+            file = def_file;
+            ty = target;
+        }
+    }
+
     /// Returns `true` when `operation` is a `ctl` effect operation whose declared
-    /// return type is syntactically `never` (abort-only, never resumable).
+    /// return type resolves (through transparent type aliases) to `never` (abort-only, never resumable).
     pub fn is_abort_only_ctl_operation(&self, operation: DefinitionId) -> bool {
         let def = self.definition(operation);
         let Some(stmt) = def.stmt else {
             return false;
         };
-        let file = self.file(def.name.span.file);
+        let def_file = def.name.span.file;
+        let file = self.file(def_file);
         let StmtKind::Function(fun) = &file.ast.stmt(stmt).value.kind else {
             return false;
         };
@@ -583,8 +624,9 @@ impl Program {
             return false;
         }
         fun.signature.result.is_some_and(|res| {
+            let (res_file, res_ty) = self.resolve_alias_ty(def_file, res);
             matches!(
-                &file.ast.ty(res).value,
+                &self.file(res_file).ast.ty(res_ty).value,
                 lang_syntax::syntax::Type::Named(path)
                     if matches!(path.segments.as_slice(), [seg] if seg.name.value == "never")
             )

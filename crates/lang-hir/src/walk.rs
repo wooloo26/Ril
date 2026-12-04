@@ -299,13 +299,12 @@ impl Walk<'_> {
             } => {
                 let previous = self.scope;
                 if let Some(id) = self.definition_at(name.span)
-                    && let DefinitionKind::Effect(scope) = self.program.definition(id).kind
+                    && let DefinitionKind::Effect(_) = self.program.definition(id).kind
                 {
-                    self.scope = scope;
+                    // Effect generics, spreads, and operation signatures all resolve in the
+                    // declaring scope plus the effect's generic frame.
                     self.frames.push(Frame::default());
                     self.generics(generics);
-                    // Signatures see the declaration scope and the effect parameters.
-                    self.scope = previous;
                     for &spread in spreads {
                         self.ty(spread);
                     }
@@ -461,13 +460,16 @@ impl Walk<'_> {
         for parameter in &signature.params {
             self.parameter(parameter);
         }
+        self.in_type_expr = false;
         self.obligations(&signature.obligations);
+        self.in_type_expr = true;
         if let Some(result) = signature.result {
             self.ty(result);
         }
         for guard in &signature.guards {
             self.path(guard);
         }
+        self.in_type_expr = false;
         for wp in &signature.where_proofs {
             self.refinement_pred(&wp.pred);
         }
@@ -1433,7 +1435,11 @@ impl Walk<'_> {
                 }
                 self.ty(*result);
             }
-            Type::Unquote(expr) | Type::TypeOf(expr) => self.expr(*expr),
+            Type::Unquote(expr) | Type::TypeOf(expr) => {
+                let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
+                self.expr(*expr);
+                self.in_type_expr = prev_in_ty;
+            }
             Type::Project { base, field } => {
                 self.ty(*base);
                 self.member(field);

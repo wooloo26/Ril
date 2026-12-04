@@ -295,7 +295,7 @@ impl Analyzer<'_> {
                 }) {
                     ledger.inspect(&value);
                 } else if !value.results().is_empty()
-                    && (!primitive || !matches!(name, "inner" | "len" | "entries"))
+                    && (!primitive || !matches!(name, "len" | "entries"))
                 {
                     self.discard(ledger, &value);
                 }
@@ -557,7 +557,7 @@ impl Analyzer<'_> {
         if primitive {
             let inserted = match (module, name) {
                 (Some("Array"), "push") => Some(1),
-                (Some("Array" | "Map"), "insert") | (Some("Map"), "replace") => Some(2),
+                (Some("Array"), "insert") | (Some("Map"), "replace") => Some(2),
                 _ => None,
             };
             if let Some(inserted) = inserted
@@ -566,16 +566,6 @@ impl Analyzer<'_> {
                     .zip(&value_spans)
                     .find(|((index, _, _), _)| *index == inserted)
             {
-                if module == Some("Map")
-                    && name == "insert"
-                    && self.program.is_must_consume(self.ty(value_span))
-                {
-                    self.error(
-                        Code::E0625,
-                        span,
-                        "Map::insert may silently overwrite a must-consume value; use Map::replace",
-                    );
-                }
                 self.check_stored_views(value, *mode == Mode::Ref, value_span);
                 if let Some(((.., target), &target_span)) = values
                     .iter()
@@ -602,40 +592,74 @@ impl Analyzer<'_> {
                             }
                         }
                     }
-                    if module == Some("Map")
-                        && name == "replace"
-                        && ctx.reachable
-                        && target.roots.iter().any(|origin| !origin.new)
-                        && !value.roots.is_empty()
-                        && !self.program.is_must_consume(self.ty(value_span))
-                    {
-                        let mut stored = value.clone();
-                        stored.publications.insert(ctx.owner, true);
-                        let place = target.slot_projection(Coordinate::Dynamic);
-                        ledger.replace_member(&place, stored, false);
-                    }
-                    if module == Some("Array") && name == "push" {
+                    let is_array_push = module == Some("Array") && name == "push";
+                    if is_array_push {
                         self.mutate(ctx, ledger, target, span);
-                        if ctx.reachable
-                            && let Some(member) =
-                                self.schema_member(self.ty(target_span), &Coordinate::Dynamic)
-                            && member.mode.mode != Mode::Mut
-                            && !self.program.is_must_consume(&member.ty)
-                            && crate::access::check::higher_order::carries_callable(
-                                self.program,
-                                &member.ty,
-                            )
-                        {
-                            let coordinate = ledger.append_coordinate(target, true);
-                            let place = target.slot_projection(coordinate);
+                    }
+                    if ctx.reachable
+                        && let Some(member) =
+                            self.schema_member(self.ty(target_span), &Coordinate::Dynamic)
+                        && !self.program.is_must_consume(&member.ty)
+                    {
+                        let coordinate = if is_array_push {
+                            ledger.append_coordinate(target, true)
+                        } else {
+                            Coordinate::Dynamic
+                        };
+                        let place = target.slot_projection(coordinate);
+                        if matches!(
+                            member.mode.mode,
+                            Mode::Plain | Mode::Ref | Mode::Shared | Mode::Mut
+                        ) {
+                            let mut stored = value.clone();
+                            if *mode == Mode::Shared {
+                                for root in &mut stored.roots {
+                                    root.explicit_share = true;
+                                }
+                            }
+                            if member.mode.mode == Mode::Mut
+                                && !stored.roots.is_empty()
+                                && stored.roots.iter().all(|origin| origin.new)
+                            {
+                                stored.requires_new = true;
+                            }
                             self.store_member(
                                 (ctx, ledger),
                                 &place,
-                                value.clone(),
+                                stored,
                                 Access::from_mode(member.mode.mode),
                                 value_span,
                             );
+                        } else {
+                            if ledger
+                                .loop_snapshot(value)
+                                .origins()
+                                .any(|origin| origin.confined.is_some())
+                            {
+                                self.error(
+                                    Code::E0604,
+                                    value_span,
+                                    "confined value cannot be stored in an outer object",
+                                );
+                            }
+                            if place.origins().any(|origin| {
+                                let source = origin.region.source;
+                                ctx.caller_sources.contains(&source)
+                                    || ctx.formals.contains(&Some(source))
+                                        && (!ctx.new_formals.contains(&source) || !origin.new)
+                            }) {
+                                self.check_publication_source(ctx, ledger, value, value_span);
+                            }
+                            if !value.roots.is_empty() {
+                                let mut stored = value.clone();
+                                stored
+                                    .publications
+                                    .insert(ctx.owner, place.roots.iter().any(|root| !root.new));
+                                ledger.replace_member(&place, stored, false);
+                            }
                         }
+                    }
+                    if is_array_push {
                         return Datum::default();
                     }
                 }

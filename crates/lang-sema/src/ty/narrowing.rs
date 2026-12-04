@@ -3304,6 +3304,69 @@ impl Checker<'_> {
         }
     }
 
+    fn collect_call_mutations(
+        &self,
+        env: &Env,
+        callee: ExprId,
+        args: impl Iterator<Item = (Mode, ExprId)>,
+        mutated_vars: &mut HashSet<DefinitionId>,
+        resized_colls: &mut HashSet<DefinitionId>,
+        has_open: &mut bool,
+    ) {
+        let ast = self.ast(env.file);
+        let args: Vec<(Mode, ExprId)> = args.collect();
+        let length_preserving = match &ast.expr(callee).value {
+            Expr::Path(path) => self
+                .resolve(path.span)
+                .is_some_and(|id| self.is_length_preserving_callee(id)),
+            _ => false,
+        };
+        if !length_preserving {
+            for &(mode, value) in &args {
+                if matches!(mode, Mode::Mut | Mode::Shared) {
+                    if let Some(id) = self.resolve_local(env, value) {
+                        resized_colls.insert(id);
+                        if self.shared_live.contains(&id) {
+                            *has_open = true;
+                        }
+                    }
+                    if mode == Mode::Shared {
+                        *has_open = true;
+                    }
+                }
+            }
+        }
+        let is_known_safe = match &ast.expr(callee).value {
+            Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
+                self.hir.operation_effect(id).is_none()
+                    && (matches!(
+                        self.hir.definition(id).kind,
+                        lang_hir::DefinitionKind::Variant(_) | lang_hir::DefinitionKind::Type
+                    ) || self
+                        .hir
+                        .intrinsic(id)
+                        .is_some_and(|intr| !matches!(intr, lang_hir::Intrinsic::Derive))
+                        || self.callables.get(&id).is_some_and(|sig| {
+                            !sig.open_effects
+                                && !sig.direct_open_effects
+                                && !sig.has_open_effect_or_state_param()
+                                && sig.effect_vars.is_empty()
+                                && !sig.open_state
+                                && sig.effects.iter().all(|e| e == "io")
+                                && sig.state.is_empty()
+                        }))
+            }),
+            _ => false,
+        };
+        if !is_known_safe && !length_preserving {
+            *has_open = true;
+        }
+        self.collect_loop_mutations(env, callee, mutated_vars, resized_colls, has_open);
+        for &(_, value) in &args {
+            self.collect_loop_mutations(env, value, mutated_vars, resized_colls, has_open);
+        }
+    }
+
     pub(super) fn collect_loop_mutations(
         &self,
         env: &Env,
@@ -3341,68 +3404,44 @@ impl Checker<'_> {
                 self.collect_loop_mutations(env, *right, mutated_vars, resized_colls, has_open);
             }
             Expr::Call { callee, args } => {
-                let length_preserving = match &ast.expr(*callee).value {
-                    Expr::Path(path) => self
-                        .resolve(path.span)
-                        .is_some_and(|id| self.is_length_preserving_callee(id)),
-                    _ => false,
-                };
-                if !length_preserving {
-                    for arg in args {
-                        if matches!(arg.mode, Mode::Mut | Mode::Shared) {
-                            if let Some(id) = self.resolve_local(env, arg.value) {
-                                resized_colls.insert(id);
-                                if self.shared_live.contains(&id) {
-                                    *has_open = true;
-                                }
-                            }
-                            if arg.mode == Mode::Shared {
-                                *has_open = true;
-                            }
-                        }
-                    }
-                }
-                let is_known_safe =
-                    match &ast.expr(*callee).value {
-                        Expr::Path(path) => self.resolve(path.span).is_some_and(|id| {
-                            self.hir.operation_effect(id).is_none()
-                                && (matches!(
-                                    self.hir.definition(id).kind,
-                                    lang_hir::DefinitionKind::Variant(_)
-                                        | lang_hir::DefinitionKind::Type
-                                ) || self.hir.intrinsic(id).is_some_and(|intr| {
-                                    !matches!(intr, lang_hir::Intrinsic::Derive)
-                                }) || self.callables.get(&id).is_some_and(|sig| {
-                                    !sig.open_effects
-                                        && !sig.direct_open_effects
-                                        && !sig.has_open_effect_or_state_param()
-                                        && sig.effect_vars.is_empty()
-                                        && !sig.open_state
-                                        && sig.effects.iter().all(|e| e == "io")
-                                        && sig.state.is_empty()
-                                }))
-                        }),
-                        _ => false,
-                    };
-                if !is_known_safe && !length_preserving {
-                    *has_open = true;
-                }
-                self.collect_loop_mutations(env, *callee, mutated_vars, resized_colls, has_open);
-                for arg in args {
-                    self.collect_loop_mutations(
+                self.collect_call_mutations(
+                    env,
+                    *callee,
+                    args.iter().map(|a| (a.mode, a.value)),
+                    mutated_vars,
+                    resized_colls,
+                    has_open,
+                );
+            }
+            Expr::Pipeline {
+                value,
+                mode,
+                target,
+                ..
+            } => match &ast.expr(*target).value {
+                Expr::Call { callee, args } => {
+                    let extra = std::iter::once((*mode, *value))
+                        .chain(args.iter().map(|a| (a.mode, a.value)));
+                    self.collect_call_mutations(
                         env,
-                        arg.value,
+                        *callee,
+                        extra,
                         mutated_vars,
                         resized_colls,
                         has_open,
                     );
                 }
-            }
-            Expr::Pipeline { value, target, .. } => {
-                *has_open = true;
-                self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
-                self.collect_loop_mutations(env, *target, mutated_vars, resized_colls, has_open);
-            }
+                _ => {
+                    self.collect_call_mutations(
+                        env,
+                        *target,
+                        std::iter::once((*mode, *value)),
+                        mutated_vars,
+                        resized_colls,
+                        has_open,
+                    );
+                }
+            },
             Expr::Block { statements, .. } => {
                 for &stmt in statements {
                     let is_with_expr =

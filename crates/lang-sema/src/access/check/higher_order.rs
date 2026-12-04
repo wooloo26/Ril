@@ -244,20 +244,21 @@ fn can_supply_callback(
         Ty::Tuple(fields) => fields.iter().any(|field| visit(&field.ty)),
         Ty::Array(item) => visit(&item.ty),
         Ty::Map(key, item) => visit(key) || visit(&item.ty),
-        Ty::Draft(item) => visit(item),
+        Ty::Draft(item) | Ty::Refined(item, _) => visit(item),
         Ty::Adt(adt) if let Some(program) = program => {
-            if let Some(item) = ty.as_option(&program.hir) {
-                return visit(item);
-            }
-            if let Some((ok, error)) = ty.as_result(&program.hir) {
-                return visit(ok) || visit(error);
-            }
             if !active.insert(adt.definition) {
                 return false;
             }
-            let result = program
-                .nominal_layout(adt)
-                .is_none_or(|layout| can_supply_callback(&layout, accepts, Some(program), active));
+            let result = if let Some(layout) = program.nominal_layout(adt) {
+                can_supply_callback(&layout, accepts, Some(program), active)
+            } else if let Some(variants) = program.sum_variants_instantiated(adt) {
+                variants
+                    .values()
+                    .flatten()
+                    .any(|payload| can_supply_callback(payload, accepts, Some(program), active))
+            } else {
+                true
+            };
             active.remove(&adt.definition);
             result
         }

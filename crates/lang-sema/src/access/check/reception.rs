@@ -229,10 +229,11 @@ impl Analyzer<'_> {
         span: Span,
         allow_new: bool,
     ) {
+        let inline_closure = value.environments.contains(&span);
         if value
             .roots
             .iter()
-            .any(|root| !(root.explicit_share || allow_new && root.new))
+            .any(|root| !(root.explicit_share || allow_new && (root.new || inline_closure)))
         {
             self.error(
                 Code::E0510,

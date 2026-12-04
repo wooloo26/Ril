@@ -2948,3 +2948,26 @@ fn bad_runtime_in_nat(x: int) -> bool {
     in(x, Nat)
     --    ^ E0810
 }
+
+-- @case array_sort_refined_elements_compile_pass compile-pass
+fn sort_digits(mut xs: []0..10) -> () {
+    Array::sort(mut xs)
+}
+
+-- @case pure_pipeline_preserves_loop_invariants compile-pass
+fn double(x: int) -> int { x + x }
+fn sum_piped(xs: []int) -> int {
+    let n = len(xs)
+    recur 0 as i, 0 as acc
+    where
+        (0 <= i)
+        (i <= n)
+    {
+        if i < n {
+            let v = xs[i] |> double
+            recur(i + 1, acc + v)
+        } else {
+            acc
+        }
+    }
+}

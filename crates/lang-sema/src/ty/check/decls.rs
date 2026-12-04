@@ -1021,9 +1021,8 @@ impl Checker<'_> {
                                 .map(|pid| GenericValue::Type(Ty::Param(pid)))
                                 .collect();
                             if let Ty::Adt(adt) = self.adt(id, decl, args) {
-                                let variant_payloads: Vec<Ty> =
-                                    self.sum_variants(&adt).into_values().flatten().collect();
-                                self.sum_variant_payloads.insert(id, variant_payloads);
+                                let variants = self.sum_variants(&adt);
+                                self.sum_variant_payloads.insert(id, variants);
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
                                     self.sum_must_consume.insert(id);
                                     if decl.kind == lang_syntax::syntax::TypeKind::Opaque

@@ -129,3 +129,45 @@ fn bad() -> () {
     let f = in
 --          ^ E0120
 }
+
+-- @case nested_generic_map_key_and_sized_array_const_path compile-pass
+sub Sizes {
+    pub meta let SIZE = 3
+}
+type Box(int)
+type Rec = .{ x: int }
+meta let MIN = 0
+meta let MAX = 10
+
+fn nested_map(m: [Option<Option<int>>: str]) -> int { len(m) }
+fn sized_const(xs: [Sizes::SIZE]int) -> int { xs[0] }
+fn map_val_refinements(
+    a: [str: Nat |> (it > 0)],
+    b: [str: MIN..MAX],
+    c: [str: Box::_],
+) -> int {
+    len(a) + len(b) + len(c)
+}
+fn neg_range(n: int |> Nat, x: -n..n) -> int { x }
+fn neg_paren_static(n: int, x: (-n)) -> int { x }
+fn generic_type_args(
+    a: Option<Rec.x>,
+    b: Option<[str: 0..10]>,
+    c: Option<(int, 0..10)>,
+    d: Option<"GET">,
+    e: Option<0..10>,
+) -> () {
+    let _ = (a, b, c, d, e)
+}
+meta fn unquote_in_generic<T>(tv: Type<T>, x: Option<<tv>>) -> bool {
+    let _ = x
+    true
+}
+
+-- @case module_where_fn_main_not_executable compile-pass unit=lib
+pub fn helper() -> int
+where
+    fn main() -> int { 42 }
+{
+    main()
+}

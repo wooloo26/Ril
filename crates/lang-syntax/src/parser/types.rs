@@ -303,21 +303,26 @@ impl Parser<'_> {
         // Depth-0 prescan for `:` (map) or `;` (dual-slot `[mode; len]T`).
         let mut has_colon = false;
         let mut has_semi = false;
-        let mut depth = 0usize;
+        let mut paren_depth = 0usize;
+        let mut angle_depth = 0usize;
         let mut i = self.pos;
         while let Some(tok) = self.tokens.get(i) {
             let txt = tok.text(self.file);
-            if depth == 0 && txt == "]" {
+            if paren_depth == 0 && angle_depth == 0 && txt == "]" {
                 break;
             }
             match txt {
-                "(" | "[" | "{" | ".{" | "!<" | "<" => depth += 1,
-                ")" | "]" | "}" | ">" => depth = depth.saturating_sub(1),
-                ":" if depth == 0 => {
+                "(" | "[" | "{" | ".{" => paren_depth += 1,
+                ")" | "]" | "}" => paren_depth = paren_depth.saturating_sub(1),
+                "!<" | "<" => angle_depth += 1,
+                ">" => angle_depth = angle_depth.saturating_sub(1),
+                ">>" => angle_depth = angle_depth.saturating_sub(2),
+                ">=" if angle_depth > 0 => angle_depth = angle_depth.saturating_sub(1),
+                ":" if paren_depth == 0 && angle_depth == 0 => {
                     has_colon = true;
                     break;
                 }
-                ";" if depth == 0 => {
+                ";" if paren_depth == 0 && angle_depth == 0 => {
                     has_semi = true;
                     break;
                 }
@@ -396,15 +401,19 @@ impl Parser<'_> {
         }
         // 3. Single PascalCase path (e.g. `[A]T` mode param or `[Mod::Access]T` or `[Nat]T`)
         // Check if `[path]` ends directly at `]` with no `..`, `..=`, or binary operator.
+        // Paths whose final segment is `Word::Constant` (e.g. `[Mod::SIZE]int`) are length expressions.
         if matches!(self.current().kind, Kind::Word(Word::Pascal)) {
             let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
             if let Ok(path) = self.path(Angle::Type, false) {
                 self.skip_lines();
                 if self.is("]") {
                     let has_args = path.segments.iter().any(|s| !s.arguments.is_empty());
+                    let last_is_pascal = path.segments.last().is_some_and(|s| {
+                        crate::lexer::word_kind(&s.name.value) == Some(Word::Pascal)
+                    });
                     self.close("]")?;
                     let elem = self.type_prefix(pattern)?;
-                    if has_args {
+                    if has_args || !last_is_pascal {
                         let expr = self.ast.add_expr(path.span, Expr::Path(path));
                         return Ok(Type::SizedArray {
                             storage: Storage::default(),
@@ -673,7 +682,7 @@ impl Parser<'_> {
                 }
             }
             "-" => {
-                self.bump();
+                let minus_tok = self.bump();
                 if !pattern && self.current().kind == Kind::Float {
                     return Err(self.error(
                         Code::E0318,
@@ -681,12 +690,28 @@ impl Parser<'_> {
                         "floating-point literal is not a valid singleton type",
                     ));
                 }
-                let mut literal = self.literal()?;
-                literal.text.insert(0, '-');
-                if pattern {
-                    Type::PatternLiteral(literal)
+                if self.current().kind == Kind::Int
+                    || (pattern && self.current().kind == Kind::Float)
+                {
+                    let mut literal = self.literal()?;
+                    literal.text.insert(0, '-');
+                    if pattern {
+                        Type::PatternLiteral(literal)
+                    } else {
+                        Type::Literal(literal)
+                    }
+                } else if !pattern {
+                    let op = self.owned(minus_tok);
+                    let value = self.static_unary()?;
+                    let expr = self.ast.add_expr(
+                        start.join(self.ast.expr(value).span),
+                        Expr::Unary { op, value },
+                    );
+                    Type::StaticExpr(expr)
                 } else {
-                    Type::Literal(literal)
+                    let mut literal = self.literal()?;
+                    literal.text.insert(0, '-');
+                    Type::PatternLiteral(literal)
                 }
             }
             _ if matches!(
@@ -799,22 +824,68 @@ impl Parser<'_> {
                     | "&&" | "||" | "!" | "~" => {
                         has_expr_op = true;
                     }
-                    "-" if i > first_pos => {
-                        // Infix `-` is an expression operator; leading `-1` is a negative int literal.
-                        has_expr_op = true;
+                    "-" => {
+                        // Infix `-` or unary `-` before a non-literal (e.g. `(-n)`) is an expression operator;
+                        // leading `-1` is a negative int literal.
+                        let is_neg_lit = i == first_pos
+                            && self.tokens.get(i + 1).is_some_and(|next| {
+                                next.kind == Kind::Int || (pattern && next.kind == Kind::Float)
+                            });
+                        if !is_neg_lit {
+                            has_expr_op = true;
+                        }
                     }
                     "<" | ">" => {
-                        // Distinguish comparison `a < b` from generic args `Foo<T>`:
-                        // If preceded by PascalCase (no space / tight) it's generic args, otherwise comparison!
-                        let prev_is_pascal = i > first_pos
-                            && self
-                                .tokens
-                                .get(i - 1)
-                                .is_some_and(|p| matches!(p.kind, Kind::Word(Word::Pascal)));
-                        if txt == "<" && prev_is_pascal && tok.tight_left {
+                        // Distinguish comparison `a < b` from generic args `Foo<T>` / `foo<T, U>(x)`.
+                        let prev = (i > first_pos).then(|| self.tokens.get(i - 1)).flatten();
+                        let prev_is_pascal =
+                            prev.is_some_and(|p| matches!(p.kind, Kind::Word(Word::Pascal)));
+                        let prev_is_value =
+                            prev.is_some_and(|p| matches!(p.kind, Kind::Word(Word::Value)));
+                        if txt == "<" && tok.tight_left && prev_is_pascal {
                             depth += 1;
                             i += 1;
                             continue;
+                        }
+                        if txt == "<" && tok.tight_left && prev_is_value {
+                            // Check if `<...>` closes before `(` or `::` (generic call / path).
+                            let mut a_depth = 1usize;
+                            let mut j = i + 1;
+                            let mut is_generic_call = false;
+                            while let Some(t) = self.tokens.get(j) {
+                                match t.text(self.file) {
+                                    "<" | "!<" => a_depth += 1,
+                                    ">" => {
+                                        a_depth -= 1;
+                                        if a_depth == 0 {
+                                            is_generic_call =
+                                                self.tokens.get(j + 1).is_some_and(|n| {
+                                                    matches!(n.text(self.file), "(" | "::")
+                                                });
+                                            break;
+                                        }
+                                    }
+                                    ">>" => {
+                                        a_depth = a_depth.saturating_sub(2);
+                                        if a_depth == 0 {
+                                            is_generic_call =
+                                                self.tokens.get(j + 1).is_some_and(|n| {
+                                                    matches!(n.text(self.file), "(" | "::")
+                                                });
+                                            break;
+                                        }
+                                    }
+                                    ";" | "}" | ")" => break,
+                                    _ => {}
+                                }
+                                j += 1;
+                            }
+                            if is_generic_call {
+                                has_expr_op = true;
+                                depth += 1;
+                                i += 1;
+                                continue;
+                            }
                         }
                         has_expr_op = true;
                     }
@@ -831,6 +902,7 @@ impl Parser<'_> {
                 "(" | "[" | "{" | ".{" | "!<" => depth += 1,
                 ")" | "]" | "}" => depth = depth.saturating_sub(1),
                 ">" if depth > 0 => depth -= 1,
+                ">>" if depth > 0 => depth = depth.saturating_sub(2),
                 _ => {}
             }
             i += 1;
@@ -1112,10 +1184,21 @@ impl Parser<'_> {
         if self.is("(") {
             self.open("(", ")", Layout::List)?;
             self.skip_lines();
+            if self.is(")") {
+                self.close(")")?;
+                return Ok(self.ast.add_expr(start.join(self.last), Expr::Unit));
+            }
             let inner = self.type_static_expr()?;
             self.skip_lines();
             self.close(")")?;
             return Ok(self.ast.add_group(start.join(self.last), inner));
+        }
+        if self.is("<") {
+            self.open("<", ">", Layout::List)?;
+            let ty = self.type_expr(false)?;
+            self.skip_lines();
+            self.close(">")?;
+            return Ok(self.ast.add_expr(start.join(self.last), Expr::Quote(ty)));
         }
         if self.is("in") {
             let node = self.in_expr()?;
@@ -1468,7 +1551,21 @@ impl Parser<'_> {
                 if let Ok(path) = self.path(Angle::None, false)
                     && !matches!(
                         self.text(),
-                        "]" | "," | ")" | ">" | "}" | ";" | ":" | "|" | "->" | "." | "<"
+                        "]" | ","
+                            | ")"
+                            | ">"
+                            | "}"
+                            | ";"
+                            | ":"
+                            | "|"
+                            | "|>"
+                            | ".."
+                            | "..="
+                            | "::"
+                            | "->"
+                            | "."
+                            | "<"
+                            | "??"
                     )
                     && !matches!(self.current().kind, Kind::Newline | Kind::Eof)
                 {
@@ -1556,12 +1653,37 @@ impl Parser<'_> {
         // A committed argument can be type or expression syntax. A full type ending at
         // the list separator is retained as such; static kind checking resolves names.
         let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
-        if !self.is("<")
-            && !matches!(
-                self.current().kind,
-                Kind::Word(Word::Value | Word::Constant)
-            )
-            && let Ok(ty) = self.ty()
+        if self.is("<") {
+            // Distinguish type unquote `<tv>` (`Type::Unquote`) from type quote `<int>` / `<Point>` (`Expr::Quote`).
+            let quote_ckpt = (self.pos, self.split, self.last, self.delimiters.len());
+            let mut is_type_quote = false;
+            if self.open("<", ">", Layout::List).is_ok() {
+                self.skip_lines();
+                if let Ok(inner_ty) = self.ty() {
+                    self.skip_lines();
+                    if self.at_end(">")
+                        && self.close(">").is_ok()
+                        && (self.is(",") || self.is("->") || self.at_end(">"))
+                        && !self.is_likely_unquote_expr_type(inner_ty)
+                    {
+                        is_type_quote = true;
+                    }
+                }
+            }
+            (self.pos, self.split, self.last) = (quote_ckpt.0, quote_ckpt.1, quote_ckpt.2);
+            self.delimiters.truncate(quote_ckpt.3);
+            if !is_type_quote && let Ok(ty) = self.ty() {
+                self.skip_lines();
+                if self.is(",") || self.is("->") || self.at_end(">") {
+                    return Ok(GenericArg::Type(ty));
+                }
+            }
+            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
+            self.delimiters.truncate(checkpoint.3);
+        } else if !matches!(
+            self.current().kind,
+            Kind::Word(Word::Value | Word::Constant)
+        ) && let Ok(ty) = self.ty()
             && !self.is_likely_value_expr_type(ty)
         {
             self.skip_lines();
@@ -1604,22 +1726,38 @@ impl Parser<'_> {
         Ok(GenericArg::Value(value))
     }
 
+    fn is_likely_unquote_expr_type(&self, id: TypeId) -> bool {
+        match &self.ast.ty(id).value {
+            Type::StaticExpr(_) => true,
+            Type::Named(path) => path.segments.last().is_some_and(|seg| {
+                matches!(
+                    crate::lexer::word_kind(&seg.name.value),
+                    Some(Word::Value | Word::Constant)
+                )
+            }),
+            Type::Project { base, .. } | Type::Raw(base) => self.is_likely_unquote_expr_type(*base),
+            _ => false,
+        }
+    }
+
     fn is_likely_value_expr_type(&self, id: TypeId) -> bool {
         match &self.ast.ty(id).value {
             Type::Literal(_) | Type::StaticExpr(_) | Type::Range { .. } => true,
             Type::Named(path) => path.segments.last().is_some_and(|seg| {
-                seg.name.value.starts_with(|c: char| c.is_ascii_lowercase())
-                    && !crate::lexer::PRIMITIVES.contains(&seg.name.value.as_str())
+                matches!(
+                    crate::lexer::word_kind(&seg.name.value),
+                    Some(Word::Value | Word::Constant)
+                )
             }),
-            Type::Project { base, field } => {
-                !matches!(field, crate::syntax::Member::Computed(_))
-                    || self.is_likely_value_expr_type(*base)
+            Type::Project { base, .. } => self.is_likely_value_expr_type(*base),
+            Type::Tuple(items) => {
+                !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|&(_, item)| self.is_likely_value_expr_type(item))
             }
-            Type::Tuple(items) => items
-                .iter()
-                .any(|&(_, item)| self.is_likely_value_expr_type(item)),
             Type::Map(k, _, v) => {
-                self.is_likely_value_expr_type(*k) || self.is_likely_value_expr_type(*v)
+                self.is_likely_value_expr_type(*k) && self.is_likely_value_expr_type(*v)
             }
             _ => false,
         }

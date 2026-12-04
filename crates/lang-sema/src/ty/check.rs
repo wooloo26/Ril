@@ -166,7 +166,15 @@ fn check_impl(
         .collect();
     let sum_variant_payloads = std::mem::take(&mut ck.sum_variant_payloads)
         .into_iter()
-        .map(|(id, tys)| (id, tys.into_iter().map(|ty| ck.finalize(&ty)).collect()))
+        .map(|(id, variants)| {
+            (
+                id,
+                variants
+                    .into_iter()
+                    .map(|(name, tys)| (name, tys.into_iter().map(|ty| ck.finalize(&ty)).collect()))
+                    .collect(),
+            )
+        })
         .collect();
     let static_generic_arguments = std::mem::take(&mut ck.generic_arguments)
         .into_iter()
@@ -647,7 +655,7 @@ pub(super) struct Checker<'a> {
     pub(super) navigation_values: HashMap<Span, Ty>,
     pub(super) propagation_inputs: HashMap<Span, Ty>,
     pub(super) nominal_layouts: HashMap<DefinitionId, Ty>,
-    pub(super) sum_variant_payloads: HashMap<DefinitionId, Vec<Ty>>,
+    pub(super) sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
     pub(super) sum_must_consume: HashSet<DefinitionId>,
     pub(super) record_adts: HashSet<DefinitionId>,
     pub(super) effect_instances: BTreeMap<String, super::effects::Instance>,

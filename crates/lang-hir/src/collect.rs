@@ -71,6 +71,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         .collect();
     let mut errors = Vec::new();
     let mut imports = Vec::new();
+    let mut executable_roots = Vec::new();
     for (id, path, kind, items) in units {
         if let Some(std_key) = builtins::std_import_key(&path) {
             program.stdlib_files.insert(id);
@@ -117,7 +118,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         }
         program.collect(root, &items, &mut imports, &mut errors);
         if kind == FileKind::Executable {
-            program.validate_main(root, &mut errors);
+            executable_roots.push(root);
         }
     }
     program.attach_stdlib(&mut imports, &mut errors);
@@ -128,6 +129,9 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         program.check_package_cycles(&mut errors);
         program.resolve_effect_spreads(&mut errors);
         program.finalize_indices();
+    }
+    for root in executable_roots {
+        program.validate_main(root, &mut errors);
     }
     (program, errors)
 }
@@ -424,57 +428,74 @@ impl Program {
             ));
             return;
         };
+        let is_unit_ty = |file_id: FileId, ty_id: lang_syntax::syntax::TypeId| {
+            let (f, t) = self.resolve_alias_ty(file_id, ty_id);
+            matches!(self.file(f).ast.ty(t).value, Type::Unit)
+        };
+        let is_str_ty = |file_id: FileId, ty_id: lang_syntax::syntax::TypeId| {
+            let (f, t) = self.resolve_alias_ty(file_id, ty_id);
+            matches!(&self.file(f).ast.ty(t).value, Type::Named(p)
+                if p.segments.len() == 1
+                    && p.segments.first().is_some_and(|s| s.name.value == "str"))
+        };
         let def = self.definition(*def);
         let ast = &self.file(scope.file).ast;
         let valid = def.stmt.is_some_and(|id| match &ast.stmt(id).value.kind {
             StmtKind::Function(fun) => {
                 let signature = &fun.signature;
-                let result_ok = match signature.result.map(|id| &ast.ty(id).value) {
-                    Some(Type::Unit) => signature.result_mode == lang_syntax::syntax::Mode::Plain,
-                    Some(Type::Result(ok, err)) => {
-                        matches!(ast.ty(*ok).value, Type::Unit)
-                            && matches!(&ast.ty(*err).value, Type::Named(path) if path.segments.len() == 1
-                                && path.segments.first().is_some_and(|s| s.name.value == "str"))
-                            && matches!(
-                                signature.result_mode,
-                                lang_syntax::syntax::Mode::New | lang_syntax::syntax::Mode::Plain
-                            )
+                let result_ok = match signature.result {
+                    Some(res_id) => {
+                        let (res_file, res_ty) = self.resolve_alias_ty(scope.file, res_id);
+                        match &self.file(res_file).ast.ty(res_ty).value {
+                            Type::Unit => signature.result_mode == lang_syntax::syntax::Mode::Plain,
+                            Type::Result(ok, err) => {
+                                is_unit_ty(res_file, *ok)
+                                    && is_str_ty(res_file, *err)
+                                    && matches!(
+                                        signature.result_mode,
+                                        lang_syntax::syntax::Mode::New
+                                            | lang_syntax::syntax::Mode::Plain
+                                    )
+                            }
+                            Type::Named(path) => {
+                                let is_std_result = self
+                                    .resolve(path.span)
+                                    .and_then(crate::Resolution::definition)
+                                    .and_then(|d| self.std_type(d))
+                                    == Some(crate::StdType::Result)
+                                    || (path.segments.len() == 1
+                                        && path
+                                            .segments
+                                            .first()
+                                            .is_some_and(|s| s.name.value == "Result"));
+                                let args = path
+                                    .segments
+                                    .last()
+                                    .map_or(&[][..], |s| s.arguments.as_slice());
+                                is_std_result
+                                    && args.len() == 2
+                                    && matches!(
+                                        args.first(),
+                                        Some(lang_syntax::syntax::GenericArg::Type(ok))
+                                            if is_unit_ty(res_file, *ok)
+                                    )
+                                    && matches!(
+                                        args.get(1),
+                                        Some(lang_syntax::syntax::GenericArg::Type(err))
+                                            if is_str_ty(res_file, *err)
+                                    )
+                                    && matches!(
+                                        signature.result_mode,
+                                        lang_syntax::syntax::Mode::New
+                                            | lang_syntax::syntax::Mode::Plain
+                                    )
+                            }
+                            _ => false,
+                        }
                     }
-                    Some(Type::Named(path))
-                        if path.segments.len() == 1
-                            && path.segments.first().is_some_and(|s| {
-                                s.name.value == "Result" && s.arguments.len() == 2
-                            }) =>
-                    {
-                        let args = path
-                            .segments
-                            .first()
-                            .map_or(&[][..], |s| s.arguments.as_slice());
-                        let ok_unit = matches!(
-                            args.first(),
-                            Some(lang_syntax::syntax::GenericArg::Type(ok))
-                                if matches!(ast.ty(*ok).value, Type::Unit)
-                        );
-                        let err_str = matches!(
-                            args.get(1),
-                            Some(lang_syntax::syntax::GenericArg::Type(err))
-                                if matches!(&ast.ty(*err).value, Type::Named(p)
-                                    if p.segments.len() == 1
-                                        && p.segments.first().is_some_and(|s| s.name.value == "str"))
-                        );
-                        ok_unit
-                            && err_str
-                            && matches!(
-                                signature.result_mode,
-                                lang_syntax::syntax::Mode::New | lang_syntax::syntax::Mode::Plain
-                            )
-                    }
-                    _ => false,
+                    None => false,
                 };
-                !fun.is_meta
-                    && fun.generics.is_empty()
-                    && signature.params.is_empty()
-                    && result_ok
+                !fun.is_meta && fun.generics.is_empty() && signature.params.is_empty() && result_ok
             }
             _ => false,
         });

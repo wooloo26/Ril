@@ -391,7 +391,7 @@ fn wave_b_stdlib_primitives_set_sort_first_class_and_named_args() -> Result<(), 
         ),
         (
             "fn main() -> () { let mut xs = [true, false]; Array::sort(mut xs) }\n",
-            Code::E0327,
+            Code::E0306,
         ),
     ] {
         let mut pkg = VirtualPackage::new(Unit::Bin);

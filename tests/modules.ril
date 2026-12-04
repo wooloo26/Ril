@@ -271,3 +271,32 @@ pub fn ok(x: int) -> int {
     }
     r
 }
+
+-- @case effect_generic_bound_sees_local_type compile-pass unit=lib
+pub type LocalDom = int | str
+pub eff State<T: LocalDom> {
+    fn get() -> T
+}
+
+-- @case signature_obligations_typo_is_e0204 compile-fail E0204 unit=lib
+pub fn bad_up() &up(typo) -> int { 0 }
+--                  ^ E0204
+
+-- @case signature_result_source_typo_is_e0204 compile-fail E0204 unit=lib
+pub fn bad_ret(x: []int) -> ref(typo) []int { ref x }
+--                              ^ E0204
+
+-- @case main_with_type_aliases_compile_pass compile-pass unit=bin
+type ErrStr = str
+type MainRes = !<(), ErrStr>
+fn main() -> MainRes { Ok() }
+
+-- @case abort_only_ctl_through_type_alias_compile_pass compile-pass unit=lib
+pub type Bottom = never
+pub eff Bail {
+    ctl stop() -> Bottom
+}
+pub fn run_bail() -> int {
+    with ctl Bail::stop = \-> 99
+    Bail::stop()
+}

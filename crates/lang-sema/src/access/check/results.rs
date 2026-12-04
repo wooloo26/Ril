@@ -54,10 +54,8 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
         if ty.is_result(&program.hir) {
             return true;
         }
-        if let Some(inner) = ty.as_option(&program.hir) {
-            return visit(program, scope, inner, active);
-        }
         match ty {
+            Ty::Refined(base, _) => visit(program, scope, base, active),
             Ty::Array(member) => visit(program, scope, &member.ty, active),
             Ty::Map(key, member) => {
                 visit(program, scope, key, active) || visit(program, scope, &member.ty, active)
@@ -69,13 +67,19 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
                 .values()
                 .any(|member| visit(program, scope, &member.ty, active)),
             Ty::Adt(adt) if active.insert(adt.definition) => {
-                let visible = adt.kind == crate::ty::AdtKind::Nominal
-                    || (adt.kind == crate::ty::AdtKind::Opaque
-                        && adt.is_transparent_in(&program.hir, scope));
+                let visible = adt.kind != crate::ty::AdtKind::Opaque
+                    || adt.is_transparent_in(&program.hir, scope);
                 let result = visible
-                    && program
-                        .nominal_layout(adt)
-                        .is_some_and(|layout| visit(program, scope, &layout, active));
+                    && if let Some(layout) = program.nominal_layout(adt) {
+                        visit(program, scope, &layout, active)
+                    } else if let Some(variants) = program.sum_variants_instantiated(adt) {
+                        variants
+                            .values()
+                            .flatten()
+                            .any(|payload| visit(program, scope, payload, active))
+                    } else {
+                        false
+                    };
                 active.remove(&adt.definition);
                 result
             }
@@ -123,23 +127,19 @@ impl BoundaryResults<'_> {
                 return self.sum(
                     ledger,
                     value,
-                    [("Ok", Some(ok)), ("Err", Some(error))],
+                    [
+                        ("Ok".to_owned(), vec![ok.clone()]),
+                        ("Err".to_owned(), vec![error.clone()]),
+                    ],
                     choices,
                 );
             }
             return value;
         }
-        if let Some(inner) = ty.as_option(&self.program.hir)
-            && carries_result(self.program, self.scope, inner)
-        {
-            return self.sum(
-                ledger,
-                value,
-                [("Some", Some(inner)), ("None", None)],
-                choices,
-            );
-        }
         match ty {
+            Ty::Refined(base, _) => {
+                return self.receive(ledger, base, value, choices);
+            }
             Ty::Tuple(items) => {
                 for (index, member) in items.iter().enumerate() {
                     self.member(
@@ -190,15 +190,11 @@ impl BoundaryResults<'_> {
                 ledger.record_result_part(&mut value, self.span, part, choices, true);
             }
             Ty::Adt(adt) => {
-                let visible = adt.kind == crate::ty::AdtKind::Nominal
-                    || (adt.kind == crate::ty::AdtKind::Opaque
-                        && adt.is_transparent_in(&self.program.hir, self.scope));
+                let visible = adt.kind != crate::ty::AdtKind::Opaque
+                    || adt.is_transparent_in(&self.program.hir, self.scope);
                 if !visible {
                     return value;
                 }
-                let Some(layout) = self.program.nominal_layout(adt) else {
-                    return value;
-                };
                 let roots = value.roots.iter().map(|root| root.region.clone()).collect();
                 // Follow materialized recursive edges without unfolding an
                 // unknown tail or walking the same object through a cycle.
@@ -207,9 +203,20 @@ impl BoundaryResults<'_> {
                 }) {
                     return value;
                 }
-                self.active.push((adt.definition, roots));
-                value = self.receive(ledger, &layout, value, choices);
-                self.active.pop();
+                if let Some(layout) = self.program.nominal_layout(adt) {
+                    self.active.push((adt.definition, roots));
+                    value = self.receive(ledger, &layout, value, choices);
+                    self.active.pop();
+                } else if let Some(variants) = self.program.sum_variants_instantiated(adt)
+                    && variants
+                        .values()
+                        .flatten()
+                        .any(|payload| carries_result(self.program, self.scope, payload))
+                {
+                    self.active.push((adt.definition, roots));
+                    value = self.sum(ledger, value, variants, choices);
+                    self.active.pop();
+                }
             }
             _ => {}
         }
@@ -220,27 +227,29 @@ impl BoundaryResults<'_> {
         &mut self,
         ledger: &mut Ledger,
         value: Datum,
-        variants: [(&str, Option<&Ty>); 2],
+        variants: impl IntoIterator<Item = (String, Vec<Ty>)>,
         choices: &Choices,
     ) -> Datum {
         let key = Occurrence::discriminant(self.span, self.part());
         variants
             .into_iter()
             .enumerate()
-            .map(|(arm, (tag, ty))| {
+            .map(|(arm, (tag, payloads))| {
                 let mut selected = value.clone();
-                selected.choose_variant(tag, key, arm);
-                if let Some(ty) = ty {
+                selected.choose_variant(&tag, key, arm);
+                if !payloads.is_empty() {
                     let mut choices = choices.clone();
                     choices.insert(key, arm);
-                    self.member(
-                        ledger,
-                        &mut selected,
-                        Coordinate::Index("0".into()),
-                        ty,
-                        Mode::Plain,
-                        &choices,
-                    );
+                    for (index, ty) in payloads.iter().enumerate() {
+                        self.member(
+                            ledger,
+                            &mut selected,
+                            Coordinate::Index(index.to_string()),
+                            ty,
+                            Mode::Plain,
+                            &choices,
+                        );
+                    }
                 }
                 selected
             })

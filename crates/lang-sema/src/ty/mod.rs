@@ -857,7 +857,7 @@ pub struct TypedProgram {
     pub navigation_values: HashMap<Span, Ty>,
     pub(crate) propagation_inputs: HashMap<Span, Ty>,
     nominal_layouts: HashMap<DefinitionId, Ty>,
-    sum_variant_payloads: HashMap<DefinitionId, Vec<Ty>>,
+    sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
     record_adts: HashSet<DefinitionId>,
     pub subset_tags: HashMap<Span, Vec<String>>,
     pub subset_types: HashMap<Span, Ty>,
@@ -1143,8 +1143,8 @@ impl TypedProgram {
         }
     }
 
-    pub fn sum_variant_payloads_instantiated(&self, adt: &Adt) -> Option<Vec<Ty>> {
-        let payloads = self.sum_variant_payloads.get(&adt.definition)?;
+    pub fn sum_variants_instantiated(&self, adt: &Adt) -> Option<BTreeMap<String, Vec<Ty>>> {
+        let variants = self.sum_variant_payloads.get(&adt.definition)?;
         let definition = self.hir.definition(adt.definition);
         let ast = &self.hir.file(definition.name.span.file).ast;
         let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(definition.stmt?).value.kind
@@ -1161,9 +1161,26 @@ impl TypedProgram {
             })
             .collect();
         Some(
-            payloads
+            variants
                 .iter()
-                .map(|ty| check::substitute(ty, &arguments))
+                .map(|(name, payloads)| {
+                    (
+                        name.clone(),
+                        payloads
+                            .iter()
+                            .map(|ty| check::substitute(ty, &arguments))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    pub fn sum_variant_payloads_instantiated(&self, adt: &Adt) -> Option<Vec<Ty>> {
+        Some(
+            self.sum_variants_instantiated(adt)?
+                .into_values()
+                .flatten()
                 .collect(),
         )
     }

@@ -3869,3 +3869,38 @@ where
         }
     }
 }
+
+-- @case user_sum_wrapping_result_requires_inspection compile-fail E0720
+type Outcome<T> {
+    Done(T)
+    Pending
+}
+fn make_outcome() -> new Outcome<!<int, str>> {
+    Outcome::Done(Ok(1))
+}
+fn bad() -> () {
+    let _ = make_outcome()
+    --      ^ E0720
+}
+
+-- @case array_push_confined_value_rejected compile-fail E0604
+type Box = .{ var v: int }
+fn bad(mut out: [ref]Box, x: Box) -> () {
+    let _ = derive(x, \mut d -> {
+        Array::push(mut out, ref d)
+        --                   ^ E0604
+    })
+}
+
+-- @case array_insert_writer_closure_in_mut_rejected compile-fail E0510
+fn bad() -> () {
+    let mut acc = .{ var n: 0 }
+    let ^mut shared = acc
+    shared.n = 1
+    let mut cbs: [mut]fn() &up -> int = []
+    Array::insert(mut cbs, 0, \-> {
+        --                    ^ E0510
+        shared.n = shared.n + 1
+        shared.n
+    })
+}

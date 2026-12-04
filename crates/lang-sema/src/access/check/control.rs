@@ -1452,6 +1452,18 @@ impl Analyzer<'_> {
                 Expr::Block { statements, .. } => statements
                     .iter()
                     .any(|&s| stmt_has_transfer_or_recur(ast, s)),
+                Expr::With {
+                    handlers,
+                    statements,
+                    ..
+                } => {
+                    handlers
+                        .iter()
+                        .any(|h| expr_has_transfer_or_recur(ast, h.value))
+                        || statements
+                            .iter()
+                            .any(|&s| stmt_has_transfer_or_recur(ast, s))
+                }
                 Expr::If {
                     condition, yes, no, ..
                 } => {
@@ -1485,25 +1497,91 @@ impl Analyzer<'_> {
                             .iter()
                             .any(|a| expr_has_transfer_or_recur(ast, a.value))
                 }
+                Expr::Wrap { args, .. } => args
+                    .iter()
+                    .any(|a| expr_has_transfer_or_recur(ast, a.value)),
+                Expr::Pipeline { value, target, .. } => {
+                    expr_has_transfer_or_recur(ast, *value)
+                        || expr_has_transfer_or_recur(ast, *target)
+                }
                 Expr::Binary { left, right, .. } => {
                     expr_has_transfer_or_recur(ast, *left)
                         || expr_has_transfer_or_recur(ast, *right)
                 }
-                Expr::Unary { value, .. } => expr_has_transfer_or_recur(ast, *value),
-                _ => false,
+                Expr::Unary { value, .. }
+                | Expr::Cast { value, .. }
+                | Expr::Raw(value)
+                | Expr::Meta(value) => expr_has_transfer_or_recur(ast, *value),
+                Expr::Member { base, member, .. } => {
+                    expr_has_transfer_or_recur(ast, *base)
+                        || matches!(
+                            member,
+                            lang_syntax::syntax::Member::Computed(e)
+                                if expr_has_transfer_or_recur(ast, *e)
+                        )
+                }
+                Expr::Index { base, index, .. } => {
+                    expr_has_transfer_or_recur(ast, *base)
+                        || expr_has_transfer_or_recur(ast, *index)
+                }
+                Expr::In { value, target, .. } => {
+                    expr_has_transfer_or_recur(ast, *value)
+                        || match target {
+                            lang_syntax::syntax::InTarget::Expr(e) => {
+                                expr_has_transfer_or_recur(ast, *e)
+                            }
+                            lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                                start.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
+                                    || end.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
+                            }
+                        }
+                }
+                Expr::Range { start, end, .. } => {
+                    start.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
+                        || end.is_some_and(|e| expr_has_transfer_or_recur(ast, e))
+                }
+                Expr::Record { fields, .. } => fields
+                    .iter()
+                    .any(|f| f.value.is_some_and(|v| expr_has_transfer_or_recur(ast, v))),
+                Expr::Array(items) | Expr::Tuple(items) => {
+                    items.iter().any(|&e| expr_has_transfer_or_recur(ast, e))
+                }
+                Expr::Map(entries) => entries.iter().any(|&(k, v)| {
+                    expr_has_transfer_or_recur(ast, k) || expr_has_transfer_or_recur(ast, v)
+                }),
+                Expr::Interpolated(parts) => parts.iter().any(|part| match part {
+                    lang_syntax::syntax::StringPart::Interpolation(e) => {
+                        expr_has_transfer_or_recur(ast, *e)
+                    }
+                    lang_syntax::syntax::StringPart::Text(_) => false,
+                }),
+                Expr::Closure { .. }
+                | Expr::Path(_)
+                | Expr::Unit
+                | Expr::Literal(_)
+                | Expr::Quote(_)
+                | Expr::Accessor(_)
+                | Expr::Hole => false,
             }
         }
         fn stmt_has_transfer_or_recur(ast: &Ast, id: StmtId) -> bool {
             match &ast.stmt(id).value.kind {
                 StmtKind::Defer(_) => true,
                 StmtKind::Expr(e) => expr_has_transfer_or_recur(ast, *e),
+                StmtKind::With(handler) => expr_has_transfer_or_recur(ast, handler.value),
+                StmtKind::WithExpr { desugared, .. } => expr_has_transfer_or_recur(ast, *desugared),
                 StmtKind::Binding {
                     value, fallback, ..
                 } => {
                     value.is_some_and(|v| expr_has_transfer_or_recur(ast, v))
                         || fallback.is_some_and(|f| expr_has_transfer_or_recur(ast, f))
                 }
-                _ => false,
+                StmtKind::Function(_)
+                | StmtKind::Type(_)
+                | StmtKind::Effect { .. }
+                | StmtKind::Sub { .. }
+                | StmtKind::Import(_)
+                | StmtKind::Error => false,
             }
         }
         // Only unroll when prefix statements do not contain nested recur jumps or early transfers.
@@ -2057,6 +2135,21 @@ impl Analyzer<'_> {
         let Expr::Call { callee, .. } = ast.expr(id).value else {
             return false;
         };
-        matches!(&ast.expr(callee).value, Expr::Path(path) if path.segments.last().is_some_and(|s| matches!(s.name.value.as_str(), "Ok" | "Err")))
+        let Expr::Path(path) = &ast.expr(callee).value else {
+            return false;
+        };
+        let Some(def_id) = self
+            .program
+            .hir
+            .resolve(path.span)
+            .and_then(|r| r.definition())
+        else {
+            return false;
+        };
+        matches!(
+            self.program.hir.definition(def_id).kind,
+            DefinitionKind::Variant(parent)
+                if self.program.hir.std_type(parent) == Some(lang_hir::StdType::Result)
+        )
     }
 }

@@ -230,53 +230,80 @@ impl Checker<'_> {
         }
     }
 
+    fn value_expr_to_type_argument(
+        &mut self,
+        env: &mut Env,
+        expr: lang_syntax::syntax::ExprId,
+    ) -> Option<Ty> {
+        let expr_node = self.ast(env.file).expr(expr);
+        let span = expr_node.span;
+        match &expr_node.value {
+            syntax::Expr::Literal(lit) => match super::super::literal(lit) {
+                Ok(val @ (Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Bytes(_))) => {
+                    Some(Ty::Literal(val))
+                }
+                Ok(Value::F64(_)) => {
+                    self.error(
+                        Code::E0318,
+                        span,
+                        "f64 literal types are not allowed; use f64 with a refinement such as `f64 |> Finite`",
+                    );
+                    Some(Ty::Unknown)
+                }
+                _ => None,
+            },
+            syntax::Expr::Unary { op, value } if op.value == "-" => {
+                if let syntax::Expr::Literal(lit) = &self.ast(env.file).expr(*value).value
+                    && let Ok(Value::Int(n)) = super::super::literal(lit)
+                {
+                    return Some(Ty::Literal(Value::Int(-n)));
+                }
+                None
+            }
+            syntax::Expr::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                Some(Ty::Refined(
+                    Box::new(Ty::Int),
+                    vec![crate::ty::TypeRefinement::IntRange {
+                        lo,
+                        hi,
+                        inclusive: *inclusive,
+                    }],
+                ))
+            }
+            syntax::Expr::Tuple(items) => {
+                let mut members = Vec::with_capacity(items.len());
+                for &item in items {
+                    let ty = self.value_expr_to_type_argument(env, item)?;
+                    members.push(crate::ty::Member::plain(ty));
+                }
+                Some(Ty::Tuple(members))
+            }
+            syntax::Expr::Map(entries) if entries.len() == 1 => {
+                let (k_expr, v_expr) = *entries.first()?;
+                let k_ty = self.value_expr_to_type_argument(env, k_expr)?;
+                let v_ty = self.value_expr_to_type_argument(env, v_expr)?;
+                Some(Ty::Map(
+                    Box::new(k_ty),
+                    Box::new(crate::ty::Member::plain(v_ty)),
+                ))
+            }
+            _ => None,
+        }
+    }
+
     pub(in crate::ty) fn type_argument(&mut self, env: &mut Env, arg: &GenericArg) -> Ty {
         if let GenericArg::Type(ty) = arg {
             self.type_expr(env, *ty)
         } else if let GenericArg::Value(expr) = arg {
-            let expr_node = self.ast(env.file).expr(*expr);
-            let span = expr_node.span;
-            match &expr_node.value {
-                syntax::Expr::Literal(lit) => match super::super::literal(lit) {
-                    Ok(
-                        val @ (Value::Bool(_) | Value::Int(_) | Value::Str(_) | Value::Bytes(_)),
-                    ) => {
-                        return Ty::Literal(val);
-                    }
-                    Ok(Value::F64(_)) => {
-                        self.error(
-                            Code::E0318,
-                            span,
-                            "f64 literal types are not allowed; use f64 with a refinement such as `f64 |> Finite`",
-                        );
-                        return Ty::Unknown;
-                    }
-                    _ => {}
-                },
-                syntax::Expr::Unary { op, value } if op.value == "-" => {
-                    if let syntax::Expr::Literal(lit) = &self.ast(env.file).expr(*value).value
-                        && let Ok(Value::Int(n)) = super::super::literal(lit)
-                    {
-                        return Ty::Literal(Value::Int(-n));
-                    }
-                }
-                syntax::Expr::Range {
-                    start,
-                    end,
-                    inclusive,
-                } => {
-                    let lo = start.map(|e| self.resolve_bound_expr(env, e));
-                    let hi = end.map(|e| self.resolve_bound_expr(env, e));
-                    return Ty::Refined(
-                        Box::new(Ty::Int),
-                        vec![crate::ty::TypeRefinement::IntRange {
-                            lo,
-                            hi,
-                            inclusive: *inclusive,
-                        }],
-                    );
-                }
-                _ => {}
+            let span = self.ast(env.file).expr(*expr).span;
+            if let Some(ty) = self.value_expr_to_type_argument(env, *expr) {
+                return ty;
             }
             self.error(Code::E0306, span, "type parameter requires type syntax");
             Ty::Unknown

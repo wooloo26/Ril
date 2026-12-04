@@ -1649,7 +1649,7 @@ fn main() -> () {
     let mut acc = .{ var n: 0 }
     let ^mut shared = acc
     shared.n = 10
-    let mut callbacks: [int: mut fn() &up -> int] = [:]
+    let mut callbacks: [int: ^mut fn() &up -> int] = [:]
     let _ = Map::replace(mut callbacks, 1, \-> {
         shared.n = shared.n + 5
         shared.n
