@@ -920,32 +920,34 @@ impl Checker<'_> {
                 inclusive,
             } = &self.ast(def_file).ty(*ty_id).value
         {
-            let Some(Value::Int(val)) = values.first() else {
-                return Err(nonstatic(span));
-            };
-            let eval_bound = |e: syntax::ExprId| -> Option<num_bigint::BigInt> {
-                match &self.ast(def_file).expr(e).value {
-                    Expr::Literal(lit) => match super::super::literal(lit).ok()? {
-                        Value::Int(n) => Some(n),
-                        _ => None,
-                    },
-                    Expr::Unary { op, value } if op.value == "-" => {
-                        if let Expr::Literal(lit) = &self.ast(def_file).expr(*value).value
-                            && let Ok(Value::Int(n)) = super::super::literal(lit)
-                        {
-                            Some(-n)
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
+            let start = *start;
+            let end = *end;
+            let inclusive = *inclusive;
+            match values.first() {
+                Some(Value::Int(val)) => {
+                    let lo_ok = start
+                        .and_then(|e| self.eval_const_int_bound(def_file, e))
+                        .is_none_or(|lo| val >= &lo);
+                    let hi_ok = end
+                        .and_then(|e| self.eval_const_int_bound(def_file, e))
+                        .is_none_or(|hi| if inclusive { val <= &hi } else { val < &hi });
+                    return Ok(Value::Bool(lo_ok && hi_ok));
                 }
-            };
-            let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= &lo);
-            let hi_ok = end
-                .and_then(eval_bound)
-                .is_none_or(|hi| if *inclusive { val <= &hi } else { val < &hi });
-            return Ok(Value::Bool(lo_ok && hi_ok));
+                Some(Value::F64(bits)) => {
+                    let val = f64::from_bits(*bits);
+                    if val.is_nan() {
+                        return Ok(Value::Bool(false));
+                    }
+                    let lo_ok = start
+                        .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                        .is_none_or(|lo| val >= lo);
+                    let hi_ok = end
+                        .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                        .is_none_or(|hi| if inclusive { val <= hi } else { val < hi });
+                    return Ok(Value::Bool(lo_ok && hi_ok));
+                }
+                _ => return Err(nonstatic(span)),
+            }
         }
         if matches!(
             decl.definition,
@@ -1072,35 +1074,37 @@ impl Checker<'_> {
                 inclusive,
             } = &self.ast(def_file).ty(*ty_id).value
         {
+            let start = *start;
+            let end = *end;
+            let inclusive = *inclusive;
             let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.first() else {
                 return Err(nonstatic(path.span));
             };
-            let Value::Int(val) = self.evaluate(env, slots, *arg_expr, fuel)? else {
-                return Err(nonstatic(path.span));
-            };
-            let eval_bound = |e: syntax::ExprId| -> Option<num_bigint::BigInt> {
-                match &self.ast(def_file).expr(e).value {
-                    Expr::Literal(lit) => match super::super::literal(lit).ok()? {
-                        Value::Int(n) => Some(n),
-                        _ => None,
-                    },
-                    Expr::Unary { op, value } if op.value == "-" => {
-                        if let Expr::Literal(lit) = &self.ast(def_file).expr(*value).value
-                            && let Ok(Value::Int(n)) = super::super::literal(lit)
-                        {
-                            Some(-n)
-                        } else {
-                            None
-                        }
-                    }
-                    _ => None,
+            match self.evaluate(env, slots, *arg_expr, fuel)? {
+                Value::Int(val) => {
+                    let lo_ok = start
+                        .and_then(|e| self.eval_const_int_bound(def_file, e))
+                        .is_none_or(|lo| val >= lo);
+                    let hi_ok = end
+                        .and_then(|e| self.eval_const_int_bound(def_file, e))
+                        .is_none_or(|hi| if inclusive { val <= hi } else { val < hi });
+                    return Ok(Value::Bool(lo_ok && hi_ok));
                 }
-            };
-            let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= lo);
-            let hi_ok = end
-                .and_then(eval_bound)
-                .is_none_or(|hi| if *inclusive { val <= hi } else { val < hi });
-            return Ok(Value::Bool(lo_ok && hi_ok));
+                Value::F64(bits) => {
+                    let val = f64::from_bits(bits);
+                    if val.is_nan() {
+                        return Ok(Value::Bool(false));
+                    }
+                    let lo_ok = start
+                        .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                        .is_none_or(|lo| val >= lo);
+                    let hi_ok = end
+                        .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                        .is_none_or(|hi| if inclusive { val <= hi } else { val < hi });
+                    return Ok(Value::Bool(lo_ok && hi_ok));
+                }
+                _ => return Err(nonstatic(path.span)),
+            }
         }
         if matches!(
             decl.definition,

@@ -3040,3 +3040,89 @@ fn bad_pair() -> int {
     take_pair((5, 20))
     --            ^ E0323
 }
+
+-- @case float_range_refinements_and_relational_facts_compile_pass compile-pass
+type UnitFloat = 0.0..=1.0
+fn take_unit(x |> UnitFloat) -> f64 |> 0.0..=1.0 { x }
+fn call_unit() -> f64 { take_unit(0.5) }
+fn float_transitivity(a: f64, b: f64, c: f64) -> f64 |> 0.0..=1.0 {
+    if a >= 0.0 && a <= b && b <= c && c <= 1.0 {
+        b
+    } else {
+        0.5
+    }
+}
+fn match_float_range(x: f64) -> f64 |> 0.0..=1.0 {
+    match x {
+        u |> 0.0..=1.0 -> u
+        _ -> 0.0
+    }
+}
+
+-- @case float_range_out_of_bounds_rejected_e0323 compile-fail E0323
+fn take_unit(x |> 0.0..=1.0) -> f64 { x }
+fn bad_unit() -> f64 {
+    take_unit(1.5)
+    --        ^ E0323
+}
+
+-- @case float_singleton_still_rejected_e0318 compile-fail E0318
+fn bad_float_singleton(x: 1.5) -> f64 { x }
+--                        ^ E0318
+
+-- @case disjunctive_clauses_and_higher_order_closure_preds_compile_pass compile-pass
+meta let MAX_PORT = 65535
+type ValidPort = 1..=MAX_PORT
+type HigherPred = \x: int, f: type(type(int) -> bool) -> bool, p: type(int) -> bool -> f<p> && p<x>
+type PairPos = \p: (int, int) -> {
+    let (a, b) = p
+    a > 0 && b > 0
+}
+fn test_disjunction(x: int, a: int, b: int) -> int {
+    let r1 = if x == 1 || x == 2 {
+        if x != 1 {
+            100 / (x - 1)
+        } else {
+            100 / x
+        }
+    } else {
+        0
+    }
+    let r2 = if a > 0 || b > 0 {
+        if a <= 0 {
+            100 / b
+        } else {
+            100 / a
+        }
+    } else {
+        0
+    }
+    r1 + r2
+}
+fn test_inline_pred_and_const_range(
+    p |> ValidPort,
+    pos: int |> In<(\n: int -> n > 0)>,
+    pair: (int, int) |> PairPos,
+) -> int {
+    let q1 = 100 / p
+    let q2 = 100 / pos
+    let q3 = 100 / pair.0 + 100 / pair.1
+    q1 + q2 + q3
+}
+fn call_inline_pred_and_const_range() -> int {
+    test_inline_pred_and_const_range(8080, 5, (3, 4))
+}
+
+-- @case structural_generic_adt_covariance_compile_pass compile-pass
+type Either<A, B> {
+    Left(A)
+    Right(B)
+}
+type Boxed<T>(.{ value: T })
+fn widen_either(e: Either<0..10, str>) -> Either<int, str> { e }
+fn widen_boxed(b: Boxed<0..10>) -> Boxed<int> { b }
+
+-- @case mutable_generic_adt_remains_invariant_e0301 compile-fail E0301
+type MutBox<T>(.{ var value: T })
+fn bad_widen(b: MutBox<0..10>) -> MutBox<int> { b }
+--                                              ^ E0301

@@ -230,23 +230,9 @@ impl Checker<'_> {
                 let mut lowered_params = Vec::with_capacity(params.len());
                 for &p in params {
                     let pt = self.type_expr(env, p);
-                    if pt.contains_type_fn() {
-                        self.error(
-                            Code::E0306,
-                            self.ast(env.file).ty(p).span,
-                            "nested higher-order type function types are not supported",
-                        );
-                    }
                     lowered_params.push(pt);
                 }
                 let lowered_result = self.type_expr(env, *result);
-                if lowered_result.contains_type_fn() {
-                    self.error(
-                        Code::E0306,
-                        self.ast(env.file).ty(*result).span,
-                        "type function cannot return a type function type",
-                    );
-                }
                 env.allow_domain = prev_domain;
                 Ty::TypeFn {
                     params: lowered_params,
@@ -307,7 +293,13 @@ impl Checker<'_> {
                     self.type_expr(env, *b)
                 } else if let Some(first) = preds.first() {
                     match first {
-                        syntax::RefinementPred::Range { .. } => Ty::Int,
+                        syntax::RefinementPred::Range { start, end, .. } => {
+                            if self.range_endpoints_are_f64(env, *start, *end) {
+                                Ty::F64
+                            } else {
+                                Ty::Int
+                            }
+                        }
                         syntax::RefinementPred::Named(path) => self.guard_parameter(env, path),
                         syntax::RefinementPred::Expr(expr) => {
                             self.error(
@@ -386,20 +378,31 @@ impl Checker<'_> {
                             inclusive,
                             span,
                         } => {
-                            if !matches!(base_ty, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
-                                self.error(
-                                    Code::E0306,
-                                    *span,
-                                    "range refinement applies only to 'int'",
-                                );
+                            let erased_base = self.normalize(&base_ty).erased_base();
+                            if matches!(erased_base, Ty::F64) {
+                                let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
+                                let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
+                                refinements.push(TypeRefinement::FloatRange {
+                                    lo,
+                                    hi,
+                                    inclusive: *inclusive,
+                                });
+                            } else {
+                                if !matches!(erased_base, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
+                                    self.error(
+                                        Code::E0306,
+                                        *span,
+                                        "range refinement applies only to 'int' or 'f64'",
+                                    );
+                                }
+                                let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                                let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                                refinements.push(TypeRefinement::IntRange {
+                                    lo,
+                                    hi,
+                                    inclusive: *inclusive,
+                                });
                             }
-                            let lo = start.map(|e| self.resolve_bound_expr(env, e));
-                            let hi = end.map(|e| self.resolve_bound_expr(env, e));
-                            refinements.push(TypeRefinement::IntRange {
-                                lo,
-                                hi,
-                                inclusive: *inclusive,
-                            });
                         }
                         syntax::RefinementPred::Expr(expr) => {
                             let mut pred_env = env.clone();
@@ -421,16 +424,29 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                let lo = start.map(|e| self.resolve_bound_expr(env, e));
-                let hi = end.map(|e| self.resolve_bound_expr(env, e));
-                Ty::Refined(
-                    Box::new(Ty::Int),
-                    vec![TypeRefinement::IntRange {
-                        lo,
-                        hi,
-                        inclusive: *inclusive,
-                    }],
-                )
+                if self.range_endpoints_are_f64(env, *start, *end) {
+                    let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
+                    let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
+                    Ty::Refined(
+                        Box::new(Ty::F64),
+                        vec![TypeRefinement::FloatRange {
+                            lo,
+                            hi,
+                            inclusive: *inclusive,
+                        }],
+                    )
+                } else {
+                    let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                    let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                    Ty::Refined(
+                        Box::new(Ty::Int),
+                        vec![TypeRefinement::IntRange {
+                            lo,
+                            hi,
+                            inclusive: *inclusive,
+                        }],
+                    )
+                }
             }
             Type::SizedArray { storage, len, elem } => {
                 let prev_domain = std::mem::replace(&mut env.allow_domain, false);
@@ -818,6 +834,26 @@ impl Checker<'_> {
                             Box::new(Ty::Int),
                             vec![TypeRefinement::SingletonExpr(BoundExpr::Len(place, 0))],
                         );
+                    }
+                    if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::Pre)
+                        && let [syntax::GenericArg::Value(arg_e)] = last.arguments.as_slice()
+                        && let Some(place) = self.resolve_place(env, *arg_e)
+                    {
+                        return Ty::Refined(
+                            Box::new(Ty::Int),
+                            vec![TypeRefinement::SingletonExpr(BoundExpr::EntryVal(place, 0))],
+                        );
+                    }
+                    if let Some(bound) = self.lower_value_tf_int_to_bound(env, id, &last.arguments)
+                    {
+                        return if let BoundExpr::Const(c) = bound {
+                            Ty::Literal(Value::Int(c.into()))
+                        } else {
+                            Ty::Refined(
+                                Box::new(Ty::Int),
+                                vec![TypeRefinement::SingletonExpr(bound)],
+                            )
+                        };
                     }
                     return Ty::Int;
                 }
@@ -1243,12 +1279,249 @@ impl Checker<'_> {
                             return BoundExpr::Len(p, s);
                         }
                     }
+                    ("+", BoundExpr::EntryVal(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::EntryVal(p, o)) => {
+                        if let Some(s) = o.checked_add(c) {
+                            return BoundExpr::EntryVal(p, s);
+                        }
+                    }
+                    ("-", BoundExpr::EntryVal(p, o), BoundExpr::Const(c)) => {
+                        if let Some(s) = o.checked_sub(c) {
+                            return BoundExpr::EntryVal(p, s);
+                        }
+                    }
+                    ("+", BoundExpr::EntryLen(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::EntryLen(p, o)) => {
+                        if let Some(s) = o.checked_add(c) {
+                            return BoundExpr::EntryLen(p, s);
+                        }
+                    }
+                    ("-", BoundExpr::EntryLen(p, o), BoundExpr::Const(c)) => {
+                        if let Some(s) = o.checked_sub(c) {
+                            return BoundExpr::EntryLen(p, s);
+                        }
+                    }
                     _ => {}
                 }
             }
             _ => {}
         }
         BoundExpr::Expr(env.file, expr)
+    }
+
+    pub(in crate::ty) fn range_endpoints_are_f64(
+        &mut self,
+        env: &Env,
+        start: Option<syntax::ExprId>,
+        end: Option<syntax::ExprId>,
+    ) -> bool {
+        let mut check_env = env.clone();
+        check_env.phase = Phase::TypeEval;
+        check_env.shadow = true;
+        for expr in [start, end].into_iter().flatten() {
+            let ty = self.expr(&mut check_env, expr, None);
+            if matches!(self.normalize(&ty).erased_base(), Ty::F64) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(in crate::ty) fn resolve_float_bound_expr(
+        &mut self,
+        env: &Env,
+        expr: syntax::ExprId,
+    ) -> crate::ty::FloatBound {
+        let mut check_env = env.clone();
+        check_env.phase = Phase::TypeEval;
+        check_env.shadow = true;
+        let _ = self.expect(&mut check_env, expr, &Ty::F64);
+        let bound = self.lower_float_bound_expr(env, expr);
+        if let crate::ty::FloatBound::Const(bits) = bound
+            && f64::from_bits(bits).is_nan()
+        {
+            self.error(
+                Code::E0323,
+                self.ast(env.file).expr(expr).span,
+                "floating-point range bound cannot be NaN",
+            );
+        }
+        bound
+    }
+
+    pub(in crate::ty) fn lower_float_bound_expr(
+        &self,
+        env: &Env,
+        expr: syntax::ExprId,
+    ) -> crate::ty::FloatBound {
+        let ast = self.ast(env.file);
+        let node = ast.expr(expr);
+        if let Some(Value::F64(bits)) = self.static_values.get(&node.span) {
+            return crate::ty::FloatBound::Const(*bits);
+        }
+        match &node.value {
+            syntax::Expr::Literal(lit) => {
+                if let Ok(Value::F64(bits)) = super::super::literal(lit) {
+                    return crate::ty::FloatBound::Const(bits);
+                }
+            }
+            syntax::Expr::Unary { op, value } if op.value == "-" => {
+                if let crate::ty::FloatBound::Const(bits) = self.lower_float_bound_expr(env, *value)
+                {
+                    return crate::ty::FloatBound::Const((-f64::from_bits(bits)).to_bits());
+                }
+            }
+            syntax::Expr::Path(path) => {
+                if let Some(id) = self.resolve(path.span) {
+                    if let Some(Value::F64(bits)) = self.static_constant_value(id) {
+                        return crate::ty::FloatBound::Const(*bits);
+                    }
+                    if matches!(
+                        self.hir.definition(id).kind,
+                        DefinitionKind::Local | DefinitionKind::Generic
+                    ) {
+                        return crate::ty::FloatBound::Place(Place::local(id));
+                    }
+                }
+            }
+            syntax::Expr::Member { safe: false, .. } => {
+                if let Some(place) = self.resolve_place(env, expr) {
+                    return crate::ty::FloatBound::Place(place);
+                }
+            }
+            _ => {}
+        }
+        crate::ty::FloatBound::Expr(env.file, expr)
+    }
+
+    fn lower_value_tf_int_to_bound(
+        &self,
+        env: &Env,
+        tf_id: DefinitionId,
+        args: &[syntax::GenericArg],
+    ) -> Option<BoundExpr> {
+        let def = self.hir.definition(tf_id);
+        let stmt = def.stmt?;
+        let def_file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return None;
+        };
+        let TypeDefinition::Function(params, body) = &decl.definition else {
+            return None;
+        };
+        let mut bindings: std::collections::HashMap<DefinitionId, BoundExpr> =
+            std::collections::HashMap::new();
+        let mut arg_iter = args.iter();
+        for param in params {
+            if param.bound.is_empty() {
+                continue;
+            }
+            let arg = arg_iter.next()?;
+            let syntax::GenericArg::Value(arg_e) = arg else {
+                return None;
+            };
+            let pid = self.resolve(param.name.span)?;
+            let lowered = self.lower_bound_expr(env, *arg_e);
+            bindings.insert(pid, lowered);
+        }
+        self.lower_tf_int_expr(def_file, *body, &bindings, 0)
+    }
+
+    fn lower_tf_int_expr(
+        &self,
+        file: lang_source::span::FileId,
+        expr: syntax::ExprId,
+        bindings: &std::collections::HashMap<DefinitionId, BoundExpr>,
+        depth: u8,
+    ) -> Option<BoundExpr> {
+        use num_traits::ToPrimitive;
+        if depth > 8 {
+            return None;
+        }
+        let node = self.ast(file).expr(expr);
+        match &node.value {
+            syntax::Expr::Literal(lit) => {
+                let Ok(Value::Int(n)) = super::super::literal(lit) else {
+                    return None;
+                };
+                n.to_i128().map(BoundExpr::Const)
+            }
+            syntax::Expr::Unary { op, value } if op.value == "-" => {
+                let BoundExpr::Const(c) =
+                    self.lower_tf_int_expr(file, *value, bindings, depth + 1)?
+                else {
+                    return None;
+                };
+                c.checked_neg().map(BoundExpr::Const)
+            }
+            syntax::Expr::Path(path) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr)
+                    && let [arg] = val_args.as_slice()
+                {
+                    let inner = self.lower_tf_int_expr(file, *arg, bindings, depth + 1)?;
+                    if intr == lang_hir::Intrinsic::ProofLen
+                        && let BoundExpr::Place(p, 0) = inner
+                    {
+                        return Some(BoundExpr::Len(p, 0));
+                    }
+                    if intr == lang_hir::Intrinsic::Pre
+                        && let BoundExpr::Place(p, 0) = inner
+                    {
+                        return Some(BoundExpr::EntryVal(p, 0));
+                    }
+                }
+                let id = self.resolve(path.span)?;
+                if let Some(bound) = bindings.get(&id) {
+                    return Some(bound.clone());
+                }
+                if let Some(Value::Int(n)) = self.static_constant_value(id) {
+                    return n.to_i128().map(BoundExpr::Const);
+                }
+                None
+            }
+            syntax::Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.lower_tf_int_expr(file, *left, bindings, depth + 1)?;
+                let r = self.lower_tf_int_expr(file, *right, bindings, depth + 1)?;
+                match (op.value.as_str(), l, r) {
+                    ("+", BoundExpr::Const(a), BoundExpr::Const(b)) => {
+                        a.checked_add(b).map(BoundExpr::Const)
+                    }
+                    ("-", BoundExpr::Const(a), BoundExpr::Const(b)) => {
+                        a.checked_sub(b).map(BoundExpr::Const)
+                    }
+                    ("+", BoundExpr::Place(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::Place(p, o)) => {
+                        o.checked_add(c).map(|s| BoundExpr::Place(p, s))
+                    }
+                    ("-", BoundExpr::Place(p, o), BoundExpr::Const(c)) => {
+                        o.checked_sub(c).map(|s| BoundExpr::Place(p, s))
+                    }
+                    ("+", BoundExpr::Len(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::Len(p, o)) => {
+                        o.checked_add(c).map(|s| BoundExpr::Len(p, s))
+                    }
+                    ("-", BoundExpr::Len(p, o), BoundExpr::Const(c)) => {
+                        o.checked_sub(c).map(|s| BoundExpr::Len(p, s))
+                    }
+                    ("+", BoundExpr::EntryVal(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::EntryVal(p, o)) => {
+                        o.checked_add(c).map(|s| BoundExpr::EntryVal(p, s))
+                    }
+                    ("-", BoundExpr::EntryVal(p, o), BoundExpr::Const(c)) => {
+                        o.checked_sub(c).map(|s| BoundExpr::EntryVal(p, s))
+                    }
+                    ("+", BoundExpr::EntryLen(p, o), BoundExpr::Const(c))
+                    | ("+", BoundExpr::Const(c), BoundExpr::EntryLen(p, o)) => {
+                        o.checked_add(c).map(|s| BoundExpr::EntryLen(p, s))
+                    }
+                    ("-", BoundExpr::EntryLen(p, o), BoundExpr::Const(c)) => {
+                        o.checked_sub(c).map(|s| BoundExpr::EntryLen(p, s))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     fn resolve_static_expr_type(&mut self, env: &Env, expr: syntax::ExprId, span: Span) -> Ty {

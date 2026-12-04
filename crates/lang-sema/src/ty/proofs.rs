@@ -532,6 +532,7 @@ pub(in crate::ty) enum TfLocal {
         is_float: bool,
     },
     TypeFnRef(DefinitionId),
+    Closure(FileId, ExprId),
 }
 
 /// An argument supplied to a static proof during instantiation.
@@ -550,6 +551,7 @@ pub(super) enum ProofArgVal {
         is_float: bool,
     },
     TypeFnRef(DefinitionId),
+    Closure(FileId, ExprId),
 }
 
 pub(super) fn ast_arg_to_proof_val(opt: Option<ProofAstArg>) -> ProofArgVal {
@@ -784,6 +786,14 @@ impl Checker<'_> {
                 ProofArgVal::TypeFnRef(pred_id) => {
                     tf_args.push(TfLocal::TypeFnRef(*pred_id));
                 }
+                ProofArgVal::Closure(cfile, cexpr) => {
+                    tf_args.push(TfLocal::Closure(*cfile, *cexpr));
+                }
+                ProofArgVal::Expr(e)
+                    if matches!(self.ast(env.file).expr(*e).value, Expr::Closure { .. }) =>
+                {
+                    tf_args.push(TfLocal::Closure(env.file, *e));
+                }
                 ProofArgVal::Range {
                     lo,
                     hi,
@@ -998,6 +1008,15 @@ impl Checker<'_> {
                                 params: vec![Ty::Unknown],
                                 result: Box::new(Ty::Bool),
                             }),
+                        TfLocal::Closure(cfile, cexpr) => {
+                            let cspan = self.ast(*cfile).expr(*cexpr).span;
+                            self.types.get(&cspan).map(|t| self.normalize(t)).unwrap_or(
+                                Ty::TypeFn {
+                                    params: vec![Ty::Unknown],
+                                    result: Box::new(Ty::Bool),
+                                },
+                            )
+                        }
                         _ => Ty::Unknown,
                     };
                     type_bindings.insert(tp_id, deduced);
@@ -1089,47 +1108,69 @@ impl Checker<'_> {
                     inclusive,
                 } = &self.ast(file).ty(*ty_id).value
             {
+                let lo = *lo;
+                let hi = *hi;
+                let inclusive = *inclusive;
                 let subj = ProofAtom::Val(ProofPlace {
                     param_idx: 0,
                     path: Vec::new(),
                     is_entry: false,
                 });
                 let mut parts = Vec::new();
-                let const_int = |e: ExprId| -> Option<i128> {
-                    match &self.ast(file).expr(e).value {
-                        Expr::Literal(lit) => match super::literal(lit).ok()? {
-                            Value::Int(n) => n.to_i128(),
-                            _ => None,
-                        },
-                        Expr::Unary { op, value } if op.value == "-" => {
-                            if let Expr::Literal(lit) = &self.ast(file).expr(*value).value
-                                && let Ok(Value::Int(n)) = super::literal(lit)
-                            {
-                                n.to_i128().and_then(i128::checked_neg)
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
+                let is_float = lo
+                    .and_then(|e| self.eval_const_f64_bound(file, e))
+                    .is_some()
+                    || hi
+                        .and_then(|e| self.eval_const_f64_bound(file, e))
+                        .is_some();
+                if is_float {
+                    if let Some(lo_e) = lo
+                        && let Some(lo_f) = self.eval_const_f64_bound(file, lo_e)
+                    {
+                        parts.push(ProofPred::FloatBound {
+                            atom: subj.clone(),
+                            constraint: super::dbm::FloatConstraint::Ge,
+                            rhs: Some(ProofAtom::Const(KeyConst::F64(lo_f.to_bits()))),
+                            negated: false,
+                        });
                     }
-                };
-                if let Some(lo_e) = lo
-                    && let Some(lo_c) = const_int(*lo_e)
-                {
-                    parts.push(ProofPred::DiffLe {
-                        lhs: None,
-                        rhs: Some(subj.clone()),
-                        bound: -lo_c,
-                    });
-                }
-                if let Some(hi_e) = hi
-                    && let Some(hi_c) = const_int(*hi_e)
-                {
-                    parts.push(ProofPred::DiffLe {
-                        lhs: Some(subj),
-                        rhs: None,
-                        bound: if *inclusive { hi_c } else { hi_c - 1 },
-                    });
+                    if let Some(hi_e) = hi
+                        && let Some(hi_f) = self.eval_const_f64_bound(file, hi_e)
+                    {
+                        parts.push(ProofPred::FloatBound {
+                            atom: subj,
+                            constraint: if inclusive {
+                                super::dbm::FloatConstraint::Le
+                            } else {
+                                super::dbm::FloatConstraint::Lt
+                            },
+                            rhs: Some(ProofAtom::Const(KeyConst::F64(hi_f.to_bits()))),
+                            negated: false,
+                        });
+                    }
+                } else {
+                    if let Some(lo_e) = lo
+                        && let Some(lo_c) = self
+                            .eval_const_int_bound(file, lo_e)
+                            .and_then(|n| n.to_i128())
+                    {
+                        parts.push(ProofPred::DiffLe {
+                            lhs: None,
+                            rhs: Some(subj.clone()),
+                            bound: -lo_c,
+                        });
+                    }
+                    if let Some(hi_e) = hi
+                        && let Some(hi_c) = self
+                            .eval_const_int_bound(file, hi_e)
+                            .and_then(|n| n.to_i128())
+                    {
+                        parts.push(ProofPred::DiffLe {
+                            lhs: Some(subj),
+                            rhs: None,
+                            bound: if inclusive { hi_c } else { hi_c - 1 },
+                        });
+                    }
                 }
                 return Ok(LoweredTypeFn {
                     pred: ProofPred::and(parts),
@@ -1163,45 +1204,69 @@ impl Checker<'_> {
                             inclusive,
                             ..
                         } => {
-                            let const_int = |e: ExprId| -> Option<i128> {
-                                match &self.ast(file).expr(e).value {
-                                    Expr::Literal(lit) => match super::literal(lit).ok()? {
-                                        Value::Int(n) => n.to_i128(),
-                                        _ => None,
-                                    },
-                                    Expr::Unary { op, value } if op.value == "-" => {
-                                        if let Expr::Literal(lit) =
-                                            &self.ast(file).expr(*value).value
-                                            && let Ok(Value::Int(n)) = super::literal(lit)
-                                        {
-                                            n.to_i128().and_then(i128::checked_neg)
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                    _ => None,
+                            let is_float = lo
+                                .and_then(|e| self.eval_const_f64_bound(file, e))
+                                .is_some()
+                                || hi
+                                    .and_then(|e| self.eval_const_f64_bound(file, e))
+                                    .is_some();
+                            if is_float {
+                                if let Some(lo_e) = lo
+                                    && let Some(lo_f) = self.eval_const_f64_bound(file, *lo_e)
+                                {
+                                    parts.push(ProofPred::FloatBound {
+                                        atom: subj.clone(),
+                                        constraint: super::dbm::FloatConstraint::Ge,
+                                        rhs: Some(ProofAtom::Const(KeyConst::F64(lo_f.to_bits()))),
+                                        negated: false,
+                                    });
                                 }
-                            };
-                            if let Some(lo_e) = lo
-                                && let Some(lo_c) = const_int(*lo_e)
-                            {
-                                parts.push(ProofPred::DiffLe {
-                                    lhs: None,
-                                    rhs: Some(subj.clone()),
-                                    bound: -lo_c,
-                                });
-                            }
-                            if let Some(hi_e) = hi
-                                && let Some(hi_c) = const_int(*hi_e)
-                            {
-                                parts.push(ProofPred::DiffLe {
-                                    lhs: Some(subj.clone()),
-                                    rhs: None,
-                                    bound: if *inclusive { hi_c } else { hi_c - 1 },
-                                });
+                                if let Some(hi_e) = hi
+                                    && let Some(hi_f) = self.eval_const_f64_bound(file, *hi_e)
+                                {
+                                    parts.push(ProofPred::FloatBound {
+                                        atom: subj.clone(),
+                                        constraint: if *inclusive {
+                                            super::dbm::FloatConstraint::Le
+                                        } else {
+                                            super::dbm::FloatConstraint::Lt
+                                        },
+                                        rhs: Some(ProofAtom::Const(KeyConst::F64(hi_f.to_bits()))),
+                                        negated: false,
+                                    });
+                                }
+                            } else {
+                                if let Some(lo_e) = lo
+                                    && let Some(lo_c) = self
+                                        .eval_const_int_bound(file, *lo_e)
+                                        .and_then(|n| n.to_i128())
+                                {
+                                    parts.push(ProofPred::DiffLe {
+                                        lhs: None,
+                                        rhs: Some(subj.clone()),
+                                        bound: -lo_c,
+                                    });
+                                }
+                                if let Some(hi_e) = hi
+                                    && let Some(hi_c) = self
+                                        .eval_const_int_bound(file, *hi_e)
+                                        .and_then(|n| n.to_i128())
+                                {
+                                    parts.push(ProofPred::DiffLe {
+                                        lhs: Some(subj.clone()),
+                                        rhs: None,
+                                        bound: if *inclusive { hi_c } else { hi_c - 1 },
+                                    });
+                                }
                             }
                         }
-                        syntax::RefinementPred::Expr(_) => {}
+                        syntax::RefinementPred::Expr(expr_id) => {
+                            let empty_locals = HashMap::new();
+                            if let Ok(p) = self.lower_tf_bool(file, *expr_id, &empty_locals, stack)
+                            {
+                                parts.push(p);
+                            }
+                        }
                     }
                 }
                 return Ok(LoweredTypeFn {
@@ -1361,23 +1426,16 @@ impl Checker<'_> {
                             storage,
                             ..
                         } if !storage.variable => {
-                            let Pattern::Binding(_, name) = &self.ast(file).pattern(*pattern).value
-                            else {
-                                return Err(LowerError {
-                                    span: stmt.span,
-                                    reason: "destructuring binding is outside the decidable proof fragment",
-                                });
-                            };
-                            if let Some(id) = self.resolve(name.span) {
-                                let val = self.lower_tf_arg_with_types(
-                                    file,
-                                    *rhs,
-                                    &local_env,
-                                    type_bindings,
-                                    stack,
-                                )?;
-                                local_env.insert(id, val);
-                            }
+                            let pat = self.ast(file).pattern(*pattern).value.clone();
+                            self.bind_tf_pattern(
+                                file,
+                                &pat,
+                                *rhs,
+                                &mut local_env,
+                                type_bindings,
+                                stack,
+                                stmt.span,
+                            )?;
                         }
                         StmtKind::Expr(e) if is_last => {
                             tail_pred = Some(self.lower_tf_body_with_types(
@@ -1415,16 +1473,9 @@ impl Checker<'_> {
             Expr::Match { value, arms, .. } => {
                 let scrut = *value;
                 let arms = arms.clone();
-                // Static type dispatch `match <Target> { <type(_) -> bool> -> ...; _ -> ... }`.
+                // Static type dispatch `match <Target> { <Pat> -> ...; _ -> ... }`.
                 if let Expr::Quote(quoted_ty) = self.ast(file).expr(scrut).value {
-                    let actual_ty = match &self.ast(file).ty(quoted_ty).value {
-                        Type::Named(path) => self
-                            .resolve(path.span)
-                            .and_then(|pid| type_bindings.get(&pid))
-                            .cloned()
-                            .unwrap_or(Ty::Unknown),
-                        _ => Ty::Unknown,
-                    };
+                    let actual_ty = self.resolve_tf_quoted_ty(file, quoted_ty, type_bindings);
                     for arm in &arms {
                         if arm.guard.is_some() {
                             return Err(LowerError {
@@ -1432,51 +1483,26 @@ impl Checker<'_> {
                                 reason: "guarded match arm is outside the decidable proof fragment",
                             });
                         }
-                        let matched = match &self.ast(file).pattern(arm.pattern).value {
-                            Pattern::Wildcard | Pattern::Binding(_, _) => true,
-                            Pattern::Type(pat_ty) => match &self.ast(file).ty(*pat_ty).value {
-                                Type::TypeFn {
-                                    any_params,
-                                    params: pat_params,
-                                    result: pat_res,
-                                } => match &actual_ty {
-                                    Ty::TypeFn {
-                                        params: act_params,
-                                        result: act_res,
-                                    } => {
-                                        let arity_ok =
-                                            *any_params || pat_params.len() == act_params.len();
-                                        let res_ok = match &self.ast(file).ty(*pat_res).value {
-                                            Type::PatternWildcard | Type::PatternBinding(_) => true,
-                                            _ => {
-                                                let mut tenv =
-                                                    Env::new(file, self.hir.module_scope(file));
-                                                tenv.phase = Phase::TypeEval;
-                                                tenv.shadow = true;
-                                                let resolved = self.type_expr(&mut tenv, *pat_res);
-                                                let base = self.normalize(&resolved).erased_base();
-                                                if base == Ty::Unknown {
-                                                    true
-                                                } else {
-                                                    act_res.erased_base() == base
-                                                }
-                                            }
-                                        };
-                                        arity_ok && res_ok
-                                    }
-                                    _ => false,
-                                },
-                                _ => false,
-                            },
+                        let mut arm_types = type_bindings.clone();
+                        let matched = match &self.ast(file).pattern(arm.pattern).value.clone() {
+                            Pattern::Wildcard => true,
+                            Pattern::Binding(_, name) => {
+                                if let Some(bid) = self.resolve(name.span) {
+                                    arm_types.insert(bid, actual_ty.clone());
+                                }
+                                true
+                            }
+                            Pattern::Type(pat_ty) => self.match_tf_type_pattern(
+                                file,
+                                *pat_ty,
+                                &actual_ty,
+                                &mut arm_types,
+                            ),
                             _ => false,
                         };
                         if matched {
                             return self.lower_tf_body_with_types(
-                                file,
-                                arm.body,
-                                locals,
-                                type_bindings,
-                                stack,
+                                file, arm.body, locals, &arm_types, stack,
                             );
                         }
                     }
@@ -1700,11 +1726,15 @@ impl Checker<'_> {
                     is_float,
                 });
             }
+            Expr::Closure { .. } => {
+                return Ok(TfLocal::Closure(file, expr));
+            }
             Expr::Path(path) if path.segments.last().is_some_and(|s| s.arguments.is_empty()) => {
                 if let Some(id) = self.resolve(path.span) {
                     if let Some(
                         val @ (TfLocal::Range { .. }
                         | TfLocal::TypeFnRef(_)
+                        | TfLocal::Closure(..)
                         | TfLocal::FloatPlace(_)),
                     ) = locals.get(&id)
                     {
@@ -1944,6 +1974,28 @@ impl Checker<'_> {
                                 }
                                 return self
                                     .lower_type_fn_with_tf_args(pred_tf_id, &call_args, stack);
+                            }
+                            Some(TfLocal::Closure(cfile, cexpr)) => {
+                                let mut call_args = Vec::with_capacity(seg.arguments.len());
+                                for arg in &seg.arguments {
+                                    if let Some(val) = self.lower_tf_generic_arg(
+                                        file,
+                                        arg,
+                                        locals,
+                                        type_bindings,
+                                        stack,
+                                    )? {
+                                        call_args.push(val);
+                                    }
+                                }
+                                return self.lower_tf_closure_call(
+                                    cfile,
+                                    cexpr,
+                                    &call_args,
+                                    type_bindings,
+                                    stack,
+                                    span,
+                                );
                             }
                             _ => {}
                         }
@@ -2527,7 +2579,8 @@ impl Checker<'_> {
                         | TfLocal::Const(_)
                         | TfLocal::FloatPlace(_)
                         | TfLocal::Range { .. }
-                        | TfLocal::TypeFnRef(_) => Err(LowerError {
+                        | TfLocal::TypeFnRef(_)
+                        | TfLocal::Closure(..) => Err(LowerError {
                             span,
                             reason: "non-integer value used in integer expression",
                         }),
@@ -3691,6 +3744,11 @@ impl Checker<'_> {
                         tf_args.push(TfLocal::TypeFnRef(pred_id));
                     }
                     Some(ProofAstArg::Expr(e))
+                        if matches!(self.ast(def_file).expr(e).value, Expr::Closure { .. }) =>
+                    {
+                        tf_args.push(TfLocal::Closure(def_file, e));
+                    }
+                    Some(ProofAstArg::Expr(e))
                         if let Expr::Range {
                             start,
                             end,
@@ -3991,6 +4049,7 @@ impl Checker<'_> {
                     out.push(Value::Int(c.into()));
                 }
                 ProofArgVal::TypeFnRef(id) => out.push(Value::TypeFnRef(*id)),
+                ProofArgVal::Closure(..) => return None,
                 ProofArgVal::Range {
                     lo, hi, inclusive, ..
                 } => {
@@ -4103,42 +4162,47 @@ impl Checker<'_> {
                 inclusive,
             } = &self.ast(def_file).ty(*ty_id).value
         {
-            if let Some(Value::Int(val)) = const_values.first() {
-                let eval_bound = |e: ExprId| -> Option<num_bigint::BigInt> {
-                    match &self.ast(def_file).expr(e).value {
-                        Expr::Literal(lit) => match super::literal(lit).ok()? {
-                            Value::Int(n) => Some(n),
-                            _ => None,
-                        },
-                        Expr::Unary { op, value } if op.value == "-" => {
-                            if let Expr::Literal(lit) = &self.ast(def_file).expr(*value).value
-                                && let Ok(Value::Int(n)) = super::literal(lit)
-                            {
-                                Some(-n)
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    }
-                };
-                let lo_ok = start.and_then(eval_bound).is_none_or(|lo| val >= &lo);
-                let hi_ok = end
-                    .and_then(eval_bound)
-                    .is_none_or(|hi| if *inclusive { val <= &hi } else { val < &hi });
-                if !(lo_ok && hi_ok) {
-                    let tf_name = self.hir.definition(tf_id).name.value.clone();
-                    let mut diag = Diagnostic::error(
-                        failure_code,
-                        report_span,
-                        format!("{msg_prefix} '{tf_name}'"),
-                    );
-                    if !self.hir.is_stdlib_file(guard_span.file) {
-                        diag = diag.with_label(guard_span, "required by this static proof");
-                    }
-                    self.diagnostics.push(diag);
-                    return false;
+            let start = *start;
+            let end = *end;
+            let inclusive = *inclusive;
+            let ok = match const_values.first() {
+                Some(Value::Int(val)) => {
+                    let lo_ok = start
+                        .and_then(|e| self.eval_const_int_bound(def_file, e))
+                        .is_none_or(|lo| val >= &lo);
+                    let hi_ok = end
+                        .and_then(|e| self.eval_const_int_bound(def_file, e))
+                        .is_none_or(|hi| if inclusive { val <= &hi } else { val < &hi });
+                    Some(lo_ok && hi_ok)
                 }
+                Some(Value::F64(bits)) => {
+                    let val = f64::from_bits(*bits);
+                    if val.is_nan() {
+                        Some(false)
+                    } else {
+                        let lo_ok = start
+                            .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                            .is_none_or(|lo| val >= lo);
+                        let hi_ok = end
+                            .and_then(|e| self.eval_const_f64_bound(def_file, e))
+                            .is_none_or(|hi| if inclusive { val <= hi } else { val < hi });
+                        Some(lo_ok && hi_ok)
+                    }
+                }
+                _ => None,
+            };
+            if let Some(false) = ok {
+                let tf_name = self.hir.definition(tf_id).name.value.clone();
+                let mut diag = Diagnostic::error(
+                    failure_code,
+                    report_span,
+                    format!("{msg_prefix} '{tf_name}'"),
+                );
+                if !self.hir.is_stdlib_file(guard_span.file) {
+                    diag = diag.with_label(guard_span, "required by this static proof");
+                }
+                self.diagnostics.push(diag);
+                return false;
             }
             return true;
         }
@@ -5278,6 +5342,7 @@ impl Checker<'_> {
         };
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
+            Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
             Expr::Range {
                 start,
                 end,
@@ -5406,6 +5471,7 @@ impl Checker<'_> {
         };
         let ast = self.ast(def_file);
         match &ast.expr(guard_arg).value {
+            Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
             Expr::Range {
                 start,
                 end,
@@ -7280,6 +7346,9 @@ impl Checker<'_> {
         match arg {
             ProofAstArg::TypeFnRef(id) => Some(TfLocal::TypeFnRef(id)),
             ProofAstArg::Expr(expr) => {
+                if matches!(self.ast(file).expr(expr).value, Expr::Closure { .. }) {
+                    return Some(TfLocal::Closure(file, expr));
+                }
                 if let Expr::Range {
                     start,
                     end,
@@ -7333,6 +7402,465 @@ impl Checker<'_> {
     // -------------------------------------------------------------------------
     // 10. First-Class TypeRefinement Seeding, Verification & Decidable Lowering
     // -------------------------------------------------------------------------
+
+    pub(in crate::ty) fn eval_const_int_bound(
+        &self,
+        file: FileId,
+        expr: ExprId,
+    ) -> Option<num_bigint::BigInt> {
+        let node = self.ast(file).expr(expr);
+        if let Some(Value::Int(n)) = self.static_values.get(&node.span) {
+            return Some(n.clone());
+        }
+        match &node.value {
+            Expr::Literal(lit) => match super::literal(lit).ok()? {
+                Value::Int(n) => Some(n),
+                _ => None,
+            },
+            Expr::Unary { op, value } if op.value == "-" => {
+                self.eval_const_int_bound(file, *value).map(|n| -n)
+            }
+            Expr::Path(path) => {
+                let id = self.resolve(path.span)?;
+                if let Some(Value::Int(n)) = self.static_constant_value(id) {
+                    return Some(n.clone());
+                }
+                None
+            }
+            Expr::Binary { op, left, right } => {
+                let l = self.eval_const_int_bound(file, *left)?;
+                let r = self.eval_const_int_bound(file, *right)?;
+                match op.value.as_str() {
+                    "+" => Some(l + r),
+                    "-" => Some(l - r),
+                    "*" => Some(l * r),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(in crate::ty) fn eval_const_f64_bound(&self, file: FileId, expr: ExprId) -> Option<f64> {
+        let node = self.ast(file).expr(expr);
+        if let Some(Value::F64(bits)) = self.static_values.get(&node.span) {
+            return Some(f64::from_bits(*bits));
+        }
+        match &node.value {
+            Expr::Literal(lit) => match super::literal(lit).ok()? {
+                Value::F64(bits) => Some(f64::from_bits(bits)),
+                _ => None,
+            },
+            Expr::Unary { op, value } if op.value == "-" => {
+                self.eval_const_f64_bound(file, *value).map(|v| -v)
+            }
+            Expr::Path(path) => {
+                let id = self.resolve(path.span)?;
+                if let Some(Value::F64(bits)) = self.static_constant_value(id) {
+                    return Some(f64::from_bits(*bits));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn float_bound_to_atom(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        bound: &super::FloatBound,
+    ) -> Option<Atom> {
+        match bound {
+            super::FloatBound::Const(bits) => Some(Atom::KeyConst(KeyConst::F64(*bits))),
+            super::FloatBound::Place(p) => {
+                let a = Atom::Val(p.clone());
+                dbm.ensure_atom(a.clone());
+                Some(a)
+            }
+            super::FloatBound::Expr(file, expr) => {
+                if let Some(v) = self.eval_const_f64_bound(*file, *expr) {
+                    return Some(Atom::KeyConst(KeyConst::F64(v.to_bits())));
+                }
+                if *file == env.file
+                    && let Some(place) = self.resolve_place(env, *expr)
+                {
+                    let a = Atom::Val(place);
+                    dbm.ensure_atom(a.clone());
+                    return Some(a);
+                }
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_tf_pattern(
+        &mut self,
+        file: FileId,
+        pat: &Pattern,
+        rhs: ExprId,
+        locals: &mut HashMap<DefinitionId, TfLocal>,
+        type_bindings: &HashMap<DefinitionId, Ty>,
+        stack: &mut HashSet<DefinitionId>,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        match pat {
+            Pattern::Wildcard => Ok(()),
+            Pattern::Binding(_, name) => {
+                if let Some(id) = self.resolve(name.span) {
+                    let val =
+                        self.lower_tf_arg_with_types(file, rhs, locals, type_bindings, stack)?;
+                    locals.insert(id, val);
+                }
+                Ok(())
+            }
+            Pattern::Tuple(elems) => {
+                if let Expr::Tuple(exprs) = self.ast(file).expr(rhs).value.clone()
+                    && exprs.len() == elems.len()
+                {
+                    for (sub_pat_id, sub_expr) in elems.iter().zip(exprs) {
+                        let sub_pat = self.ast(file).pattern(*sub_pat_id).value.clone();
+                        self.bind_tf_pattern(
+                            file,
+                            &sub_pat,
+                            sub_expr,
+                            locals,
+                            type_bindings,
+                            stack,
+                            span,
+                        )?;
+                    }
+                    return Ok(());
+                }
+                let val = self.lower_tf_arg_with_types(file, rhs, locals, type_bindings, stack)?;
+                let TfLocal::Place(base_place) = val else {
+                    return Err(LowerError {
+                        span,
+                        reason: "tuple destructuring binding is outside the decidable proof fragment",
+                    });
+                };
+                for (i, sub_pat_id) in elems.iter().enumerate() {
+                    let mut elem_place = base_place.clone();
+                    elem_place.path.push(i.to_string());
+                    self.bind_tf_place_pattern(file, *sub_pat_id, elem_place, locals, span)?;
+                }
+                Ok(())
+            }
+            Pattern::Record { fields, .. } => {
+                if let Expr::Record {
+                    fields: rhs_fields, ..
+                } = self.ast(file).expr(rhs).value.clone()
+                {
+                    for f in fields {
+                        if let Some(rf) = rhs_fields.iter().find(|rf| rf.name.value == f.name.value)
+                            && let Some(val_expr) = rf.value
+                        {
+                            if let Some(sub_pat_id) = f.pattern {
+                                let sub_pat = self.ast(file).pattern(sub_pat_id).value.clone();
+                                self.bind_tf_pattern(
+                                    file,
+                                    &sub_pat,
+                                    val_expr,
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                    span,
+                                )?;
+                            } else if let Some(id) = self.resolve(f.name.span) {
+                                let val = self.lower_tf_arg_with_types(
+                                    file,
+                                    val_expr,
+                                    locals,
+                                    type_bindings,
+                                    stack,
+                                )?;
+                                locals.insert(id, val);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                let val = self.lower_tf_arg_with_types(file, rhs, locals, type_bindings, stack)?;
+                let TfLocal::Place(base_place) = val else {
+                    return Err(LowerError {
+                        span,
+                        reason: "record destructuring binding is outside the decidable proof fragment",
+                    });
+                };
+                for f in fields {
+                    let mut field_place = base_place.clone();
+                    field_place.path.push(f.name.value.clone());
+                    if let Some(sub_pat_id) = f.pattern {
+                        self.bind_tf_place_pattern(file, sub_pat_id, field_place, locals, span)?;
+                    } else if let Some(id) = self.resolve(f.name.span) {
+                        locals.insert(id, TfLocal::Place(field_place));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(LowerError {
+                span,
+                reason: "destructuring binding is outside the decidable proof fragment",
+            }),
+        }
+    }
+
+    fn bind_tf_place_pattern(
+        &self,
+        file: FileId,
+        pat_id: syntax::PatternId,
+        place: ProofPlace,
+        locals: &mut HashMap<DefinitionId, TfLocal>,
+        span: Span,
+    ) -> Result<(), LowerError> {
+        match &self.ast(file).pattern(pat_id).value {
+            Pattern::Wildcard => Ok(()),
+            Pattern::Binding(_, name) => {
+                if let Some(id) = self.resolve(name.span) {
+                    locals.insert(id, TfLocal::Place(place));
+                }
+                Ok(())
+            }
+            Pattern::Tuple(elems) => {
+                for (i, &sub) in elems.iter().enumerate() {
+                    let mut sub_place = place.clone();
+                    sub_place.path.push(i.to_string());
+                    self.bind_tf_place_pattern(file, sub, sub_place, locals, span)?;
+                }
+                Ok(())
+            }
+            Pattern::Record { fields, .. } => {
+                for f in fields {
+                    let mut sub_place = place.clone();
+                    sub_place.path.push(f.name.value.clone());
+                    if let Some(sub_pat) = f.pattern {
+                        self.bind_tf_place_pattern(file, sub_pat, sub_place, locals, span)?;
+                    } else if let Some(id) = self.resolve(f.name.span) {
+                        locals.insert(id, TfLocal::Place(sub_place));
+                    }
+                }
+                Ok(())
+            }
+            _ => Err(LowerError {
+                span,
+                reason: "nested pattern binding is outside the decidable proof fragment",
+            }),
+        }
+    }
+
+    fn resolve_tf_quoted_ty(
+        &mut self,
+        file: FileId,
+        quoted_ty: syntax::TypeId,
+        type_bindings: &HashMap<DefinitionId, Ty>,
+    ) -> Ty {
+        if let Type::Named(path) = &self.ast(file).ty(quoted_ty).value
+            && path.segments.len() == 1
+            && path
+                .segments
+                .first()
+                .is_some_and(|s| s.arguments.is_empty())
+            && let Some(pid) = self.resolve(path.span)
+            && let Some(bound) = type_bindings.get(&pid)
+        {
+            return self.normalize(bound);
+        }
+        let mut tenv = Env::new(file, self.hir.module_scope(file));
+        tenv.phase = Phase::TypeEval;
+        tenv.shadow = true;
+        for (&pid, ty) in type_bindings {
+            tenv.generics.insert(pid, GenericValue::Type(ty.clone()));
+        }
+        let resolved = self.type_expr(&mut tenv, quoted_ty);
+        self.normalize(&resolved)
+    }
+
+    fn match_tf_type_pattern(
+        &mut self,
+        file: FileId,
+        pat_ty: syntax::TypeId,
+        actual_ty: &Ty,
+        type_bindings: &mut HashMap<DefinitionId, Ty>,
+    ) -> bool {
+        let actual = self.normalize(actual_ty);
+        let pat_node = self.ast(file).ty(pat_ty).value.clone();
+        match pat_node {
+            Type::PatternWildcard => true,
+            Type::PatternBinding(name) => {
+                if let Some(bid) = self.resolve(name.span) {
+                    type_bindings.insert(bid, actual);
+                }
+                true
+            }
+            Type::TypeFn {
+                any_params,
+                params: pat_params,
+                result: pat_res,
+            } => match &actual {
+                Ty::TypeFn {
+                    params: act_params,
+                    result: act_res,
+                } => {
+                    if !any_params && pat_params.len() != act_params.len() {
+                        return false;
+                    }
+                    if !any_params {
+                        for (&pp, ap) in pat_params.iter().zip(act_params.iter()) {
+                            if !self.match_tf_type_pattern(file, pp, ap, type_bindings) {
+                                return false;
+                            }
+                        }
+                    }
+                    self.match_tf_type_pattern(file, pat_res, act_res, type_bindings)
+                }
+                _ => false,
+            },
+            Type::Array(_, pat_elem) => match &actual.erased_base() {
+                Ty::Array(elem) => {
+                    self.match_tf_type_pattern(file, pat_elem, &elem.ty, type_bindings)
+                }
+                _ => false,
+            },
+            Type::Map(pat_k, _, pat_v) => match &actual.erased_base() {
+                Ty::Map(k, v) => {
+                    self.match_tf_type_pattern(file, pat_k, k, type_bindings)
+                        && self.match_tf_type_pattern(file, pat_v, &v.ty, type_bindings)
+                }
+                _ => false,
+            },
+            Type::Tuple(pat_items) => match &actual.erased_base() {
+                Ty::Tuple(act_items) if act_items.len() == pat_items.len() => pat_items
+                    .iter()
+                    .zip(act_items.iter())
+                    .all(|(p, a)| self.match_tf_type_pattern(file, p.1, &a.ty, type_bindings)),
+                _ => false,
+            },
+            Type::Record { fields, tail } => match &actual.erased_base() {
+                Ty::Record(act_fields, _) => {
+                    if tail.is_none() && fields.len() != act_fields.len() {
+                        return false;
+                    }
+                    fields.iter().all(|f| {
+                        act_fields.get(&f.name.value).is_some_and(|am| {
+                            self.match_tf_type_pattern(file, f.ty, &am.ty, type_bindings)
+                        })
+                    })
+                }
+                _ => false,
+            },
+            Type::Option(pat_inner) => match &actual.erased_base() {
+                Ty::Adt(adt)
+                    if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Option) =>
+                {
+                    if let Some(GenericValue::Type(inner)) = adt.arguments.first() {
+                        self.match_tf_type_pattern(file, pat_inner, inner, type_bindings)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            Type::Result(pat_ok, pat_err) => match &actual.erased_base() {
+                Ty::Adt(adt)
+                    if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Result) =>
+                {
+                    if let (Some(GenericValue::Type(ok)), Some(GenericValue::Type(err))) =
+                        (adt.arguments.first(), adt.arguments.get(1))
+                    {
+                        self.match_tf_type_pattern(file, pat_ok, ok, type_bindings)
+                            && self.match_tf_type_pattern(file, pat_err, err, type_bindings)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            Type::Named(path) => {
+                let mut tenv = Env::new(file, self.hir.module_scope(file));
+                tenv.phase = Phase::TypeEval;
+                tenv.shadow = true;
+                let resolved = self.type_expr(&mut tenv, pat_ty);
+                let base = self.normalize(&resolved).erased_base();
+                if base == Ty::Unknown {
+                    return false;
+                }
+                match (&base, &actual.erased_base()) {
+                    (Ty::Adt(pa), Ty::Adt(aa)) if pa.definition == aa.definition => {
+                        let args = path
+                            .segments
+                            .last()
+                            .map(|s| s.arguments.as_slice())
+                            .unwrap_or(&[]);
+                        if args.is_empty() {
+                            return true;
+                        }
+                        args.iter().zip(aa.arguments.iter()).all(|(ga, av)| {
+                            if let (syntax::GenericArg::Type(pty), GenericValue::Type(aty)) =
+                                (ga, av)
+                            {
+                                self.match_tf_type_pattern(file, *pty, aty, type_bindings)
+                            } else {
+                                true
+                            }
+                        })
+                    }
+                    _ => actual.erased_base() == base,
+                }
+            }
+            _ => {
+                let mut tenv = Env::new(file, self.hir.module_scope(file));
+                tenv.phase = Phase::TypeEval;
+                tenv.shadow = true;
+                let resolved = self.type_expr(&mut tenv, pat_ty);
+                let base = self.normalize(&resolved).erased_base();
+                base != Ty::Unknown && actual.erased_base() == base
+            }
+        }
+    }
+
+    fn lower_tf_closure_call(
+        &mut self,
+        cfile: FileId,
+        cexpr: ExprId,
+        call_args: &[TfLocal],
+        type_bindings: &HashMap<DefinitionId, Ty>,
+        stack: &mut HashSet<DefinitionId>,
+        span: Span,
+    ) -> Result<ProofPred<ProofAtom>, LowerError> {
+        let Expr::Closure { params, body, .. } = self.ast(cfile).expr(cexpr).value.clone() else {
+            return Err(LowerError {
+                span,
+                reason: "expected static predicate closure",
+            });
+        };
+        let mut closure_locals = HashMap::new();
+        for (param, arg) in params.iter().zip(call_args.iter()) {
+            if let Some(pname) = &param.name
+                && let Some(id) = self.resolve(pname.span)
+            {
+                let param_base = param.ty.map(|ty_id| {
+                    let mut tenv = Env::new(cfile, self.hir.module_scope(cfile));
+                    tenv.phase = Phase::TypeEval;
+                    tenv.shadow = true;
+                    let ty = self.type_expr(&mut tenv, ty_id);
+                    self.normalize(&ty).erased_base()
+                });
+                let is_bool = param_base == Some(Ty::Bool);
+                let is_f64 = param_base == Some(Ty::F64);
+                let bound = match arg {
+                    TfLocal::Place(p) if is_bool => TfLocal::Pred(ProofPred::Bool {
+                        atom: ProofAtom::Val(p.clone()),
+                        negated: false,
+                    }),
+                    TfLocal::Place(p) if is_f64 => TfLocal::FloatPlace(p.clone()),
+                    other => other.clone(),
+                };
+                closure_locals.insert(id, bound);
+            }
+        }
+        self.lower_tf_body_with_types(cfile, body, &closure_locals, type_bindings, stack)
+    }
 
     pub(super) fn bound_expr_to_lin(
         &self,
@@ -7479,6 +8007,37 @@ impl Checker<'_> {
                                 )
                             {
                                 scratch.assume(&pred);
+                            }
+                            scratch.forget_temps();
+                            env.refinements.dbm = scratch;
+                        }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let subj = Atom::Val(place.clone());
+                            scratch.ensure_atom(subj.clone());
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, lo_b)
+                            {
+                                scratch.assume(&ProofPred::FloatBound {
+                                    atom: subj.clone(),
+                                    constraint: super::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, hi_b)
+                            {
+                                scratch.assume(&ProofPred::FloatBound {
+                                    atom: subj,
+                                    constraint: if *inclusive {
+                                        super::dbm::FloatConstraint::Le
+                                    } else {
+                                        super::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
                             }
                             scratch.forget_temps();
                             env.refinements.dbm = scratch;
@@ -7878,6 +8437,47 @@ impl Checker<'_> {
                                 }
                             }
                         }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                            let mut goals = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, lo_b)
+                            {
+                                goals.push(ProofPred::FloatBound {
+                                    atom: val_atom.clone(),
+                                    constraint: super::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, hi_b)
+                            {
+                                goals.push(ProofPred::FloatBound {
+                                    atom: val_atom,
+                                    constraint: if *inclusive {
+                                        super::dbm::FloatConstraint::Le
+                                    } else {
+                                        super::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if !goals.is_empty() {
+                                let goal = ProofPred::and(goals);
+                                if !scratch.entails(&goal) {
+                                    let mut diag = Diagnostic::error(
+                                        failure_code,
+                                        report_span,
+                                        format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                    );
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                        }
                         super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             let mut scratch = env.refinements.dbm.clone();
                             let len_atom = scratch.fresh_temp();
@@ -8259,6 +8859,24 @@ impl Checker<'_> {
                                     super::DecidableCheck::IntLe(op)
                                 } else {
                                     super::DecidableCheck::IntLt(op)
+                                });
+                            }
+                        }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            if let Some(lo_b) = lo {
+                                let super::FloatBound::Const(bits) = lo_b else {
+                                    return Err(Code::E0364);
+                                };
+                                checks.push(super::DecidableCheck::FloatGe(*bits));
+                            }
+                            if let Some(hi_b) = hi {
+                                let super::FloatBound::Const(bits) = hi_b else {
+                                    return Err(Code::E0364);
+                                };
+                                checks.push(if *inclusive {
+                                    super::DecidableCheck::FloatLe(*bits)
+                                } else {
+                                    super::DecidableCheck::FloatLt(*bits)
                                 });
                             }
                         }
@@ -8785,6 +9403,29 @@ impl Checker<'_> {
                                 inclusive,
                             }
                         }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let subst_fb = |b: &super::FloatBound| -> super::FloatBound {
+                                match b {
+                                    super::FloatBound::Place(p) => {
+                                        if let Some(super::BoundExpr::Place(caller_p, 0)) =
+                                            subst.get(&p.root)
+                                        {
+                                            let mut merged = caller_p.clone();
+                                            merged.path.extend(p.path.iter().cloned());
+                                            super::FloatBound::Place(merged)
+                                        } else {
+                                            b.clone()
+                                        }
+                                    }
+                                    _ => b.clone(),
+                                }
+                            };
+                            super::TypeRefinement::FloatRange {
+                                lo: lo.as_ref().map(subst_fb),
+                                hi: hi.as_ref().map(subst_fb),
+                                inclusive,
+                            }
+                        }
                         super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             super::TypeRefinement::ArrayLen {
                                 lo: lo.as_ref().map(|b| Self::substitute_bound(b, subst)),
@@ -9091,6 +9732,56 @@ impl Checker<'_> {
                                 });
                             }
                         }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            let fb_to_ret = |fb: &super::FloatBound| -> Option<ReturnAtom> {
+                                match fb {
+                                    super::FloatBound::Const(bits) => Some(ReturnAtom::Caller(
+                                        Atom::KeyConst(KeyConst::F64(*bits)),
+                                    )),
+                                    super::FloatBound::Place(p) => {
+                                        Some(ReturnAtom::Caller(Atom::Val(p.clone())))
+                                    }
+                                    super::FloatBound::Expr(file, expr) => {
+                                        self.eval_const_f64_bound(*file, *expr).map(|v| {
+                                            ReturnAtom::Caller(Atom::KeyConst(KeyConst::F64(
+                                                v.to_bits(),
+                                            )))
+                                        })
+                                    }
+                                }
+                            };
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = fb_to_ret(lo_b)
+                            {
+                                parts.push(ProofPred::FloatBound {
+                                    atom: ReturnAtom::SubjectVal(Vec::new()),
+                                    constraint: super::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = fb_to_ret(hi_b)
+                            {
+                                parts.push(ProofPred::FloatBound {
+                                    atom: ReturnAtom::SubjectVal(Vec::new()),
+                                    constraint: if *inclusive {
+                                        super::dbm::FloatConstraint::Le
+                                    } else {
+                                        super::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if !parts.is_empty() {
+                                out.push(CallReturnProof {
+                                    pred: ProofPred::and(parts),
+                                    is_payload: false,
+                                });
+                            }
+                        }
                         super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             let mut parts = Vec::new();
                             if let Some(lo_b) = lo
@@ -9330,6 +10021,60 @@ impl Checker<'_> {
                                 });
                             }
                         }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            let fb_to_proof = |fb: &super::FloatBound| -> Option<ProofAtom> {
+                                match fb {
+                                    super::FloatBound::Const(bits) => {
+                                        Some(ProofAtom::Const(KeyConst::F64(*bits)))
+                                    }
+                                    super::FloatBound::Place(p) => {
+                                        let (TfLocal::Place(pp) | TfLocal::FloatPlace(pp)) =
+                                            locals.get(&p.root)?
+                                        else {
+                                            return None;
+                                        };
+                                        let mut merged = pp.clone();
+                                        merged.path.extend(p.path.iter().cloned());
+                                        Some(ProofAtom::Val(merged))
+                                    }
+                                    super::FloatBound::Expr(file, expr) => self
+                                        .eval_const_f64_bound(*file, *expr)
+                                        .map(|v| ProofAtom::Const(KeyConst::F64(v.to_bits()))),
+                                }
+                            };
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = fb_to_proof(lo_b)
+                            {
+                                parts.push(ProofPred::FloatBound {
+                                    atom: ProofAtom::Val(subject.clone()),
+                                    constraint: super::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = fb_to_proof(hi_b)
+                            {
+                                parts.push(ProofPred::FloatBound {
+                                    atom: ProofAtom::Val(subject.clone()),
+                                    constraint: if *inclusive {
+                                        super::dbm::FloatConstraint::Le
+                                    } else {
+                                        super::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if !parts.is_empty() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::and(parts)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
                         super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             let mut parts = Vec::new();
                             if let Some(lo_b) = lo
@@ -9481,6 +10226,15 @@ impl Checker<'_> {
                             }
                             if let Some(b) = hi {
                                 unstable = unstable.or_else(|| check_bound(b));
+                            }
+                        }
+                        super::TypeRefinement::FloatRange { lo, hi, .. } => {
+                            for b in [lo, hi].into_iter().flatten() {
+                                if let super::FloatBound::Place(p) = b
+                                    && self.is_unstable_live_binding(p.root)
+                                {
+                                    unstable = unstable.or(Some(p.root));
+                                }
                             }
                         }
                         super::TypeRefinement::SingletonExpr(b) => {

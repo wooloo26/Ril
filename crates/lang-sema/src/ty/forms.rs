@@ -253,6 +253,10 @@ impl Checker<'_> {
                 }
                 ok
             }
+            syntax::Expr::Closure { body, .. } => {
+                let body = *body;
+                self.validate_static_proof_arg_expr(file, body)
+            }
             _ => {
                 self.error(
                     Code::E0306,
@@ -324,12 +328,9 @@ impl Checker<'_> {
                 syntax::Type::Range { .. } | syntax::Type::Refined(..)
             )
         {
-            let target_base = match &self.ast(def_file).ty(*ty_id).value {
-                syntax::Type::Range { .. } => Ty::Int,
-                _ => {
-                    let mut alias_env = Env::new(def_file, def.scope);
-                    self.type_expr(&mut alias_env, *ty_id).erased_base()
-                }
+            let target_base = {
+                let mut alias_env = Env::new(def_file, def.scope);
+                self.type_expr(&mut alias_env, *ty_id).erased_base()
             };
             if !angle_args.is_empty() {
                 self.error(
@@ -542,12 +543,9 @@ impl Checker<'_> {
                 syntax::Type::Range { .. } | syntax::Type::Refined(..)
             )
         {
-            let target_base = match &self.ast(def_file).ty(*ty_id).value {
-                syntax::Type::Range { .. } => Ty::Int,
-                _ => {
-                    let mut alias_env = Env::new(def_file, def.scope);
-                    self.type_expr(&mut alias_env, *ty_id).erased_base()
-                }
+            let target_base = {
+                let mut alias_env = Env::new(def_file, def.scope);
+                self.type_expr(&mut alias_env, *ty_id).erased_base()
             };
             let angle_args: Vec<GenericArg> = path
                 .segments
@@ -855,11 +853,7 @@ impl Checker<'_> {
         match &decl.definition {
             TypeDefinition::Data(ty_id) if decl.kind == syntax::TypeKind::Alias => {
                 match &self.ast(def_file).ty(*ty_id).value {
-                    syntax::Type::Range { .. } => Some(Ty::TypeFn {
-                        params: vec![Ty::Int],
-                        result: Box::new(Ty::Bool),
-                    }),
-                    syntax::Type::Refined(..) => {
+                    syntax::Type::Range { .. } | syntax::Type::Refined(..) => {
                         let mut alias_env = Env::new(def_file, def_scope);
                         let base = self.type_expr(&mut alias_env, *ty_id).erased_base();
                         Some(Ty::TypeFn {
@@ -1736,8 +1730,7 @@ impl Checker<'_> {
                 && decl.kind == syntax::TypeKind::Alias
             {
                 match &self.ast(def_file).ty(*ty_id).value {
-                    syntax::Type::Range { .. } => return Some(Ty::Int),
-                    syntax::Type::Refined(..) => {
+                    syntax::Type::Range { .. } | syntax::Type::Refined(..) => {
                         let mut alias_env = Env::new(def_file, def.scope);
                         let resolved = self.type_expr(&mut alias_env, *ty_id);
                         return Some(resolved.erased_base());

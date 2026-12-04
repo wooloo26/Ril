@@ -10,11 +10,11 @@ use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, Span},
 };
-use lang_syntax::syntax::{self, Ast, Mode, Name, Storage};
+use lang_syntax::syntax::{self, Ast, Mode, Name, StmtKind, Storage};
 
 use super::narrowing::Refinements;
 use super::{
-    AdtKind, Callable, GenericValue, Member, MemberMode, Parameter, Ty, TypedProgram, Value,
+    Adt, AdtKind, Callable, GenericValue, Member, MemberMode, Parameter, Ty, TypedProgram, Value,
 };
 
 pub(super) const DEFAULT_BUDGET: u64 = 10_000;
@@ -1475,17 +1475,11 @@ impl<'a> Checker<'a> {
                     && self.fits(env, ar, er)
             }
             (Ty::Adt(a), Ty::Adt(b)) if a.definition == b.definition => {
-                let covariant = matches!(
-                    self.hir.std_type(a.definition),
-                    Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
-                );
                 a.arguments.len() == b.arguments.len()
-                    && a.arguments
-                        .iter()
-                        .zip(&b.arguments)
-                        .all(|(actual, expected)| match (actual, expected) {
+                    && a.arguments.iter().zip(&b.arguments).enumerate().all(
+                        |(idx, (actual, expected))| match (actual, expected) {
                             (GenericValue::Type(actual), GenericValue::Type(expected)) => {
-                                if covariant {
+                                if self.adt_param_is_covariant(env, a, idx) {
                                     self.fits(env, actual, expected)
                                 } else {
                                     self.equiv(env, actual, expected)
@@ -1504,7 +1498,8 @@ impl<'a> Checker<'a> {
                                 }
                             }
                             _ => actual == expected,
-                        })
+                        },
+                    )
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Opaque
@@ -1523,6 +1518,214 @@ impl<'a> Checker<'a> {
                     .is_some_and(|ty| self.fits(env, &actual, &ty))
             }
             _ => false,
+        }
+    }
+
+    fn adt_param_is_covariant(&mut self, env: &Env, adt: &Adt, param_idx: usize) -> bool {
+        let mut active = HashSet::new();
+        self.adt_param_is_covariant_inner(env, adt.definition, adt.kind, param_idx, &mut active)
+    }
+
+    fn adt_param_is_covariant_inner(
+        &mut self,
+        env: &Env,
+        def_id: DefinitionId,
+        kind: AdtKind,
+        param_idx: usize,
+        active: &mut HashSet<(DefinitionId, usize)>,
+    ) -> bool {
+        if !active.insert((def_id, param_idx)) {
+            return true;
+        }
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            active.remove(&(def_id, param_idx));
+            return matches!(
+                self.hir.std_type(def_id),
+                Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
+            );
+        };
+        let def_file = def.name.span.file;
+        let Some(decl) = (match &self.ast(def_file).stmt(stmt).value.kind {
+            StmtKind::Type(decl) => Some(decl.clone()),
+            _ => None,
+        }) else {
+            active.remove(&(def_id, param_idx));
+            return false;
+        };
+        let make_adt = |arguments: Vec<GenericValue>| Adt {
+            definition: def_id,
+            kind,
+            pkg_opaque: decl.pkg_opaque,
+            is_linear: decl.is_linear,
+            defining_scope: def.scope,
+            visibility: def.visibility,
+            arguments,
+        };
+        if matches!(kind, AdtKind::Opaque | AdtKind::OpaqueSum) {
+            let dummy = make_adt(Vec::new());
+            if !dummy.is_transparent_in(self.hir, env.scope) {
+                active.remove(&(def_id, param_idx));
+                return false;
+            }
+        }
+        let Some(param_id) = decl
+            .generics
+            .get(param_idx)
+            .and_then(|p| self.resolve(p.name.span))
+        else {
+            active.remove(&(def_id, param_idx));
+            return false;
+        };
+        let result = match kind {
+            AdtKind::Nominal | AdtKind::Opaque => {
+                if let Some(layout) = self.nominal_layouts.get(&def_id).cloned() {
+                    self.ty_is_covariant_in(env, &layout, param_id, active)
+                } else if let lang_syntax::syntax::TypeDefinition::Data(ty_id) = decl.definition {
+                    let mut local = Env::new(def_file, def.scope);
+                    local.shadow = true;
+                    for gp in &decl.generics {
+                        if let Some(pid) = self.resolve(gp.name.span) {
+                            local
+                                .generics
+                                .insert(pid, GenericValue::Type(Ty::Param(pid)));
+                        }
+                    }
+                    let layout = self.type_expr(&mut local, ty_id);
+                    self.ty_is_covariant_in(env, &layout, param_id, active)
+                } else {
+                    false
+                }
+            }
+            AdtKind::Sum | AdtKind::OpaqueSum => {
+                let payloads: Vec<Ty> =
+                    if let Some(variants) = self.sum_variant_payloads.get(&def_id) {
+                        variants.values().flatten().cloned().collect()
+                    } else {
+                        let args = decl
+                            .generics
+                            .iter()
+                            .filter_map(|p| self.resolve(p.name.span))
+                            .map(|pid| GenericValue::Type(Ty::Param(pid)))
+                            .collect();
+                        let temp_adt = make_adt(args);
+                        self.sum_variants(&temp_adt)
+                            .into_values()
+                            .flatten()
+                            .collect()
+                    };
+                payloads
+                    .iter()
+                    .all(|ty| self.ty_is_covariant_in(env, ty, param_id, active))
+            }
+        };
+        active.remove(&(def_id, param_idx));
+        result
+    }
+
+    fn ty_mentions_param(&self, ty: &Ty, param_id: DefinitionId) -> bool {
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Param(id) => *id == param_id,
+            Ty::Projection(base, _) | Ty::Draft(base) | Ty::Refined(base, _) => {
+                self.ty_mentions_param(base, param_id)
+            }
+            Ty::TypeValue(Some(inner)) => self.ty_mentions_param(inner, param_id),
+            Ty::Array(m) => self.ty_mentions_param(&m.ty, param_id),
+            Ty::Map(k, m) => {
+                self.ty_mentions_param(k, param_id) || self.ty_mentions_param(&m.ty, param_id)
+            }
+            Ty::Tuple(ms) => ms.iter().any(|m| self.ty_mentions_param(&m.ty, param_id)),
+            Ty::Record(fs, _) => fs.values().any(|m| self.ty_mentions_param(&m.ty, param_id)),
+            Ty::Domain(ms) => ms.iter().any(|m| self.ty_mentions_param(m, param_id)),
+            Ty::Callable(sig) => {
+                sig.parameters
+                    .iter()
+                    .any(|p| self.ty_mentions_param(&p.ty, param_id))
+                    || self.ty_mentions_param(&sig.result, param_id)
+            }
+            Ty::TypeFn { params, result } => {
+                params.iter().any(|p| self.ty_mentions_param(p, param_id))
+                    || self.ty_mentions_param(result, param_id)
+            }
+            Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+                GenericValue::Type(t) => self.ty_mentions_param(t, param_id),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
+    fn ty_is_covariant_in(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        param_id: DefinitionId,
+        active: &mut HashSet<(DefinitionId, usize)>,
+    ) -> bool {
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Param(_) => true,
+            Ty::Draft(inner) | Ty::Refined(inner, _) => {
+                self.ty_is_covariant_in(env, inner, param_id, active)
+            }
+            Ty::Array(m) => {
+                if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !self.ty_mentions_param(&m.ty, param_id)
+                } else {
+                    self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                }
+            }
+            Ty::Map(k, m) => {
+                !self.ty_mentions_param(k, param_id)
+                    && if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                        !self.ty_mentions_param(&m.ty, param_id)
+                    } else {
+                        self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                    }
+            }
+            Ty::Tuple(ms) => ms.iter().all(|m| {
+                if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !self.ty_mentions_param(&m.ty, param_id)
+                } else {
+                    self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                }
+            }),
+            Ty::Record(fs, _) => fs.values().all(|m| {
+                if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !self.ty_mentions_param(&m.ty, param_id)
+                } else {
+                    self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                }
+            }),
+            Ty::Callable(sig) => {
+                !sig.parameters
+                    .iter()
+                    .any(|p| self.ty_mentions_param(&p.ty, param_id))
+                    && self.ty_is_covariant_in(env, &sig.result, param_id, active)
+            }
+            Ty::TypeFn { params, result } => {
+                !params.iter().any(|p| self.ty_mentions_param(p, param_id))
+                    && self.ty_is_covariant_in(env, result, param_id, active)
+            }
+            Ty::Adt(adt) => adt
+                .arguments
+                .iter()
+                .enumerate()
+                .all(|(idx, arg)| match arg {
+                    GenericValue::Type(t) if self.ty_mentions_param(t, param_id) => {
+                        self.adt_param_is_covariant_inner(
+                            env,
+                            adt.definition,
+                            adt.kind,
+                            idx,
+                            active,
+                        ) && self.ty_is_covariant_in(env, t, param_id, active)
+                    }
+                    _ => true,
+                }),
+            Ty::Projection(base, _) => !self.ty_mentions_param(base, param_id),
+            _ => true,
         }
     }
 
@@ -1655,6 +1858,18 @@ impl<'a> Checker<'a> {
                     inclusive: xinc,
                 },
                 TypeRefinement::ArrayLen {
+                    lo: ylo,
+                    hi: yhi,
+                    inclusive: yinc,
+                },
+            ) => xlo == ylo && xhi == yhi && xinc == yinc,
+            (
+                TypeRefinement::FloatRange {
+                    lo: xlo,
+                    hi: xhi,
+                    inclusive: xinc,
+                },
+                TypeRefinement::FloatRange {
                     lo: ylo,
                     hi: yhi,
                     inclusive: yinc,

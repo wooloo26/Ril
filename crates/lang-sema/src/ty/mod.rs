@@ -86,10 +86,22 @@ pub enum BoolSingletonPred {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FloatBound {
+    Const(u64),
+    Place(dbm::Place),
+    Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TypeRefinement {
     IntRange {
         lo: Option<BoundExpr>,
         hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+    FloatRange {
+        lo: Option<FloatBound>,
+        hi: Option<FloatBound>,
         inclusive: bool,
     },
     ArrayLen {
@@ -1507,6 +1519,30 @@ impl fmt::Display for Display<'_> {
                     f.write_str(if *inclusive { "..=" } else { ".." })?;
                     if let Some(h) = hi {
                         write!(f, "{}", fmt_bound(h))?;
+                    }
+                    return Ok(());
+                }
+                if let [TypeRefinement::FloatRange { lo, hi, inclusive }] = refs.as_slice() {
+                    let fmt_fb = |b: &FloatBound| -> String {
+                        match b {
+                            FloatBound::Const(bits) => render(&Value::F64(*bits)),
+                            FloatBound::Place(p) => {
+                                let mut s = self.hir.definition(p.root).name.value.clone();
+                                for seg in &p.path {
+                                    s.push('.');
+                                    s.push_str(seg);
+                                }
+                                s
+                            }
+                            FloatBound::Expr(..) => "...".to_owned(),
+                        }
+                    };
+                    if let Some(l) = lo {
+                        write!(f, "{}", fmt_fb(l))?;
+                    }
+                    f.write_str(if *inclusive { "..=" } else { ".." })?;
+                    if let Some(h) = hi {
+                        write!(f, "{}", fmt_fb(h))?;
                     }
                     return Ok(());
                 }

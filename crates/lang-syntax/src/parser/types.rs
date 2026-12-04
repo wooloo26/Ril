@@ -153,7 +153,7 @@ impl Parser<'_> {
             if inclusive {
                 self.skip_lines();
             }
-            let end_ty = self.type_postfix(false)?;
+            let end_ty = self.type_range_bound_lhs()?;
             let end = self.type_to_static_expr(end_ty)?;
             return Ok(RefinementPred::Range {
                 start: None,
@@ -174,8 +174,8 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(RefinementPred::Expr(expr));
         }
-        if matches!(self.current().kind, Kind::Int) || self.is("-") {
-            let lhs = self.type_postfix(false)?;
+        if matches!(self.current().kind, Kind::Int | Kind::Float) || self.is("-") {
+            let lhs = self.type_range_bound_lhs()?;
             return self.finish_range_refinement(start, lhs);
         }
         if matches!(
@@ -215,10 +215,10 @@ impl Parser<'_> {
         let start_expr = self.type_to_static_expr(lhs)?;
         let end = if inclusive {
             self.skip_lines();
-            let end_ty = self.type_postfix(false)?;
+            let end_ty = self.type_range_bound_lhs()?;
             Some(self.type_to_static_expr(end_ty)?)
         } else if self.current().kind != Kind::Newline && self.starts_range_bound() {
-            let end_ty = self.type_postfix(false)?;
+            let end_ty = self.type_range_bound_lhs()?;
             Some(self.type_to_static_expr(end_ty)?)
         } else {
             None
@@ -476,15 +476,69 @@ impl Parser<'_> {
     fn starts_range_bound(&self) -> bool {
         matches!(
             self.current().kind,
-            Kind::Int | Kind::Word(Word::Value | Word::Constant | Word::Pascal)
+            Kind::Int | Kind::Float | Kind::Word(Word::Value | Word::Constant | Word::Pascal)
         ) || self.is("(")
             || (self.is("-")
                 && self.tokens.get(self.pos + 1).is_some_and(|t| {
                     matches!(
                         t.kind,
-                        Kind::Int | Kind::Word(Word::Value | Word::Constant | Word::Pascal)
+                        Kind::Int
+                            | Kind::Float
+                            | Kind::Word(Word::Value | Word::Constant | Word::Pascal)
                     ) || t.text(self.file) == "("
                 }))
+    }
+
+    fn type_range_bound_lhs(&mut self) -> Result<TypeId> {
+        let start = self.current().span;
+        if self.current().kind == Kind::Float {
+            let lit = self.literal()?;
+            let span = start.join(self.last);
+            let expr = self.ast.add_expr(span, Expr::Literal(lit));
+            return Ok(self.ast.add_ty(span, Type::StaticExpr(expr)));
+        }
+        if self.is("-")
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == Kind::Float)
+        {
+            let minus_tok = self.bump();
+            let op = self.owned(minus_tok);
+            let lit_start = self.current().span;
+            let lit = self.literal()?;
+            let val = self
+                .ast
+                .add_expr(lit_start.join(self.last), Expr::Literal(lit));
+            let expr = self
+                .ast
+                .add_expr(start.join(self.last), Expr::Unary { op, value: val });
+            return Ok(self
+                .ast
+                .add_ty(start.join(self.last), Type::StaticExpr(expr)));
+        }
+        self.type_postfix(false)
+    }
+
+    fn starts_float_range(&self) -> bool {
+        if self.current().kind == Kind::Float {
+            return self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| matches!(t.text(self.file), ".." | "..="));
+        }
+        if self.is("-")
+            && self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == Kind::Float)
+        {
+            return self
+                .tokens
+                .get(self.pos + 2)
+                .is_some_and(|t| matches!(t.text(self.file), ".." | "..="));
+        }
+        false
     }
 
     fn type_range(&mut self, pattern: bool) -> Result<TypeId> {
@@ -502,7 +556,7 @@ impl Parser<'_> {
             if inclusive {
                 self.skip_lines();
             }
-            let end_ty = self.type_postfix(false)?;
+            let end_ty = self.type_range_bound_lhs()?;
             let end = self.type_to_static_expr(end_ty)?;
             return Ok(self.ast.add_ty(
                 start.join(self.last),
@@ -513,7 +567,11 @@ impl Parser<'_> {
                 },
             ));
         }
-        let lhs = self.type_postfix(pattern)?;
+        let lhs = if !pattern && self.starts_float_range() {
+            self.type_range_bound_lhs()?
+        } else {
+            self.type_postfix(pattern)?
+        };
         if pattern || (!self.is("..") && !self.is("..=")) {
             return Ok(lhs);
         }
@@ -521,10 +579,10 @@ impl Parser<'_> {
         let start_expr = self.type_to_static_expr(lhs)?;
         let end = if inclusive {
             self.skip_lines();
-            let end_ty = self.type_postfix(false)?;
+            let end_ty = self.type_range_bound_lhs()?;
             Some(self.type_to_static_expr(end_ty)?)
         } else if self.current().kind != Kind::Newline && self.starts_range_bound() {
-            let end_ty = self.type_postfix(false)?;
+            let end_ty = self.type_range_bound_lhs()?;
             Some(self.type_to_static_expr(end_ty)?)
         } else {
             None

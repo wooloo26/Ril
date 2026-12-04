@@ -10,6 +10,9 @@ use super::simplex::{DualSimplex, SatResult, canonicalize_lin_le};
 
 pub(super) const MAX_DBM_ATOMS: usize = 2048;
 const MAX_FM_PAIRS: usize = 256;
+const MAX_CLAUSES: usize = 24;
+const MAX_CLAUSE_WIDTH: usize = 4;
+const MAX_FLOAT_RELS: usize = 128;
 
 /// A statically tracked variable or nested field/tuple/inner path.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -681,6 +684,10 @@ pub(super) struct Dbm {
     prod_eq: HashMap<Atom, (Atom, Atom)>,
     /// Isolated IEEE-754 `f64` classification / interval facts per atom.
     float_facts: HashMap<Atom, FloatFacts>,
+    /// Relational IEEE-754 `f64` orderings `(lo, hi, strict)` meaning `lo < hi` or `lo <= hi` (both NonNaN).
+    float_rel: HashSet<(Atom, Atom, bool)>,
+    /// Bounded disjunctive clauses retained for unit propagation and depth-1 case splitting.
+    clauses: Vec<Vec<ProofPred<Atom>>>,
     pub(super) unsat: bool,
     next_temp: u32,
 }
@@ -712,6 +719,8 @@ impl Dbm {
             mul_le: HashSet::new(),
             prod_eq: HashMap::new(),
             float_facts: HashMap::new(),
+            float_rel: HashSet::new(),
+            clauses: Vec::new(),
             unsat: false,
             next_temp: 0,
         }
@@ -1107,6 +1116,9 @@ impl Dbm {
             return;
         };
         self.add_le_idx(u, v, bound);
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     pub(super) fn add_eq(&mut self, lhs: Atom, rhs: Atom, offset: i128) {
@@ -1123,6 +1135,9 @@ impl Dbm {
         if let Some(neg) = offset.checked_neg() {
             self.add_le_idx(v, u, neg);
         }
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     pub(super) fn add_ne(&mut self, lhs: Atom, rhs: Atom, offset: i128) {
@@ -1136,6 +1151,9 @@ impl Dbm {
             return;
         };
         self.add_ne_idx(u, v, offset);
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     pub(super) fn assume(&mut self, pred: &ProofPred<Atom>) {
@@ -1212,10 +1230,12 @@ impl Dbm {
             }
             ProofPred::Or(ps) => {
                 let mut acc: Option<Dbm> = None;
+                let mut surviving = Vec::new();
                 for p in ps {
                     let mut branch = self.clone();
                     branch.assume(p);
                     if !branch.unsat {
+                        surviving.push(p.clone());
                         acc = Some(match acc {
                             None => branch,
                             Some(cur) => Dbm::join(&cur, &branch),
@@ -1223,14 +1243,125 @@ impl Dbm {
                     }
                 }
                 match acc {
-                    Some(joined) => *self = joined,
+                    Some(joined) => {
+                        *self = joined;
+                        if (2..=MAX_CLAUSE_WIDTH).contains(&surviving.len())
+                            && self.clauses.len() < MAX_CLAUSES
+                            && !surviving
+                                .iter()
+                                .any(|p| p.any_atom(&mut |a| matches!(a, Atom::Temp(_))))
+                            && !self.clauses.contains(&surviving)
+                        {
+                            self.clauses.push(surviving);
+                        }
+                    }
                     None => self.unsat = true,
+                }
+            }
+        }
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
+    }
+
+    fn propagate_clauses(&mut self) {
+        for _ in 0..4 {
+            if self.unsat || self.clauses.is_empty() {
+                return;
+            }
+            let existing = std::mem::take(&mut self.clauses);
+            let mut forced = Vec::new();
+            for clause in existing {
+                let mut remaining = Vec::with_capacity(clause.len());
+                let mut already_satisfied = false;
+                for disjunct in clause {
+                    if self.entails_direct(&disjunct) {
+                        already_satisfied = true;
+                        break;
+                    }
+                    if !self.entails_direct(&disjunct.negate()) {
+                        remaining.push(disjunct);
+                    }
+                }
+                if already_satisfied {
+                    continue;
+                }
+                match remaining.len() {
+                    0 => {
+                        self.unsat = true;
+                        return;
+                    }
+                    1 => {
+                        if let Some(only) = remaining.pop() {
+                            forced.push(only);
+                        }
+                    }
+                    _ => {
+                        if self.clauses.len() < MAX_CLAUSES && !self.clauses.contains(&remaining) {
+                            self.clauses.push(remaining);
+                        }
+                    }
+                }
+            }
+            if forced.is_empty() {
+                return;
+            }
+            let saved = std::mem::take(&mut self.clauses);
+            for p in forced {
+                self.assume(&p);
+                if self.unsat {
+                    return;
+                }
+            }
+            for clause in saved {
+                if self.clauses.len() < MAX_CLAUSES && !self.clauses.contains(&clause) {
+                    self.clauses.push(clause);
                 }
             }
         }
     }
 
     pub(super) fn entails(&self, pred: &ProofPred<Atom>) -> bool {
+        if self.entails_direct(pred) {
+            return true;
+        }
+        if self.clauses.is_empty() {
+            return false;
+        }
+        let mut goal_atoms = Vec::new();
+        pred.any_atom(&mut |a| {
+            if !goal_atoms.contains(a) {
+                goal_atoms.push(a.clone());
+            }
+            false
+        });
+        let mut tried = 0usize;
+        for clause in &self.clauses {
+            if tried >= 8 {
+                break;
+            }
+            if !goal_atoms.is_empty()
+                && !clause
+                    .iter()
+                    .any(|d| d.any_atom(&mut |a| goal_atoms.contains(a)))
+            {
+                continue;
+            }
+            tried += 1;
+            let all_entail = clause.iter().all(|disjunct| {
+                let mut branch = self.clone();
+                branch.clauses.clear();
+                branch.assume(disjunct);
+                branch.entails_direct(pred)
+            });
+            if all_entail {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn entails_direct(&self, pred: &ProofPred<Atom>) -> bool {
         if self.unsat {
             return true;
         }
@@ -1288,7 +1419,7 @@ impl Dbm {
             } => self.entails_float_bound(atom, *constraint, rhs.as_ref(), *negated),
             ProofPred::And(ps) => ps.iter().all(|p| self.entails(p)),
             ProofPred::Or(ps) => {
-                if ps.iter().any(|p| self.entails(p)) {
+                if ps.iter().any(|p| self.entails_direct(p)) {
                     return true;
                 }
                 // Bounded refutation for disjunctive goals (e.g., `0 <= x <= 1 |= x == 0 || x == 1`).
@@ -1803,6 +1934,23 @@ impl Dbm {
                 if joined != FloatFacts::default() {
                     out.float_facts.insert(at.clone(), joined);
                 }
+            }
+        }
+        for &(ref lo, ref hi, strict) in &a.float_rel {
+            let c = if strict {
+                FloatConstraint::Lt
+            } else {
+                FloatConstraint::Le
+            };
+            if b.entails_float_bound(lo, c, Some(hi), false) {
+                out.float_rel.insert((lo.clone(), hi.clone(), strict));
+            } else if strict && b.entails_float_bound(lo, FloatConstraint::Le, Some(hi), false) {
+                out.float_rel.insert((lo.clone(), hi.clone(), false));
+            }
+        }
+        for clause in &a.clauses {
+            if b.clauses.contains(clause) && out.clauses.len() < MAX_CLAUSES {
+                out.clauses.push(clause.clone());
             }
         }
         for (k, v) in &a.prod_eq {
@@ -2399,6 +2547,9 @@ impl Dbm {
         self.prod_eq
             .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
         self.float_facts.retain(|a, _| !pred(a));
+        self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
+        self.clauses
+            .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
         let mut remove_indices = Vec::new();
         let mut keep = Vec::new();
         for (i, atom) in self.atoms.iter().enumerate() {
@@ -2561,6 +2712,9 @@ impl Dbm {
         self.prod_eq
             .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
         self.float_facts.retain(|a, _| !pred(a));
+        self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
+        self.clauses
+            .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
         let targets: Vec<Atom> = self
             .atoms
             .iter()
@@ -2871,13 +3025,175 @@ impl Dbm {
         if negated {
             if self.entails_float_bound(&atom, constraint, rhs, false) {
                 self.unsat = true;
+                return;
+            }
+            // Sound IEEE-754 negation flip ONLY when both operands are known NonNaN.
+            let lhs_non_nan = self.entails_float_bound(&atom, FloatConstraint::NonNaN, None, false);
+            let rhs_non_nan = rhs_val.is_some_and(|v| !v.is_nan())
+                || rhs.is_some_and(|r| {
+                    self.entails_float_bound(r, FloatConstraint::NonNaN, None, false)
+                });
+            if lhs_non_nan && rhs_non_nan {
+                let flipped = match constraint {
+                    FloatConstraint::Lt => Some(FloatConstraint::Ge),
+                    FloatConstraint::Le => Some(FloatConstraint::Gt),
+                    FloatConstraint::Gt => Some(FloatConstraint::Le),
+                    FloatConstraint::Ge => Some(FloatConstraint::Lt),
+                    _ => None,
+                };
+                if let Some(fc) = flipped {
+                    self.add_float_bound(atom, fc, rhs, false);
+                }
             }
             return;
         }
-        let entry = self.float_facts.entry(atom).or_default();
+        let entry = self.float_facts.entry(atom.clone()).or_default();
         entry.apply(constraint, rhs_val);
         if entry.is_unsat() {
             self.unsat = true;
+            return;
+        }
+        // Propagate newly acquired constant interval endpoints along existing relational edges.
+        if rhs_val.is_some() && !self.float_rel.is_empty() {
+            let cur_lo = self.float_facts.get(&atom).and_then(|f| f.lo);
+            let cur_hi = self.float_facts.get(&atom).and_then(|f| f.hi);
+            let rels: Vec<(Atom, Atom, bool)> = self.float_rel.iter().cloned().collect();
+            for (a, b, strict) in rels {
+                if a == atom
+                    && let Some((l, l_inc)) = cur_lo
+                {
+                    let target = self.float_facts.entry(b).or_default();
+                    target.apply(
+                        if l_inc && !strict {
+                            FloatConstraint::Ge
+                        } else {
+                            FloatConstraint::Gt
+                        },
+                        Some(l),
+                    );
+                    if target.is_unsat() {
+                        self.unsat = true;
+                        return;
+                    }
+                } else if b == atom
+                    && let Some((h, h_inc)) = cur_hi
+                {
+                    let target = self.float_facts.entry(a).or_default();
+                    target.apply(
+                        if h_inc && !strict {
+                            FloatConstraint::Le
+                        } else {
+                            FloatConstraint::Lt
+                        },
+                        Some(h),
+                    );
+                    if target.is_unsat() {
+                        self.unsat = true;
+                        return;
+                    }
+                }
+            }
+        }
+        // Relational float ordering `lo <= hi` / `lo < hi` between two symbolic float atoms.
+        if let Some(rhs_atom) = rhs
+            && rhs_val.is_none()
+            && matches!(
+                constraint,
+                FloatConstraint::Le
+                    | FloatConstraint::Lt
+                    | FloatConstraint::Ge
+                    | FloatConstraint::Gt
+            )
+        {
+            self.float_facts
+                .entry(rhs_atom.clone())
+                .or_default()
+                .apply(FloatConstraint::NonNaN, None);
+            let (lo_a, hi_a, strict) = match constraint {
+                FloatConstraint::Le => (atom, rhs_atom.clone(), false),
+                FloatConstraint::Lt => (atom, rhs_atom.clone(), true),
+                FloatConstraint::Ge => (rhs_atom.clone(), atom, false),
+                FloatConstraint::Gt => (rhs_atom.clone(), atom, true),
+                _ => return,
+            };
+            self.add_float_rel_edge(lo_a, hi_a, strict);
+        }
+    }
+
+    fn add_float_rel_edge(&mut self, lo: Atom, hi: Atom, strict: bool) {
+        if self.unsat {
+            return;
+        }
+        if lo == hi {
+            if strict {
+                self.unsat = true;
+            }
+            return;
+        }
+        if self.float_rel.contains(&(hi.clone(), lo.clone(), true))
+            || (strict && self.float_rel.contains(&(hi.clone(), lo.clone(), false)))
+        {
+            self.unsat = true;
+            return;
+        }
+        // Propagate constant interval endpoints across `lo <= hi` / `lo < hi`.
+        if let Some((l, l_inc)) = self.float_facts.get(&lo).and_then(|f| f.lo) {
+            let entry = self.float_facts.entry(hi.clone()).or_default();
+            entry.apply(
+                if l_inc && !strict {
+                    FloatConstraint::Ge
+                } else {
+                    FloatConstraint::Gt
+                },
+                Some(l),
+            );
+            if entry.is_unsat() {
+                self.unsat = true;
+                return;
+            }
+        }
+        if let Some((h, h_inc)) = self.float_facts.get(&hi).and_then(|f| f.hi) {
+            let entry = self.float_facts.entry(lo.clone()).or_default();
+            entry.apply(
+                if h_inc && !strict {
+                    FloatConstraint::Le
+                } else {
+                    FloatConstraint::Lt
+                },
+                Some(h),
+            );
+            if entry.is_unsat() {
+                self.unsat = true;
+                return;
+            }
+        }
+        if self.float_rel.len() >= MAX_FLOAT_RELS {
+            return;
+        }
+        if !self.float_rel.insert((lo.clone(), hi.clone(), strict)) {
+            return;
+        }
+        // Bounded 1-step transitive closure (`x <= lo <= hi` and `lo <= hi <= y`).
+        let mut derived = Vec::new();
+        for (a, b, s) in &self.float_rel {
+            if b == &lo && a != &hi {
+                derived.push((a.clone(), hi.clone(), *s || strict));
+            }
+            if a == &hi && b != &lo {
+                derived.push((lo.clone(), b.clone(), strict || *s));
+            }
+        }
+        for (a, b, s) in derived {
+            if self.float_rel.len() >= MAX_FLOAT_RELS || self.unsat {
+                break;
+            }
+            if self.float_rel.contains(&(b.clone(), a.clone(), true))
+                || (s && self.float_rel.contains(&(b.clone(), a.clone(), false)))
+            {
+                self.unsat = true;
+                return;
+            }
+            self.float_rel.insert((a, b, s));
         }
     }
 
@@ -2907,9 +3223,45 @@ impl Dbm {
                 FloatConstraint::Lt => rhs_val.is_some_and(|r| v < r),
             };
         }
-        self.float_facts
+        if self
+            .float_facts
             .get(atom)
             .is_some_and(|f| f.entails(constraint, rhs_val))
+        {
+            return true;
+        }
+        if let Some(rhs_atom) = rhs
+            && rhs_val.is_none()
+        {
+            let (lo, hi, strict) = match constraint {
+                FloatConstraint::Le => (atom, rhs_atom, false),
+                FloatConstraint::Lt => (atom, rhs_atom, true),
+                FloatConstraint::Ge => (rhs_atom, atom, false),
+                FloatConstraint::Gt => (rhs_atom, atom, true),
+                _ => return false,
+            };
+            if !strict && lo == hi && self.float_facts.get(lo).is_some_and(|f| f.non_nan) {
+                return true;
+            }
+            if self.float_rel.contains(&(lo.clone(), hi.clone(), true))
+                || (!strict && self.float_rel.contains(&(lo.clone(), hi.clone(), false)))
+            {
+                return true;
+            }
+            if let (Some((hi_lo, hi_lo_inc)), Some((lo_hi, lo_hi_inc))) = (
+                self.float_facts.get(hi).and_then(|f| f.lo),
+                self.float_facts.get(lo).and_then(|f| f.hi),
+            ) {
+                if strict {
+                    if lo_hi < hi_lo || (lo_hi == hi_lo && (!lo_hi_inc || !hi_lo_inc)) {
+                        return true;
+                    }
+                } else if lo_hi <= hi_lo {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     pub(super) fn copy_float_facts(&mut self, dst: &Atom, src: &Atom) {

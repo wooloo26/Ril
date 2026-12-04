@@ -168,6 +168,11 @@ impl Checker<'_> {
         } else {
             None
         };
+        let expected_tf = if let Some(Ty::TypeFn { params, result }) = expected {
+            Some((params.as_slice(), result.as_ref()))
+        } else {
+            None
+        };
         let mut local = env.clone();
         // Closures may be invoked after outer live/var bindings are mutated; wipe all outer live facts.
         local
@@ -188,7 +193,9 @@ impl Checker<'_> {
         if env.phase == Phase::Runtime && params.iter().any(|param| param.is_meta) {
             local.staging_owner = Some(span);
         }
-        local.expected_return = expected_call.map(|sig| sig.result.clone());
+        local.expected_return = expected_call
+            .map(|sig| sig.result.clone())
+            .or_else(|| expected_tf.map(|(_, res)| res.clone()));
         local.inferred_return = None;
         local.return_scope = Some(self.ast(env.file).expr(body).span);
         local.return_proofs.clear();
@@ -212,6 +219,8 @@ impl Checker<'_> {
                 self.guard_return(&local, first_guard)
             } else if let Some(param) = expected_param {
                 param.ty.clone()
+            } else if let Some(tf_param_ty) = expected_tf.and_then(|(ps, _)| ps.get(index)) {
+                tf_param_ty.clone()
             } else {
                 self.fresh()
             };
@@ -471,6 +480,19 @@ impl Checker<'_> {
         } else {
             Vec::new()
         };
+        if env.phase == Phase::TypeEval
+            && expected_call.is_none()
+            && effects.is_empty()
+            && effect_vars.is_empty()
+            && !open_effects
+            && !direct_open_effects
+            && state.is_empty()
+        {
+            return Ty::TypeFn {
+                params: parameters.into_iter().map(|p| p.ty).collect(),
+                result: Box::new(result),
+            };
+        }
         Ty::Callable(Arc::new(Callable {
             parameters,
             result,

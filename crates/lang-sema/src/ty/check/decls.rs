@@ -1078,12 +1078,14 @@ impl Checker<'_> {
                         self.validate_defaults(&local, params);
                         self.generic_env(&mut local, params);
                         let ty = self.expr(&mut local, *body, None);
-                        let norm = self.normalize(&ty);
+                        let norm = self.normalize(&ty).erased_base();
                         if !matches!(
                             norm,
                             Ty::TypeValue(_)
+                                | Ty::TypeFn { .. }
                                 | Ty::Bool
                                 | Ty::Int
+                                | Ty::F64
                                 | Ty::Str
                                 | Ty::Bytes
                                 | Ty::Never
@@ -1093,7 +1095,7 @@ impl Checker<'_> {
                             self.error(
                                 Code::E0306,
                                 self.ast(local.file).expr(*body).span,
-                                "type function must return a type value `<T>` or an erased scalar value (`bool`, `int`, `str`, `bytes`)",
+                                "type function must return a type value `<T>`, a static predicate `type(...) -> ...`, or an erased scalar value (`bool`, `int`, `f64`, `str`, `bytes`)",
                             );
                         }
                     }

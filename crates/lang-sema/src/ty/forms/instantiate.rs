@@ -265,16 +265,29 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                let lo = start.map(|e| self.resolve_bound_expr(env, e));
-                let hi = end.map(|e| self.resolve_bound_expr(env, e));
-                Some(Ty::Refined(
-                    Box::new(Ty::Int),
-                    vec![crate::ty::TypeRefinement::IntRange {
-                        lo,
-                        hi,
-                        inclusive: *inclusive,
-                    }],
-                ))
+                if self.range_endpoints_are_f64(env, *start, *end) {
+                    let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
+                    let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
+                    Some(Ty::Refined(
+                        Box::new(Ty::F64),
+                        vec![crate::ty::TypeRefinement::FloatRange {
+                            lo,
+                            hi,
+                            inclusive: *inclusive,
+                        }],
+                    ))
+                } else {
+                    let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                    let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                    Some(Ty::Refined(
+                        Box::new(Ty::Int),
+                        vec![crate::ty::TypeRefinement::IntRange {
+                            lo,
+                            hi,
+                            inclusive: *inclusive,
+                        }],
+                    ))
+                }
             }
             syntax::Expr::Tuple(items) => {
                 let mut members = Vec::with_capacity(items.len());

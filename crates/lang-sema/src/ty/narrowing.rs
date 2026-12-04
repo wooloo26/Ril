@@ -1018,6 +1018,12 @@ impl Checker<'_> {
                 self.relate_proofs_in_dbm(env, &mut left_dbm, *left, truth);
                 self.relate_proofs_in_dbm(env, &mut right_dbm, *right, truth);
                 *dbm = Dbm::join(&left_dbm, &right_dbm);
+                if let (Some(lp), Some(rp)) = (
+                    self.expr_to_disj_pred(env, dbm, *left, truth),
+                    self.expr_to_disj_pred(env, dbm, *right, truth),
+                ) {
+                    dbm.assume(&super::dbm::ProofPred::or(vec![lp, rp]));
+                }
             }
             Expr::Call { callee, args } => {
                 // Proof-carrying boolean return (`Iff<P>` / `Implies<P>` / custom bool proofs).
@@ -1305,6 +1311,88 @@ impl Checker<'_> {
                 other => other,
             };
             apply_place_const(dbm, rp, flipped, bits);
+        } else if let (Some(lp), Some(rp)) = (
+            self.resolve_place(env, left),
+            self.resolve_place(env, right),
+        ) {
+            let la = Atom::Val(lp);
+            let ra = Atom::Val(rp);
+            match op {
+                "<=" => dbm.add_float_bound(la, FloatConstraint::Le, Some(&ra), false),
+                "<" => dbm.add_float_bound(la, FloatConstraint::Lt, Some(&ra), false),
+                ">=" => dbm.add_float_bound(la, FloatConstraint::Ge, Some(&ra), false),
+                ">" => dbm.add_float_bound(la, FloatConstraint::Gt, Some(&ra), false),
+                "==" => {
+                    dbm.add_float_bound(la.clone(), FloatConstraint::Le, Some(&ra), false);
+                    dbm.add_float_bound(la, FloatConstraint::Ge, Some(&ra), false);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn expr_to_disj_pred(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        expr: ExprId,
+        truth: bool,
+    ) -> Option<super::dbm::ProofPred<Atom>> {
+        let ast = self.ast(env.file);
+        match &ast.expr(expr).value {
+            Expr::Unary { op, value } if op.value == "!" => {
+                self.expr_to_disj_pred(env, dbm, *value, !truth)
+            }
+            Expr::Binary { op, left, right }
+                if (op.value == "||" && truth) || (op.value == "&&" && !truth) =>
+            {
+                let l = self.expr_to_disj_pred(env, dbm, *left, truth)?;
+                let r = self.expr_to_disj_pred(env, dbm, *right, truth)?;
+                Some(super::dbm::ProofPred::or(vec![l, r]))
+            }
+            Expr::Binary { op, left, right }
+                if (op.value == "&&" && truth) || (op.value == "||" && !truth) =>
+            {
+                let l = self.expr_to_disj_pred(env, dbm, *left, truth)?;
+                let r = self.expr_to_disj_pred(env, dbm, *right, truth)?;
+                Some(super::dbm::ProofPred::and(vec![l, r]))
+            }
+            Expr::Binary { op, left, right }
+                if matches!(op.value.as_str(), "==" | "!=" | "<" | "<=" | ">" | ">=") =>
+            {
+                let effective = if truth {
+                    op.value.as_str()
+                } else {
+                    match op.value.as_str() {
+                        "==" => "!=",
+                        "!=" => "==",
+                        "<" => ">=",
+                        "<=" => ">",
+                        ">" => "<=",
+                        ">=" => "<",
+                        _ => return None,
+                    }
+                };
+                let l = self.lower_expr_to_lin(env, dbm, *left)?;
+                let r = self.lower_expr_to_lin(env, dbm, *right)?;
+                LinExpr::compare(effective, l, r)
+            }
+            Expr::Path(_) | Expr::Member { .. } => {
+                let span = ast.expr(expr).span;
+                let is_bool = self
+                    .types
+                    .get(&span)
+                    .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::Bool));
+                if is_bool && let Some(p) = self.resolve_place(env, expr) {
+                    Some(super::dbm::ProofPred::Bool {
+                        atom: Atom::Val(p),
+                        negated: !truth,
+                    })
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -1917,6 +2005,9 @@ impl Checker<'_> {
             dbm.add_eq(t.clone(), Atom::Zero, c);
             return t;
         }
+        if let Some(v) = self.eval_const_f64_bound(env.file, expr) {
+            return Atom::KeyConst(KeyConst::F64(v.to_bits()));
+        }
         if let Some(p) = self.resolve_place(env, expr) {
             let a = Atom::Val(p);
             dbm.ensure_atom(a.clone());
@@ -1978,6 +2069,32 @@ impl Checker<'_> {
                             )
                         {
                             dbm.assume(&pred);
+                        }
+                    }
+                    super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                        if let Some(lo_b) = lo
+                            && let Some(rhs) = self.float_bound_to_atom(env, dbm, lo_b)
+                        {
+                            dbm.assume(&super::dbm::ProofPred::FloatBound {
+                                atom: t.clone(),
+                                constraint: super::dbm::FloatConstraint::Ge,
+                                rhs: Some(rhs),
+                                negated: false,
+                            });
+                        }
+                        if let Some(hi_b) = hi
+                            && let Some(rhs) = self.float_bound_to_atom(env, dbm, hi_b)
+                        {
+                            dbm.assume(&super::dbm::ProofPred::FloatBound {
+                                atom: t.clone(),
+                                constraint: if *inclusive {
+                                    super::dbm::FloatConstraint::Le
+                                } else {
+                                    super::dbm::FloatConstraint::Lt
+                                },
+                                rhs: Some(rhs),
+                                negated: false,
+                            });
                         }
                     }
                     super::TypeRefinement::SingletonExpr(b) => {
@@ -2044,23 +2161,52 @@ impl Checker<'_> {
                     offset: 0,
                 };
                 for r in refs {
-                    if let super::TypeRefinement::IntRange { lo, hi, inclusive } = r {
-                        if let Some(lo_b) = lo
-                            && let Some(lo_lin) = self.bound_expr_to_lin(env, dbm, lo_b)
-                            && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
-                        {
-                            dbm.assume(&pred);
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) = self.bound_expr_to_lin(env, dbm, lo_b)
+                                && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
+                            {
+                                dbm.assume(&pred);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) = self.bound_expr_to_lin(env, dbm, hi_b)
+                                && let Some(pred) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                dbm.assume(&pred);
+                            }
                         }
-                        if let Some(hi_b) = hi
-                            && let Some(hi_lin) = self.bound_expr_to_lin(env, dbm, hi_b)
-                            && let Some(pred) = LinExpr::compare(
-                                if *inclusive { "<=" } else { "<" },
-                                subj.clone(),
-                                hi_lin,
-                            )
-                        {
-                            dbm.assume(&pred);
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = self.float_bound_to_atom(env, dbm, lo_b)
+                            {
+                                dbm.assume(&super::dbm::ProofPred::FloatBound {
+                                    atom: target.clone(),
+                                    constraint: super::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = self.float_bound_to_atom(env, dbm, hi_b)
+                            {
+                                dbm.assume(&super::dbm::ProofPred::FloatBound {
+                                    atom: target.clone(),
+                                    constraint: if *inclusive {
+                                        super::dbm::FloatConstraint::Le
+                                    } else {
+                                        super::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
                         }
+                        _ => {}
                     }
                 }
             }
@@ -3007,6 +3153,40 @@ impl Checker<'_> {
                                 )
                             {
                                 disj.push(p);
+                            }
+                            if !disj.is_empty() {
+                                scratch.assume(&super::dbm::ProofPred::or(disj));
+                                scratch.forget_temps();
+                                env.refinements.dbm = scratch;
+                            }
+                        }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let val_atom = self.expr_to_atom(env, &mut scratch, value_expr);
+                            let mut disj = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, lo_b)
+                            {
+                                disj.push(super::dbm::ProofPred::FloatBound {
+                                    atom: val_atom.clone(),
+                                    constraint: super::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: true,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, hi_b)
+                            {
+                                disj.push(super::dbm::ProofPred::FloatBound {
+                                    atom: val_atom,
+                                    constraint: if *inclusive {
+                                        super::dbm::FloatConstraint::Le
+                                    } else {
+                                        super::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: true,
+                                });
                             }
                             if !disj.is_empty() {
                                 scratch.assume(&super::dbm::ProofPred::or(disj));

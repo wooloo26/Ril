@@ -2447,6 +2447,36 @@ impl Checker<'_> {
         }
     }
 
+    fn eval_float_bound_const(&mut self, env: &Env, bound: &super::FloatBound) -> Option<f64> {
+        let lookup_val = |id: lang_hir::DefinitionId| -> Option<Value> {
+            if let Some(GenericValue::Data(v)) = env.generics.get(&id) {
+                return Some(v.clone());
+            }
+            self.static_constant_value(id).cloned()
+        };
+        match bound {
+            super::FloatBound::Const(bits) => Some(f64::from_bits(*bits)),
+            super::FloatBound::Place(p) if p.path.is_empty() => {
+                if let Value::F64(bits) = lookup_val(p.root)? {
+                    Some(f64::from_bits(bits))
+                } else {
+                    None
+                }
+            }
+            super::FloatBound::Expr(file, expr) => {
+                let mut eval_env = env.clone();
+                eval_env.file = *file;
+                eval_env.phase = super::check::Phase::MetaValue;
+                if let Some(Value::F64(bits)) = self.eval_root(&eval_env, *expr, true) {
+                    Some(f64::from_bits(bits))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn eval_value_matches_ty(&mut self, env: &Env, value: &Value, target: &Ty) -> bool {
         use num_traits::ToPrimitive;
         let norm = self.normalize(target);
@@ -2514,6 +2544,39 @@ impl Checker<'_> {
                                         return false;
                                     }
                                 } else if v >= h {
+                                    return false;
+                                }
+                            }
+                        }
+                        super::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let Value::F64(bits) = *value else {
+                                return false;
+                            };
+                            let v = f64::from_bits(bits);
+                            if v.is_nan() {
+                                return false;
+                            }
+                            if let Some(lo_b) = lo
+                                && let Some(l) = self.eval_float_bound_const(env, lo_b)
+                                && !matches!(
+                                    v.partial_cmp(&l),
+                                    Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                                )
+                            {
+                                return false;
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(h) = self.eval_float_bound_const(env, hi_b)
+                            {
+                                let ok = if *inclusive {
+                                    matches!(
+                                        v.partial_cmp(&h),
+                                        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+                                    )
+                                } else {
+                                    matches!(v.partial_cmp(&h), Some(std::cmp::Ordering::Less))
+                                };
+                                if !ok {
                                     return false;
                                 }
                             }
