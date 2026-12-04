@@ -2293,3 +2293,33 @@ fn main() -> () {
     assert(hit == 1)
     let 0..bound = idx else { panic("expected in range") }
 }
+
+-- @case decidable_named_guard_and_nominal_patterns_runtime run-pass backend=both
+type Port(int) |> Between<1, 65535>
+fn div_or_zero(x: int) -> int {
+    match x {
+        n |> NonZero -> 100 / n
+        _ -> 0
+    }
+}
+fn parse_port(raw: int) -> int {
+    let p: Port = raw else { return -1 }
+    p::_
+}
+fn band_check(x: int, limit: int) -> int {
+    match x {
+        n |> In<0..limit> -> 1
+        n |> Positive -> 2
+        _ -> 0
+    }
+}
+fn main() -> () {
+    assert(div_or_zero(4) == 25)
+    assert(div_or_zero(0) == 0)
+    assert(parse_port(8080) == 8080)
+    assert(parse_port(0) == -1)
+    assert(parse_port(70000) == -1)
+    assert(band_check(3, 5) == 1)
+    assert(band_check(7, 5) == 2)
+    assert(band_check(-2, 5) == 0)
+}

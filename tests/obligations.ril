@@ -2971,3 +2971,72 @@ fn sum_piped(xs: []int) -> int {
         }
     }
 }
+
+-- @case mixed_refinement_chains_and_ctl_guards_compile_pass compile-pass
+type Port(int) |> 1..=65535
+fn mixed_named_and_expr(x: int |> Nat |> (x < 10)) -> 0..10 { x }
+fn guard_only_mixed(x |> Nat |> (x < 10)) -> 0..10 { x }
+fn generic_range_bound<n: int |> 1..10>() -> int { n }
+fn ctl_return_guard(k: ctl(int) -> int |> Nat) -> int { k(1) }
+
+-- @case semantic_refined_type_equiv_across_spans_compile_pass compile-pass
+type Pos = \n: int -> n > 0
+fn take_pos_map(m: [int: int |> Pos]) -> int { len(m) }
+fn pass_pos_map(m: [int: int |> Pos]) -> int { take_pos_map(m) }
+
+-- @case cross_file_named_guard_enforced_and_seeded compile-fail E0323 unit=lib
+-- @file pkg/defs.ril
+pub type Pos = \n: int -> n > 0
+pub type PosInt = int |> Pos
+pub fn use_pos(x: PosInt) -> int { 10 / x }
+-- @file pkg/main.ril
+use pkg/defs
+pub fn ok_call() -> int { Defs::use_pos(5) }
+pub fn bad_call() -> int { Defs::use_pos(0) }
+--                                       ^ E0323
+
+-- @case decidable_named_guard_and_multi_typed_arms_compile_pass compile-pass
+type Port(int) |> Between<1, 65535>
+fn safe_div(x: int) -> int {
+    match x {
+        n |> NonZero -> 100 / n
+        _ -> 0
+    }
+}
+fn classify_two_typed(x: int) -> int {
+    match x {
+        n |> In<0..10> -> n
+        n |> Positive -> n
+        _ -> 0
+    }
+}
+fn exhaustive_literal_union(m: "GET" | "POST") -> int {
+    match m {
+        "GET" -> 1
+        "POST" -> 2
+    }
+}
+fn exhaustive_small_range(d |> 0..3) -> int {
+    match d {
+        0 -> 10
+        1 -> 20
+        2 -> 30
+    }
+}
+fn negated_typed_pattern_proves_nonzero(x: int) -> int {
+    match x {
+        n: int |> Nat -> n
+        n: int -> 100 / n
+    }
+}
+fn port_let_else(raw: int) -> int {
+    let p: Port = raw else { return 0 }
+    p::_
+}
+
+-- @case nested_tuple_refinement_verified_at_call compile-fail E0323
+fn take_pair(p: (0..10, 0..10)) -> int { p.0 + p.1 }
+fn bad_pair() -> int {
+    take_pair((5, 20))
+    --            ^ E0323
+}

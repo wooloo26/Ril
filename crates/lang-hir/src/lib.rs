@@ -979,20 +979,50 @@ impl Program {
         }
     }
 
+    fn ty_has_static_refinement(
+        ast: &lang_syntax::syntax::Ast,
+        ty: lang_syntax::syntax::TypeId,
+    ) -> bool {
+        use lang_syntax::syntax::Type;
+        match &ast.ty(ty).value {
+            Type::Refined(..) | Type::Range { .. } | Type::SizedArray { .. } | Type::Literal(_) => {
+                true
+            }
+            Type::Option(inner) | Type::Array(_, inner) | Type::Raw(inner) => {
+                Self::ty_has_static_refinement(ast, *inner)
+            }
+            Type::Result(ok, err) | Type::Map(ok, _, err) => {
+                Self::ty_has_static_refinement(ast, *ok)
+                    || Self::ty_has_static_refinement(ast, *err)
+            }
+            Type::Tuple(items) => items
+                .iter()
+                .any(|&(_, item)| Self::ty_has_static_refinement(ast, item)),
+            Type::Record { fields, .. } => fields
+                .iter()
+                .any(|f| Self::ty_has_static_refinement(ast, f.ty)),
+            _ => false,
+        }
+    }
+
     pub fn has_static_param_proof(&self, def_id: DefinitionId) -> bool {
         let def = self.definition(def_id);
         let Some(stmt) = def.stmt else {
             return false;
         };
         let file = def.name.span.file;
-        let StmtKind::Function(fun) = &self.file(file).ast.stmt(stmt).value.kind else {
+        let ast = &self.file(file).ast;
+        let StmtKind::Function(fun) = &ast.stmt(stmt).value.kind else {
             return false;
         };
         fun.signature.params.iter().any(|p| {
             !p.is_meta
-                && p.guards
+                && (p
+                    .guards
                     .iter()
                     .any(|g| self.resolve_static_proof_guard(g).is_some())
+                    || p.ty
+                        .is_some_and(|ty| Self::ty_has_static_refinement(ast, ty)))
         }) || fun.signature.where_proofs.iter().any(|wp| {
             !wp.is_exit
                 && match &wp.pred {

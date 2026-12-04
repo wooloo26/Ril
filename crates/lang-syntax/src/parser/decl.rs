@@ -4,7 +4,7 @@ use crate::{
     lexer::{Kind, Word},
     syntax::{
         ExprId, Function, Handler, Import, ImportTarget, LoopSpec, Mode, Obligations, Parameter,
-        Path, Signature, StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl,
+        Signature, StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl,
         TypeDefinition, TypeKind, Variant, Visibility, WhereProof,
     },
 };
@@ -580,23 +580,10 @@ impl Parser<'_> {
         }
         let result_mode_span = result_mode_start.map(|start| start.join(self.last));
         let (result, guards) = if self.text() == "|>" {
-            if self.next_pipe_is_non_path() {
-                (Some(self.guard_only_type()?), Vec::new())
-            } else {
-                (None, self.guards()?)
-            }
+            self.parse_guarded_type_slot(None)?
         } else {
-            let result = if named || !is_ctl {
-                self.ty_for_guarded_slot()?
-            } else {
-                self.ty()?
-            };
-            let guards = if named || !is_ctl {
-                self.guards()?
-            } else {
-                Vec::new()
-            };
-            (Some(result), guards)
+            let base = self.type_union(false)?;
+            self.parse_guarded_type_slot(Some(base))?
         };
         let where_proofs = Vec::new();
         Ok(Signature {
@@ -643,11 +630,10 @@ impl Parser<'_> {
             None
         };
         let (ty, guards) = if (types_only && name.is_none() && !self.is("|>")) || self.eat(":") {
-            let ty = self.ty_for_guarded_slot()?;
-            let guards = self.guards()?;
-            (Some(ty), guards)
-        } else if self.is("|>") && self.next_pipe_is_non_path() {
-            (Some(self.guard_only_type()?), Vec::new())
+            let base = self.type_union(false)?;
+            self.parse_guarded_type_slot(Some(base))?
+        } else if self.is("|>") {
+            self.parse_guarded_type_slot(None)?
         } else if named
             && matches!(
                 self.current().kind,
@@ -655,9 +641,9 @@ impl Parser<'_> {
             )
         {
             self.require(":")?;
-            (None, self.guards()?)
+            self.parse_guarded_type_slot(None)?
         } else {
-            (None, self.guards()?)
+            self.parse_guarded_type_slot(None)?
         };
         let default = if !types_only && self.eat("=") {
             Some(self.expr()?)
@@ -674,17 +660,6 @@ impl Parser<'_> {
             guards,
             default,
         })
-    }
-
-    fn guards(&mut self) -> Result<Vec<Path>> {
-        let mut guards = Vec::new();
-        self.continue_lines(|tok| tok == "|>");
-        while self.eat("|>") {
-            self.skip_lines();
-            guards.push(self.path(Angle::Type, false)?);
-            self.continue_lines(|tok| tok == "|>");
-        }
-        Ok(guards)
     }
 
     pub(super) fn obligations(&mut self) -> Result<Obligations> {
@@ -968,11 +943,15 @@ impl Parser<'_> {
                     "type declaration cannot carry effect or state clauses",
                 ));
             }
-            let guards = self.guards()?;
-            if is_linear && let Some(first_guard) = guards.first() {
+            let pipe_span = self.is("|>").then(|| self.current().span);
+            let (refined_ty, guards) = self.parse_guarded_type_slot(Some(ty))?;
+            let ty = refined_ty.unwrap_or(ty);
+            if is_linear && (pipe_span.is_some() || !guards.is_empty()) {
                 return Err(self.error(
                     Code::E0120,
-                    first_guard.span,
+                    pipe_span
+                        .or_else(|| guards.first().map(|g| g.span))
+                        .unwrap_or(self.last),
                     "linear types cannot carry static invariants",
                 ));
             }
@@ -1129,30 +1108,23 @@ impl Parser<'_> {
             }
             self.pattern(false)?
         };
-        let (mut ty, mut guards) = if self.eat(":") {
+        let (mut ty, mut guards, guard_pipe_span) = if self.eat(":") {
             self.skip_lines();
-            let ty = self.ty_for_guarded_slot()?;
-            let guards = self.guards()?;
-            (Some(ty), guards)
-        } else if self.is("|>") && self.next_pipe_is_non_path() {
-            let pipe_span = self.current().span;
-            if variable || mode != Mode::Plain {
-                return Err(self.error(
-                    Code::E0120,
-                    pipe_span,
-                    "static proof guards are only allowed on immutable 'let' bindings",
-                ));
-            }
-            (Some(self.guard_only_type()?), Vec::new())
+            let base = self.type_union(false)?;
+            let pipe_span = self.is("|>").then(|| self.current().span);
+            let (ty, guards) = self.parse_guarded_type_slot(Some(base))?;
+            (ty, guards, pipe_span)
         } else {
-            (None, self.guards()?)
+            let pipe_span = self.is("|>").then(|| self.current().span);
+            let (ty, guards) = self.parse_guarded_type_slot(None)?;
+            (ty, guards, pipe_span)
         };
-        if let Some(first_guard) = guards.first()
+        if let Some(first_span) = guards.first().map(|g| g.span).or(guard_pipe_span)
             && (variable || mode != Mode::Plain)
         {
             return Err(self.error(
                 Code::E0120,
-                first_guard.span,
+                first_span,
                 "static proof guards are only allowed on immutable 'let' bindings",
             ));
         }

@@ -15,29 +15,57 @@ impl Parser<'_> {
         self.type_expr(false)
     }
 
-    /// Parses a type in a position that already accepts trailing `|> Guard` clauses (function
-    /// parameters, return types, `let` bindings): consumes `|> (expr)` inline refinements and
-    /// `|> lo..hi` range refinements into `Type::Refined`, while leaving `|> Path` guards to
-    /// `self.guards()`.
-    pub(super) fn ty_for_guarded_slot(&mut self) -> Result<TypeId> {
+    /// Parses trailing `|> RefinementPred` clauses on a slot that accepts both `Type::Refined`
+    /// and `guards: Vec<Path>` (parameters, return types, `let` bindings, nominal/opaque types).
+    /// Pure `|> Path` chains on an unrefined base remain in `guards`; any chain containing an
+    /// inline `(expr)` or range `lo..hi` predicate folds into `Type::Refined` in exact order.
+    pub(super) fn parse_guarded_type_slot(
+        &mut self,
+        base: Option<TypeId>,
+    ) -> Result<(Option<TypeId>, Vec<crate::syntax::Path>)> {
         self.nested(|p| {
-            let base = p.type_union(false)?;
             p.layout();
             p.continue_lines(|tok| tok == "|>");
-            if !(p.is("|>") && p.next_pipe_is_non_path()) {
-                return Ok(base);
+            if !p.is("|>") {
+                return Ok((base, Vec::new()));
             }
-            let start = p.ast.ty(base).span;
+            let first_pipe_span = p.current().span;
             let mut preds = Vec::new();
-            while p.is("|>") && p.next_pipe_is_non_path() {
-                p.eat("|>");
+            while p.eat("|>") {
                 p.skip_lines();
                 preds.push(p.refinement_pred()?);
                 p.layout();
                 p.continue_lines(|tok| tok == "|>");
             }
-            Ok(p.ast
-                .add_ty(start.join(p.last), Type::Refined(Some(base), preds)))
+            let all_named = preds
+                .iter()
+                .all(|pred| matches!(pred, RefinementPred::Named(_)));
+            let base_is_refined =
+                base.is_some_and(|id| matches!(p.ast.ty(id).value, Type::Refined(..)));
+            if all_named && !base_is_refined {
+                let paths = preds
+                    .into_iter()
+                    .filter_map(|pred| match pred {
+                        RefinementPred::Named(path) => Some(path),
+                        _ => None,
+                    })
+                    .collect();
+                return Ok((base, paths));
+            }
+            let (final_base, mut merged) = match base {
+                Some(id) => match p.ast.ty(id).value.clone() {
+                    Type::Refined(inner_base, existing) => (inner_base, existing),
+                    _ => (Some(id), Vec::new()),
+                },
+                None => (None, Vec::new()),
+            };
+            merged.extend(preds);
+            let span = base
+                .map(|id| p.ast.ty(id).span)
+                .unwrap_or(first_pipe_span)
+                .join(p.last);
+            let refined = p.ast.add_ty(span, Type::Refined(final_base, merged));
+            Ok((Some(refined), Vec::new()))
         })
     }
 
@@ -56,57 +84,6 @@ impl Parser<'_> {
             }
             Ok(p.ast.add_ty(start.join(p.last), Type::Refined(None, preds)))
         })
-    }
-
-    /// Lookahead when `self.is("|>")`: returns `true` if the predicate after `|>` is an inline
-    /// `(expr)` or range (`a..b`, `0..`, `..=n`, `(a+1)..b`, `Mod::A..Mod::B`) rather than a pure
-    /// `Path` proof guard (`Nat`, `NonZero`, `Between<1, 65535>`).
-    pub(super) fn next_pipe_is_non_path(&self) -> bool {
-        let mut i = self.pos + 1;
-        while self.tokens.get(i).is_some_and(|t| t.kind == Kind::Newline) {
-            i += 1;
-        }
-        let Some(tok) = self.tokens.get(i) else {
-            return false;
-        };
-        let txt = tok.text(self.file);
-        if matches!(txt, "(" | ".." | "..=" | "-") || matches!(tok.kind, Kind::Int) {
-            return true;
-        }
-        if matches!(
-            tok.kind,
-            Kind::Word(Word::Pascal | Word::Value | Word::Constant)
-        ) {
-            // Skip path / member chain and check if immediately followed by `..` or `..=`.
-            let mut j = i + 1;
-            let mut angle_depth = 0usize;
-            while let Some(t) = self.tokens.get(j) {
-                let s = t.text(self.file);
-                if angle_depth > 0 {
-                    match s {
-                        "<" => angle_depth += 1,
-                        ">" => angle_depth -= 1,
-                        _ => {}
-                    }
-                    j += 1;
-                    continue;
-                }
-                if s == "<" {
-                    angle_depth = 1;
-                    j += 1;
-                } else if matches!(s, "::" | ".") {
-                    j += 1;
-                    if self.tokens.get(j).is_some() {
-                        j += 1;
-                    }
-                } else if matches!(s, ".." | "..=") {
-                    return true;
-                } else {
-                    break;
-                }
-            }
-        }
-        false
     }
 
     fn paren_followed_by_range(&self) -> bool {
@@ -254,7 +231,7 @@ impl Parser<'_> {
         })
     }
 
-    fn type_union(&mut self, pattern: bool) -> Result<TypeId> {
+    pub(super) fn type_union(&mut self, pattern: bool) -> Result<TypeId> {
         let first = self.type_prefix(pattern)?;
         self.layout();
         self.continue_lines(|tok| tok == "|");
@@ -1814,9 +1791,19 @@ impl Parser<'_> {
                 self.skip_lines();
             }
         }
-        while self.eat("|>") {
-            self.skip_lines();
-            guards.push(self.path(Angle::Type, false)?);
+        if self.is("|>") {
+            let base = (bound.len() == 1).then(|| bound.first().copied()).flatten();
+            let (refined, parsed_guards) = self.parse_guarded_type_slot(base)?;
+            guards = parsed_guards;
+            if let Some(ref_ty) = refined {
+                if bound.len() == 1
+                    && let Some(slot) = bound.first_mut()
+                {
+                    *slot = ref_ty;
+                } else if bound.is_empty() {
+                    bound.push(ref_ty);
+                }
+            }
         }
         let default = if self.eat("=") {
             Some(self.generic_arg()?)

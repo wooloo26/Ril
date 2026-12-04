@@ -120,7 +120,9 @@ pub enum TypeRefinement {
 pub enum CheckOperand {
     Const(i128),
     Local(DefinitionId, i128),
+    Place(dbm::Place, i128),
     LenLocal(DefinitionId, i128),
+    LenPlace(dbm::Place, i128),
     Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
 }
 
@@ -128,10 +130,17 @@ pub enum CheckOperand {
 pub enum DecidableCheck {
     True,
     False,
+    IntEq(CheckOperand),
     IntGe(CheckOperand),
     IntLe(CheckOperand),
     IntLt(CheckOperand),
     IntGt(CheckOperand),
+    FloatFinite,
+    FloatNotNan,
+    FloatGe(u64),
+    FloatLe(u64),
+    FloatLt(u64),
+    FloatGt(u64),
     EqLit(Value),
     LenEq(CheckOperand),
     LenGe(CheckOperand),

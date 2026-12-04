@@ -14,8 +14,8 @@ const MAX_FM_PAIRS: usize = 256;
 /// A statically tracked variable or nested field/tuple/inner path.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Place {
-    pub(super) root: DefinitionId,
-    pub(super) path: Vec<String>,
+    pub root: DefinitionId,
+    pub path: Vec<String>,
 }
 
 impl Place {

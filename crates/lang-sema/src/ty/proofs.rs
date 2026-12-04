@@ -963,20 +963,15 @@ impl Checker<'_> {
                     });
                 };
                 if let Some(id) = self.resolve(vp.name.span) {
-                    let is_bool = vp.bound.first().is_some_and(|&ty_id| {
-                        matches!(
-                            &self.ast(file).ty(ty_id).value,
-                            Type::Named(path)
-                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "bool")
-                        )
+                    let param_base = vp.bound.first().map(|&ty_id| {
+                        let mut tenv = def_env.clone();
+                        tenv.phase = Phase::TypeEval;
+                        tenv.shadow = true;
+                        let ty = self.type_expr(&mut tenv, ty_id);
+                        self.normalize(&ty).erased_base()
                     });
-                    let is_f64 = vp.bound.first().is_some_and(|&ty_id| {
-                        matches!(
-                            &self.ast(file).ty(ty_id).value,
-                            Type::Named(path)
-                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "f64")
-                        )
-                    });
+                    let is_bool = param_base == Some(Ty::Bool);
+                    let is_f64 = param_base == Some(Ty::F64);
                     let bound_local = match arg {
                         TfLocal::Place(p) if is_bool => TfLocal::Pred(ProofPred::Bool {
                             atom: ProofAtom::Val(p.clone()),
@@ -1269,20 +1264,15 @@ impl Checker<'_> {
                         path: Vec::new(),
                         is_entry: false,
                     };
-                    let is_bool = vp.bound.first().is_some_and(|&ty_id| {
-                        matches!(
-                            &self.ast(file).ty(ty_id).value,
-                            Type::Named(path)
-                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "bool")
-                        )
+                    let param_base = vp.bound.first().map(|&ty_id| {
+                        let mut tenv = Env::new(file, self.hir.definition(id).scope);
+                        tenv.phase = Phase::TypeEval;
+                        tenv.shadow = true;
+                        let ty = self.type_expr(&mut tenv, ty_id);
+                        self.normalize(&ty).erased_base()
                     });
-                    let is_f64 = vp.bound.first().is_some_and(|&ty_id| {
-                        matches!(
-                            &self.ast(file).ty(ty_id).value,
-                            Type::Named(path)
-                                if matches!(path.segments.as_slice(), [seg] if seg.name.value == "f64")
-                        )
-                    });
+                    let is_bool = param_base == Some(Ty::Bool);
+                    let is_f64 = param_base == Some(Ty::F64);
                     if is_bool {
                         locals.insert(
                             id,
@@ -1458,10 +1448,19 @@ impl Checker<'_> {
                                             *any_params || pat_params.len() == act_params.len();
                                         let res_ok = match &self.ast(file).ty(*pat_res).value {
                                             Type::PatternWildcard | Type::PatternBinding(_) => true,
-                                            Type::Named(p) if matches!(p.segments.as_slice(), [s] if s.name.value == "bool") => {
-                                                **act_res == Ty::Bool
+                                            _ => {
+                                                let mut tenv =
+                                                    Env::new(file, self.hir.module_scope(file));
+                                                tenv.phase = Phase::TypeEval;
+                                                tenv.shadow = true;
+                                                let resolved = self.type_expr(&mut tenv, *pat_res);
+                                                let base = self.normalize(&resolved).erased_base();
+                                                if base == Ty::Unknown {
+                                                    true
+                                                } else {
+                                                    act_res.erased_base() == base
+                                                }
                                             }
-                                            _ => true,
                                         };
                                         arity_ok && res_ok
                                     }
@@ -1584,8 +1583,9 @@ impl Checker<'_> {
                             &self.ast(def_file).stmt(stmt).value.kind,
                             StmtKind::Function(fun)
                                 if fun.signature.result.is_some_and(|res| {
+                                    let (rf, rt) = self.hir.resolve_alias_ty(def_file, res);
                                     matches!(
-                                        &self.ast(def_file).ty(res).value,
+                                        &self.ast(rf).ty(rt).value,
                                         Type::Named(p)
                                             if matches!(p.segments.as_slice(), [s] if s.name.value == "never")
                                     )
@@ -3492,7 +3492,7 @@ impl Checker<'_> {
                     continue;
                 };
                 let norm_param = self.normalize(&param.ty);
-                if matches!(norm_param, Ty::Refined(..) | Ty::Literal(_)) {
+                if Self::ty_contains_refinement(&norm_param) {
                     had_ref = true;
                     let arg_span = self.ast(env.file).expr(*caller_expr).span;
                     let subst_ty = self.substitute_ty_bounds(&norm_param, &param_bound_subst);
@@ -3580,9 +3580,7 @@ impl Checker<'_> {
             .collect();
         let call_sig = self.callables.get(&callee_id).cloned();
         let ret_ty = call_sig.as_ref().map(|c| self.normalize(&c.result));
-        let ret_has_refinement = ret_ty
-            .as_ref()
-            .is_some_and(|r| matches!(r, Ty::Refined(..) | Ty::Literal(_)));
+        let ret_has_refinement = ret_ty.as_ref().is_some_and(Self::ty_contains_refinement);
         if ret_proofs.is_empty()
             && exit_where_proofs.is_empty()
             && exit_where_exprs.is_empty()
@@ -4081,7 +4079,7 @@ impl Checker<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn eval_type_fn_const(
+    pub(super) fn eval_type_fn_const(
         &mut self,
         env: &Env,
         tf_id: DefinitionId,
@@ -7383,27 +7381,60 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn ty_contains_refinement(ty: &Ty) -> bool {
+        match ty {
+            Ty::Refined(..) | Ty::Literal(_) => true,
+            Ty::Tuple(items) => items.iter().any(|m| Self::ty_contains_refinement(&m.ty)),
+            Ty::Record(fields, _) => fields.values().any(|m| Self::ty_contains_refinement(&m.ty)),
+            Ty::Draft(inner) => Self::ty_contains_refinement(inner),
+            _ => false,
+        }
+    }
+
+    pub(super) fn guard_arg_for_env(
+        &self,
+        env: &Env,
+        file: FileId,
+        opt: Option<ProofAstArg>,
+    ) -> Option<ProofArgVal> {
+        if file == env.file {
+            Some(ast_arg_to_proof_val(opt))
+        } else {
+            match opt {
+                Some(arg) => self.eval_mapped_guard_arg(file, arg, &HashMap::new()),
+                None => Some(ProofArgVal::Const(0)),
+            }
+        }
+    }
+
     fn bound_expr_to_check_operand(
         &self,
         bound: &super::BoundExpr,
     ) -> Result<super::CheckOperand, Code> {
         match bound {
             super::BoundExpr::Const(c) => Ok(super::CheckOperand::Const(*c)),
-            super::BoundExpr::Place(p, off) if p.path.is_empty() => {
+            super::BoundExpr::Place(p, off) => {
                 if self.hir.is_erased_index(p.root) {
                     return Err(Code::E0817);
                 }
-                Ok(super::CheckOperand::Local(p.root, *off))
+                if p.path.is_empty() {
+                    Ok(super::CheckOperand::Local(p.root, *off))
+                } else {
+                    Ok(super::CheckOperand::Place(p.clone(), *off))
+                }
             }
-            super::BoundExpr::Len(p, off) if p.path.is_empty() => {
+            super::BoundExpr::Len(p, off) => {
                 if self.hir.is_erased_index(p.root) {
                     return Err(Code::E0817);
                 }
-                Ok(super::CheckOperand::LenLocal(p.root, *off))
+                if p.path.is_empty() {
+                    Ok(super::CheckOperand::LenLocal(p.root, *off))
+                } else {
+                    Ok(super::CheckOperand::LenPlace(p.clone(), *off))
+                }
             }
             super::BoundExpr::Expr(file, expr) => Ok(super::CheckOperand::Expr(*file, *expr)),
             super::BoundExpr::EntryVal(..) | super::BoundExpr::EntryLen(..) => Err(Code::E0364),
-            _ => Err(Code::E0364),
         }
     }
 
@@ -7551,35 +7582,125 @@ impl Checker<'_> {
                                 env.refinements.dbm = scratch;
                             }
                         }
+                        super::TypeRefinement::BoolSingleton { file, pred } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let inner_pred = match pred {
+                                super::BoolSingletonPred::Has { container, key } => {
+                                    let prev_file = env.file;
+                                    let mut eval_env = env.clone();
+                                    eval_env.file = *file;
+                                    let key_atom =
+                                        self.key_expr_to_atom(&eval_env, &mut scratch, *key);
+                                    let _ = prev_file;
+                                    key_atom.map(|ka| ProofPred::Contains {
+                                        container: Atom::Val(container.clone()),
+                                        key: ka,
+                                        negated: false,
+                                    })
+                                }
+                                super::BoolSingletonPred::Expr(expr_id) => {
+                                    let mut eval_env = env.clone();
+                                    eval_env.file = *file;
+                                    self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
+                                }
+                                super::BoolSingletonPred::Named { tf_id, value_args } => {
+                                    let mut arg_vals = Vec::with_capacity(value_args.len());
+                                    let mut ok = true;
+                                    for opt in value_args {
+                                        if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                            arg_vals.push(v);
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok {
+                                        self.lower_and_instantiate_proof(
+                                            env,
+                                            &mut scratch,
+                                            *tf_id,
+                                            &arg_vals,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            if let Some(p) = inner_pred {
+                                let b_true = ProofPred::Bool {
+                                    atom: Atom::Val(place.clone()),
+                                    negated: false,
+                                };
+                                let b_false = ProofPred::Bool {
+                                    atom: Atom::Val(place.clone()),
+                                    negated: true,
+                                };
+                                let not_p = p.negate();
+                                let iff = ProofPred::or(vec![
+                                    ProofPred::and(vec![b_true, p]),
+                                    ProofPred::and(vec![b_false, not_p]),
+                                ]);
+                                scratch.assume(&iff);
+                                scratch.forget_temps();
+                                env.refinements.dbm = scratch;
+                            }
+                        }
                         super::TypeRefinement::NamedGuard {
                             tf_id,
                             file,
                             value_args,
                             ..
-                        } if *file == env.file => {
+                        } => {
                             let mut arg_vals = Vec::with_capacity(1 + value_args.len());
                             arg_vals.push(ProofArgVal::Place(place.clone()));
+                            let mut ok = true;
                             for opt in value_args {
-                                arg_vals.push(ast_arg_to_proof_val(*opt));
+                                if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                    arg_vals.push(v);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
                             }
-                            let mut scratch = env.refinements.dbm.clone();
-                            if let Ok(Some(pred)) = self.lower_and_instantiate_proof(
-                                env,
-                                &mut scratch,
-                                *tf_id,
-                                &arg_vals,
-                            ) {
-                                scratch.assume(&pred);
-                                scratch.forget_temps();
-                                env.refinements.dbm = scratch;
+                            if ok {
+                                let mut scratch = env.refinements.dbm.clone();
+                                if let Ok(Some(pred)) = self.lower_and_instantiate_proof(
+                                    env,
+                                    &mut scratch,
+                                    *tf_id,
+                                    &arg_vals,
+                                ) {
+                                    scratch.assume(&pred);
+                                    scratch.forget_temps();
+                                    env.refinements.dbm = scratch;
+                                }
                             }
                         }
-                        super::TypeRefinement::ExprGuard { file, expr, .. }
-                            if *file == env.file =>
-                        {
+                        super::TypeRefinement::ExprGuard { file, expr, .. } => {
+                            let prev_file = std::mem::replace(&mut env.file, *file);
                             self.relate_proofs(env, *expr, true);
+                            env.file = prev_file;
                         }
-                        _ => {}
+                    }
+                }
+            }
+            Ty::Tuple(items) => {
+                for (idx, member) in items.iter().enumerate() {
+                    if Self::ty_contains_refinement(&member.ty) {
+                        let mut sub = place.clone();
+                        sub.path.push(idx.to_string());
+                        self.seed_ty_refinements(env, &sub, &member.ty);
+                    }
+                }
+            }
+            Ty::Record(fields, _) => {
+                for (name, member) in fields {
+                    if Self::ty_contains_refinement(&member.ty) {
+                        let mut sub = place.clone();
+                        sub.path.push(name.clone());
+                        self.seed_ty_refinements(env, &sub, &member.ty);
                     }
                 }
             }
@@ -7951,32 +8072,108 @@ impl Checker<'_> {
                                 self.diagnostics.push(diag);
                             }
                         }
+                        super::TypeRefinement::BoolSingleton { file, pred } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let expected_pred = match pred {
+                                super::BoolSingletonPred::Has { container, key } => {
+                                    let mut eval_env = env.clone();
+                                    eval_env.file = *file;
+                                    self.key_expr_to_atom(&eval_env, &mut scratch, *key)
+                                        .map(|ka| ProofPred::Contains {
+                                            container: Atom::Val(container.clone()),
+                                            key: ka,
+                                            negated: false,
+                                        })
+                                }
+                                super::BoolSingletonPred::Expr(expr_id) => {
+                                    let mut eval_env = env.clone();
+                                    eval_env.file = *file;
+                                    self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
+                                }
+                                super::BoolSingletonPred::Named { tf_id, value_args } => {
+                                    let mut arg_vals = Vec::with_capacity(value_args.len());
+                                    let mut ok = true;
+                                    for opt in value_args {
+                                        if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                            arg_vals.push(v);
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok {
+                                        self.lower_and_instantiate_proof(
+                                            env,
+                                            &mut scratch,
+                                            *tf_id,
+                                            &arg_vals,
+                                        )
+                                        .ok()
+                                        .flatten()
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                            if let Some(p) = expected_pred
+                                && let Some(actual_pred) =
+                                    self.lower_expr_to_pred(env, &mut scratch, expr)
+                            {
+                                let not_p = p.negate();
+                                let not_actual = actual_pred.negate();
+                                let goal = ProofPred::or(vec![
+                                    ProofPred::and(vec![actual_pred, p]),
+                                    ProofPred::and(vec![not_actual, not_p]),
+                                ]);
+                                if !scratch.entails(&goal) {
+                                    let mut diag = Diagnostic::error(
+                                        failure_code,
+                                        report_span,
+                                        format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                    );
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                        }
                         super::TypeRefinement::NamedGuard {
                             tf_id,
                             file,
                             value_args,
                             span,
                             ..
-                        } if *file == env.file => {
+                        } => {
                             let mut arg_vals = Vec::with_capacity(1 + value_args.len());
                             arg_vals.push(ProofArgVal::Expr(expr));
+                            let mut ok = true;
                             for opt in value_args {
-                                arg_vals.push(ast_arg_to_proof_val(*opt));
+                                if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                    arg_vals.push(v);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
                             }
-                            self.verify_proof_obligation(
-                                env,
-                                *tf_id,
-                                &arg_vals,
-                                report_span,
-                                *span,
-                                msg_prefix,
-                            );
+                            if ok {
+                                let mut scratch = env.refinements.dbm.clone();
+                                self.verify_proof_obligation_with_scratch_code(
+                                    env,
+                                    &mut scratch,
+                                    *tf_id,
+                                    &arg_vals,
+                                    report_span,
+                                    *span,
+                                    msg_prefix,
+                                    failure_code,
+                                );
+                            }
                         }
                         super::TypeRefinement::ExprGuard {
                             file,
                             expr: pred_expr,
                             span,
-                        } if *file == env.file => {
+                        } => {
+                            let prev_file = std::mem::replace(&mut env.file, *file);
                             self.verify_expr_predicate(
                                 env,
                                 *pred_expr,
@@ -7984,8 +8181,45 @@ impl Checker<'_> {
                                 *span,
                                 msg_prefix,
                             );
+                            env.file = prev_file;
                         }
-                        _ => {}
+                    }
+                }
+            }
+            Ty::Tuple(expected_items) => {
+                if let Expr::Tuple(expr_items) = self.ast(env.file).expr(expr).value.clone() {
+                    for (item_expr, expected_member) in expr_items.iter().zip(expected_items) {
+                        if Self::ty_contains_refinement(&expected_member.ty) {
+                            let item_span = self.ast(env.file).expr(*item_expr).span;
+                            self.verify_ty_refinements_with_code(
+                                env,
+                                *item_expr,
+                                &expected_member.ty,
+                                item_span,
+                                msg_prefix,
+                                failure_code,
+                            );
+                        }
+                    }
+                }
+            }
+            Ty::Record(expected_fields, _) => {
+                if let Expr::Record { fields, .. } = self.ast(env.file).expr(expr).value.clone() {
+                    for field in &fields {
+                        if let Some(val_expr) = field.value
+                            && let Some(expected_member) = expected_fields.get(&field.name.value)
+                            && Self::ty_contains_refinement(&expected_member.ty)
+                        {
+                            let val_span = self.ast(env.file).expr(val_expr).span;
+                            self.verify_ty_refinements_with_code(
+                                env,
+                                val_expr,
+                                &expected_member.ty,
+                                val_span,
+                                msg_prefix,
+                                failure_code,
+                            );
+                        }
                     }
                 }
             }
@@ -8080,14 +8314,15 @@ impl Checker<'_> {
                             }
                             checks.push(super::DecidableCheck::Or(disj));
                         }
-                        super::TypeRefinement::NamedGuard { tf_id, .. } => {
-                            let Ok(lowered) = self.lower_type_fn(*tf_id) else {
-                                return Err(Code::E0364);
-                            };
-                            if lowered_pred_has_non_decidable(&lowered.pred) {
-                                return Err(Code::E0364);
-                            }
-                            return Err(Code::E0364);
+                        super::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            ..
+                        } => {
+                            checks.push(self.lower_named_guard_to_decidable_check(
+                                env, *tf_id, *file, value_args,
+                            )?);
                         }
                         _ => return Err(Code::E0364),
                     }
@@ -8109,12 +8344,237 @@ impl Checker<'_> {
                 if !adt.is_transparent_in(self.hir, env.effective_scope()) {
                     return Err(Code::E0364);
                 }
-                let Some(rep) = self.representation(env, adt) else {
-                    return Ok(super::DecidableCheck::True);
-                };
-                self.lower_ty_to_decidable_check(env, &rep, span)
+                let mut checks = Vec::new();
+                if let Some(rep) = self.representation(env, adt) {
+                    let rep_check = self.lower_ty_to_decidable_check(env, &rep, span)?;
+                    if !matches!(rep_check, super::DecidableCheck::True) {
+                        checks.push(rep_check);
+                    }
+                }
+                let def = self.hir.definition(adt.definition);
+                if let Some(stmt) = def.stmt {
+                    let def_file = def.name.span.file;
+                    let guards = match &self.ast(def_file).stmt(stmt).value.kind {
+                        StmtKind::Type(decl) => decl.guards.clone(),
+                        _ => Vec::new(),
+                    };
+                    for g in &guards {
+                        let Some(tf_id) = self.hir.resolve_static_proof_guard(g) else {
+                            return Err(Code::E0364);
+                        };
+                        let angle_args = g
+                            .segments
+                            .last()
+                            .map(|s| s.arguments.as_slice())
+                            .unwrap_or(&[]);
+                        let value_args = self
+                            .extract_static_proof_angle_args(def_file, tf_id, angle_args)
+                            .unwrap_or_default();
+                        checks.push(self.lower_named_guard_to_decidable_check(
+                            env,
+                            tf_id,
+                            def_file,
+                            &value_args,
+                        )?);
+                    }
+                }
+                Ok(match checks.len() {
+                    0 => super::DecidableCheck::True,
+                    1 => checks.pop().unwrap_or(super::DecidableCheck::True),
+                    _ => super::DecidableCheck::And(checks),
+                })
             }
             _ => Ok(super::DecidableCheck::True),
+        }
+    }
+
+    fn lower_named_guard_to_decidable_check(
+        &mut self,
+        env: &Env,
+        tf_id: DefinitionId,
+        file: FileId,
+        value_args: &[Option<ProofAstArg>],
+    ) -> Result<super::DecidableCheck, Code> {
+        let sentinel = Place {
+            root: tf_id,
+            path: vec!["$subject".into()],
+        };
+        let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+        arg_vals.push(ProofArgVal::Place(sentinel.clone()));
+        for opt in value_args {
+            let Some(v) = self.guard_arg_for_env(env, file, *opt) else {
+                return Err(Code::E0364);
+            };
+            arg_vals.push(v);
+        }
+        let mut scratch = Dbm::new();
+        let Ok(Some(pred)) = self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
+        else {
+            return Err(Code::E0364);
+        };
+        self.atom_pred_to_decidable_check(&scratch, &pred, &sentinel)
+    }
+
+    fn atom_to_check_operand(
+        &self,
+        scratch: &Dbm,
+        atom: &Option<Atom>,
+        offset: i128,
+        sentinel: &Place,
+    ) -> Result<super::CheckOperand, Code> {
+        match atom {
+            None | Some(Atom::Zero) => Ok(super::CheckOperand::Const(offset)),
+            Some(Atom::KeyConst(KeyConst::Int(c))) => Ok(super::CheckOperand::Const(
+                c.checked_add(offset).ok_or(Code::E0364)?,
+            )),
+            Some(a @ Atom::Temp(_)) => {
+                if let Some(c) = scratch.exact(a) {
+                    Ok(super::CheckOperand::Const(
+                        c.checked_add(offset).ok_or(Code::E0364)?,
+                    ))
+                } else {
+                    Err(Code::E0364)
+                }
+            }
+            Some(Atom::Val(p)) if p != sentinel => {
+                if self.hir.is_erased_index(p.root) {
+                    return Err(Code::E0817);
+                }
+                if p.path.is_empty() {
+                    Ok(super::CheckOperand::Local(p.root, offset))
+                } else {
+                    Ok(super::CheckOperand::Place(p.clone(), offset))
+                }
+            }
+            Some(Atom::Len(p)) if p != sentinel => {
+                if self.hir.is_erased_index(p.root) {
+                    return Err(Code::E0817);
+                }
+                if p.path.is_empty() {
+                    Ok(super::CheckOperand::LenLocal(p.root, offset))
+                } else {
+                    Ok(super::CheckOperand::LenPlace(p.clone(), offset))
+                }
+            }
+            _ => Err(Code::E0364),
+        }
+    }
+
+    fn atom_pred_to_decidable_check(
+        &self,
+        scratch: &Dbm,
+        pred: &ProofPred<Atom>,
+        sentinel: &Place,
+    ) -> Result<super::DecidableCheck, Code> {
+        let is_subj_val = |a: &Option<Atom>| matches!(a, Some(Atom::Val(p)) if p == sentinel);
+        let is_subj_len = |a: &Option<Atom>| matches!(a, Some(Atom::Len(p)) if p == sentinel);
+        match pred {
+            ProofPred::True => Ok(super::DecidableCheck::True),
+            ProofPred::False => Ok(super::DecidableCheck::False),
+            ProofPred::And(ps) => {
+                let mut out = Vec::with_capacity(ps.len());
+                for p in ps {
+                    out.push(self.atom_pred_to_decidable_check(scratch, p, sentinel)?);
+                }
+                Ok(super::DecidableCheck::And(out))
+            }
+            ProofPred::Or(ps) => {
+                let mut out = Vec::with_capacity(ps.len());
+                for p in ps {
+                    out.push(self.atom_pred_to_decidable_check(scratch, p, sentinel)?);
+                }
+                Ok(super::DecidableCheck::Or(out))
+            }
+            ProofPred::DiffLe { lhs, rhs, bound } => {
+                if is_subj_val(lhs) && !is_subj_val(rhs) {
+                    let op = self.atom_to_check_operand(scratch, rhs, *bound, sentinel)?;
+                    Ok(super::DecidableCheck::IntLe(op))
+                } else if is_subj_val(rhs) && !is_subj_val(lhs) {
+                    let neg_bound = bound.checked_neg().ok_or(Code::E0364)?;
+                    let op = self.atom_to_check_operand(scratch, lhs, neg_bound, sentinel)?;
+                    Ok(super::DecidableCheck::IntGe(op))
+                } else if is_subj_len(lhs) && !is_subj_len(rhs) {
+                    let op = self.atom_to_check_operand(scratch, rhs, *bound, sentinel)?;
+                    Ok(super::DecidableCheck::LenLe(op))
+                } else if is_subj_len(rhs) && !is_subj_len(lhs) {
+                    let neg_bound = bound.checked_neg().ok_or(Code::E0364)?;
+                    let op = self.atom_to_check_operand(scratch, lhs, neg_bound, sentinel)?;
+                    Ok(super::DecidableCheck::LenGe(op))
+                } else {
+                    Err(Code::E0364)
+                }
+            }
+            ProofPred::DiffNe { lhs, rhs, offset } => {
+                if is_subj_val(lhs) && !is_subj_val(rhs) {
+                    let op = self.atom_to_check_operand(scratch, rhs, *offset, sentinel)?;
+                    Ok(super::DecidableCheck::Not(Box::new(
+                        super::DecidableCheck::IntEq(op),
+                    )))
+                } else if is_subj_val(rhs) && !is_subj_val(lhs) {
+                    let neg_off = offset.checked_neg().ok_or(Code::E0364)?;
+                    let op = self.atom_to_check_operand(scratch, lhs, neg_off, sentinel)?;
+                    Ok(super::DecidableCheck::Not(Box::new(
+                        super::DecidableCheck::IntEq(op),
+                    )))
+                } else if is_subj_len(lhs) && !is_subj_len(rhs) {
+                    let op = self.atom_to_check_operand(scratch, rhs, *offset, sentinel)?;
+                    Ok(super::DecidableCheck::Not(Box::new(
+                        super::DecidableCheck::LenEq(op),
+                    )))
+                } else if is_subj_len(rhs) && !is_subj_len(lhs) {
+                    let neg_off = offset.checked_neg().ok_or(Code::E0364)?;
+                    let op = self.atom_to_check_operand(scratch, lhs, neg_off, sentinel)?;
+                    Ok(super::DecidableCheck::Not(Box::new(
+                        super::DecidableCheck::LenEq(op),
+                    )))
+                } else {
+                    Err(Code::E0364)
+                }
+            }
+            ProofPred::FloatBound {
+                atom: Atom::Val(p),
+                constraint,
+                rhs,
+                negated,
+            } if p == sentinel => {
+                let base = match constraint {
+                    super::dbm::FloatConstraint::Finite => super::DecidableCheck::FloatFinite,
+                    super::dbm::FloatConstraint::NonNaN => super::DecidableCheck::FloatNotNan,
+                    super::dbm::FloatConstraint::NonZero => super::DecidableCheck::Not(Box::new(
+                        super::DecidableCheck::EqLit(Value::F64(0.0_f64.to_bits())),
+                    )),
+                    super::dbm::FloatConstraint::Ge => {
+                        let Some(Atom::KeyConst(KeyConst::F64(bits))) = rhs else {
+                            return Err(Code::E0364);
+                        };
+                        super::DecidableCheck::FloatGe(*bits)
+                    }
+                    super::dbm::FloatConstraint::Gt => {
+                        let Some(Atom::KeyConst(KeyConst::F64(bits))) = rhs else {
+                            return Err(Code::E0364);
+                        };
+                        super::DecidableCheck::FloatGt(*bits)
+                    }
+                    super::dbm::FloatConstraint::Le => {
+                        let Some(Atom::KeyConst(KeyConst::F64(bits))) = rhs else {
+                            return Err(Code::E0364);
+                        };
+                        super::DecidableCheck::FloatLe(*bits)
+                    }
+                    super::dbm::FloatConstraint::Lt => {
+                        let Some(Atom::KeyConst(KeyConst::F64(bits))) = rhs else {
+                            return Err(Code::E0364);
+                        };
+                        super::DecidableCheck::FloatLt(*bits)
+                    }
+                };
+                Ok(if *negated {
+                    super::DecidableCheck::Not(Box::new(base))
+                } else {
+                    base
+                })
+            }
+            _ => Err(Code::E0364),
         }
     }
 
@@ -9026,7 +9486,73 @@ impl Checker<'_> {
                         super::TypeRefinement::SingletonExpr(b) => {
                             unstable = unstable.or_else(|| check_bound(b));
                         }
-                        _ => {}
+                        super::TypeRefinement::ValueUnion(members) => {
+                            for m in members {
+                                if let super::ValueUnionMember::IntRange { lo, hi, .. } = m {
+                                    if let Some(b) = lo {
+                                        unstable = unstable.or_else(|| check_bound(b));
+                                    }
+                                    if let Some(b) = hi {
+                                        unstable = unstable.or_else(|| check_bound(b));
+                                    }
+                                }
+                            }
+                        }
+                        super::TypeRefinement::BoolSingleton { file, pred } => match pred {
+                            super::BoolSingletonPred::Has { container, key } => {
+                                if self.is_unstable_live_binding(container.root) {
+                                    unstable = unstable.or(Some(container.root));
+                                }
+                                let key_span = self.ast(*file).expr(*key).span;
+                                for (_, def_id) in self.hir.references_within(key_span) {
+                                    if self.is_unstable_live_binding(def_id) {
+                                        unstable = unstable.or(Some(def_id));
+                                    }
+                                }
+                            }
+                            super::BoolSingletonPred::Expr(expr_id) => {
+                                let expr_span = self.ast(*file).expr(*expr_id).span;
+                                for (_, def_id) in self.hir.references_within(expr_span) {
+                                    if self.is_unstable_live_binding(def_id) {
+                                        unstable = unstable.or(Some(def_id));
+                                    }
+                                }
+                            }
+                            super::BoolSingletonPred::Named { value_args, .. } => {
+                                for opt in value_args {
+                                    if let Some(ProofAstArg::Expr(e)) = opt {
+                                        let expr_span = self.ast(*file).expr(*e).span;
+                                        for (_, def_id) in self.hir.references_within(expr_span) {
+                                            if self.is_unstable_live_binding(def_id) {
+                                                unstable = unstable.or(Some(def_id));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        super::TypeRefinement::NamedGuard {
+                            file, value_args, ..
+                        } => {
+                            for opt in value_args {
+                                if let Some(ProofAstArg::Expr(e)) = opt {
+                                    let expr_span = self.ast(*file).expr(*e).span;
+                                    for (_, def_id) in self.hir.references_within(expr_span) {
+                                        if self.is_unstable_live_binding(def_id) {
+                                            unstable = unstable.or(Some(def_id));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        super::TypeRefinement::ExprGuard { file, expr, .. } => {
+                            let expr_span = self.ast(*file).expr(*expr).span;
+                            for (_, def_id) in self.hir.references_within(expr_span) {
+                                if self.is_unstable_live_binding(def_id) {
+                                    unstable = unstable.or(Some(def_id));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -9042,21 +9568,5 @@ impl Checker<'_> {
                 ),
             );
         }
-    }
-}
-
-fn lowered_pred_has_non_decidable(pred: &ProofPred<ProofAtom>) -> bool {
-    match pred {
-        ProofPred::DiffLe { lhs, rhs, .. } | ProofPred::DiffNe { lhs, rhs, .. } => {
-            matches!(
-                lhs,
-                Some(ProofAtom::Val(p) | ProofAtom::Len(p)) if p.is_entry
-            ) || matches!(
-                rhs,
-                Some(ProofAtom::Val(p) | ProofAtom::Len(p)) if p.is_entry
-            )
-        }
-        ProofPred::And(ps) | ProofPred::Or(ps) => ps.iter().any(lowered_pred_has_non_decidable),
-        _ => false,
     }
 }

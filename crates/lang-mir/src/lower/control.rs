@@ -1192,8 +1192,41 @@ impl Builder<'_, '_> {
                 }
                 Ok(v)
             }
+            CheckOperand::Place(place, off) => {
+                let mut v = self.read(place.root, span)?;
+                for seg in &place.path {
+                    let key = if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                        self.integer(seg)
+                    } else {
+                        self.string(seg)
+                    };
+                    v = self.runtime("lrt_load", vec![v, key]);
+                }
+                if *off != 0 {
+                    let delta = self.integer(&off.to_string());
+                    v = self.runtime("lrt_int_add", vec![v, delta]);
+                }
+                Ok(v)
+            }
             CheckOperand::LenLocal(id, off) => {
                 let base = self.read(*id, span)?;
+                let mut len = self.runtime("lrt_len", vec![base]);
+                if *off != 0 {
+                    let delta = self.integer(&off.to_string());
+                    len = self.runtime("lrt_int_add", vec![len, delta]);
+                }
+                Ok(len)
+            }
+            CheckOperand::LenPlace(place, off) => {
+                let mut base = self.read(place.root, span)?;
+                for seg in &place.path {
+                    let key = if !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()) {
+                        self.integer(seg)
+                    } else {
+                        self.string(seg)
+                    };
+                    base = self.runtime("lrt_load", vec![base, key]);
+                }
                 let mut len = self.runtime("lrt_len", vec![base]);
                 if *off != 0 {
                     let delta = self.integer(&off.to_string());
@@ -1234,6 +1267,15 @@ impl Builder<'_, '_> {
                     no,
                 });
             }
+            DecidableCheck::IntEq(op) => {
+                let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_equal", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
             DecidableCheck::IntGe(op) => {
                 let rhs = self.eval_check_operand(op, span)?;
                 let cond = self.runtime("lrt_ge", vec![value, rhs]);
@@ -1263,6 +1305,60 @@ impl Builder<'_, '_> {
             }
             DecidableCheck::IntGt(op) => {
                 let rhs = self.eval_check_operand(op, span)?;
+                let cond = self.runtime("lrt_gt", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::FloatNotNan => {
+                let cond = self.runtime("lrt_equal", vec![value, value]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::FloatFinite => {
+                let diff = self.runtime("lrt_int_sub", vec![value, value]);
+                let zero = self.constant(&Value::F64(0.0_f64.to_bits()), span)?;
+                let cond = self.runtime("lrt_equal", vec![diff, zero]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::FloatGe(bits) => {
+                let rhs = self.constant(&Value::F64(*bits), span)?;
+                let cond = self.runtime("lrt_ge", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::FloatLe(bits) => {
+                let rhs = self.constant(&Value::F64(*bits), span)?;
+                let cond = self.runtime("lrt_le", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::FloatLt(bits) => {
+                let rhs = self.constant(&Value::F64(*bits), span)?;
+                let cond = self.runtime("lrt_lt", vec![value, rhs]);
+                self.terminate(Terminator::Branch {
+                    condition: cond,
+                    yes,
+                    no,
+                });
+            }
+            DecidableCheck::FloatGt(bits) => {
+                let rhs = self.constant(&Value::F64(*bits), span)?;
                 let cond = self.runtime("lrt_gt", vec![value, rhs]);
                 self.terminate(Terminator::Branch {
                     condition: cond,

@@ -107,7 +107,40 @@ impl Checker<'_> {
                     Or(Vec::new())
                 }
             }
-            Pattern::Typed { .. } => Or(Vec::new()),
+            Pattern::Typed { pattern, ty } => {
+                let mut local = env.clone();
+                let resolved = self.type_expr(&mut local, *ty);
+                match self.normalize(&resolved) {
+                    Ty::Literal(v) => Constructor(super::render(&v), Vec::new()),
+                    Ty::Refined(_, refs) => {
+                        if let [super::TypeRefinement::ValueUnion(members)] = refs.as_slice()
+                            && members
+                                .iter()
+                                .all(|m| matches!(m, super::ValueUnionMember::Literal(_)))
+                        {
+                            Or(members
+                                .iter()
+                                .filter_map(|m| match m {
+                                    super::ValueUnionMember::Literal(v) => {
+                                        Some(Constructor(super::render(v), Vec::new()))
+                                    }
+                                    _ => None,
+                                })
+                                .collect())
+                        } else {
+                            Constructor(
+                                format!("refined-pattern:{}", id_span(self, env, id)),
+                                Vec::new(),
+                            )
+                        }
+                    }
+                    Ty::Adt(adt) if self.has_type_invariants(adt.definition) => Constructor(
+                        format!("refined-pattern:{}", id_span(self, env, id)),
+                        Vec::new(),
+                    ),
+                    _ => self.pattern_shape(env, *pattern, input),
+                }
+            }
             Pattern::Record { fields, .. } => {
                 if let Ty::Record(known, _) = input {
                     let fields = known
@@ -246,6 +279,60 @@ impl Checker<'_> {
     fn constructors(&mut self, env: &Env, ty: &Ty) -> Option<Vec<(String, Vec<Ty>)>> {
         Some(match ty {
             Ty::Draft(inner) => return self.constructors(env, inner),
+            Ty::Literal(v) => vec![(super::render(v), Vec::new())],
+            Ty::Refined(base, refs) => {
+                for r in refs {
+                    match r {
+                        super::TypeRefinement::ValueUnion(members) => {
+                            let mut out = Vec::new();
+                            let mut all_finite = true;
+                            for m in members {
+                                match m {
+                                    super::ValueUnionMember::Literal(v) => {
+                                        out.push((super::render(v), Vec::new()));
+                                    }
+                                    super::ValueUnionMember::IntRange {
+                                        lo: Some(super::BoundExpr::Const(l)),
+                                        hi: Some(super::BoundExpr::Const(h)),
+                                        inclusive,
+                                    } => {
+                                        let end = if *inclusive { *h } else { h.saturating_sub(1) };
+                                        if end >= *l && end.saturating_sub(*l) <= 64 {
+                                            for n in *l..=end {
+                                                out.push((n.to_string(), Vec::new()));
+                                            }
+                                        } else {
+                                            all_finite = false;
+                                            break;
+                                        }
+                                    }
+                                    _ => {
+                                        all_finite = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if all_finite && !out.is_empty() {
+                                return Some(out);
+                            }
+                        }
+                        super::TypeRefinement::IntRange {
+                            lo: Some(super::BoundExpr::Const(l)),
+                            hi: Some(super::BoundExpr::Const(h)),
+                            inclusive,
+                        } => {
+                            let end = if *inclusive { *h } else { h.saturating_sub(1) };
+                            if end >= *l && end.saturating_sub(*l) <= 64 {
+                                return Some(
+                                    (*l..=end).map(|n| (n.to_string(), Vec::new())).collect(),
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                return self.constructors(env, base);
+            }
             Ty::Never => Vec::new(),
             Ty::Bool => vec![("true".into(), vec![]), ("false".into(), vec![])],
             Ty::Unit => vec![("()".into(), vec![])],

@@ -442,7 +442,10 @@ impl Checker<'_> {
         let ast = self.ast(env.file);
         let span = ast.expr(expr).span;
         if let Some(ty) = self.types.get(&span) {
-            return matches!(self.normalize(ty).erased_base(), Ty::Int);
+            let base = self.normalize(ty).erased_base();
+            if !matches!(base, Ty::Unknown | Ty::Infer(_)) {
+                return matches!(base, Ty::Int);
+            }
         }
         // During pre-typecheck loop abstract interpretation, structurally verify integer type
         // (never treat `f64`, `str`, or unresolved expressions as `int`).
@@ -2431,7 +2434,7 @@ impl Checker<'_> {
     // -------------------------------------------------------------------------
 
     pub(super) fn seed_binding_proofs(
-        &self,
+        &mut self,
         env: &mut Env,
         pattern: PatternId,
         value: Option<ExprId>,
@@ -2442,7 +2445,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn seed_pattern_proofs(
-        &self,
+        &mut self,
         env: &mut Env,
         pattern: PatternId,
         value_expr: ExprId,
@@ -2695,12 +2698,14 @@ impl Checker<'_> {
                 }
             }
             Pattern::Tuple(items) => {
-                if let Expr::Tuple(vals) = &ast.expr(value_expr).value {
-                    for (&pat_i, &val_i) in items.iter().zip(vals.iter()) {
+                let items = items.clone();
+                if let Expr::Tuple(vals) = self.ast(env.file).expr(value_expr).value.clone() {
+                    for (pat_i, val_i) in items.into_iter().zip(vals) {
                         self.seed_pattern_proofs(env, pat_i, val_i);
                     }
                 } else if let Some(base) = self.resolve_place(env, value_expr) {
-                    for (i, &pat_i) in items.iter().enumerate() {
+                    let ast = self.ast(env.file);
+                    for (i, pat_i) in items.into_iter().enumerate() {
                         if let Pattern::Binding(_, name) = &ast.pattern(pat_i).value
                             && let Some(id) = self.resolve(name.span)
                         {
@@ -2743,9 +2748,28 @@ impl Checker<'_> {
                     }
                 }
             }
+            Pattern::Typed { pattern, ty } => {
+                let inner_pat = *pattern;
+                let ty_id = *ty;
+                self.seed_pattern_proofs(env, inner_pat, value_expr);
+                let mut local = env.clone();
+                local.shadow = true;
+                let target_ty = self.type_expr(&mut local, ty_id);
+                let target_norm = self.normalize(&target_ty);
+                if let Pattern::Binding(_, name) = &self.ast(env.file).pattern(inner_pat).value
+                    && let Some(id) = self.resolve(name.span)
+                {
+                    let place = Place::local(id);
+                    self.seed_ty_refinements(env, &place, &target_norm);
+                }
+                if let Some(val_place) = self.resolve_place(env, value_expr) {
+                    self.seed_ty_refinements(env, &val_place, &target_norm);
+                }
+            }
             Pattern::Or(alts) => {
+                let alts = alts.clone();
                 let mut acc: Option<Dbm> = None;
-                for &alt in alts {
+                for alt in alts {
                     let mut branch = env.clone();
                     self.seed_pattern_proofs(&mut branch, alt, value_expr);
                     acc = Some(match acc {
@@ -2763,7 +2787,7 @@ impl Checker<'_> {
 
     /// Negate an unguarded pattern onto `env` for subsequent `match` arms (or `if let ... else`).
     pub(super) fn negate_pattern_proofs(
-        &self,
+        &mut self,
         env: &mut Env,
         pattern: PatternId,
         value_expr: ExprId,
@@ -2906,9 +2930,157 @@ impl Checker<'_> {
                     }
                 }
             }
+            Pattern::Typed { pattern: inner, ty } => {
+                let inner_irrefutable = matches!(
+                    ast.pattern(*inner).value,
+                    Pattern::Wildcard | Pattern::Binding(_, _)
+                );
+                if inner_irrefutable {
+                    let ty_id = *ty;
+                    let mut local = env.clone();
+                    local.shadow = true;
+                    let resolved = self.type_expr(&mut local, ty_id);
+                    let norm = self.normalize(&resolved);
+                    self.negate_ty_refinement_proofs(env, value_expr, &norm);
+                }
+            }
             Pattern::Or(alts) => {
-                for &alt in alts {
+                let alts = alts.clone();
+                for alt in alts {
                     self.negate_pattern_proofs(env, alt, value_expr);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn negate_ty_refinement_proofs(&mut self, env: &mut Env, value_expr: ExprId, norm: &Ty) {
+        match norm {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(p) = self.resolve_place(env, value_expr)
+                    && let Some(c) = n.to_i128()
+                {
+                    env.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
+                }
+            }
+            Ty::Literal(Value::Bool(b)) => {
+                if let Some(p) = self.resolve_place(env, value_expr) {
+                    env.refinements.dbm.add_bool(p, !b);
+                }
+            }
+            Ty::Refined(base, refs) => {
+                if refs.is_empty() {
+                    self.negate_ty_refinement_proofs(env, value_expr, base);
+                    return;
+                }
+                // Only negate single-refinement types directly (negating A && B is !A || !B).
+                if refs.len() == 1
+                    && matches!(
+                        base.as_ref(),
+                        Ty::Int | Ty::F64 | Ty::Bool | Ty::Str | Ty::Bytes | Ty::Array(_)
+                    )
+                    && let Some(r) = refs.first()
+                {
+                    match r {
+                        super::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut scratch = env.refinements.dbm.clone();
+                            let val_atom = self.expr_to_atom(env, &mut scratch, value_expr);
+                            let subj = LinExpr::Pos {
+                                atom: val_atom,
+                                offset: 0,
+                            };
+                            let mut disj = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(p) = LinExpr::compare("<", subj.clone(), lo_lin)
+                            {
+                                disj.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) =
+                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { ">" } else { ">=" },
+                                    subj,
+                                    hi_lin,
+                                )
+                            {
+                                disj.push(p);
+                            }
+                            if !disj.is_empty() {
+                                scratch.assume(&super::dbm::ProofPred::or(disj));
+                                scratch.forget_temps();
+                                env.refinements.dbm = scratch;
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            if let Some(p) = self.resolve_place(env, value_expr) {
+                                let mut scratch = env.refinements.dbm.clone();
+                                let subj = LinExpr::Pos {
+                                    atom: Atom::Len(p),
+                                    offset: 0,
+                                };
+                                let mut disj = Vec::new();
+                                if let Some(lo_b) = lo
+                                    && let Some(lo_lin) =
+                                        self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                    && let Some(pred) = LinExpr::compare("<", subj.clone(), lo_lin)
+                                {
+                                    disj.push(pred);
+                                }
+                                if let Some(hi_b) = hi
+                                    && let Some(hi_lin) =
+                                        self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                    && let Some(pred) = LinExpr::compare(
+                                        if *inclusive { ">" } else { ">=" },
+                                        subj,
+                                        hi_lin,
+                                    )
+                                {
+                                    disj.push(pred);
+                                }
+                                if !disj.is_empty() {
+                                    scratch.assume(&super::dbm::ProofPred::or(disj));
+                                    scratch.forget_temps();
+                                    env.refinements.dbm = scratch;
+                                }
+                            }
+                        }
+                        super::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            ..
+                        } => {
+                            let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                            arg_vals.push(super::proofs::ProofArgVal::Expr(value_expr));
+                            let mut ok = true;
+                            for opt in value_args {
+                                if let Some(v) = self.guard_arg_for_env(env, *file, *opt) {
+                                    arg_vals.push(v);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                let mut scratch = env.refinements.dbm.clone();
+                                if let Ok(Some(pred)) = self.lower_and_instantiate_proof(
+                                    env,
+                                    &mut scratch,
+                                    *tf_id,
+                                    &arg_vals,
+                                ) {
+                                    let neg = pred.negate();
+                                    scratch.assume(&neg);
+                                    scratch.forget_temps();
+                                    env.refinements.dbm = scratch;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
             _ => {}

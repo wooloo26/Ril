@@ -1536,7 +1536,9 @@ impl<'a> Checker<'a> {
             (Ty::Infer(var), _) => self.bind_variable(*var, &b),
             (_, Ty::Infer(var)) => self.bind_variable(*var, &a),
             (Ty::Literal(x), Ty::Literal(y)) => x == y,
-            (Ty::Refined(xb, xr), Ty::Refined(yb, yr)) => self.equiv(env, xb, yb) && xr == yr,
+            (Ty::Refined(xb, xr), Ty::Refined(yb, yr)) => {
+                self.equiv(env, xb, yb) && self.refinements_equiv(xr, yr)
+            }
             (Ty::Literal(_), _) | (_, Ty::Literal(_)) => false,
             (Ty::Refined(..), _) | (_, Ty::Refined(..)) => false,
             (Ty::Param(id), _) => env
@@ -1615,6 +1617,237 @@ impl<'a> Checker<'a> {
             {
                 self.representation(env, adt)
                     .is_some_and(|ty| self.equiv(env, &a, &ty))
+            }
+            _ => false,
+        }
+    }
+
+    fn refinements_equiv(
+        &self,
+        xr: &[super::TypeRefinement],
+        yr: &[super::TypeRefinement],
+    ) -> bool {
+        if xr.len() != yr.len() {
+            return false;
+        }
+        xr.iter().zip(yr).all(|(a, b)| self.refinement_equiv(a, b))
+    }
+
+    fn refinement_equiv(&self, a: &super::TypeRefinement, b: &super::TypeRefinement) -> bool {
+        use super::TypeRefinement;
+        match (a, b) {
+            (
+                TypeRefinement::IntRange {
+                    lo: xlo,
+                    hi: xhi,
+                    inclusive: xinc,
+                },
+                TypeRefinement::IntRange {
+                    lo: ylo,
+                    hi: yhi,
+                    inclusive: yinc,
+                },
+            )
+            | (
+                TypeRefinement::ArrayLen {
+                    lo: xlo,
+                    hi: xhi,
+                    inclusive: xinc,
+                },
+                TypeRefinement::ArrayLen {
+                    lo: ylo,
+                    hi: yhi,
+                    inclusive: yinc,
+                },
+            ) => xlo == ylo && xhi == yhi && xinc == yinc,
+            (TypeRefinement::ValueUnion(xs), TypeRefinement::ValueUnion(ys)) => xs == ys,
+            (TypeRefinement::SingletonExpr(x), TypeRefinement::SingletonExpr(y)) => x == y,
+            (
+                TypeRefinement::BoolSingleton { file: xf, pred: xp },
+                TypeRefinement::BoolSingleton { file: yf, pred: yp },
+            ) => match (xp, yp) {
+                (
+                    super::BoolSingletonPred::Has {
+                        container: xc,
+                        key: xk,
+                    },
+                    super::BoolSingletonPred::Has {
+                        container: yc,
+                        key: yk,
+                    },
+                ) => xc == yc && self.ast_exprs_equiv(*xf, *xk, *yf, *yk),
+                (
+                    super::BoolSingletonPred::Named {
+                        tf_id: xid,
+                        value_args: xargs,
+                    },
+                    super::BoolSingletonPred::Named {
+                        tf_id: yid,
+                        value_args: yargs,
+                    },
+                ) => xid == yid && self.proof_ast_args_equiv(*xf, xargs, *yf, yargs),
+                (super::BoolSingletonPred::Expr(xe), super::BoolSingletonPred::Expr(ye)) => {
+                    self.ast_exprs_equiv(*xf, *xe, *yf, *ye)
+                }
+                _ => false,
+            },
+            (
+                TypeRefinement::NamedGuard {
+                    tf_id: xid,
+                    file: xf,
+                    value_args: xargs,
+                    ..
+                },
+                TypeRefinement::NamedGuard {
+                    tf_id: yid,
+                    file: yf,
+                    value_args: yargs,
+                    ..
+                },
+            ) => xid == yid && self.proof_ast_args_equiv(*xf, xargs, *yf, yargs),
+            (
+                TypeRefinement::ExprGuard {
+                    file: xf, expr: xe, ..
+                },
+                TypeRefinement::ExprGuard {
+                    file: yf, expr: ye, ..
+                },
+            ) => self.ast_exprs_equiv(*xf, *xe, *yf, *ye),
+            _ => false,
+        }
+    }
+
+    fn proof_ast_args_equiv(
+        &self,
+        xf: lang_source::span::FileId,
+        xargs: &[Option<super::ProofAstArg>],
+        yf: lang_source::span::FileId,
+        yargs: &[Option<super::ProofAstArg>],
+    ) -> bool {
+        if xargs.len() != yargs.len() {
+            return false;
+        }
+        xargs.iter().zip(yargs).all(|(xa, ya)| match (xa, ya) {
+            (None, None) => true,
+            (Some(super::ProofAstArg::TypeFnRef(xi)), Some(super::ProofAstArg::TypeFnRef(yi))) => {
+                xi == yi
+            }
+            (Some(super::ProofAstArg::Expr(xe)), Some(super::ProofAstArg::Expr(ye))) => {
+                self.ast_exprs_equiv(xf, *xe, yf, *ye)
+            }
+            _ => false,
+        })
+    }
+
+    fn ast_exprs_equiv(
+        &self,
+        xf: lang_source::span::FileId,
+        xe: lang_syntax::syntax::ExprId,
+        yf: lang_source::span::FileId,
+        ye: lang_syntax::syntax::ExprId,
+    ) -> bool {
+        use lang_syntax::syntax::Expr;
+        if xf == yf && xe == ye {
+            return true;
+        }
+        let xnode = self.ast(xf).expr(xe);
+        let ynode = self.ast(yf).expr(ye);
+        match (&xnode.value, &ynode.value) {
+            (Expr::Literal(xl), Expr::Literal(yl)) => {
+                super::literal(xl).ok() == super::literal(yl).ok()
+            }
+            (Expr::Unit, Expr::Unit) => true,
+            (Expr::Path(xp), Expr::Path(yp)) => {
+                self.resolve(xp.span) == self.resolve(yp.span) && self.resolve(xp.span).is_some()
+            }
+            (Expr::Unary { op: xo, value: xv }, Expr::Unary { op: yo, value: yv }) => {
+                xo.value == yo.value && self.ast_exprs_equiv(xf, *xv, yf, *yv)
+            }
+            (
+                Expr::Binary {
+                    op: xo,
+                    left: xl,
+                    right: xr,
+                },
+                Expr::Binary {
+                    op: yo,
+                    left: yl,
+                    right: yr,
+                },
+            ) => {
+                xo.value == yo.value
+                    && self.ast_exprs_equiv(xf, *xl, yf, *yl)
+                    && self.ast_exprs_equiv(xf, *xr, yf, *yr)
+            }
+            (
+                Expr::Range {
+                    start: xs,
+                    end: xe2,
+                    inclusive: xi,
+                },
+                Expr::Range {
+                    start: ys,
+                    end: ye2,
+                    inclusive: yi,
+                },
+            ) => {
+                xi == yi
+                    && match (xs, ys) {
+                        (Some(a), Some(b)) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                    && match (xe2, ye2) {
+                        (Some(a), Some(b)) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
+            (
+                Expr::Call {
+                    callee: xc,
+                    args: xa,
+                },
+                Expr::Call {
+                    callee: yc,
+                    args: ya,
+                },
+            ) => {
+                xa.len() == ya.len()
+                    && self.ast_exprs_equiv(xf, *xc, yf, *yc)
+                    && xa.iter().zip(ya).all(|(a, b)| {
+                        a.mode == b.mode && self.ast_exprs_equiv(xf, a.value, yf, b.value)
+                    })
+            }
+            (
+                Expr::Member {
+                    base: xb,
+                    member: xm,
+                    safe: xs,
+                },
+                Expr::Member {
+                    base: yb,
+                    member: ym,
+                    safe: ys,
+                },
+            ) => {
+                xs == ys
+                    && self.ast_exprs_equiv(xf, *xb, yf, *yb)
+                    && match (xm, ym) {
+                        (
+                            lang_syntax::syntax::Member::Name(a),
+                            lang_syntax::syntax::Member::Name(b),
+                        )
+                        | (
+                            lang_syntax::syntax::Member::Index(a),
+                            lang_syntax::syntax::Member::Index(b),
+                        ) => a.value == b.value,
+                        (
+                            lang_syntax::syntax::Member::Computed(a),
+                            lang_syntax::syntax::Member::Computed(b),
+                        ) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        _ => false,
+                    }
             }
             _ => false,
         }

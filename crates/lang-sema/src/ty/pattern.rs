@@ -2406,13 +2406,93 @@ impl Checker<'_> {
         }
     }
 
-    fn eval_value_matches_ty(&mut self, _env: &Env, value: &Value, target: &Ty) -> bool {
+    fn eval_bound_const(&mut self, env: &Env, bound: &super::BoundExpr) -> Option<i128> {
+        use num_traits::ToPrimitive;
+        let lookup_val = |id: lang_hir::DefinitionId| -> Option<Value> {
+            match env.generics.get(&id) {
+                Some(GenericValue::Data(v)) => Some(v.clone()),
+                _ => self.static_constant_value(id).cloned(),
+            }
+        };
+        match bound {
+            super::BoundExpr::Const(c) => Some(*c),
+            super::BoundExpr::Place(p, off) if p.path.is_empty() => {
+                if let Value::Int(n) = lookup_val(p.root)? {
+                    n.to_i128()?.checked_add(*off)
+                } else {
+                    None
+                }
+            }
+            super::BoundExpr::Len(p, off) if p.path.is_empty() => {
+                let len = match lookup_val(p.root)? {
+                    Value::Array(items) => items.len() as i128,
+                    Value::Str(s) => s.len() as i128,
+                    Value::Bytes(b) => b.len() as i128,
+                    Value::Map(m) => m.len() as i128,
+                    _ => return None,
+                };
+                len.checked_add(*off)
+            }
+            super::BoundExpr::Expr(file, expr) => {
+                let mut eval_env = env.clone();
+                eval_env.file = *file;
+                eval_env.phase = super::check::Phase::MetaValue;
+                if let Some(Value::Int(n)) = self.eval_root(&eval_env, *expr, true) {
+                    n.to_i128()
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn eval_value_matches_ty(&mut self, env: &Env, value: &Value, target: &Ty) -> bool {
         use num_traits::ToPrimitive;
         let norm = self.normalize(target);
         match &norm {
             Ty::Literal(expected) => value == expected,
+            Ty::Adt(adt)
+                if matches!(adt.kind, super::AdtKind::Nominal | super::AdtKind::Opaque) =>
+            {
+                if let Some(rep) = self.representation(env, adt)
+                    && !self.eval_value_matches_ty(env, value, &rep)
+                {
+                    return false;
+                }
+                let def = self.hir.definition(adt.definition);
+                if let Some(stmt) = def.stmt {
+                    let def_file = def.name.span.file;
+                    let guards = match &self.ast(def_file).stmt(stmt).value.kind {
+                        lang_syntax::syntax::StmtKind::Type(decl) => decl.guards.clone(),
+                        _ => Vec::new(),
+                    };
+                    for g in &guards {
+                        if let Some(tf_id) = self.hir.resolve_static_proof_guard(g) {
+                            let angle_args = g
+                                .segments
+                                .last()
+                                .map(|s| s.arguments.as_slice())
+                                .unwrap_or(&[]);
+                            let value_args = self
+                                .extract_static_proof_angle_args(def_file, tf_id, angle_args)
+                                .unwrap_or_default();
+                            if !self.eval_named_guard_on_value(
+                                env,
+                                tf_id,
+                                def_file,
+                                &value_args,
+                                value,
+                            ) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
             Ty::Refined(base, refs) => {
-                if !self.eval_value_matches_ty(_env, value, base) {
+                if !self.eval_value_matches_ty(env, value, base) {
                     return false;
                 }
                 for r in refs {
@@ -2420,19 +2500,57 @@ impl Checker<'_> {
                         super::TypeRefinement::IntRange { lo, hi, inclusive } => {
                             let Value::Int(n) = value else { return false };
                             let Some(v) = n.to_i128() else { return false };
-                            if let Some(super::BoundExpr::Const(l)) = lo
-                                && v < *l
+                            if let Some(lo_b) = lo
+                                && let Some(l) = self.eval_bound_const(env, lo_b)
+                                && v < l
                             {
                                 return false;
                             }
-                            if let Some(super::BoundExpr::Const(h)) = hi {
+                            if let Some(hi_b) = hi
+                                && let Some(h) = self.eval_bound_const(env, hi_b)
+                            {
                                 if *inclusive {
-                                    if v > *h {
+                                    if v > h {
                                         return false;
                                     }
-                                } else if v >= *h {
+                                } else if v >= h {
                                     return false;
                                 }
+                            }
+                        }
+                        super::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            let len = match value {
+                                Value::Array(items) => items.len() as i128,
+                                Value::Str(s) => s.len() as i128,
+                                Value::Bytes(b) => b.len() as i128,
+                                Value::Map(m) => m.len() as i128,
+                                _ => return false,
+                            };
+                            if let Some(lo_b) = lo
+                                && let Some(l) = self.eval_bound_const(env, lo_b)
+                                && len < l
+                            {
+                                return false;
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(h) = self.eval_bound_const(env, hi_b)
+                            {
+                                if *inclusive {
+                                    if len > h {
+                                        return false;
+                                    }
+                                } else if len >= h {
+                                    return false;
+                                }
+                            }
+                        }
+                        super::TypeRefinement::SingletonExpr(bound) => {
+                            let Value::Int(n) = value else { return false };
+                            let Some(v) = n.to_i128() else { return false };
+                            if let Some(c) = self.eval_bound_const(env, bound)
+                                && v != c
+                            {
+                                return false;
                             }
                         }
                         super::TypeRefinement::ValueUnion(members) => {
@@ -2442,20 +2560,18 @@ impl Checker<'_> {
                                     let Value::Int(n) = value else { return false };
                                     let Some(v) = n.to_i128() else { return false };
                                     let lo_ok = match lo {
-                                        Some(super::BoundExpr::Const(l)) => v >= *l,
-                                        None => true,
-                                        _ => false,
-                                    };
-                                    let hi_ok = match hi {
-                                        Some(super::BoundExpr::Const(h)) => {
-                                            if *inclusive {
-                                                v <= *h
-                                            } else {
-                                                v < *h
-                                            }
+                                        Some(lo_b) => {
+                                            self.eval_bound_const(env, lo_b).is_some_and(|l| v >= l)
                                         }
                                         None => true,
-                                        _ => false,
+                                    };
+                                    let hi_ok = match hi {
+                                        Some(hi_b) => {
+                                            self.eval_bound_const(env, hi_b).is_some_and(|h| {
+                                                if *inclusive { v <= h } else { v < h }
+                                            })
+                                        }
+                                        None => true,
                                     };
                                     lo_ok && hi_ok
                                 }
@@ -2464,6 +2580,16 @@ impl Checker<'_> {
                                 return false;
                             }
                         }
+                        super::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            ..
+                        } if !self
+                            .eval_named_guard_on_value(env, *tf_id, *file, value_args, value) =>
+                        {
+                            return false;
+                        }
                         _ => {}
                     }
                 }
@@ -2471,5 +2597,39 @@ impl Checker<'_> {
             }
             _ => true,
         }
+    }
+
+    fn eval_named_guard_on_value(
+        &mut self,
+        env: &Env,
+        tf_id: lang_hir::DefinitionId,
+        file: lang_source::span::FileId,
+        value_args: &[Option<super::ProofAstArg>],
+        subject: &Value,
+    ) -> bool {
+        let mut args = Vec::with_capacity(1 + value_args.len());
+        args.push(subject.clone());
+        let mut eval_env = env.clone();
+        eval_env.file = file;
+        eval_env.phase = super::check::Phase::MetaValue;
+        for opt in value_args {
+            match opt {
+                Some(super::ProofAstArg::Expr(e)) => {
+                    let Some(v) = self.eval_root(&eval_env, *e, true) else {
+                        return false;
+                    };
+                    args.push(v);
+                }
+                Some(super::ProofAstArg::TypeFnRef(id)) => {
+                    args.push(Value::TypeFnRef(*id));
+                }
+                None => args.push(Value::Int(0.into())),
+            }
+        }
+        let span = self.hir.definition(tf_id).name.span;
+        let prev_diags = self.diagnostics.len();
+        let ok = self.eval_type_fn_const(env, tf_id, args, span, span, "", Code::E0323);
+        self.diagnostics.truncate(prev_diags);
+        ok
     }
 }
