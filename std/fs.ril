@@ -353,26 +353,24 @@ pub fn with_memory<
                 } else {
                     String::strip_prefix(k, prefix)
                 }
-                if let Some(rest) = rel {
-                    if rest != "" {
-                        match String::split_once(rest, "/") {
-                            Some((dir_name, _)) -> {
-                                if !Set::contains(ref seen, dir_name) {
-                                    Set::insert(mut seen, dir_name)
-                                    Array::push(
-                                        mut entries,
-                                        DirEntry.{ name: dir_name, kind: FileKind::Dir },
-                                    )
-                                }
+                if let Some(rest) = rel && rest != "" {
+                    match String::split_once(rest, "/") {
+                        Some((dir_name, _)) -> {
+                            if !in(dir_name, seen) {
+                                Set::insert(mut seen, dir_name)
+                                Array::push(
+                                    mut entries,
+                                    DirEntry.{ name: dir_name, kind: FileKind::Dir },
+                                )
                             }
-                            None -> {
-                                if !Set::contains(ref seen, rest) {
-                                    Set::insert(mut seen, rest)
-                                    Array::push(
-                                        mut entries,
-                                        DirEntry.{ name: rest, kind: FileKind::File },
-                                    )
-                                }
+                        }
+                        None -> {
+                            if !in(rest, seen) {
+                                Set::insert(mut seen, rest)
+                                Array::push(
+                                    mut entries,
+                                    DirEntry.{ name: rest, kind: FileKind::File },
+                                )
                             }
                         }
                     }

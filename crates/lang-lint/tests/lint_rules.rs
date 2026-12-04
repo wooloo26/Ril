@@ -1347,3 +1347,403 @@ fn effects_opt_in_lints_cover_ambient_io_mixed_computation_too_many_effects_and_
     );
     Ok(())
 }
+
+fn apply_safe_fixes(src: &str, report: &lang_lint::LintReport) -> String {
+    let mut edits: Vec<(usize, usize, String)> = report
+        .diagnostics
+        .iter()
+        .flat_map(|d| d.fixes.iter())
+        .filter(|f| f.safety == lang_source::fix::FixSafety::Safe)
+        .flat_map(|f| f.edits.iter())
+        .map(|e| (e.span.start, e.span.end, e.replacement.clone()))
+        .collect();
+    edits.sort_by_key(|b| std::cmp::Reverse(b.0));
+    let mut out = src.to_owned();
+    for (start, end, repl) in edits {
+        out.replace_range(start..end, &repl);
+    }
+    out
+}
+
+#[test]
+fn deep_nesting_reports_once_per_offending_subtree_with_peak_depth() -> Result<(), String> {
+    let src = concat!(
+        "pub fn deeply_nested(a: bool, b: bool, c: bool, d: bool, e: bool, f: bool) -> int {\n",
+        "    if a {\n",
+        "        if b {\n",
+        "            if c {\n",
+        "                if d {\n",
+        "                    if e {\n",
+        "                        if f {\n",
+        "                            return 1\n",
+        "                        }\n",
+        "                    }\n",
+        "                }\n",
+        "            }\n",
+        "        }\n",
+        "    }\n",
+        "    0\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let deep: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "deep_nesting")
+        .collect();
+    assert_eq!(
+        deep.len(),
+        1,
+        "deep_nesting must not cascade inside the same offending subtree: {deep:?}"
+    );
+    assert!(
+        deep[0].message.contains("depth 5 exceeds max 4")
+            && deep[0].message.contains("peak depth 6"),
+        "expected depth 5 + peak depth 6 message, got: {}",
+        deep[0].message
+    );
+    Ok(())
+}
+
+#[test]
+fn redundant_else_after_diverge_fires_fixes_and_exempts_recur_tail() -> Result<(), String> {
+    let src = concat!(
+        "pub fn early(x: int) -> int {\n",
+        "    if x < 0 {\n",
+        "        return 0\n",
+        "    } else {\n",
+        "        let y = x + 1\n",
+        "        y * 2\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn sum_to(n: int) -> int {\n",
+        "    recur 0 as i, 0 as acc {\n",
+        "        if i < n {\n",
+        "            recur(i + 1, acc + i)\n",
+        "        } else {\n",
+        "            acc\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn collision_no_safe_fix(x: int) -> int {\n",
+        "    let y = 10\n",
+        "    if x < 0 {\n",
+        "        return y\n",
+        "    } else {\n",
+        "        let y = x + 1\n",
+        "        y\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_else_after_diverge")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected early + collision_no_safe_fix (exempting sum_to recur tail), got: {hits:?}"
+    );
+    assert_eq!(hits[0].fixes.len(), 1, "first finding should have Safe fix");
+    assert_eq!(hits[0].fixes[0].safety, lang_source::fix::FixSafety::Safe);
+    assert!(
+        hits[1].fixes.is_empty(),
+        "E0203 same-scope binding collision must skip Safe fix: {:?}",
+        hits[1].fixes
+    );
+    // Applying the safe fix produces valid, warning-free code for `early`.
+    let fixed = apply_safe_fixes(src, &report);
+    let recheck = run(&fixed, &LintConfig::default())?;
+    let remaining: Vec<_> = recheck
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_else_after_diverge")
+        .collect();
+    assert_eq!(remaining.len(), 1, "only collision case should remain");
+    Ok(())
+}
+
+#[test]
+fn invert_if_to_early_exit_respects_f64_nan_safety() -> Result<(), String> {
+    let src = concat!(
+        "pub fn int_branch(x: int) -> int {\n",
+        "    if x > 0 {\n",
+        "        let a = x + 1\n",
+        "        let b = a * 2\n",
+        "        let c = b + 3\n",
+        "        let d = c * 4\n",
+        "        let e = d + 5\n",
+        "        e\n",
+        "    } else {\n",
+        "        return 0\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn float_branch(x: f64) -> f64 {\n",
+        "    if x > 0.0 {\n",
+        "        let a = x + 1.0\n",
+        "        let b = a * 2.0\n",
+        "        let c = b + 3.0\n",
+        "        let d = c * 4.0\n",
+        "        let e = d + 5.0\n",
+        "        e\n",
+        "    } else {\n",
+        "        return 0.0\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "invert_if_to_early_exit")
+        .collect();
+    assert_eq!(hits.len(), 2, "got: {hits:?}");
+    assert_eq!(hits[0].fixes.len(), 1);
+    assert_eq!(hits[0].fixes[0].safety, lang_source::fix::FixSafety::Safe);
+    assert!(
+        hits[0].fixes[0].edits[0].replacement.contains("if x <= 0"),
+        "int comparison should flip to <=: {}",
+        hits[0].fixes[0].edits[0].replacement
+    );
+    assert_eq!(hits[1].fixes.len(), 1);
+    assert_eq!(
+        hits[1].fixes[0].safety,
+        lang_source::fix::FixSafety::Assist,
+        "f64 comparison must NOT flip operator due to NaN semantics"
+    );
+    assert!(
+        hits[1].fixes[0].edits[0]
+            .replacement
+            .contains("if !(x > 0.0)"),
+        "f64 assist fix must use !(x > 0.0), got: {}",
+        hits[1].fixes[0].edits[0].replacement
+    );
+    Ok(())
+}
+
+#[test]
+fn prefer_let_else_handles_recur_tail_and_collapsible_if_let() -> Result<(), String> {
+    let src = concat!(
+        "pub fn loop_opt(opt: ?int) -> int {\n",
+        "    recur 0 as acc {\n",
+        "        if let Some(x) = opt {\n",
+        "            if acc < 10 {\n",
+        "                recur(acc + x)\n",
+        "            }\n",
+        "            acc\n",
+        "        } else {\n",
+        "            return acc\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn chain_it(a: bool, opt: ?int) -> int {\n",
+        "    var res = 0\n",
+        "    if a {\n",
+        "        if let Some(v) = opt {\n",
+        "            res = v\n",
+        "        }\n",
+        "    }\n",
+        "    res\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let let_else: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "prefer_let_else")
+        .collect();
+    assert_eq!(
+        let_else.len(),
+        1,
+        "expected prefer_let_else on recur tail: {let_else:?}"
+    );
+    assert_eq!(let_else[0].fixes.len(), 1);
+    assert_eq!(
+        let_else[0].fixes[0].safety,
+        lang_source::fix::FixSafety::Safe
+    );
+
+    let c_if_let: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "collapsible_if_let")
+        .collect();
+    assert_eq!(
+        c_if_let.len(),
+        1,
+        "expected collapsible_if_let: {c_if_let:?}"
+    );
+    assert_eq!(c_if_let[0].fixes.len(), 1);
+    assert_eq!(
+        c_if_let[0].fixes[0].safety,
+        lang_source::fix::FixSafety::Safe
+    );
+    assert!(
+        c_if_let[0].fixes[0].edits[0]
+            .replacement
+            .contains("if a && let Some(v) = opt"),
+        "unexpected fix: {}",
+        c_if_let[0].fixes[0].edits[0].replacement
+    );
+    Ok(())
+}
+
+#[test]
+fn prefer_in_range_and_contains_and_redundant_bounds_check_and_manual_result_combinator()
+-> Result<(), String> {
+    let src = concat!(
+        "use std/set\n",
+        "use std/map\n",
+        "pub fn checks(x: int, n: int, s: Set<int>, m: Map<str, int>) -> bool {\n",
+        "    let r1 = x >= 0 && x < n\n",
+        "    let r2 = x >= 1 && x <= 10\n",
+        "    let c1 = Set::contains(ref s, x)\n",
+        "    let c2 = Map::contains(ref m, \"k\")\n",
+        "    r1 && r2 && c1 && c2\n",
+        "}\n",
+        "\n",
+        "pub fn proved_check(n |> Nat) -> int {\n",
+        "    let m = n * 2\n",
+        "    if m >= 0 {\n",
+        "        m\n",
+        "    } else {\n",
+        "        0\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn map_res(r: !<int, str>) -> !<int, str> {\n",
+        "    match r {\n",
+        "        Ok(v) -> Ok(v + 1)\n",
+        "        Err(e) -> Err(e)\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let rules_of = |name: &str| {
+        report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rules_of("prefer_in_range").len(), 2);
+    assert_eq!(rules_of("prefer_in_contains").len(), 2);
+    assert_eq!(rules_of("redundant_bounds_check").len(), 1);
+    assert_eq!(rules_of("manual_result_combinator").len(), 1);
+    assert_eq!(
+        rules_of("manual_result_combinator")[0].fixes[0].safety,
+        lang_source::fix::FixSafety::Assist
+    );
+
+    let fixed = apply_safe_fixes(src, &report);
+    assert!(fixed.contains("in(x, 0..n)"), "got:\n{fixed}");
+    assert!(fixed.contains("in(x, 1..=10)"), "got:\n{fixed}");
+    assert!(fixed.contains("in(x, s)"), "got:\n{fixed}");
+    assert!(fixed.contains("in(\"k\", m)"), "got:\n{fixed}");
+    Ok(())
+}
+
+#[test]
+fn string_concat_in_loop_detects_recur_accumulator_and_recommends_builder() -> Result<(), String> {
+    let src = concat!(
+        "pub fn join_n(n: int) -> str {\n",
+        "    recur 0 as i, \"\" as acc {\n",
+        "        if i < n {\n",
+        "            recur(i + 1, \"{acc}a\")\n",
+        "        } else {\n",
+        "            acc\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "string_concat_in_loop")
+        .collect();
+    assert_eq!(hits.len(), 1, "expected recur string concat hit: {hits:?}");
+    assert!(
+        hits[0]
+            .help
+            .iter()
+            .any(|h| h.contains("String::builder()") && h.contains("String::push_str")),
+        "help should mention String::builder()/String::push_str, got: {:?}",
+        hits[0].help
+    );
+    Ok(())
+}
+
+#[test]
+fn pedantic_rules_fire_only_when_enabled_with_compact_notes() -> Result<(), String> {
+    let mut long_arm = String::from("pub fn big(a: ?int, b: ?int, c: bool) -> int {\n");
+    long_arm.push_str("    let pair = match a {\n");
+    long_arm.push_str("        Some(x) -> match b {\n");
+    long_arm.push_str("            Some(y) -> x + y\n");
+    long_arm.push_str("            None -> x\n");
+    long_arm.push_str("        }\n");
+    long_arm.push_str("        None -> 0\n");
+    long_arm.push_str("    }\n");
+    long_arm.push_str("    match a {\n");
+    long_arm.push_str("        Some(v) -> {\n");
+    for idx in 0..32 {
+        long_arm.push_str(&format!("            let t{idx} = v + {idx}\n"));
+    }
+    long_arm.push_str("            if c && (pair > 0 || v > 1) {\n");
+    long_arm.push_str("                t31 + pair\n");
+    long_arm.push_str("            } else {\n");
+    long_arm.push_str("                t0\n");
+    long_arm.push_str("            }\n");
+    long_arm.push_str("        }\n");
+    long_arm.push_str("        None -> pair\n");
+    long_arm.push_str("    }\n");
+    long_arm.push_str("}\n");
+
+    // Off by default.
+    let default_rep = run(&long_arm, &LintConfig::default())?;
+    assert!(
+        !default_rep.diagnostics.iter().any(|d| matches!(
+            d.rule.as_str(),
+            "large_match_arm" | "nested_match_to_tuple" | "cognitive_complexity"
+        )),
+        "pedantic rules must be Allow by default"
+    );
+
+    // Enabled via CliTarget::Pedantic with low cognitive complexity threshold.
+    let mut cfg = LintConfig::default();
+    cfg.cli_overrides
+        .push(LintConfig::parse_cli_override(LintLevel::Warn, "pedantic")?);
+    cfg.options.max_cognitive_complexity = 3;
+    let strict_rep = run(&long_arm, &cfg)?;
+    let has = |r: &str| strict_rep.diagnostics.iter().any(|d| d.rule == r);
+    assert!(has("large_match_arm"), "expected large_match_arm");
+    assert!(
+        has("nested_match_to_tuple"),
+        "expected nested_match_to_tuple"
+    );
+    let cc = strict_rep
+        .diagnostics
+        .iter()
+        .find(|d| d.rule == "cognitive_complexity")
+        .expect("expected cognitive_complexity");
+    assert!(!cc.notes.is_empty(), "expected Top-3 hotspot notes");
+    let mut sm = lang_source::span::SourceMap::default();
+    let _ = sm.add_with_id(
+        FileId(1),
+        PathBuf::from("pkg/test.ril"),
+        long_arm.as_bytes(),
+    );
+    let compact = cc.to_compact_line(&sm);
+    assert!(
+        compact.contains("warn[cognitive_complexity]")
+            && compact.contains("| note: hotspot at line"),
+        "unexpected compact line: {compact}"
+    );
+    Ok(())
+}

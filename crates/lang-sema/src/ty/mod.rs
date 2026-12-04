@@ -811,6 +811,7 @@ pub struct TypedProgram {
     pub narrowings: HashMap<Span, usize>,
     pub proved_ops: HashSet<Span>,
     pub proved_checked_ops: HashSet<Span>,
+    pub proved_conditions: HashMap<Span, bool>,
     pub proved_terminating_loops: HashSet<Span>,
     pub zero_jump_loops: HashSet<Span>,
     pub recur_varying_outer: HashMap<Span, HashSet<Span>>,

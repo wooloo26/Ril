@@ -35,6 +35,7 @@ enum IrFormat {
 #[derive(Clone, Copy, ValueEnum)]
 enum MessageFormat {
     Human,
+    Compact,
     Json,
 }
 
@@ -113,12 +114,14 @@ enum Action {
         unit: Option<Unit>,
         #[arg(long, value_name = "TOML")]
         config: Option<PathBuf>,
-        #[arg(long = "allow", value_name = "RULE|CATEGORY|all")]
+        #[arg(long = "allow", value_name = "RULE|CATEGORY|pedantic|all")]
         allow: Vec<String>,
-        #[arg(long = "warn", value_name = "RULE|CATEGORY|all")]
+        #[arg(long = "warn", value_name = "RULE|CATEGORY|pedantic|all")]
         warn: Vec<String>,
-        #[arg(long = "deny", value_name = "RULE|CATEGORY|warnings|all")]
+        #[arg(long = "deny", value_name = "RULE|CATEGORY|pedantic|warnings|all")]
         deny: Vec<String>,
+        #[arg(long)]
+        strict: bool,
         #[arg(long, value_enum, default_value = "human")]
         message_format: MessageFormat,
         #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
@@ -152,12 +155,14 @@ enum Action {
         fmt: bool,
         #[arg(long, value_name = "TOML")]
         config: Option<PathBuf>,
-        #[arg(long = "allow", value_name = "RULE|CATEGORY|all")]
+        #[arg(long = "allow", value_name = "RULE|CATEGORY|pedantic|all")]
         allow: Vec<String>,
-        #[arg(long = "warn", value_name = "RULE|CATEGORY|all")]
+        #[arg(long = "warn", value_name = "RULE|CATEGORY|pedantic|all")]
         warn: Vec<String>,
-        #[arg(long = "deny", value_name = "RULE|CATEGORY|warnings|all")]
+        #[arg(long = "deny", value_name = "RULE|CATEGORY|pedantic|warnings|all")]
         deny: Vec<String>,
+        #[arg(long)]
+        strict: bool,
         #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
         incremental: Option<PathBuf>,
         #[arg(long, value_enum, default_value = "human")]
@@ -373,6 +378,14 @@ fn run(
                                 )
                                 .map_err(|err| err.to_string())?;
                         }
+                        MessageFormat::Compact => {
+                            writeln!(
+                                std::io::stderr().lock(),
+                                "{}",
+                                diagnostic.to_compact_line(&checked.sources)
+                            )
+                            .map_err(|err| err.to_string())?;
+                        }
                         MessageFormat::Json => {
                             writeln!(
                                 std::io::stdout().lock(),
@@ -510,7 +523,9 @@ fn run(
                         if (check || diff) && formatted != original {
                             if check {
                                 match message_format {
-                                    MessageFormat::Human => eprintln!("would reformat <stdin>"),
+                                    MessageFormat::Human | MessageFormat::Compact => {
+                                        eprintln!("would reformat <stdin>");
+                                    }
                                     MessageFormat::Json => {
                                         println!(
                                             "{{\"kind\":\"unformatted\",\"path\":\"<stdin>\"}}"
@@ -600,7 +615,7 @@ fn run(
                         needs_formatting = true;
                     } else if check {
                         match message_format {
-                            MessageFormat::Human => {
+                            MessageFormat::Human | MessageFormat::Compact => {
                                 eprintln!("would reformat {}", path.display());
                             }
                             MessageFormat::Json => {
@@ -630,6 +645,7 @@ fn run(
             allow: _,
             warn: _,
             deny: _,
+            strict,
             message_format,
             incremental,
             list_rules,
@@ -638,18 +654,27 @@ fn run(
             if list_rules {
                 for desc in lang_lint::ALL_LINTS {
                     let fix_tag = desc.fix_safety.map_or("none", |s| s.as_str());
+                    let pedantic_tag = if desc.is_pedantic { " [pedantic]" } else { "" };
                     println!(
-                        "{:<30} {:<12} {:<6} fix={:<6} {}",
+                        "{:<34} {:<12} {:<6} fix={:<6} {}{}",
                         desc.id,
                         desc.category.as_str(),
                         desc.default_level.as_str(),
                         fix_tag,
-                        desc.summary
+                        desc.summary,
+                        pedantic_tag
                     );
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let mut parsed_overrides = Vec::with_capacity(lint_cli_overrides.len());
+            let mut parsed_overrides =
+                Vec::with_capacity(lint_cli_overrides.len() + usize::from(strict));
+            if strict {
+                parsed_overrides.push(lang_lint::CliOverride {
+                    level: lang_lint::LintLevel::Warn,
+                    target: lang_lint::CliTarget::Pedantic,
+                });
+            }
             for (level, raw) in lint_cli_overrides {
                 match lang_lint::LintConfig::parse_cli_override(level, &raw) {
                     Ok(ov) => parsed_overrides.push(ov),
@@ -749,6 +774,12 @@ fn run(
                                 std::io::stderr().lock(),
                             )
                             .map_err(|e| e.to_string())?,
+                        MessageFormat::Compact => writeln!(
+                            std::io::stderr().lock(),
+                            "{}",
+                            diag.to_compact_line(&linted.partial.sources)
+                        )
+                        .map_err(|e| e.to_string())?,
                         MessageFormat::Json => writeln!(
                             std::io::stdout().lock(),
                             "{}",
@@ -771,6 +802,14 @@ fn run(
                                 &linted.partial.sources,
                                 use_color,
                                 std::io::stderr().lock(),
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
+                        MessageFormat::Compact => {
+                            writeln!(
+                                std::io::stderr().lock(),
+                                "{}",
+                                diag.to_compact_line(&linted.partial.sources)
                             )
                             .map_err(|e| e.to_string())?;
                         }
@@ -844,10 +883,18 @@ fn run(
             allow: _,
             warn: _,
             deny: _,
+            strict,
             incremental,
             message_format,
         } => {
-            let mut parsed_overrides = Vec::with_capacity(lint_cli_overrides.len());
+            let mut parsed_overrides =
+                Vec::with_capacity(lint_cli_overrides.len() + usize::from(strict));
+            if strict {
+                parsed_overrides.push(lang_lint::CliOverride {
+                    level: lang_lint::LintLevel::Warn,
+                    target: lang_lint::CliTarget::Pedantic,
+                });
+            }
             for (level, raw) in lint_cli_overrides {
                 match lang_lint::LintConfig::parse_cli_override(level, &raw) {
                     Ok(ov) => parsed_overrides.push(ov),
@@ -934,7 +981,7 @@ fn run(
                         let json = serde_json::to_string(&report).map_err(|e| e.to_string())?;
                         println!("{json}");
                     }
-                    MessageFormat::Human => {
+                    MessageFormat::Human | MessageFormat::Compact => {
                         if !report.syntax_errors.is_empty() {
                             eprintln!("ril fix refused: fix syntax errors first");
                             for err in &report.syntax_errors {
@@ -1368,6 +1415,12 @@ fn render_diagnostic(
         MessageFormat::Human => diagnostic
             .render_with_color(sources, use_color, std::io::stderr().lock())
             .map_err(|err| err.to_string()),
+        MessageFormat::Compact => writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            diagnostic.to_compact_line(sources)
+        )
+        .map_err(|err| err.to_string()),
         MessageFormat::Json => writeln!(
             std::io::stdout().lock(),
             "{}",

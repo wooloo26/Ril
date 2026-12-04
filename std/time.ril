@@ -43,9 +43,7 @@ pub fn sleep_ms(ms |> Nat) @Sleep -> () {
 -- Blocks the current thread for at least `secs` seconds (`@Time::Sleep`).
 pub fn sleep_secs(secs |> Nat) @Sleep -> () {
     let ms = secs * 1000
-    if ms >= 0 {
-        Sleep::sleep_ms(ms)
-    }
+    Sleep::sleep_ms(ms)
 }
 
 -- Returns milliseconds elapsed since `since_ms`, clamped to `0` (`@Time::Clock`).

@@ -73,6 +73,14 @@ fn load_doc_check_config(root: str) @Fs::Read -> new !<(Set<str>, Set<str>), str
     Ok((externals, notation))
 }
 
+fn add_unique_path(path: str, mut seen: Set<str>, mut out: []str) @Fs::Read -> () {
+    let canon = Results::ok(Fs::canonicalize(path)) ?? Path::normalize(path)
+    if !in(canon, seen) {
+        Set::insert(mut seen, canon)
+        Array::push(mut out, canon)
+    }
+}
+
 fn collect_markdown_files(inputs: []str) @Fs::Read -> new !<[]str, str> {
     let mut seen: Set<str> = Set::empty<str>()
     let frozen: []str = {
@@ -86,27 +94,19 @@ fn collect_markdown_files(inputs: []str) @Fs::Read -> new !<[]str, str> {
                 if Path::extension(raw) != Some("md") {
                     return Err("input must be a Markdown file or directory: {raw}")
                 }
-                let canon = Results::ok(Fs::canonicalize(raw)) ?? Path::normalize(raw)
-                if !Set::contains(ref seen, canon) {
-                    Set::insert(mut seen, canon)
-                    Array::push(mut out, canon)
+                add_unique_path(raw, mut seen, mut out)
+                recur(ii + 1)
+            }
+            let walked = match Fs::walk(raw, should_skip_dir) {
+                Ok(xs) -> xs
+                Err(e) -> return Err("cannot walk {raw}: {e}")
+            }
+            recur 0..len(walked) as wi {
+                let f = walked[wi]
+                if Path::extension(f) == Some("md") {
+                    add_unique_path(f, mut seen, mut out)
                 }
-            } else {
-                let walked = match Fs::walk(raw, should_skip_dir) {
-                    Ok(xs) -> xs
-                    Err(e) -> return Err("cannot walk {raw}: {e}")
-                }
-                recur 0..len(walked) as wi {
-                    let f = walked[wi]
-                    if Path::extension(f) == Some("md") {
-                        let canon = Results::ok(Fs::canonicalize(f)) ?? Path::normalize(f)
-                        if !Set::contains(ref seen, canon) {
-                            Set::insert(mut seen, canon)
-                            Array::push(mut out, canon)
-                        }
-                    }
-                    recur(wi + 1)
-                }
+                recur(wi + 1)
             }
             recur(ii + 1)
         }

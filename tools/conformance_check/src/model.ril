@@ -224,6 +224,82 @@ pub fn discover_behavior(root: str) @Fs::Read -> new !<[]BehaviorCase, str> {
     Ok(frozen)
 }
 
+fn parse_compile_fail_snippet(source_path: str, body: str) -> new ?CompileFailCase {
+    let blines = String::lines(body)
+    if len(blines) == 0 {
+        return None
+    }
+    let first = String::trim(blines[0])
+    let Some(case_meta) = String::strip_prefix(first, "-- @case ") else {
+        return None
+    }
+    let parts = String::split_whitespace(case_meta)
+    if len(parts) < 3 || parts[1] != "compile-fail" {
+        return None
+    }
+    let cid = parts[0]
+    let code_expect = parts[2]
+    let (
+        tier,
+        unit,
+        stage,
+    ) = recur 3..len(parts) as pi, "T1" as tier, "lib" as unit, "" as stage {
+        let tok = parts[pi]
+        match {
+            let Some(v) = String::strip_prefix(tok, "tier=") -> recur(pi: pi + 1, tier: v)
+            let Some(v) = String::strip_prefix(tok, "unit=") -> recur(pi: pi + 1, unit: v)
+            let Some(v) = String::strip_prefix(tok, "stage=") -> recur(pi: pi + 1, stage: v)
+            _ -> recur(pi: pi + 1)
+        }
+    } else {
+        (tier, unit, stage)
+    }
+    Some(
+        CompileFailCase.{
+            case_id: "compile-fail::{cid}",
+            source_path,
+            tier,
+            expect_code: code_expect,
+            unit,
+            stage,
+            code: body,
+        },
+    )
+}
+
+fn collect_compile_fail_file(
+    source_path: str,
+    text: str,
+    mut out: []CompileFailCase,
+) -> () {
+    let lines = String::lines(text)
+    var mut buf = String::builder()
+    recur 0..len(lines) as li, false as in_ril {
+        let raw = lines[li]
+        let trimmed = String::trim_start(raw)
+        if String::starts_with(trimmed, "```") {
+            if !in_ril {
+                let info = String::trim(String::strip_prefix(trimmed, "```") ?? "")
+                let next_in_ril = info == "ril" || String::starts_with(info, "ril ")
+                if next_in_ril {
+                    buf = String::builder()
+                }
+                recur(li + 1, next_in_ril)
+            }
+            let body = String::finish_builder(mut buf)
+            if let Some(case) = parse_compile_fail_snippet(source_path, body) {
+                Array::push(mut out, case)
+            }
+            recur(li + 1, false)
+        }
+        if in_ril {
+            String::push_str(mut buf, raw)
+            String::push_str(mut buf, "\n")
+        }
+        recur(li: li + 1)
+    }
+}
+
 pub fn discover_compile_fail(root: str) @Fs::Read -> new !<[]CompileFailCase, str> {
     let dir = Path::join(root, "conformance/compile_fail")
     if !Fs::is_dir(dir) {
@@ -240,98 +316,7 @@ pub fn discover_compile_fail(root: str) @Fs::Read -> new !<[]CompileFailCase, st
                 recur(ei + 1)
             }
             let text = Fs::read_text(full)?
-            let lines = String::lines(text)
-            var mut buf = String::builder()
-            recur 0..len(lines) as li, false as in_ril {
-                let raw = lines[li]
-                let trimmed = String::trim_start(raw)
-                if String::starts_with(trimmed, "```") {
-                    if !in_ril {
-                        let info = String::trim(String::strip_prefix(trimmed, "```") ?? "")
-                        if info == "ril" || String::starts_with(info, "ril ") {
-                            buf = String::builder()
-                            recur(li + 1, true)
-                        } else {
-                            recur(li + 1, false)
-                        }
-                    } else {
-                        let body = String::finish_builder(mut buf)
-                        let blines = String::lines(body)
-                        if len(blines) > 0 {
-                            let first = String::trim(blines[0])
-                            if let Some(
-                                case_meta,
-                            ) = String::strip_prefix(first, "-- @case ") {
-                                let parts = String::split_whitespace(case_meta)
-                                if len(parts) >= 3 && parts[1] == "compile-fail" {
-                                    let cid = parts[0]
-                                    let code_expect = parts[2]
-                                    let (
-                                        tier,
-                                        unit,
-                                        stage,
-                                    ) = recur 3..len(
-                                        parts,
-                                    ) as pi, "T1" as tier, "lib" as unit, "" as stage {
-                                        let tok = parts[pi]
-                                        match {
-                                            let Some(
-                                                v,
-                                            ) = String::strip_prefix(
-                                                tok,
-                                                "tier=",
-                                            ) -> recur(
-                                                pi: pi + 1,
-                                                tier: v,
-                                            )
-                                            let Some(
-                                                v,
-                                            ) = String::strip_prefix(
-                                                tok,
-                                                "unit=",
-                                            ) -> recur(
-                                                pi: pi + 1,
-                                                unit: v,
-                                            )
-                                            let Some(
-                                                v,
-                                            ) = String::strip_prefix(
-                                                tok,
-                                                "stage=",
-                                            ) -> recur(
-                                                pi: pi + 1,
-                                                stage: v,
-                                            )
-                                            _ -> recur(pi: pi + 1)
-                                        }
-                                    } else {
-                                        (tier, unit, stage)
-                                    }
-                                    Array::push(
-                                        mut out,
-                                        CompileFailCase.{
-                                            case_id: "compile-fail::{cid}",
-                                            source_path: full,
-                                            tier,
-                                            expect_code: code_expect,
-                                            unit,
-                                            stage,
-                                            code: body,
-                                        },
-                                    )
-                                }
-                            }
-                        }
-                        recur(li + 1, false)
-                    }
-                } else {
-                    if in_ril {
-                        String::push_str(mut buf, raw)
-                        String::push_str(mut buf, "\n")
-                    }
-                    recur(li: li + 1)
-                }
-            }
+            collect_compile_fail_file(full, text, mut out)
             recur(ei + 1)
         }
         out

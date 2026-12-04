@@ -316,6 +316,39 @@ impl Diagnostic {
         out.push_str("]}");
         out
     }
+
+    pub fn to_compact_line(&self, sources: &SourceMap) -> String {
+        let sev = match self.severity {
+            Severity::Error => "error",
+            Severity::Warning => "warn",
+        };
+        let loc_prefix = self.primary.map_or_else(
+            || "<unknown>:0:0".to_owned(),
+            |span| {
+                let path = sources.path(span.file).map_or_else(
+                    || format!("<file:{}>", span.file.0),
+                    |p| p.display().to_string(),
+                );
+                let (line, col) = sources
+                    .get(span.file)
+                    .and_then(|f| f.location(span.start))
+                    .map_or((0, 0), |l| (l.line, l.column));
+                format!("{path}:{line}:{col}")
+            },
+        );
+        let code_tag = self.code.map_or_else(String::new, |c| format!("[{c}]"));
+        let fix_tag = self
+            .fixes()
+            .first()
+            .map_or_else(String::new, |f| format!(" (fix: {})", f.safety.as_str()));
+        let help_tag = self.help().first().map_or_else(String::new, |h| {
+            format!(" | help: {}", h.replace('\n', " "))
+        });
+        format!(
+            "{loc_prefix}: {sev}{code_tag} {}{fix_tag}{help_tag}",
+            self.message.replace('\n', " ")
+        )
+    }
 }
 
 fn push_fix_json(out: &mut String, sources: &SourceMap, fix: &Fix) {

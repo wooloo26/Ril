@@ -23,7 +23,7 @@ type Entry {
 }
 
 fn byte_at(data: bytes, pos: int) -> int {
-    if pos >= 0 && pos < len(data) {
+    if in(pos, 0..len(data)) {
         data[pos]
     } else {
         -1
@@ -40,13 +40,12 @@ fn slice_str(data: bytes, start: int, end: int) -> str {
 fn skip_inline_ws(data: bytes, start: int) -> int {
     let n = len(data)
     recur start as pos {
-        if pos >= 0 && pos < n {
+        if in(pos, 0..n) {
             let b = data[pos]
             if b == 32 || b == 9 {
                 recur(pos + 1)
-            } else {
-                pos
             }
+            pos
         } else {
             pos
         }
@@ -56,7 +55,7 @@ fn skip_inline_ws(data: bytes, start: int) -> int {
 fn skip_to_newline(data: bytes, start: int) -> int {
     let n = len(data)
     recur start as pos {
-        if pos >= 0 && pos < n && data[pos] != 10 {
+        if in(pos, 0..n) && data[pos] != 10 {
             recur(pos + 1)
         } else {
             pos
@@ -67,7 +66,7 @@ fn skip_to_newline(data: bytes, start: int) -> int {
 fn skip_ws_and_comments(data: bytes, start: int) -> int {
     let n = len(data)
     recur start as pos {
-        if pos >= 0 && pos < n {
+        if in(pos, 0..n) {
             let b = data[pos]
             match b {
                 32 | 9 | 10 | 13 -> recur(pos + 1)
@@ -89,14 +88,14 @@ fn skip_rest_of_line(data: bytes, start: int) -> new !<int, str> {
     let b = data[pos]
     if b == 35 {
         let nl = skip_to_newline(data, pos)
-        if nl >= 0 && nl < n && data[nl] == 10 {
+        if in(nl, 0..n) && data[nl] == 10 {
             return Ok(nl + 1)
         }
         return Ok(nl)
     }
     if b == 13 {
         let next = pos + 1
-        if next >= 0 && next < n && data[next] == 10 {
+        if in(next, 0..n) && data[next] == 10 {
             return Ok(next + 1)
         }
         return Ok(next)
@@ -108,7 +107,7 @@ fn skip_rest_of_line(data: bytes, start: int) -> new !<int, str> {
 }
 
 fn is_bare_key_byte(b: int) -> bool {
-    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || (b >= 48 && b <= 57) || b == 45 || b == 95
+    in(b, 65..=90) || in(b, 97..=122) || in(b, 48..=57) || b == 45 || b == 95
 }
 
 fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
@@ -134,7 +133,7 @@ fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
     }
     let mut b = String::builder()
     recur (start + 1) as cur, (start + 1) as seg {
-        if cur >= 0 && cur < n {
+        if in(cur, 0..n) {
             let ch = data[cur]
             match ch {
                 34 -> {
@@ -190,7 +189,7 @@ fn parse_literal_string(data: bytes, start: int) -> new !<(str, int), str> {
         }
     }
     recur (start + 1) as cur {
-        if cur >= 0 && cur < n {
+        if in(cur, 0..n) {
             match data[cur] {
                 39 -> Ok((slice_str(data, start + 1, cur), cur + 1))
                 10 -> Err("unterminated TOML literal string at newline")
@@ -213,7 +212,7 @@ fn parse_key_part(data: bytes, start: int) -> new !<(str, int), str> {
     }
     let n = len(data)
     let end = recur pos as cur {
-        if cur >= 0 && cur < n && is_bare_key_byte(data[cur]) {
+        if in(cur, 0..n) && is_bare_key_byte(data[cur]) {
             recur(cur + 1)
         } else {
             cur
@@ -235,9 +234,8 @@ fn parse_dotted_key(data: bytes, start: int) -> new !<([]str, int), str> {
             let (next, after_next) = parse_key_part(data, next_pos + 1)?
             Array::push(mut parts, next)
             recur(after_next)
-        } else {
-            next_pos
         }
+        next_pos
     }
     Ok((parts, end_pos))
 }
@@ -246,7 +244,7 @@ fn path_key(path: []str, count: int) -> str {
     let mut b = String::builder()
     let n = len(path)
     recur 0 as i {
-        if i >= 0 && i < count && i < n {
+        if in(i, 0..count) && i < n {
             if i > 0 {
                 String::push_str(mut b, "\0")
             }
@@ -304,10 +302,12 @@ fn build_arr_for_key(entries: []Entry, ak: str) -> new []Value {
 fn build_d4_leaf(entries: []Entry, k0: str, k1: str, k2: str) &return(entries) -> new [str: Value] {
     let mut leaf: [str: Value] = [:]
     recur 0..len(entries) as i {
-        if let Entry::Set(path, val) = entries[i] {
-            if len(path) >= 4 && path[0] == k0 && path[1] == k1 && path[2] == k2 {
-                leaf[path[3]] = val
-            }
+        if let Entry::Set(path, val) = entries[i] &&
+            len(path) >= 4 &&
+            path[0] == k0 &&
+            path[1] == k1 &&
+            path[2] == k2 {
+            leaf[path[3]] = val
         }
         recur(i + 1)
     }
@@ -507,7 +507,7 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
     }
     let n = len(data)
     let end = recur pos as cur {
-        if cur >= 0 && cur < n {
+        if in(cur, 0..n) {
             let b = data[cur]
             if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 93 || b == 125 ||
                 b == 35 {
@@ -544,48 +544,44 @@ fn parse_entries(data: bytes) -> new !<[]Entry, str> {
             let p = skip_ws_and_comments(data, pos)
             let ch = byte_at(data, p)
             if ch != -1 {
-                if ch == 91 {
-                    let hstart = p + 1
-                    if byte_at(data, hstart) == 91 {
-                        let (header, after_h) = parse_dotted_key(data, hstart + 1)?
-                        let close_pos = skip_inline_ws(data, after_h)
-                        if byte_at(data, close_pos) != 93 || byte_at(data, close_pos + 1) != 93 {
-                            return Err("expected ']]' closing TOML array-of-tables header")
-                        }
-                        let next_pos = skip_rest_of_line(data, close_pos + 2)?
-                        Array::push(mut entries, Entry::ArrTableNew(header))
-                        recur(next_pos, header, true)
-                    } else {
-                        let (header, after_h) = parse_dotted_key(data, hstart)?
-                        let close_pos = skip_inline_ws(data, after_h)
-                        if byte_at(data, close_pos) != 93 {
-                            return Err("expected ']' closing TOML table header")
-                        }
-                        let next_pos = skip_rest_of_line(data, close_pos + 1)?
-                        recur(next_pos, header, false)
+                if ch == 91 && byte_at(data, p + 1) == 91 {
+                    let (header, after_h) = parse_dotted_key(data, p + 2)?
+                    let close_pos = skip_inline_ws(data, after_h)
+                    if byte_at(data, close_pos) != 93 || byte_at(data, close_pos + 1) != 93 {
+                        return Err("expected ']]' closing TOML array-of-tables header")
                     }
-                } else {
-                    let (key_parts, after_k) = parse_dotted_key(data, p)?
-                    let eq_pos = skip_inline_ws(data, after_k)
-                    if byte_at(data, eq_pos) != 61 {
-                        return Err("expected '=' after TOML key at byte {eq_pos}")
-                    }
-                    let (val, after_v) = parse_value(data, eq_pos + 1)?
-                    let next_pos = skip_rest_of_line(data, after_v)?
-                    match {
-                        in_array_table -> Array::push(
-                            mut entries,
-                            Entry::ArrTableSet(current_table, key_parts, val),
-                        )
-                        len(current_table) ==
-                            0 -> Array::push(mut entries, Entry::Set(key_parts, val))
-                        _ -> {
-                            let full = Array::concat(current_table, key_parts)
-                            Array::push(mut entries, Entry::Set(full, val))
-                        }
-                    }
-                    recur(pos: next_pos)
+                    let next_pos = skip_rest_of_line(data, close_pos + 2)?
+                    Array::push(mut entries, Entry::ArrTableNew(header))
+                    recur(next_pos, header, true)
                 }
+                if ch == 91 {
+                    let (header, after_h) = parse_dotted_key(data, p + 1)?
+                    let close_pos = skip_inline_ws(data, after_h)
+                    if byte_at(data, close_pos) != 93 {
+                        return Err("expected ']' closing TOML table header")
+                    }
+                    let next_pos = skip_rest_of_line(data, close_pos + 1)?
+                    recur(next_pos, header, false)
+                }
+                let (key_parts, after_k) = parse_dotted_key(data, p)?
+                let eq_pos = skip_inline_ws(data, after_k)
+                if byte_at(data, eq_pos) != 61 {
+                    return Err("expected '=' after TOML key at byte {eq_pos}")
+                }
+                let (val, after_v) = parse_value(data, eq_pos + 1)?
+                let next_pos = skip_rest_of_line(data, after_v)?
+                match {
+                    in_array_table -> Array::push(
+                        mut entries,
+                        Entry::ArrTableSet(current_table, key_parts, val),
+                    )
+                    len(current_table) == 0 -> Array::push(mut entries, Entry::Set(key_parts, val))
+                    _ -> {
+                        let full = Array::concat(current_table, key_parts)
+                        Array::push(mut entries, Entry::Set(full, val))
+                    }
+                }
+                recur(pos: next_pos)
             }
         }
         entries

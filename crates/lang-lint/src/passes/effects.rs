@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use lang_hir::{DefinitionId, Resolution};
 use lang_sema::ty::TypedProgram;
-use lang_source::span::{FileId, Span};
+use lang_source::{
+    fix::{Fix, FixKind, FixSafety, TextEdit},
+    span::{FileId, Span},
+};
 use lang_syntax::syntax::{
     Ast, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type, Visibility,
 };
@@ -122,17 +125,44 @@ fn walk_stmt(
                             .iter()
                             .all(|&arm| is_strictly_tail_resumptive_ctl_arm(typed, ast, arm))
                     {
-                        ctx.report(
-                            &registry::UNNECESSARY_CTL_OP,
-                            op_fn.name.span,
-                            format!(
-                                "private `ctl` operation `{}` is strictly tail-resumptive at every handler site",
-                                op_fn.name.value
-                            ),
-                        )
-                        .with_help(
-                            "declare this operation with `fn` instead of `ctl` to avoid fiber capture overhead",
-                        );
+                        let op_stmt_span = ast.stmt(op_stmt).span;
+                        let ctl_fix = src
+                            .get(op_stmt_span.start..op_fn.name.span.start)
+                            .and_then(|prefix| prefix.find("ctl"))
+                            .map(|offset| {
+                                let kw_start = op_stmt_span.start + offset;
+                                Fix {
+                                    id: format!("unnecessary_ctl_op:{}:{}", file_id.0, kw_start),
+                                    title: format!(
+                                        "Change `ctl {}` to `fn {}`",
+                                        op_fn.name.value, op_fn.name.value
+                                    ),
+                                    safety: FixSafety::Assist,
+                                    kind: FixKind::Lint,
+                                    is_preferred: false,
+                                    is_organize_imports: false,
+                                    edits: vec![TextEdit::new(
+                                        Span::new(file_id, kw_start, kw_start + 3),
+                                        "fn",
+                                    )],
+                                    delta: None,
+                                }
+                            });
+                        let builder = ctx
+                            .report(
+                                &registry::UNNECESSARY_CTL_OP,
+                                op_fn.name.span,
+                                format!(
+                                    "private `ctl` operation `{}` is strictly tail-resumptive at every handler site",
+                                    op_fn.name.value
+                                ),
+                            )
+                            .with_help(
+                                "declare this operation with `fn` instead of `ctl` to avoid fiber capture overhead (and update `with ctl` handlers to `with`)",
+                            );
+                        if let Some(fix) = ctl_fix {
+                            let _ = builder.with_fix(fix);
+                        }
                     }
                 }
             }
@@ -471,16 +501,43 @@ fn check_function_effects(
                     .name
                     .as_ref()
                     .map_or_else(|| ast.ty(ty_id).span, |n| n.span);
-                ctx.report(
-                    &registry::MISSING_OPEN_EFFECT_ON_CALLBACK,
-                    param_span,
-                    format!(
-                        "public `via` callback parameter `{param_name}` omits `@`, `@fn`, or an effect parameter"
-                    ),
-                )
-                .with_help(
-                    "add `@` (or `@fn` for direct-only callbacks) so callers can pass effectful closures",
-                );
+                let ty_span = ast.ty(ty_id).span;
+                let open_eff_fix = src
+                    .get(ty_span.start..ty_span.end)
+                    .and_then(|ty_txt| ty_txt.find("->"))
+                    .map(|arrow_offset| {
+                        let insert_pos = ty_span.start + arrow_offset;
+                        Fix {
+                            id: format!(
+                                "missing_open_effect_on_callback:{}:{}",
+                                file_id.0, insert_pos
+                            ),
+                            title: "Add open effect `@` to callback type".to_owned(),
+                            safety: FixSafety::Assist,
+                            kind: FixKind::Lint,
+                            is_preferred: false,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(
+                                Span::new(file_id, insert_pos, insert_pos),
+                                "@ ",
+                            )],
+                            delta: None,
+                        }
+                    });
+                let builder = ctx
+                    .report(
+                        &registry::MISSING_OPEN_EFFECT_ON_CALLBACK,
+                        param_span,
+                        format!(
+                            "public `via` callback parameter `{param_name}` omits `@`, `@fn`, or an effect parameter"
+                        ),
+                    )
+                    .with_help(
+                        "add `@` (or `@fn` for direct-only callbacks) so callers can pass effectful closures",
+                    );
+                if let Some(fix) = open_eff_fix {
+                    let _ = builder.with_fix(fix);
+                }
             }
         }
     }

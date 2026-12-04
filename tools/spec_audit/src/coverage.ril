@@ -32,8 +32,8 @@ fn scan_files(
                 recur 0..len(found) as fi {
                     let code = found[fi]
                     match {
-                        Set::contains(ref spec_set, code) -> Set::insert(mut covered, code)
-                        !Set::contains(ref unknown_seen, code) -> {
+                        in(code, spec_set) -> Set::insert(mut covered, code)
+                        !in(code, unknown_seen) -> {
                             Set::insert(mut unknown_seen, code)
                             Array::push(mut unknown_list, "{code} (referenced in {path})")
                         }
@@ -66,14 +66,14 @@ pub fn analyze_traceability(
     -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.
     recur 0..len(rust_codes) as i {
         let rc = rust_codes[i]
-        if !Set::contains(ref spec_set, rc) {
+        if !in(rc, spec_set) {
             Array::push(mut errors, "codes.rs defines {rc} which is missing from doc/SPEC.md")
         }
         recur(i + 1)
     }
     recur 0..len(spec_codes) as i {
         let sc = spec_codes[i]
-        if !Set::contains(ref rust_set, sc) {
+        if !in(sc, rust_set) {
             Array::push(
                 mut errors,
                 "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
@@ -110,12 +110,11 @@ pub fn analyze_traceability(
     let mut uncovered_codes: []str = []
     let covered_code_count = recur 0..len(spec_codes) as i, 0 as count {
         let code = spec_codes[i]
-        if Set::contains(ref covered, code) {
+        if in(code, covered) {
             recur(i + 1, count + 1)
-        } else {
-            Array::push(mut uncovered_codes, code)
-            recur(i: i + 1)
         }
+        Array::push(mut uncovered_codes, code)
+        recur(i: i + 1)
     } else {
         count
     }

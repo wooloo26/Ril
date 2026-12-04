@@ -21,6 +21,7 @@ pub struct LintDescriptor {
     pub summary: &'static str,
     pub fix_safety: Option<FixSafety>,
     pub tags: &'static [DiagnosticTag],
+    pub is_pedantic: bool,
 }
 
 const NO_TAGS: &[DiagnosticTag] = &[];
@@ -35,6 +36,7 @@ pub const CANNOT_SUPPRESS_ERROR: LintDescriptor = LintDescriptor {
     summary: "Spec-normative compiler errors (E0xxx) cannot be suppressed by lint directives",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNKNOWN_LINT_RULE: LintDescriptor = LintDescriptor {
     id: "unknown_lint_rule",
@@ -44,6 +46,7 @@ pub const UNKNOWN_LINT_RULE: LintDescriptor = LintDescriptor {
     summary: "Lint directive references an unknown rule or category",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNFULFILLED_EXPECT: LintDescriptor = LintDescriptor {
     id: "unfulfilled_expect",
@@ -53,6 +56,7 @@ pub const UNFULFILLED_EXPECT: LintDescriptor = LintDescriptor {
     summary: "`-- lint: expect(...)` directive matched zero findings in its scope",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MALFORMED_LINT_DIRECTIVE: LintDescriptor = LintDescriptor {
     id: "malformed_lint_directive",
@@ -62,6 +66,7 @@ pub const MALFORMED_LINT_DIRECTIVE: LintDescriptor = LintDescriptor {
     summary: "Syntax or placement error in `-- lint:` / `--! lint:` directive",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 // Correctness (9)
@@ -73,6 +78,7 @@ pub const SELF_COMPARISON: LintDescriptor = LintDescriptor {
     summary: "Comparing a side-effect-free expression to itself (exempting `f64` NaN checks)",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const SELF_ASSIGNMENT: LintDescriptor = LintDescriptor {
     id: "self_assignment",
@@ -82,6 +88,7 @@ pub const SELF_ASSIGNMENT: LintDescriptor = LintDescriptor {
     summary: "Assigning a place directly to itself",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const IDENTICAL_BRANCHES: LintDescriptor = LintDescriptor {
     id: "identical_branches",
@@ -91,6 +98,7 @@ pub const IDENTICAL_BRANCHES: LintDescriptor = LintDescriptor {
     summary: "`if` / `else` branches or `match` arms have identical bodies",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const ERASING_OP: LintDescriptor = LintDescriptor {
     id: "erasing_op",
@@ -100,6 +108,7 @@ pub const ERASING_OP: LintDescriptor = LintDescriptor {
     summary: "Pure integer operation that always evaluates to zero (`x * 0`, `x & 0`, `x ^ x`, `x - x`)",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const SUSPICIOUS_EMPTY_DEFER: LintDescriptor = LintDescriptor {
     id: "suspicious_empty_defer",
@@ -109,6 +118,7 @@ pub const SUSPICIOUS_EMPTY_DEFER: LintDescriptor = LintDescriptor {
     summary: "Empty `defer {}` or `defer ()` cleanup does nothing",
     fix_safety: Some(FixSafety::Unsafe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNUSED_EFFECT_HANDLER: LintDescriptor = LintDescriptor {
     id: "unused_effect_handler",
@@ -118,6 +128,7 @@ pub const UNUSED_EFFECT_HANDLER: LintDescriptor = LintDescriptor {
     summary: "`with` effect handler is never exercised in its governed scope",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const REDUNDANT_WITH_SHADOW: LintDescriptor = LintDescriptor {
     id: "redundant_with_shadow",
@@ -127,6 +138,7 @@ pub const REDUNDANT_WITH_SHADOW: LintDescriptor = LintDescriptor {
     summary: "`with` handler is immediately shadowed by another handler for the same operation",
     fix_safety: Some(FixSafety::Unsafe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNUSED_PURE_EXPR: LintDescriptor = LintDescriptor {
     id: "unused_pure_expr",
@@ -136,6 +148,7 @@ pub const UNUSED_PURE_EXPR: LintDescriptor = LintDescriptor {
     summary: "Pure non-unit expression statement value is discarded",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const IGNORED_OPTION_RESULT: LintDescriptor = LintDescriptor {
     id: "ignored_option_result",
@@ -145,6 +158,7 @@ pub const IGNORED_OPTION_RESULT: LintDescriptor = LintDescriptor {
     summary: "Optional `?T` expression statement discarded without `let _ = ...`",
     fix_safety: Some(FixSafety::Unsafe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 // Unused (7)
@@ -156,6 +170,7 @@ pub const UNUSED_IMPORT: LintDescriptor = LintDescriptor {
     summary: "Imported module or symbol is never referenced",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNUSED_BINDING: LintDescriptor = LintDescriptor {
     id: "unused_binding",
@@ -165,6 +180,7 @@ pub const UNUSED_BINDING: LintDescriptor = LintDescriptor {
     summary: "Plain local binding is never read (prefix with `_` if intentional)",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNUSED_PARAM: LintDescriptor = LintDescriptor {
     id: "unused_param",
@@ -174,6 +190,7 @@ pub const UNUSED_PARAM: LintDescriptor = LintDescriptor {
     summary: "Function parameter is never referenced (prefix with `_` if intentional)",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNUSED_PRIVATE_ITEM: LintDescriptor = LintDescriptor {
     id: "unused_private_item",
@@ -183,6 +200,7 @@ pub const UNUSED_PRIVATE_ITEM: LintDescriptor = LintDescriptor {
     summary: "Private declaration is never referenced",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNREACHABLE_PUB: LintDescriptor = LintDescriptor {
     id: "unreachable_pub",
@@ -192,6 +210,7 @@ pub const UNREACHABLE_PUB: LintDescriptor = LintDescriptor {
     summary: "`pub` item inside a private `sub` cannot be reached outside the module",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNREACHABLE_CODE: LintDescriptor = LintDescriptor {
     id: "unreachable_code",
@@ -201,6 +220,7 @@ pub const UNREACHABLE_CODE: LintDescriptor = LintDescriptor {
     summary: "Statement or branch can never execute",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const UNUSED_GENERIC_PARAM: LintDescriptor = LintDescriptor {
     id: "unused_generic_param",
@@ -210,6 +230,7 @@ pub const UNUSED_GENERIC_PARAM: LintDescriptor = LintDescriptor {
     summary: "Generic parameter on function or type alias is never used",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 
 // Idiom (13)
@@ -221,6 +242,7 @@ pub const REDUNDANT_CLONE: LintDescriptor = LintDescriptor {
     summary: "`clone(...)` on an already deeply immutable snapshot received as immutable",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const NOOP_DERIVE: LintDescriptor = LintDescriptor {
     id: "noop_derive",
@@ -230,6 +252,7 @@ pub const NOOP_DERIVE: LintDescriptor = LintDescriptor {
     summary: "`derive` updater performs no writes on its `Derived<T>` handle",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const PREFER_ACCESSOR_SHORTHAND: LintDescriptor = LintDescriptor {
     id: "prefer_accessor_shorthand",
@@ -239,6 +262,7 @@ pub const PREFER_ACCESSOR_SHORTHAND: LintDescriptor = LintDescriptor {
     summary: "Simple projection closure `\\x -> x.field` can use `\\.field` shorthand",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const PREFER_SHORTHAND_RECORD: LintDescriptor = LintDescriptor {
     id: "prefer_shorthand_record",
@@ -248,6 +272,7 @@ pub const PREFER_SHORTHAND_RECORD: LintDescriptor = LintDescriptor {
     summary: "Record field `.{ x: x }` can use shorthand `.{ x }`",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MANUAL_QUESTION_MARK: LintDescriptor = LintDescriptor {
     id: "manual_question_mark",
@@ -257,6 +282,7 @@ pub const MANUAL_QUESTION_MARK: LintDescriptor = LintDescriptor {
     summary: "Trivial `match` propagating `Err`/`None` can use `?`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MANUAL_FALLBACK: LintDescriptor = LintDescriptor {
     id: "manual_fallback",
@@ -266,6 +292,7 @@ pub const MANUAL_FALLBACK: LintDescriptor = LintDescriptor {
     summary: "Trivial `match` providing fallback for `None` can use `??` (or `Results::ok(r) ?? fb` for `Result`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MANUAL_SAFE_NAV: LintDescriptor = LintDescriptor {
     id: "manual_safe_nav",
@@ -275,15 +302,17 @@ pub const MANUAL_SAFE_NAV: LintDescriptor = LintDescriptor {
     summary: "`match opt { Some(v) -> Some(v.f); None -> None }` can use `opt?.f`",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const PREFER_LET_ELSE: LintDescriptor = LintDescriptor {
     id: "prefer_let_else",
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "`let x = match e { Pat(v) -> v; _ -> return ... }` can use `let ... else`",
-    fix_safety: None,
+    summary: "`if let P = e { ... } else { diverge }` or `let x = match e { P -> v; _ -> diverge }` can use `let ... else`",
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_LET_DISCARD: LintDescriptor = LintDescriptor {
     id: "redundant_let_discard",
@@ -293,6 +322,7 @@ pub const REDUNDANT_LET_DISCARD: LintDescriptor = LintDescriptor {
     summary: "`let _ = expr` where `expr` already has type `()`",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_BOOL_BRANCH: LintDescriptor = LintDescriptor {
     id: "redundant_bool_branch",
@@ -302,6 +332,7 @@ pub const REDUNDANT_BOOL_BRANCH: LintDescriptor = LintDescriptor {
     summary: "Redundant boolean literal branch or comparison (`if c { true } else { false }`, `x == true`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MATCH_ON_BOOL: LintDescriptor = LintDescriptor {
     id: "match_on_bool",
@@ -311,6 +342,7 @@ pub const MATCH_ON_BOOL: LintDescriptor = LintDescriptor {
     summary: "`match` on `bool` can be written more clearly as `if / else`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const SINGLE_ARM_MATCH: LintDescriptor = LintDescriptor {
     id: "single_arm_match",
@@ -320,6 +352,7 @@ pub const SINGLE_ARM_MATCH: LintDescriptor = LintDescriptor {
     summary: "Single-action `match` on `?T` can use `if let`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const COLLAPSIBLE_IF: LintDescriptor = LintDescriptor {
     id: "collapsible_if",
@@ -327,8 +360,9 @@ pub const COLLAPSIBLE_IF: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Nested `if a { if b { ... } }` can be combined with `&&`",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const NEEDLESS_RETURN: LintDescriptor = LintDescriptor {
     id: "needless_return",
@@ -338,6 +372,7 @@ pub const NEEDLESS_RETURN: LintDescriptor = LintDescriptor {
     summary: "Explicit `return` on the final tail expression of a function",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_TRAILING_PARENS: LintDescriptor = LintDescriptor {
     id: "redundant_trailing_parens",
@@ -347,6 +382,7 @@ pub const REDUNDANT_TRAILING_PARENS: LintDescriptor = LintDescriptor {
     summary: "Empty `()` immediately before a trailing closure (`f() \\x -> ...` → `f \\x -> ...`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_CLOSURE: LintDescriptor = LintDescriptor {
     id: "redundant_closure",
@@ -356,6 +392,7 @@ pub const REDUNDANT_CLOSURE: LintDescriptor = LintDescriptor {
     summary: "Closure `\\x -> f(x)` can be replaced directly with `f`",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const NEEDLESS_NOMINAL_ROUNDTRIP: LintDescriptor = LintDescriptor {
     id: "needless_nominal_roundtrip",
@@ -365,6 +402,7 @@ pub const NEEDLESS_NOMINAL_ROUNDTRIP: LintDescriptor = LintDescriptor {
     summary: "Immediate wrap/unwrap round-trip (`inner(T::(x))` or `T::(inner(w))`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     id: "redundant_checked_access",
@@ -374,6 +412,7 @@ pub const REDUNDANT_CHECKED_ACCESS: LintDescriptor = LintDescriptor {
     summary: "Checked `?[i]`/`?[k]` where Ril's DBM prover already proves bounds/membership",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const PANIC_IN_FALLIBLE_FN: LintDescriptor = LintDescriptor {
     id: "panic_in_fallible_fn",
@@ -383,6 +422,7 @@ pub const PANIC_IN_FALLIBLE_FN: LintDescriptor = LintDescriptor {
     summary: "Explicit `panic(...)` inside a function returning fallible `!<T, E>`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 // Style (9)
@@ -394,6 +434,7 @@ pub const IMPORT_ORDER: LintDescriptor = LintDescriptor {
     summary: "Top-level `use` imports are not canonically grouped (`std/` → deps → `pkg/`) and sorted",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const DUPLICATE_IMPORT_MODULE: LintDescriptor = LintDescriptor {
     id: "duplicate_import_module",
@@ -403,6 +444,7 @@ pub const DUPLICATE_IMPORT_MODULE: LintDescriptor = LintDescriptor {
     summary: "Multiple `use` statements import from the same module in the same scope",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_IMPORT_ALIAS: LintDescriptor = LintDescriptor {
     id: "redundant_import_alias",
@@ -412,6 +454,7 @@ pub const REDUNDANT_IMPORT_ALIAS: LintDescriptor = LintDescriptor {
     summary: "Import alias matches the default imported name",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const REDUNDANT_PARENS: LintDescriptor = LintDescriptor {
     id: "redundant_parens",
@@ -421,6 +464,7 @@ pub const REDUNDANT_PARENS: LintDescriptor = LintDescriptor {
     summary: "Unnecessary parentheses around condition, return value, or single atom",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const SHADOWED_LIVE_BINDING: LintDescriptor = LintDescriptor {
     id: "shadowed_live_binding",
@@ -430,6 +474,7 @@ pub const SHADOWED_LIVE_BINDING: LintDescriptor = LintDescriptor {
     summary: "Inner binding shadows an outer live `var`/`mut`/`^mut`/`ref` binding",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const GLOB_IMPORT: LintDescriptor = LintDescriptor {
     id: "glob_import",
@@ -439,6 +484,7 @@ pub const GLOB_IMPORT: LintDescriptor = LintDescriptor {
     summary: "Module-level wildcard `use M::*` risks name collisions on upstream additions",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MISSING_DOC_COMMENT: LintDescriptor = LintDescriptor {
     id: "missing_doc_comment",
@@ -448,6 +494,7 @@ pub const MISSING_DOC_COMMENT: LintDescriptor = LintDescriptor {
     summary: "Public declaration is missing a leading `--` documentation comment",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const NON_CANONICAL_FALLIBLE_TYPE: LintDescriptor = LintDescriptor {
     id: "non_canonical_fallible_type",
@@ -457,6 +504,7 @@ pub const NON_CANONICAL_FALLIBLE_TYPE: LintDescriptor = LintDescriptor {
     summary: "Use idiomatic `!<T, E>` / `?T` instead of `Result<T, E>` / `Option<T>`",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNNECESSARY_CLOSURE_BRACES: LintDescriptor = LintDescriptor {
     id: "unnecessary_closure_braces",
@@ -466,6 +514,7 @@ pub const UNNECESSARY_CLOSURE_BRACES: LintDescriptor = LintDescriptor {
     summary: "Single-expression closure `\\x -> { e }` does not need braces (when not before `|>` or `?`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 // Perf & Complexity (6)
@@ -477,6 +526,7 @@ pub const CLONE_IN_LOOP: LintDescriptor = LintDescriptor {
     summary: "Deep `clone(...)` of a loop-invariant shared object inside a loop",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const STRING_CONCAT_IN_LOOP: LintDescriptor = LintDescriptor {
     id: "string_concat_in_loop",
@@ -486,15 +536,17 @@ pub const STRING_CONCAT_IN_LOOP: LintDescriptor = LintDescriptor {
     summary: "Repeated string interpolation onto an outer `var` string inside a loop (O(n²))",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const DEEP_NESTING: LintDescriptor = LintDescriptor {
     id: "deep_nesting",
     category: LintCategory::Complexity,
-    default_level: LintLevel::Allow,
+    default_level: LintLevel::Warn,
     stage: LintStage::Syntax,
     summary: "Control-flow nesting depth exceeds `lint.options.max_nesting`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const TOO_MANY_ARGUMENTS: LintDescriptor = LintDescriptor {
     id: "too_many_arguments",
@@ -504,6 +556,7 @@ pub const TOO_MANY_ARGUMENTS: LintDescriptor = LintDescriptor {
     summary: "Function parameter count exceeds `lint.options.max_args`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const LARGE_FUNCTION: LintDescriptor = LintDescriptor {
     id: "large_function",
@@ -513,6 +566,7 @@ pub const LARGE_FUNCTION: LintDescriptor = LintDescriptor {
     summary: "Function body line count exceeds `lint.options.max_lines`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNEXPECTED_BEHAVIOR_IN_PUB: LintDescriptor = LintDescriptor {
     id: "unexpected_behavior_in_pub",
@@ -522,6 +576,7 @@ pub const UNEXPECTED_BEHAVIOR_IN_PUB: LintDescriptor = LintDescriptor {
     summary: "Public function may implicitly panic, abort, or diverge",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_PROOF_BASE_TYPE: LintDescriptor = LintDescriptor {
     id: "redundant_proof_base_type",
@@ -531,6 +586,7 @@ pub const REDUNDANT_PROOF_BASE_TYPE: LintDescriptor = LintDescriptor {
     summary: "Base type before `|>` is redundant when the leading static proof uniquely determines it",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const PROOF_PLACEMENT: LintDescriptor = LintDescriptor {
     id: "proof_placement",
@@ -540,6 +596,7 @@ pub const PROOF_PLACEMENT: LintDescriptor = LintDescriptor {
     summary: "Static proof placement does not match `lint.options.proof_placement` (`signature`, `where_multi`, or `any`)",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 pub const MISSING_RECUR_IN_UNIT_BRANCH: LintDescriptor = LintDescriptor {
@@ -550,6 +607,7 @@ pub const MISSING_RECUR_IN_UNIT_BRANCH: LintDescriptor = LintDescriptor {
     summary: "Branch in `()`-typed `recur` loop omits `recur(...)` while sibling branch recurs, silently exiting the loop",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const TRIVIAL_NON_RECURRING_LOOP: LintDescriptor = LintDescriptor {
     id: "trivial_non_recurring_loop",
@@ -559,6 +617,7 @@ pub const TRIVIAL_NON_RECURRING_LOOP: LintDescriptor = LintDescriptor {
     summary: "`recur` loop contains no reachable `recur(...)` jump targeting it",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const RECUR_INVARIANT_SLOT: LintDescriptor = LintDescriptor {
     id: "recur_invariant_slot",
@@ -568,6 +627,7 @@ pub const RECUR_INVARIANT_SLOT: LintDescriptor = LintDescriptor {
     summary: "`recur` state slot is passed unchanged on every jump and can be hoisted to an outer `let`",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const RECUR_ARG_SWAP: LintDescriptor = LintDescriptor {
     id: "recur_arg_swap",
@@ -577,6 +637,7 @@ pub const RECUR_ARG_SWAP: LintDescriptor = LintDescriptor {
     summary: "Positional `recur(...)` passes the same state binding verbatim into multiple distinct state slots",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const NAMING_CONVENTION: LintDescriptor = LintDescriptor {
     id: "naming_convention",
@@ -586,6 +647,7 @@ pub const NAMING_CONVENTION: LintDescriptor = LintDescriptor {
     summary: "Identifier or `meta let` constant does not follow canonical `snake_case`, `PascalCase`, or `SCREAMING_SNAKE_CASE` naming",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNREACHABLE_MATCH_ARM: LintDescriptor = LintDescriptor {
     id: "unreachable_match_arm",
@@ -595,6 +657,7 @@ pub const UNREACHABLE_MATCH_ARM: LintDescriptor = LintDescriptor {
     summary: "`match` arm is already covered by earlier arms and can never execute",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const ZERO_BINDING_LET: LintDescriptor = LintDescriptor {
     id: "zero_binding_let",
@@ -604,6 +667,7 @@ pub const ZERO_BINDING_LET: LintDescriptor = LintDescriptor {
     summary: "Non-wildcard `let` binding pattern introduces no names",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const IDENTITY_MATCH: LintDescriptor = LintDescriptor {
     id: "identity_match",
@@ -613,6 +677,7 @@ pub const IDENTITY_MATCH: LintDescriptor = LintDescriptor {
     summary: "Identity `match` re-wrapping `Some`/`None` or `Ok`/`Err` without provenance detachment",
     fix_safety: None,
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const RECUR_SINGLE_CURSOR: LintDescriptor = LintDescriptor {
     id: "recur_single_cursor",
@@ -622,6 +687,7 @@ pub const RECUR_SINGLE_CURSOR: LintDescriptor = LintDescriptor {
     summary: "Two-endpoint `recur lo..hi as i..end` with invariant `end` can use single-cursor `recur lo..hi as i`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const RECUR_NAMED_PARTIAL_UPDATE: LintDescriptor = LintDescriptor {
     id: "recur_named_partial_update",
@@ -631,6 +697,7 @@ pub const RECUR_NAMED_PARTIAL_UPDATE: LintDescriptor = LintDescriptor {
     summary: "Positional `recur(...)` on a multi-slot loop passes multiple slots unchanged; use named `recur(slot: expr)`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const SET_LEN_VIA_TO_ARRAY: LintDescriptor = LintDescriptor {
     id: "set_len_via_to_array",
@@ -640,6 +707,7 @@ pub const SET_LEN_VIA_TO_ARRAY: LintDescriptor = LintDescriptor {
     summary: "`len(Set::to_array(s))` allocates an intermediate array; use `len(s)` directly",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const REDUNDANT_CHECKED_ACCESS_FALLBACK: LintDescriptor = LintDescriptor {
     id: "redundant_checked_access_fallback",
@@ -647,8 +715,9 @@ pub const REDUNDANT_CHECKED_ACCESS_FALLBACK: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "`xs?[i] ?? fb` or `m?[k] ?? fb` where the access is statically proved in bounds/present",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
+    is_pedantic: false,
 };
 pub const MANUAL_ARRAY_EXTEND: LintDescriptor = LintDescriptor {
     id: "manual_array_extend",
@@ -658,6 +727,7 @@ pub const MANUAL_ARRAY_EXTEND: LintDescriptor = LintDescriptor {
     summary: "`recur` loop pushing every element of `src` into `dst` can use `Array::extend`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MANUAL_ARRAY_SLICE: LintDescriptor = LintDescriptor {
     id: "manual_array_slice",
@@ -667,6 +737,7 @@ pub const MANUAL_ARRAY_SLICE: LintDescriptor = LintDescriptor {
     summary: "`recur` loop copying a contiguous subrange into a fresh array can use slicing `src[lo..hi]`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MANUAL_OPTION_COMBINATOR: LintDescriptor = LintDescriptor {
     id: "manual_option_combinator",
@@ -676,6 +747,7 @@ pub const MANUAL_OPTION_COMBINATOR: LintDescriptor = LintDescriptor {
     summary: "`match opt { Some(v) -> Some(expr); None -> None }` can use `Options::map`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const PREFER_MATCH_OVER_IF_CHAIN: LintDescriptor = LintDescriptor {
     id: "prefer_match_over_if_chain",
@@ -685,6 +757,7 @@ pub const PREFER_MATCH_OVER_IF_CHAIN: LintDescriptor = LintDescriptor {
     summary: "Nested `if ... else { if ... }` chain can be flattened into `match { ... }`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MIXED_AMBIENT_IO_AND_CAPABILITY: LintDescriptor = LintDescriptor {
     id: "mixed_ambient_io_and_capability",
@@ -694,6 +767,7 @@ pub const MIXED_AMBIENT_IO_AND_CAPABILITY: LintDescriptor = LintDescriptor {
     summary: "Function declares both ambient `@io` and stdlib capability effects instead of bridging at the host boundary",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const UNNECESSARY_CTL_OP: LintDescriptor = LintDescriptor {
     id: "unnecessary_ctl_op",
@@ -701,8 +775,9 @@ pub const UNNECESSARY_CTL_OP: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Private `ctl` effect operation is strictly tail-resumptive at every handler site and can be a direct `fn` op",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Assist),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const IO_IN_UNTAGGED_TEST: LintDescriptor = LintDescriptor {
     id: "io_in_untagged_test",
@@ -712,6 +787,7 @@ pub const IO_IN_UNTAGGED_TEST: LintDescriptor = LintDescriptor {
     summary: "`meta(Test)` function declares `@io` without a `Testing::tag(...)` attribute",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MISSING_OPEN_EFFECT_ON_CALLBACK: LintDescriptor = LintDescriptor {
     id: "missing_open_effect_on_callback",
@@ -719,8 +795,9 @@ pub const MISSING_OPEN_EFFECT_ON_CALLBACK: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Public `via` callback parameter omits `@` / `@fn` / `<@E>`, locking callers out of effectful closures",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Assist),
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const AMBIENT_IO_IN_PUB_FN: LintDescriptor = LintDescriptor {
     id: "ambient_io_in_pub_fn",
@@ -730,6 +807,7 @@ pub const AMBIENT_IO_IN_PUB_FN: LintDescriptor = LintDescriptor {
     summary: "Public function declares ambient `@io` instead of mockable capability effects",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const MIXED_IO_AND_COMPUTATION: LintDescriptor = LintDescriptor {
     id: "mixed_io_and_computation",
@@ -739,6 +817,7 @@ pub const MIXED_IO_AND_COMPUTATION: LintDescriptor = LintDescriptor {
     summary: "`@io` function mixes host I/O with substantial looping or branching computation",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const TOO_MANY_EFFECTS: LintDescriptor = LintDescriptor {
     id: "too_many_effects",
@@ -748,6 +827,7 @@ pub const TOO_MANY_EFFECTS: LintDescriptor = LintDescriptor {
     summary: "Function effect count exceeds `lint.options.max_effects`",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
 };
 pub const PUB_UNHANDLED_CTL_EFFECT: LintDescriptor = LintDescriptor {
     id: "pub_unhandled_ctl_effect",
@@ -757,6 +837,109 @@ pub const PUB_UNHANDLED_CTL_EFFECT: LintDescriptor = LintDescriptor {
     summary: "Public function exposes an unhandled `ctl` effect across its module boundary",
     fix_safety: None,
     tags: NO_TAGS,
+    is_pedantic: false,
+};
+
+// Anti-nesting, Modernize, Proof-Driven & Pedantic rules (10)
+pub const REDUNDANT_ELSE_AFTER_DIVERGE: LintDescriptor = LintDescriptor {
+    id: "redundant_else_after_diverge",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`else` block after a diverging `if` branch can be unindented",
+    fix_safety: Some(FixSafety::Safe),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const INVERT_IF_TO_EARLY_EXIT: LintDescriptor = LintDescriptor {
+    id: "invert_if_to_early_exit",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Long `if` body with short diverging `else` can be inverted into an early exit",
+    fix_safety: Some(FixSafety::Assist),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const COLLAPSIBLE_IF_LET: LintDescriptor = LintDescriptor {
+    id: "collapsible_if_let",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Nested `if` / `if let` statements can be collapsed into a `let`-chain with `&&`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const LARGE_MATCH_ARM: LintDescriptor = LintDescriptor {
+    id: "large_match_arm",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Syntax,
+    summary: "Match arm body exceeds `lint.options.max_match_arm_lines`",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: true,
+};
+pub const COGNITIVE_COMPLEXITY: LintDescriptor = LintDescriptor {
+    id: "cognitive_complexity",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Syntax,
+    summary: "Function cognitive complexity exceeds `lint.options.max_cognitive_complexity`",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: true,
+};
+pub const NESTED_MATCH_TO_TUPLE: LintDescriptor = LintDescriptor {
+    id: "nested_match_to_tuple",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Directly nested `match` on an independent pure expression can be flattened to `match (a, b)`",
+    fix_safety: Some(FixSafety::Assist),
+    tags: NO_TAGS,
+    is_pedantic: true,
+};
+pub const PREFER_IN_RANGE: LintDescriptor = LintDescriptor {
+    id: "prefer_in_range",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Bounded numeric range check `x >= lo && x < hi` / `x <= hi` can use `in(x, lo..hi)` / `in(x, lo..=hi)`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const PREFER_IN_CONTAINS: LintDescriptor = LintDescriptor {
+    id: "prefer_in_contains",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`Map::contains(m, k)` / `Set::contains(s, x)` can use `in(k, m)` / `in(x, s)`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const REDUNDANT_BOUNDS_CHECK: LintDescriptor = LintDescriptor {
+    id: "redundant_bounds_check",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Branch condition is already statically proved always true or always false by the proof solver",
+    fix_safety: Some(FixSafety::Assist),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const MANUAL_RESULT_COMBINATOR: LintDescriptor = LintDescriptor {
+    id: "manual_result_combinator",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`match r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }` can use `Results::map`",
+    fix_safety: Some(FixSafety::Assist),
+    tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
@@ -840,6 +1023,16 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &MIXED_IO_AND_COMPUTATION,
     &TOO_MANY_EFFECTS,
     &PUB_UNHANDLED_CTL_EFFECT,
+    &REDUNDANT_ELSE_AFTER_DIVERGE,
+    &INVERT_IF_TO_EARLY_EXIT,
+    &COLLAPSIBLE_IF_LET,
+    &LARGE_MATCH_ARM,
+    &COGNITIVE_COMPLEXITY,
+    &NESTED_MATCH_TO_TUPLE,
+    &PREFER_IN_RANGE,
+    &PREFER_IN_CONTAINS,
+    &REDUNDANT_BOUNDS_CHECK,
+    &MANUAL_RESULT_COMBINATOR,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

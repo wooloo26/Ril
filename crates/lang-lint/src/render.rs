@@ -107,6 +107,44 @@ impl LintDiagnostic {
         })
         .to_string()
     }
+
+    pub fn to_compact_line(&self, sources: &SourceMap) -> String {
+        let sev = match self.level {
+            LintLevel::Deny => "error",
+            LintLevel::Warn | LintLevel::Allow => "warn",
+        };
+        let path = sources.path(self.primary.file).map_or_else(
+            || format!("<file:{}>", self.primary.file.0),
+            |p| p.display().to_string(),
+        );
+        let (line, col) = sources
+            .get(self.primary.file)
+            .and_then(|f| f.location(self.primary.start))
+            .map_or((0, 0), |l| (l.line, l.column));
+        let fix_tag = self
+            .fixes
+            .first()
+            .map_or_else(String::new, |f| format!(" (fix: {})", f.safety.as_str()));
+        let note_tag = if self.notes.is_empty() {
+            String::new()
+        } else {
+            let joined = self
+                .notes
+                .iter()
+                .map(|n| n.replace('\n', " "))
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!(" | note: {joined}")
+        };
+        let help_tag = self.help.first().map_or_else(String::new, |h| {
+            format!(" | help: {}", h.replace('\n', " "))
+        });
+        format!(
+            "{path}:{line}:{col}: {sev}[{}] {}{fix_tag}{note_tag}{help_tag}",
+            self.rule,
+            self.message.replace('\n', " ")
+        )
+    }
 }
 
 fn span_json(sources: &SourceMap, span: Span) -> serde_json::Value {

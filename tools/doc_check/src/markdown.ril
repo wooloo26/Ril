@@ -27,45 +27,55 @@ fn slice_str(data: bytes, lo: int, hi: int) -> str {
     }
 }
 
+fn find_byte(data: bytes, start: int, target: int) -> int {
+    let n = len(data)
+    recur start..n as cur..hi {
+        if in(cur, 0..hi) && data[cur] != target {
+            recur((cur + 1)..hi)
+        } else {
+            cur
+        }
+    }
+}
+
+fn count_byte_run(data: bytes, start: int, target: int) -> new (int, int) {
+    let n = len(data)
+    recur start..n as cur..hi, 0 as count {
+        if in(cur, 0..hi) && data[cur] == target {
+            recur((cur + 1)..hi, count + 1)
+        } else {
+            (cur, count)
+        }
+    }
+}
+
 -- Strips inline Markdown formatting (`code`, **bold**, *em*, [text](url)) to plain heading text.
 fn strip_heading_inline(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
     let mut b = String::builder()
     recur 0..n as i..end_n {
-        if i < end_n {
-            let c = data[i]
-            if c == 96 || c == 42 {
-                recur((i + 1)..end_n)
-            }
-            if c == 91 {
-                -- Keep link label, skip `](url)`
-                let j = recur (i + 1)..end_n as j..jn {
-                    if j < jn && data[j] != 93 {
-                        recur((j + 1)..jn)
-                    } else {
-                        j
-                    }
-                }
-                if j >= i + 1 && j + 1 < n && data[j] == 93 && data[j + 1] == 40 {
-                    let k = recur (j + 2)..end_n as k..kn {
-                        if k < kn && data[k] != 41 {
-                            recur((k + 1)..kn)
-                        } else {
-                            k
-                        }
-                    }
-                    if k >= j + 2 && k < n && data[k] == 41 {
-                        String::push_str(mut b, strip_heading_inline(slice_str(data, i + 1, j)))
-                        recur((k + 1)..end_n)
-                    }
-                }
-            }
-            String::push_str(mut b, slice_str(data, i, i + 1))
+        if i >= end_n {
+            return String::finish_builder(mut b)
+        }
+        let c = data[i]
+        if c == 96 || c == 42 {
             recur((i + 1)..end_n)
         }
+        if c == 91 {
+            -- Keep link label, skip `](url)`
+            let j = find_byte(data, i + 1, 93)
+            if j >= i + 1 && j + 1 < n && data[j] == 93 && data[j + 1] == 40 {
+                let k = find_byte(data, j + 2, 41)
+                if in(k, j + 2..n) && data[k] == 41 {
+                    String::push_str(mut b, strip_heading_inline(slice_str(data, i + 1, j)))
+                    recur((k + 1)..end_n)
+                }
+            }
+        }
+        String::push_str(mut b, slice_str(data, i, i + 1))
+        recur((i + 1)..end_n)
     }
-    String::finish_builder(mut b)
 }
 
 -- GitHub-style heading anchor slugifier.
@@ -78,7 +88,7 @@ fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
         let c = data[i]
         match {
             c == 32 -> String::push_str(mut b, "-")
-            (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 45 || c == 95 ||
+            in(c, 97..=122) || in(c, 48..=57) || c == 45 || c == 95 ||
                 c >=
                     128 -> String::push_str(
                 mut b,
@@ -90,7 +100,7 @@ fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
     }
     let base = String::finish_builder(mut b)
     let anchor = recur base as anchor, 0 as suffix {
-        if Set::contains(ref used, anchor) {
+        if in(anchor, used) {
             let next_suffix = suffix + 1
             recur("{base}-{next_suffix}", next_suffix)
         } else {
@@ -106,40 +116,79 @@ fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
     let data = String::encode_utf8(line)
     let n = len(data)
     recur 0..n as i..end_n {
-        if i + 5 < end_n {
-            if data[i] == 105 && data[i + 1] == 100 && data[i + 2] == 61 && data[i + 3] == 34 {
-                let start = i + 4
-                let end = recur start..end_n as cur..hi {
-                    if cur < hi && data[cur] != 34 {
-                        recur((cur + 1)..hi)
-                    } else {
-                        cur
-                    }
-                }
-                if end >= start && end < n {
-                    Set::insert(mut anchors, slice_str(data, start, end))
-                    recur((end + 1)..end_n)
-                }
+        if i + 5 >= end_n {
+            return ()
+        }
+        if data[i] == 105 && data[i + 1] == 100 && data[i + 2] == 61 && data[i + 3] == 34 {
+            let start = i + 4
+            let end = find_byte(data, start, 34)
+            if in(end, start..n) {
+                Set::insert(mut anchors, slice_str(data, start, end))
+                recur((end + 1)..end_n)
             }
-            if data[i] == 110 && data[i + 1] == 97 && data[i + 2] == 109 && data[i + 3] == 101 &&
-                data[i + 4] == 61 &&
-                data[i + 5] == 34 {
-                let start = i + 6
-                let end = recur start..end_n as cur..hi {
-                    if cur < hi && data[cur] != 34 {
-                        recur((cur + 1)..hi)
-                    } else {
-                        cur
-                    }
-                }
-                if end >= start && end < n {
-                    Set::insert(mut anchors, slice_str(data, start, end))
-                    recur((end + 1)..end_n)
-                }
+        }
+        if data[i] == 110 && data[i + 1] == 97 && data[i + 2] == 109 && data[i + 3] == 101 &&
+            data[i + 4] == 61 &&
+            data[i + 5] == 34 {
+            let start = i + 6
+            let end = find_byte(data, start, 34)
+            if in(end, start..n) {
+                Set::insert(mut anchors, slice_str(data, start, end))
+                recur((end + 1)..end_n)
             }
-            recur((i + 1)..end_n)
+        }
+        recur((i + 1)..end_n)
+    }
+}
+
+fn skip_inline_code(data: bytes, start: int) -> int {
+    let n = len(data)
+    let (after_open, ticks) = count_byte_run(data, start, 96)
+    recur after_open as cur {
+        if !in(cur, 0..n) {
+            return cur
+        }
+        if data[cur] != 96 {
+            recur(cur + 1)
+        }
+        let (after_close, close) = count_byte_run(data, cur, 96)
+        match {
+            close == ticks -> after_close
+            after_close > cur -> recur(after_close)
+            _ -> recur(cur + 1)
         }
     }
+}
+
+fn scan_link_target(data: bytes, start_pos: int) -> new (int, str) {
+    let n = len(data)
+    let start = recur start_pos..n as cur..hi {
+        if in(cur, 0..hi) && (data[cur] == 32 || data[cur] == 9) {
+            recur((cur + 1)..hi)
+        } else {
+            cur
+        }
+    }
+    let end = recur start as end, 0 as depth {
+        if !in(end, 0..n) {
+            return (end, "")
+        }
+        let ch = data[end]
+        match {
+            ch == 40 -> recur(end + 1, depth + 1)
+            ch == 41 -> if depth == 0 { end } else { recur(end + 1, depth - 1) }
+            (ch == 32 || ch == 9) && depth == 0 -> end
+            _ -> recur(end + 1, depth)
+        }
+    }
+    let raw_target = slice_str(data, start, end)
+    let target = if String::starts_with(raw_target, "<") && String::ends_with(raw_target, ">") {
+        let t1 = String::strip_prefix(raw_target, "<") ?? raw_target
+        String::strip_suffix(t1, ">") ?? t1
+    } else {
+        raw_target
+    }
+    (end, target)
 }
 
 -- Extracts `[text](target)` and `![alt](target)` links from a line outside inline code spans.
@@ -147,87 +196,29 @@ fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
     let data = String::encode_utf8(line)
     let n = len(data)
     recur 0..n as i..end_n {
-        if i < end_n {
-            let c = data[i]
-            -- Skip inline code spans `` `...` ``
-            if c == 96 {
-                let (after_open, ticks) = recur i..end_n as cur..hi, 0 as ticks {
-                    if cur < hi && data[cur] == 96 {
-                        recur((cur + 1)..hi, ticks + 1)
-                    } else {
-                        (cur, ticks)
-                    }
-                }
-                let after_span = recur after_open as cur {
-                    if cur >= 0 && cur < n {
-                        if data[cur] == 96 {
-                            let (after_close, close) = recur cur..n as ci..cn, 0 as close {
-                                if ci < cn && data[ci] == 96 {
-                                    recur((ci + 1)..cn, close + 1)
-                                } else {
-                                    (ci, close)
-                                }
-                            }
-                            match {
-                                close == ticks -> after_close
-                                after_close > cur -> recur(after_close)
-                                _ -> recur(cur + 1)
-                            }
-                        } else {
-                            recur(cur + 1)
-                        }
-                    } else {
-                        cur
-                    }
-                }
-                if after_span > i {
-                    recur(after_span..end_n)
-                } else {
-                    recur((i + 1)..end_n)
-                }
-            }
-            if c == 93 && i + 1 < end_n && data[i + 1] == 40 {
-                let start = recur (i + 2)..end_n as cur..hi {
-                    if cur < hi && (data[cur] == 32 || data[cur] == 9) {
-                        recur((cur + 1)..hi)
-                    } else {
-                        cur
-                    }
-                }
-                let end = recur start as end, 0 as depth {
-                    if end >= 0 && end < n {
-                        let ch = data[end]
-                        match {
-                            ch == 40 -> recur(end + 1, depth + 1)
-                            ch == 41 -> if depth == 0 { end } else { recur(end + 1, depth - 1) }
-                            (ch == 32 || ch == 9) && depth == 0 -> end
-                            _ -> recur(end + 1, depth)
-                        }
-                    } else {
-                        end
-                    }
-                }
-                if end < n {
-                    let raw_target = slice_str(data, start, end)
-                    let target = if String::starts_with(raw_target, "<") &&
-                        String::ends_with(raw_target, ">") {
-                        let t1 = String::strip_prefix(raw_target, "<") ?? raw_target
-                        String::strip_suffix(t1, ">") ?? t1
-                    } else {
-                        raw_target
-                    }
-                    if target != "" {
-                        Array::push(mut links, Link.{ target, line: line_no })
-                    }
-                }
-                if end + 1 > i {
-                    recur((end + 1)..end_n)
-                } else {
-                    recur((i + 1)..end_n)
-                }
+        if i >= end_n {
+            return ()
+        }
+        let c = data[i]
+        -- Skip inline code spans `` `...` ``
+        if c == 96 {
+            let after_span = skip_inline_code(data, i)
+            if after_span > i {
+                recur(after_span..end_n)
             }
             recur((i + 1)..end_n)
         }
+        if c == 93 && i + 1 < end_n && data[i + 1] == 40 {
+            let (end, target) = scan_link_target(data, i + 2)
+            if target != "" {
+                Array::push(mut links, Link.{ target, line: line_no })
+            }
+            if end + 1 > i {
+                recur((end + 1)..end_n)
+            }
+            recur((i + 1)..end_n)
+        }
+        recur((i + 1)..end_n)
     }
 }
 
@@ -239,11 +230,10 @@ fn percent_decode(s: str) -> str {
         if i < end_n {
             if data[i] == 37 && i + 2 < end_n {
                 let hex = slice_str(data, i + 1, i + 3)
-                if let Some(code) = Numeric::parse_int_radix(hex, 16) {
-                    if let Some(ch) = String::from_scalar(code) {
-                        String::push_str(mut b, ch)
-                        recur((i + 3)..end_n)
-                    }
+                if let Some(code) = Numeric::parse_int_radix(hex, 16) &&
+                    let Some(ch) = String::from_scalar(code) {
+                    String::push_str(mut b, ch)
+                    recur((i + 3)..end_n)
                 }
             }
             String::push_str(mut b, slice_str(data, i, i + 1))
@@ -268,6 +258,20 @@ fn has_url_scheme(target: str) -> bool {
         }
     } else {
         false
+    }
+}
+
+fn pop_sections_to(level: int, mut sec_levels: []int, mut sec_titles: []str) -> () {
+    recur {
+        let slen = len(ref sec_levels)
+        if slen == 0 {
+            return ()
+        }
+        if sec_levels[slen - 1] >= level {
+            let _ = Array::pop(mut sec_levels)
+            let _ = Array::pop(mut sec_titles)
+            recur()
+        }
     }
 }
 
@@ -370,7 +374,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
                     lv
                 }
             }
-            if level >= 1 && level <= 6 &&
+            if in(level, 1..=6) &&
                 (level == tlen || (level < tlen && (tdata[level] == 32 || tdata[level] == 9))) {
                 let heading = String::trim(slice_str(tdata, level, tlen))
                 let _ = heading_anchor(heading, mut anchors)
@@ -386,17 +390,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
                         },
                     )
                 }
-                recur {
-                    let slen = len(ref sec_levels)
-                    if slen > 0 {
-                        let top = sec_levels[slen - 1]
-                        if top >= level {
-                            let _ = Array::pop(mut sec_levels)
-                            let _ = Array::pop(mut sec_titles)
-                            recur()
-                        }
-                    }
-                }
+                pop_sections_to(level, mut sec_levels, mut sec_titles)
                 Array::push(mut sec_levels, level)
                 Array::push(mut sec_titles, heading)
                 level
@@ -428,6 +422,27 @@ pub fn parse_document(path: str, text: str) -> new Document {
     }
 
     Document.{ path, anchors, links, blocks, diagnostics }
+}
+
+fn doc_has_anchor(
+    resolved: str,
+    frag: str,
+    docs: [str: Document],
+    mut extra_anchors: [str: Set<str>],
+) @Fs::Read -> bool {
+    if let Some(target_doc) = docs?[resolved] {
+        return in(frag, target_doc.anchors)
+    }
+    let cached = extra_anchors?[resolved]
+        ?? {
+            let parsed_a = match Fs::read_text(resolved) {
+                Ok(t) -> parse_document(resolved, t).anchors
+                Err(_) -> Set::empty<str>()
+            }
+            extra_anchors[resolved] = parsed_a
+            parsed_a
+        }
+    in(frag, cached)
 }
 
 -- Resolves all local file and `#anchor` links across parsed documents (MD004).
@@ -477,36 +492,20 @@ pub fn check_links(docs: [str: Document], root: str) @Fs::Read -> new []Ebnf::Di
                 )
                 recur(li + 1)
             }
-            if let Some(frag) = fragment {
-                if frag != "" && Path::extension(resolved) == Some("md") {
-                    let has_anchor = match docs?[resolved] {
-                        Some(target_doc) -> Set::contains(ref target_doc.anchors, frag)
-                        None -> {
-                            let cached = extra_anchors?[resolved]
-                                ?? {
-                                    let parsed_a = match Fs::read_text(resolved) {
-                                        Ok(t) -> parse_document(resolved, t).anchors
-                                        Err(_) -> Set::empty<str>()
-                                    }
-                                    extra_anchors[resolved] = parsed_a
-                                    parsed_a
-                                }
-                            Set::contains(ref cached, frag)
-                        }
-                    }
-                    if !has_anchor {
-                        Array::push(
-                            mut diags,
-                            Ebnf::Diag.{
-                                path: doc_path,
-                                line: link.line,
-                                col: 1,
-                                code: "MD004",
-                                message: "missing heading or HTML anchor: {target}",
-                            },
-                        )
-                    }
-                }
+            if let Some(frag) = fragment &&
+                frag != "" &&
+                Path::extension(resolved) == Some("md") &&
+                !doc_has_anchor(resolved, frag, docs, mut extra_anchors) {
+                Array::push(
+                    mut diags,
+                    Ebnf::Diag.{
+                        path: doc_path,
+                        line: link.line,
+                        col: 1,
+                        code: "MD004",
+                        message: "missing heading or HTML anchor: {target}",
+                    },
+                )
             }
             recur(li + 1)
         }

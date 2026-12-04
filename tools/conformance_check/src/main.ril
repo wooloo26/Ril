@@ -37,10 +37,8 @@ fn find_root(start: str) @Fs::Read -> str {
 }
 
 fn default_ril_bin(root: str) @Env::Ops @Fs::Read -> str {
-    if let Some(env_bin) = Env::get("RIL_BIN") {
-        if env_bin != "" {
-            return env_bin
-        }
+    if let Some(env_bin) = Env::get("RIL_BIN") && env_bin != "" {
+        return env_bin
     }
     let dbg = Path::join(root, "target/debug/ril")
     if Fs::is_file(dbg) {
@@ -50,8 +48,7 @@ fn default_ril_bin(root: str) @Env::Ops @Fs::Read -> str {
 }
 
 fn subset_enabled(only: Set<str>, name: str) -> bool {
-    Set::contains(ref only, "all") || Set::contains(ref only, "conformance") ||
-        Set::contains(ref only, name)
+    in("all", only) || in("conformance", only) || in(name, only)
 }
 
 fn run_for_cut(
@@ -167,9 +164,8 @@ fn print_summary(
                     "fail" -> recur(oi: oi + 1, f: f + 1)
                     _ -> recur(oi: oi + 1, s: s + 1)
                 }
-            } else {
-                recur(oi: oi + 1)
             }
+            recur(oi: oi + 1)
         } else {
             (p, f, s)
         }

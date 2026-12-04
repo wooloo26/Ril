@@ -937,7 +937,7 @@ impl Analyzer<'_> {
         if let [single] = condition.items.as_slice() {
             return match single {
                 lang_syntax::syntax::ConditionItem::Expr(value) => {
-                    self.expr(ctx, ledger, *value);
+                    self.expr_with_truth(ctx, ledger, *value, Some(matched));
                     true
                 }
                 lang_syntax::syntax::ConditionItem::Let {
@@ -978,7 +978,7 @@ impl Analyzer<'_> {
             for item in &condition.items {
                 match item {
                     lang_syntax::syntax::ConditionItem::Expr(value) => {
-                        self.expr(ctx, ledger, *value);
+                        self.expr_with_truth(ctx, ledger, *value, Some(true));
                     }
                     lang_syntax::syntax::ConditionItem::Let {
                         mode,

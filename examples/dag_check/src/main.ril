@@ -39,10 +39,10 @@ fn visit(
     mut visiting: Set<str>,
     mut visited: Set<str>,
 ) @Cycle -> () {
-    if Set::contains(ref visited, node) {
+    if in(node, visited) {
         return ()
     }
-    if Set::contains(ref visiting, node) {
+    if in(node, visiting) {
         Cycle::found(node)
     }
     Set::insert(mut visiting, node)

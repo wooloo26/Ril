@@ -48,7 +48,7 @@ type EmitOp {
 }
 
 fn lower_ascii(b: int) -> int {
-    if b >= 65 && b <= 90 {
+    if in(b, 65..=90) {
         b + 32
     } else {
         b
@@ -94,7 +94,7 @@ fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
     let init_pos = if neg { start + 2 } else { start + 1 }
     let mut ranges: []CharRange = []
     recur init_pos as pos {
-        if pos >= 0 && pos < n {
+        if in(pos, 0..n) {
             let ch = pat[pos]
             if ch == 93 && len(ref ranges) > 0 {
                 return Ok((Node::Cls(neg, ranges), pos + 1))
@@ -176,7 +176,7 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     let n = len(pat)
 
     recur 0 as pos {
-        if pos >= 0 && pos < n {
+        if in(pos, 0..n) {
             let ch = pat[pos]
             match ch {
                 40 -> {
@@ -188,9 +188,8 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
                     if next_pos >= 0 && next_pos + 1 < n && pat[next_pos] == 63 &&
                         pat[next_pos + 1] == 58 {
                         recur(next_pos + 2)
-                    } else {
-                        recur(next_pos)
                     }
+                    recur(next_pos)
                 }
                 124 -> {
                     let seq_id = finish_seq(mut nodes, cur_seq)
@@ -272,87 +271,95 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     Ok((nodes, root))
 }
 
+fn emit_visit(nodes: []Node, id: int, mut out: []Inst, mut work: []EmitOp) -> () {
+    if !in(id, 0..len(nodes)) {
+        return ()
+    }
+    match nodes[id] {
+        Node::Empty -> ()
+        Node::Lit(b) -> Array::push(mut out, Inst::Byte(b))
+        Node::Dot -> Array::push(mut out, Inst::Any)
+        Node::Cls(neg, ranges) -> Array::push(mut out, Inst::Class(neg, ranges))
+        Node::Start -> Array::push(mut out, Inst::AnchorStart)
+        Node::End -> Array::push(mut out, Inst::AnchorEnd)
+        Node::Seq(items) -> {
+            recur (len(items) - 1) as i {
+                if in(i, 0..len(items)) {
+                    Array::push(mut work, EmitOp::Visit(items[i]))
+                    recur(i - 1)
+                }
+            }
+        }
+        Node::Alts(items) -> {
+            let m = len(items)
+            match {
+                m == 1 -> Array::push(mut work, EmitOp::Visit(items[0]))
+                m > 1 -> Array::push(mut work, EmitOp::AltBranch(id, 0))
+                _ -> ()
+            }
+        }
+        Node::Star(inner) -> {
+            let split_idx = len(ref out)
+            Array::push(mut out, Inst::Split(split_idx + 1, 0))
+            Array::push(mut work, EmitOp::EmitStarBack(split_idx, split_idx + 1))
+            Array::push(mut work, EmitOp::Visit(inner))
+        }
+        Node::Plus(inner) -> {
+            let body_start = len(ref out)
+            Array::push(mut work, EmitOp::EmitPlusBack(body_start))
+            Array::push(mut work, EmitOp::Visit(inner))
+        }
+        Node::Quest(inner) -> {
+            let split_idx = len(ref out)
+            Array::push(mut out, Inst::Split(split_idx + 1, 0))
+            Array::push(mut work, EmitOp::PatchSplitSecond(split_idx))
+            Array::push(mut work, EmitOp::Visit(inner))
+        }
+    }
+}
+
+fn emit_alt_branch(
+    nodes: []Node,
+    alt_id: int,
+    idx: int,
+    mut out: []Inst,
+    mut work: []EmitOp,
+) -> () {
+    if !in(alt_id, 0..len(nodes)) {
+        return ()
+    }
+    let Node::Alts(items) = nodes[alt_id] else {
+        return ()
+    }
+    let m = len(items)
+    if !in(idx, 0..m) {
+        return ()
+    }
+    if idx + 1 == m {
+        Array::push(mut work, EmitOp::Visit(items[idx]))
+        return ()
+    }
+    let split_idx = len(ref out)
+    Array::push(mut out, Inst::Split(split_idx + 1, 0))
+    Array::push(mut work, EmitOp::AltNext(alt_id, idx + 1, split_idx))
+    Array::push(mut work, EmitOp::Visit(items[idx]))
+}
+
 fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
     let mut out: []Inst = []
     let mut work: []EmitOp = [EmitOp::Visit(root)]
-    let node_count = len(nodes)
 
     recur {
         if let Some(op) = Array::pop(mut work) {
             match op {
-                EmitOp::Visit(id) -> {
-                    if id >= 0 && id < node_count {
-                        match nodes[id] {
-                            Node::Empty -> ()
-                            Node::Lit(b) -> Array::push(mut out, Inst::Byte(b))
-                            Node::Dot -> Array::push(mut out, Inst::Any)
-                            Node::Cls(neg, ranges) -> Array::push(mut out, Inst::Class(neg, ranges))
-                            Node::Start -> Array::push(mut out, Inst::AnchorStart)
-                            Node::End -> Array::push(mut out, Inst::AnchorEnd)
-                            Node::Seq(items) -> {
-                                recur (len(items) - 1) as i {
-                                    if i >= 0 && i < len(items) {
-                                        Array::push(mut work, EmitOp::Visit(items[i]))
-                                        recur(i - 1)
-                                    }
-                                }
-                            }
-                            Node::Alts(items) -> {
-                                let m = len(items)
-                                match {
-                                    m == 1 -> Array::push(mut work, EmitOp::Visit(items[0]))
-                                    m > 1 -> Array::push(mut work, EmitOp::AltBranch(id, 0))
-                                    _ -> ()
-                                }
-                            }
-                            Node::Star(inner) -> {
-                                let split_idx = len(ref out)
-                                Array::push(mut out, Inst::Split(split_idx + 1, 0))
-                                Array::push(
-                                    mut work,
-                                    EmitOp::EmitStarBack(split_idx, split_idx + 1),
-                                )
-                                Array::push(mut work, EmitOp::Visit(inner))
-                            }
-                            Node::Plus(inner) -> {
-                                let body_start = len(ref out)
-                                Array::push(mut work, EmitOp::EmitPlusBack(body_start))
-                                Array::push(mut work, EmitOp::Visit(inner))
-                            }
-                            Node::Quest(inner) -> {
-                                let split_idx = len(ref out)
-                                Array::push(mut out, Inst::Split(split_idx + 1, 0))
-                                Array::push(mut work, EmitOp::PatchSplitSecond(split_idx))
-                                Array::push(mut work, EmitOp::Visit(inner))
-                            }
-                        }
-                    }
-                }
-                EmitOp::AltBranch(alt_id, idx) -> {
-                    if alt_id >= 0 && alt_id < node_count {
-                        if let Node::Alts(items) = nodes[alt_id] {
-                            let m = len(items)
-                            if idx >= 0 && idx < m {
-                                if idx + 1 == m {
-                                    Array::push(mut work, EmitOp::Visit(items[idx]))
-                                } else {
-                                    let split_idx = len(ref out)
-                                    Array::push(mut out, Inst::Split(split_idx + 1, 0))
-                                    Array::push(
-                                        mut work,
-                                        EmitOp::AltNext(alt_id, idx + 1, split_idx),
-                                    )
-                                    Array::push(mut work, EmitOp::Visit(items[idx]))
-                                }
-                            }
-                        }
-                    }
-                }
+                EmitOp::Visit(id) -> emit_visit(nodes, id, mut out, mut work)
+                EmitOp::AltBranch(alt_id, idx) ->
+                    emit_alt_branch(nodes, alt_id, idx, mut out, mut work)
                 EmitOp::AltNext(alt_id, next_idx, split_idx) -> {
                     let jmp_idx = len(ref out)
                     Array::push(mut out, Inst::Jmp(0))
                     let right_start = len(ref out)
-                    if split_idx >= 0 && split_idx < len(ref out) {
+                    if in(split_idx, 0..len(ref out)) {
                         out[split_idx] = Inst::Split(split_idx + 1, right_start)
                     }
                     Array::push(mut work, EmitOp::PatchJmp(jmp_idx))
@@ -360,20 +367,20 @@ fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
                 }
                 EmitOp::PatchSplitSecond(split_idx) -> {
                     let end_idx = len(ref out)
-                    if split_idx >= 0 && split_idx < len(ref out) {
+                    if in(split_idx, 0..len(ref out)) {
                         out[split_idx] = Inst::Split(split_idx + 1, end_idx)
                     }
                 }
                 EmitOp::PatchJmp(jmp_idx) -> {
                     let end_idx = len(ref out)
-                    if jmp_idx >= 0 && jmp_idx < len(ref out) {
+                    if in(jmp_idx, 0..len(ref out)) {
                         out[jmp_idx] = Inst::Jmp(end_idx)
                     }
                 }
                 EmitOp::EmitStarBack(split_idx, body_start) -> {
                     Array::push(mut out, Inst::Jmp(split_idx))
                     let end_idx = len(ref out)
-                    if split_idx >= 0 && split_idx < len(ref out) {
+                    if in(split_idx, 0..len(ref out)) {
                         out[split_idx] = Inst::Split(body_start, end_idx)
                     }
                 }
@@ -447,7 +454,7 @@ fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> b
         let r = ranges[i]
         let lo = if ignore_case { lower_ascii(r.lo) } else { r.lo }
         let hi = if ignore_case { lower_ascii(r.hi) } else { r.hi }
-        if c >= lo && c <= hi {
+        if in(c, lo..=hi) {
             true
         } else {
             recur(i + 1)
@@ -461,10 +468,8 @@ fn matches_class(b: int, neg: bool, ranges: []CharRange, ignore_case: bool) -> b
 fn has_match(insts: []Inst, states: []int) -> bool {
     recur 0..len(states) as i {
         let pc = states[i]
-        if pc >= 0 && pc < len(insts) {
-            if let Inst::Match = insts[pc] {
-                return true
-            }
+        if pc >= 0 && pc < len(insts) && let Inst::Match = insts[pc] {
+            return true
         }
         recur(i + 1)
     } else {
@@ -486,7 +491,7 @@ fn step_states(
     let mut nxt: []int = []
     recur 0..len(cur) as ci {
         let pc = cur[ci]
-        if pc >= 0 && pc < n_insts {
+        if in(pc, 0..n_insts) {
             match insts[pc] {
                 Inst::Byte(expected) -> {
                     let ok = if ic {
@@ -537,7 +542,7 @@ pub fn is_match(re: Regex, text: str) -> bool {
             return true
         }
         let matched = recur start_pos as pos, init_cur as cur {
-            if pos >= 0 && pos < n && len(cur) > 0 {
+            if in(pos, 0..n) && len(cur) > 0 {
                 let next = step_states(insts, cur, data[pos], pos, n, ic, mut visited, gen)
                 gen += 1
                 if has_match(insts, next) {

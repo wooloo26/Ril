@@ -21,13 +21,12 @@ pub type Value {
 fn skip_ws(data: bytes, start: int) -> int {
     let n = len(data)
     recur start as pos {
-        if pos >= 0 && pos < n {
+        if in(pos, 0..n) {
             let b = data[pos]
             if b == 32 || b == 9 || b == 10 || b == 13 {
                 recur(pos + 1)
-            } else {
-                pos
             }
+            pos
         } else {
             pos
         }
@@ -35,7 +34,7 @@ fn skip_ws(data: bytes, start: int) -> int {
 }
 
 fn byte_at(data: bytes, pos: int) -> int {
-    if pos >= 0 && pos < len(data) {
+    if in(pos, 0..len(data)) {
         data[pos]
     } else {
         -1
@@ -44,7 +43,7 @@ fn byte_at(data: bytes, pos: int) -> int {
 
 fn slice_str(data: bytes, start: int, end: int) -> str {
     let n = len(data)
-    if start >= 0 && start <= end && end <= n {
+    if in(start, 0..=end) && end <= n {
         String::decode_utf8(data[start..end]) ?? ""
     } else {
         ""
@@ -77,6 +76,26 @@ fn parse_hex4(data: bytes, pos: int) -> new !<(int, int), str> {
     }
 }
 
+fn parse_unicode_escape(data: bytes, start: int) -> new !<(str, int), str> {
+    let n = len(data)
+    let (cp, after_hi) = parse_hex4(data, start)?
+    if !in(cp, 0xD800..=0xDBFF) {
+        let Some(s) = String::from_scalar(cp) else {
+            return Err("invalid Unicode scalar in JSON string")
+        }
+        return Ok((s, after_hi))
+    }
+    if after_hi < 0 || after_hi + 2 > n || data[after_hi] != 92 || data[after_hi + 1] != 117 {
+        return Err("unpaired high surrogate in JSON string")
+    }
+    let (lo, after_lo) = parse_hex4(data, after_hi + 2)?
+    if !in(lo, 0xDC00..=0xDFFF) {
+        return Err("invalid low surrogate in JSON string")
+    }
+    let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
+    Ok((String::from_scalar(full) ?? "", after_lo))
+}
+
 fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
     if byte_at(data, start) != 34 {
         return Err("expected '\"' at byte {start}")
@@ -84,7 +103,7 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
     let n = len(data)
     let mut b = String::builder()
     recur (start + 1) as pos, (start + 1) as seg_start {
-        if pos >= 0 && pos < n {
+        if in(pos, 0..n) {
             let ch = data[pos]
             match {
                 ch == 34 -> {
@@ -113,28 +132,9 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
                         114 -> String::push_str(mut b, "\r")
                         116 -> String::push_str(mut b, "\t")
                         117 -> {
-                            let (cp, after_hi) = parse_hex4(data, next_pos)?
-                            next_pos = after_hi
-                            if cp >= 0xD800 && cp <= 0xDBFF {
-                                if next_pos >= 0 && next_pos + 2 <= n && data[next_pos] == 92 &&
-                                    data[next_pos + 1] == 117 {
-                                    let (lo, after_lo) = parse_hex4(data, next_pos + 2)?
-                                    next_pos = after_lo
-                                    if lo >= 0xDC00 && lo <= 0xDFFF {
-                                        let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-                                        String::push_str(mut b, String::from_scalar(full) ?? "")
-                                    } else {
-                                        return Err("invalid low surrogate in JSON string")
-                                    }
-                                } else {
-                                    return Err("unpaired high surrogate in JSON string")
-                                }
-                            } else {
-                                match String::from_scalar(cp) {
-                                    Some(s) -> String::push_str(mut b, s)
-                                    None -> return Err("invalid Unicode scalar in JSON string")
-                                }
-                            }
+                            let (s, after_u) = parse_unicode_escape(data, next_pos)?
+                            String::push_str(mut b, s)
+                            next_pos = after_u
                         }
                         _ -> return Err("invalid JSON escape sequence at byte {next_pos}")
                     }
@@ -152,7 +152,7 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
 fn skip_digits(data: bytes, start: int) -> int {
     let n = len(data)
     recur start as pos {
-        if pos >= 0 && pos < n && String::is_ascii_digit(data[pos]) {
+        if in(pos, 0..n) && String::is_ascii_digit(data[pos]) {
             recur(pos + 1)
         } else {
             pos
@@ -164,18 +164,18 @@ fn parse_number(data: bytes, start: int) -> new !<(Value, int), str> {
     var pos = start
     let n = len(data)
     var is_float = false
-    if pos >= 0 && pos < n && data[pos] == 45 {
+    if in(pos, 0..n) && data[pos] == 45 {
         pos += 1
     }
     pos = skip_digits(data, pos)
-    if pos >= 0 && pos < n && data[pos] == 46 {
+    if in(pos, 0..n) && data[pos] == 46 {
         is_float = true
         pos = skip_digits(data, pos + 1)
     }
-    if pos >= 0 && pos < n && (data[pos] == 101 || data[pos] == 69) {
+    if in(pos, 0..n) && (data[pos] == 101 || data[pos] == 69) {
         is_float = true
         pos += 1
-        if pos >= 0 && pos < n && (data[pos] == 43 || data[pos] == 45) {
+        if in(pos, 0..n) && (data[pos] == 43 || data[pos] == 45) {
             pos += 1
         }
         pos = skip_digits(data, pos)
@@ -323,9 +323,7 @@ pub fn escape_string(text: str) -> str {
 fn write_indent(mut b: String::Builder, depth: int) -> () {
     if depth > 0 {
         let count = depth * 2
-        if count >= 0 {
-            String::push_str(mut b, String::repeat(" ", count))
-        }
+        String::push_str(mut b, String::repeat(" ", count))
     }
 }
 

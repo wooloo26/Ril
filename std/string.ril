@@ -76,12 +76,12 @@ pub fn from_scalar(ch: int) -> new ?str {
 
 -- Reports whether scalar `ch` is an ASCII decimal digit (`0`..=`9`).
 pub fn is_ascii_digit(ch: int) -> bool {
-    ch >= 48 && ch <= 57
+    in(ch, 48..=57)
 }
 
 -- Reports whether scalar `ch` is an ASCII letter (`A`..=`Z` or `a`..=`z`).
 pub fn is_ascii_alpha(ch: int) -> bool {
-    (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)
+    in(ch, 65..=90) || in(ch, 97..=122)
 }
 
 -- Reports whether scalar `ch` is an ASCII letter or decimal digit.
@@ -91,12 +91,12 @@ pub fn is_ascii_alnum(ch: int) -> bool {
 
 -- Reports whether scalar `ch` is an ASCII hexadecimal digit.
 pub fn is_ascii_hex(ch: int) -> bool {
-    is_ascii_digit(ch) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102)
+    is_ascii_digit(ch) || in(ch, 65..=70) || in(ch, 97..=102)
 }
 
 -- Reports whether scalar `ch` is ASCII whitespace (` `, `\t`, `\n`, `\r`, `\x0c`, `\x0b`).
 pub fn is_ascii_whitespace(ch: int) -> bool {
-    ch == 32 || (ch >= 9 && ch <= 13)
+    ch == 32 || in(ch, 9..=13)
 }
 
 -- Lexicographic ordering on `str`.
@@ -142,7 +142,7 @@ fn byte_index_of(hay: bytes, needle: bytes, from: int) -> new ?int {
     let n = len(hay)
     let m = len(needle)
     if m == 0 {
-        if from >= 0 && from <= n {
+        if in(from, 0..=n) {
             return Some(from)
         }
         return None
@@ -188,7 +188,7 @@ fn byte_last_index_of(hay: bytes, needle: bytes) -> new ?int {
 fn scalar_offset_for_byte(data: bytes, byte_pos: int) -> int {
     let n = len(data)
     recur 0 as i, 0 as count {
-        if i >= 0 && i < byte_pos && i < n {
+        if in(i, 0..byte_pos) && i < n {
             let next_count = if (data[i] & 0xC0) != 0x80 { count + 1 } else { count }
             recur(i + 1, next_count)
         } else {
@@ -199,7 +199,7 @@ fn scalar_offset_for_byte(data: bytes, byte_pos: int) -> int {
 
 fn slice_utf8_bytes(data: bytes, start: int, end: int) -> str {
     let n = len(data)
-    if start >= 0 && start <= end && end <= n {
+    if in(start, 0..=end) && end <= n {
         decode_utf8(data[start..end]) ?? ""
     } else {
         ""
@@ -228,12 +228,10 @@ pub fn split(text: str, separator: str) -> new []str |> NonEmpty {
             if bytes_match_at(tb, i, sb) {
                 Array::push(mut out, slice_utf8_bytes(tb, start, i))
                 recur(i + m, i + m)
-            } else {
-                recur(start, i + 1)
             }
-        } else {
-            start
+            recur(start, i + 1)
         }
+        start
     }
     Array::push(mut out, slice_utf8_bytes(tb, final_start, n))
     out
@@ -273,16 +271,16 @@ pub fn split_whitespace(text: str) -> new []str {
     let n = len(sc)
     let mut out: []str = []
     recur 0 as i {
-        if i >= 0 && i < n {
+        if in(i, 0..n) {
             let start = recur i as j {
-                if j >= 0 && j < n && is_whitespace_scalar(sc[j]) {
+                if in(j, 0..n) && is_whitespace_scalar(sc[j]) {
                     recur(j + 1)
                 } else {
                     j
                 }
             }
             let end = recur start as j {
-                if j >= 0 && j < n && !is_whitespace_scalar(sc[j]) {
+                if in(j, 0..n) && !is_whitespace_scalar(sc[j]) {
                     recur(j + 1)
                 } else {
                     j
@@ -326,7 +324,7 @@ pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     match byte_index_of(tb, nb, 0) {
         Some(bpos) -> {
             let sidx = scalar_offset_for_byte(tb, bpos)
-            if sidx >= 0 && sidx <= n {
+            if in(sidx, 0..=n) {
                 Some(sidx)
             } else {
                 None
@@ -347,7 +345,7 @@ pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     match byte_last_index_of(tb, nb) {
         Some(bpos) -> {
             let sidx = scalar_offset_for_byte(tb, bpos)
-            if sidx >= 0 && sidx <= n {
+            if in(sidx, 0..=n) {
                 Some(sidx)
             } else {
                 None
@@ -413,7 +411,7 @@ fn slice_scalar_range(sc: []int, start: int, end: int) -> str {
     let n = len(sc)
     let mut buf: []int = []
     recur start as i {
-        if i >= 0 && i < end && i < n {
+        if in(i, 0..end) && i < n {
             Array::push(mut buf, sc[i])
             recur(i + 1)
         }
@@ -426,7 +424,7 @@ pub fn trim_start(text: str) -> str {
     let sc = scalars(text)
     let n = len(sc)
     let start = recur 0 as i {
-        if i >= 0 && i < n && is_whitespace_scalar(sc[i]) {
+        if in(i, 0..n) && is_whitespace_scalar(sc[i]) {
             recur(i + 1)
         } else {
             i
@@ -460,7 +458,7 @@ pub fn trim(text: str) -> str {
     let sc = scalars(text)
     let n = len(sc)
     let start = recur 0 as i {
-        if i >= 0 && i < n && is_whitespace_scalar(sc[i]) {
+        if in(i, 0..n) && is_whitespace_scalar(sc[i]) {
             recur(i + 1)
         } else {
             i
@@ -496,13 +494,12 @@ pub fn lines(text: str) -> new []str {
             }
             Array::push(mut out, slice_utf8_bytes(tb, start, line_end))
             recur(i + 1, i + 1)
-        } else {
-            recur(i: i + 1)
         }
+        recur(i: i + 1)
     } else {
         start
     }
-    if final_start >= 0 && final_start < n {
+    if in(final_start, 0..n) {
         Array::push(mut out, slice_utf8_bytes(tb, final_start, n))
     }
     out
@@ -519,7 +516,7 @@ pub fn to_ascii_lower(text: str) -> str {
     let sc = scalars(text)
     recur 0..len(sc) as i {
         let ch = sc[i]
-        if ch >= 65 && ch <= 90 {
+        if in(ch, 65..=90) {
             Array::push(mut out, ch + 32)
         } else {
             Array::push(mut out, ch)
@@ -535,7 +532,7 @@ pub fn to_ascii_upper(text: str) -> str {
     let sc = scalars(text)
     recur 0..len(sc) as i {
         let ch = sc[i]
-        if ch >= 97 && ch <= 122 {
+        if in(ch, 97..=122) {
             Array::push(mut out, ch - 32)
         } else {
             Array::push(mut out, ch)

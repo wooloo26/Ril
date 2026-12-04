@@ -16,6 +16,7 @@ use crate::{LintContext, ProofPlacement, registry};
 #[derive(Clone, Copy)]
 struct WalkFlags<'a> {
     in_loop: bool,
+    in_recur_body_direct: bool,
     in_fallible_fn: bool,
     in_option_fn: bool,
     file_path: &'a str,
@@ -26,6 +27,7 @@ impl<'a> WalkFlags<'a> {
     fn clear_suppress(self) -> Self {
         Self {
             suppress_checked_index_span: None,
+            in_recur_body_direct: false,
             ..self
         }
     }
@@ -33,6 +35,7 @@ impl<'a> WalkFlags<'a> {
     fn reset_fn(self) -> Self {
         Self {
             in_loop: false,
+            in_recur_body_direct: false,
             in_fallible_fn: false,
             in_option_fn: false,
             file_path: self.file_path,
@@ -67,6 +70,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         }
         let root_flags = WalkFlags {
             in_loop: false,
+            in_recur_body_direct: false,
             in_fallible_fn: false,
             in_option_fn: false,
             file_path: &file_path,
@@ -122,6 +126,7 @@ fn walk_stmt(
                 check_needless_return(ctx, file_id, ast, src, body);
                 let body_flags = WalkFlags {
                     in_loop: false,
+                    in_recur_body_direct: false,
                     in_fallible_fn: fn_fallible,
                     in_option_fn: fn_option,
                     file_path: flags.file_path,
@@ -268,28 +273,6 @@ fn walk_stmt(
             _ => walk_expr(ctx, typed, file_id, ast, src, *expr, clean_flags),
         },
         StmtKind::Expr(e) => {
-            // `prefer_let_else`: statement `if let Pat = expr { ... } else { <never> }`
-            if ctx.may_fire(&registry::PREFER_LET_ELSE)
-                && let Expr::If {
-                    is_meta: false,
-                    condition,
-                    yes,
-                    no: Some(no_id),
-                } = &ast.expr(*e).value
-                && matches!(
-                    condition.items.as_slice(),
-                    [lang_syntax::syntax::ConditionItem::Let { .. }]
-                )
-                && !matches!(ast.expr(*no_id).value, Expr::If { .. })
-                && typed.types.get(&ast.expr(*no_id).span) == Some(&Ty::Never)
-                && typed.types.get(&ast.expr(*yes).span) != Some(&Ty::Never)
-            {
-                ctx.report(
-                    &registry::PREFER_LET_ELSE,
-                    spanned.span,
-                    "`if let ... else` with a diverging `else` branch can use `let ... else`",
-                );
-            }
             walk_expr(ctx, typed, file_id, ast, src, *e, clean_flags);
         }
         _ => {}
@@ -370,7 +353,20 @@ fn walk_expr(
             statements,
             helpers,
         } => {
-            check_block_statements(ctx, typed, file_id, ast, src, statements, clean_flags);
+            let block_flags = WalkFlags {
+                in_recur_body_direct: flags.in_recur_body_direct,
+                ..clean_flags
+            };
+            check_block_statements(
+                ctx,
+                typed,
+                file_id,
+                ast,
+                src,
+                statements,
+                block_flags,
+                false,
+            );
             let helper_flags = clean_flags.reset_fn();
             for &h in helpers {
                 walk_stmt(ctx, typed, file_id, ast, src, h, helper_flags);
@@ -381,10 +377,20 @@ fn walk_expr(
             statements,
             helpers,
         } => {
+            let has_ctl = handlers.iter().any(|h| h.is_ctl);
             for h in handlers {
                 walk_expr(ctx, typed, file_id, ast, src, h.value, clean_flags);
             }
-            check_block_statements(ctx, typed, file_id, ast, src, statements, clean_flags);
+            check_block_statements(
+                ctx,
+                typed,
+                file_id,
+                ast,
+                src,
+                statements,
+                clean_flags,
+                has_ctl,
+            );
             let helper_flags = clean_flags.reset_fn();
             for &h in helpers {
                 walk_stmt(ctx, typed, file_id, ast, src, h, helper_flags);
@@ -399,17 +405,58 @@ fn walk_expr(
             // `redundant_checked_access_fallback`: `xs?[i] ?? fb` / `m?[k] ?? fb` when proved in bounds/present.
             let mut suppress_left_checked = None;
             if op.value == "??"
-                && matches!(ast.expr(*left).value, Expr::Index { safe: true, .. })
+                && let Expr::Index {
+                    base,
+                    index,
+                    safe: true,
+                } = &ast.expr(*left).value
                 && typed.proved_checked_ops.contains(&l_span)
                 && ctx.may_fire(&registry::REDUNDANT_CHECKED_ACCESS_FALLBACK)
             {
                 suppress_left_checked = Some(l_span);
-                ctx.report(
-                    &registry::REDUNDANT_CHECKED_ACCESS_FALLBACK,
+                let base_span = ast.expr(*base).span;
+                let idx_span = ast.expr(*index).span;
+                let builder = ctx
+                    .report(
+                        &registry::REDUNDANT_CHECKED_ACCESS_FALLBACK,
+                        span,
+                        "checked `?[...]` access with `??` fallback is redundant because the access is already statically proved in bounds/present",
+                    )
+                    .with_help("use direct `[...]` indexing without `??`");
+                if let (Some(base_txt), Some(idx_txt)) = (
+                    src.get(base_span.start..base_span.end),
+                    src.get(idx_span.start..idx_span.end),
+                ) {
+                    let repl = format!("{base_txt}[{idx_txt}]");
+                    let _ = builder.with_fix(Fix {
+                        id: format!(
+                            "redundant_checked_access_fallback:{}:{}",
+                            file_id.0, span.start
+                        ),
+                        title: format!("Replace with `{repl}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(span, repl)],
+                        delta: None,
+                    });
+                }
+            }
+
+            // `prefer_in_range`: `x >= lo && x < hi` / `x <= hi` -> `in(x, lo..hi)` / `in(x, lo..=hi)`
+            if op.value == "&&" && ctx.may_fire(&registry::PREFER_IN_RANGE) {
+                check_prefer_in_range(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
                     span,
-                    "checked `?[...]` access with `??` fallback is redundant because the access is already statically proved in bounds/present",
-                )
-                .with_help("use direct `[...]` indexing without `??`");
+                    *left,
+                    *right,
+                    clean_flags.file_path,
+                );
             }
 
             // `self_assignment`: `x = x`
@@ -448,7 +495,7 @@ fn walk_expr(
                         "repeated string interpolation onto an outer `var` in a loop is O(n²)",
                     )
                     .with_help(
-                        "collect parts into `let mut parts: []str = []` and join with `String::join`",
+                        "use `let mut b = String::builder()`, `String::push_str(mut b, ...)`, and `String::finish_builder(b)`",
                     );
                 }
             }
@@ -543,6 +590,29 @@ fn walk_expr(
             yes,
             no,
         } => {
+            if !*is_meta
+                && let Some(cond_expr) = condition.as_single_expr()
+                && let Some(&always) = typed.proved_conditions.get(&ast.expr(cond_expr).span)
+                && ctx.may_fire(&registry::REDUNDANT_BOUNDS_CHECK)
+            {
+                let cond_span = ast.expr(cond_expr).span;
+                let verdict = if always {
+                    "always true"
+                } else {
+                    "always false"
+                };
+                let help = if always {
+                    "this check is already discharged by the proof solver; simplify to the `if` branch body"
+                } else {
+                    "this check is already proved unreachable; simplify to the `else` branch or remove"
+                };
+                ctx.report(
+                    &registry::REDUNDANT_BOUNDS_CHECK,
+                    cond_span,
+                    format!("condition is statically proved {verdict}"),
+                )
+                .with_help(help);
+            }
             if !*is_meta {
                 // `unreachable_code` on literal `if false`.
                 if let Some(c) = condition.as_single_expr()
@@ -629,23 +699,57 @@ fn walk_expr(
                             "`if` and `else` branches have identical bodies",
                         );
                     }
-                } else if let Some(c1) = condition.as_single_expr()
-                    && let Some(inner_if) = single_block_expr(ast, *yes)
+                } else if let Some(inner_if) = single_block_expr(ast, *yes)
                     && let Expr::If {
                         is_meta: false,
                         condition: inner_cond,
+                        yes: inner_yes,
                         no: None,
-                        ..
                     } = &ast.expr(inner_if).value
-                    && let Some(c2) = inner_cond.as_single_expr()
-                    && ctx.may_fire(&registry::COLLAPSIBLE_IF)
                 {
-                    let _ = (c1, c2);
-                    ctx.report(
-                        &registry::COLLAPSIBLE_IF,
-                        span,
-                        "nested `if` statements can be collapsed with `&&`",
-                    );
+                    let has_any_let = condition.has_let() || inner_cond.has_let();
+                    let rule = if has_any_let {
+                        &registry::COLLAPSIBLE_IF_LET
+                    } else {
+                        &registry::COLLAPSIBLE_IF
+                    };
+                    if ctx.may_fire(rule) {
+                        let outer_yes_span = ast.expr(*yes).span;
+                        let inner_if_span = ast.expr(inner_if).span;
+                        let inner_yes_span = ast.expr(*inner_yes).span;
+                        let gap_has_comment = src
+                            .get(outer_yes_span.start..inner_if_span.start)
+                            .is_some_and(|g| g.contains("--"))
+                            || src
+                                .get(inner_yes_span.end..outer_yes_span.end)
+                                .is_some_and(|g| g.contains("--"));
+                        let c1_txt = format_condition_for_chain(ast, src, condition);
+                        let c2_txt = format_condition_for_chain(ast, src, inner_cond);
+                        let msg = if has_any_let {
+                            "nested `if` / `if let` statements can be collapsed into a `let`-chain with `&&`"
+                        } else {
+                            "nested `if` statements can be collapsed with `&&`"
+                        };
+                        let builder = ctx.report(rule, span, msg).with_help(format!(
+                            "collapse into `if {c1_txt} && {c2_txt} {{ ... }}`"
+                        ));
+                        if !gap_has_comment
+                            && let Some(inner_yes_src) =
+                                src.get(inner_yes_span.start..inner_yes_span.end)
+                        {
+                            let repl = format!("if {c1_txt} && {c2_txt} {inner_yes_src}");
+                            let _ = builder.with_fix(Fix {
+                                id: format!("{}:{}:{}", rule.id, file_id.0, span.start),
+                                title: "Collapse nested `if` with `&&`".to_owned(),
+                                safety: FixSafety::Safe,
+                                kind: FixKind::Lint,
+                                is_preferred: true,
+                                is_organize_imports: false,
+                                edits: vec![TextEdit::new(span, repl)],
+                                delta: None,
+                            });
+                        }
+                    }
                 }
             }
             for item in &condition.items {
@@ -684,12 +788,14 @@ fn walk_expr(
             }
             let loop_flags = WalkFlags {
                 in_loop: true,
+                in_recur_body_direct: true,
                 ..clean_flags
             };
             for &h in &spec.helpers {
-                walk_stmt(ctx, typed, file_id, ast, src, h, loop_flags);
+                walk_stmt(ctx, typed, file_id, ast, src, h, clean_flags.reset_fn());
             }
             walk_expr(ctx, typed, file_id, ast, src, *body, loop_flags);
+            check_recur_string_accum(ctx, typed, ast, src, span, inits, *body);
             if let Some(exit) = exit {
                 walk_expr(ctx, typed, file_id, ast, src, *exit, clean_flags);
             }
@@ -896,6 +1002,21 @@ fn walk_expr(
                 .with_help("consider returning `Err(...)` instead");
             }
 
+            // `prefer_in_contains`: `Map::contains(m, k)` / `Set::contains(s, x)` -> `in(k, m)` / `in(x, s)`
+            if ctx.may_fire(&registry::PREFER_IN_CONTAINS) {
+                check_prefer_in_contains_call(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
+                    span,
+                    *callee,
+                    args,
+                    clean_flags.file_path,
+                );
+            }
+
             // `set_len_via_to_array`: `len(Set::to_array(s))` → `len(s)`
             if args.len() == 1
                 && ctx.may_fire(&registry::SET_LEN_VIA_TO_ARRAY)
@@ -1064,6 +1185,19 @@ fn walk_expr(
             walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
         }
         Expr::Pipeline { value, target, .. } => {
+            if ctx.may_fire(&registry::PREFER_IN_CONTAINS) {
+                check_prefer_in_contains_pipe(
+                    ctx,
+                    typed,
+                    file_id,
+                    ast,
+                    src,
+                    span,
+                    *value,
+                    *target,
+                    clean_flags.file_path,
+                );
+            }
             walk_expr(ctx, typed, file_id, ast, src, *value, clean_flags);
             walk_expr(ctx, typed, file_id, ast, src, *target, clean_flags);
         }
@@ -1118,9 +1252,18 @@ fn check_block_statements(
     src: &str,
     statements: &[StmtId],
     flags: WalkFlags<'_>,
+    enclosing_with_ctl: bool,
 ) {
     let mut diverged_at: Option<Span> = None;
     let last_idx = statements.len().saturating_sub(1);
+    let has_with_ctl = enclosing_with_ctl
+        || statements
+            .iter()
+            .any(|&s| matches!(&ast.stmt(s).value.kind, StmtKind::With(h) if h.is_ctl));
+    let child_flags = WalkFlags {
+        in_recur_body_direct: false,
+        ..flags
+    };
 
     for (idx, &stmt_id) in statements.iter().enumerate() {
         let s_span = ast.stmt(stmt_id).span;
@@ -1166,7 +1309,22 @@ fn check_block_statements(
             .with_fix(fix);
         }
 
-        walk_stmt(ctx, typed, file_id, ast, src, stmt_id, flags);
+        if let StmtKind::Expr(e_id) = ast.stmt(stmt_id).value.kind {
+            check_block_if_stmt(
+                ctx,
+                typed,
+                file_id,
+                ast,
+                src,
+                statements,
+                idx,
+                e_id,
+                flags,
+                has_with_ctl,
+            );
+        }
+
+        walk_stmt(ctx, typed, file_id, ast, src, stmt_id, child_flags);
 
         if let StmtKind::Expr(e_id) = ast.stmt(stmt_id).value.kind
             && typed.types.get(&ast.expr(e_id).span) == Some(&Ty::Never)
@@ -1580,6 +1738,93 @@ fn check_match_idioms(
                 "manual `Result` fallback `match` can use `Results::ok(...) ?? ...`",
             )
             .with_help(format!("consider `Results::ok({scr_txt}) ?? {fb_txt}`"));
+        }
+    }
+
+    // `manual_result_combinator`: `match r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }`
+    if !is_std
+        && match_mode == Mode::Plain
+        && arms.len() == 2
+        && arms.iter().all(|a| a.guard.is_none())
+        && scr_ty.is_some_and(|t| t.is_result(&typed.hir) && !typed.is_must_consume(t))
+        && ctx.may_fire(&registry::MANUAL_RESULT_COMBINATOR)
+        && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
+    {
+        let ok_arm_opt = if is_ctor_identity_arm(ast, a1.pattern, a1.body, "Err") {
+            Some(a0)
+        } else if is_ctor_identity_arm(ast, a0.pattern, a0.body, "Err") {
+            Some(a1)
+        } else {
+            None
+        };
+        if let Some(ok_arm) = ok_arm_opt
+            && let Some(bound_name) = single_ctor_binding_name(ast, ok_arm.pattern, "Ok")
+            && let Expr::Call { callee, args } =
+                &ast.expr(unwrap_single_block_expr(ast, ok_arm.body)).value
+            && is_ctor_path_name(ast, *callee, "Ok")
+            && args.len() == 1
+            && let Some(arg0) = args.first()
+            && arg0.name.is_none()
+            && arg0.mode == Mode::Plain
+        {
+            let inner = arg0.value;
+            if !is_path_name(ast, inner, &bound_name) && !contains_control_transfer(ast, inner) {
+                let inner_span = ast.expr(inner).span;
+                let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                let repl = format!("Results::map({scr_txt}, \\{bound_name} -> {inner_txt})");
+                ctx.report(
+                    &registry::MANUAL_RESULT_COMBINATOR,
+                    match_span,
+                    "manual `Result` mapping `match` can use `Results::map`",
+                )
+                .with_help(format!("consider `{repl}`"))
+                .with_fix(Fix {
+                    id: format!(
+                        "manual_result_combinator:{}:{}",
+                        file_id.0, match_span.start
+                    ),
+                    title: format!("Replace with `{repl}`"),
+                    safety: FixSafety::Assist,
+                    kind: FixKind::Lint,
+                    is_preferred: false,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(match_span, repl)],
+                    delta: None,
+                });
+            }
+        }
+    }
+
+    // `nested_match_to_tuple` (Pedantic): direct nested `match b` inside arm of `match a`
+    if match_mode == Mode::Plain && ctx.may_fire(&registry::NESTED_MATCH_TO_TUPLE) {
+        for arm in arms {
+            let body = unwrap_single_block_expr(ast, arm.body);
+            if let Expr::Match {
+                is_meta: false,
+                mode: Mode::Plain,
+                value: inner_scrut,
+                ..
+            } = &ast.expr(body).value
+                && is_pure_syntactic(ast, *inner_scrut)
+            {
+                let mut bound = std::collections::HashSet::new();
+                collect_pattern_binding_names(ast, arm.pattern, &mut bound);
+                let inner_span = ast.expr(*inner_scrut).span;
+                let refs_outer_bound =
+                    !bound.is_empty() && expr_references_any_name(ast, *inner_scrut, &bound);
+                if !refs_outer_bound {
+                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("b");
+                    ctx.report(
+                        &registry::NESTED_MATCH_TO_TUPLE,
+                        ast.expr(body).span,
+                        "nested `match` on an independent pure expression can be flattened into a tuple `match`",
+                    )
+                    .with_help(format!(
+                        "flatten to `match ({scr_txt}, {inner_txt}) {{ (PatA, PatB) -> ... }}`"
+                    ));
+                    break;
+                }
+            }
         }
     }
 
@@ -3350,5 +3595,962 @@ fn may_contain_f64(ty: &Ty) -> bool {
         | Ty::Literal(_)
         | Ty::Callable(_)
         | Ty::TypeValue(_) => false,
+    }
+}
+
+fn is_ctor_identity_arm(
+    ast: &Ast,
+    pat_id: lang_syntax::syntax::PatternId,
+    body_id: ExprId,
+    ctor_name: &str,
+) -> bool {
+    let Some(bound) = single_ctor_binding_name(ast, pat_id, ctor_name) else {
+        return false;
+    };
+    let body = unwrap_single_block_expr(ast, body_id);
+    if let Expr::Call { callee, args } = &ast.expr(body).value
+        && is_ctor_path_name(ast, *callee, ctor_name)
+        && args.len() == 1
+        && let Some(arg0) = args.first()
+        && arg0.name.is_none()
+        && arg0.mode == Mode::Plain
+        && is_path_name(ast, arg0.value, &bound)
+    {
+        return true;
+    }
+    false
+}
+
+fn collect_pattern_binding_names(
+    ast: &Ast,
+    pat_id: lang_syntax::syntax::PatternId,
+    out: &mut std::collections::HashSet<String>,
+) {
+    match &ast.pattern(pat_id).value {
+        Pattern::Binding(_, name) | Pattern::Rest(Some(name)) => {
+            if name.value != "_" {
+                out.insert(name.value.clone());
+            }
+        }
+        Pattern::RangeBind { lo, hi, .. } => {
+            out.insert(lo.value.clone());
+            out.insert(hi.value.clone());
+        }
+        Pattern::Tuple(items)
+        | Pattern::Or(items)
+        | Pattern::Wrap(_, items)
+        | Pattern::Slice {
+            elements: items, ..
+        } => {
+            for &it in items {
+                collect_pattern_binding_names(ast, it, out);
+            }
+        }
+        Pattern::Constructor(_, Some(items)) => {
+            for &it in items {
+                collect_pattern_binding_names(ast, it, out);
+            }
+        }
+        Pattern::Record { fields, .. } => {
+            for f in fields {
+                if let Some(p) = f.pattern {
+                    collect_pattern_binding_names(ast, p, out);
+                } else {
+                    out.insert(f.name.value.clone());
+                }
+            }
+        }
+        Pattern::Subset { binding, .. }
+        | Pattern::Typed {
+            pattern: binding, ..
+        } => collect_pattern_binding_names(ast, *binding, out),
+        _ => {}
+    }
+}
+
+fn expr_references_any_name(
+    ast: &Ast,
+    expr_id: ExprId,
+    names: &std::collections::HashSet<String>,
+) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Path(p) => p
+            .segments
+            .first()
+            .is_some_and(|s| p.segments.len() == 1 && names.contains(&s.name.value)),
+        Expr::Member { base, .. } | Expr::Raw(base) | Expr::Unary { value: base, .. } => {
+            expr_references_any_name(ast, *base, names)
+        }
+        Expr::Index { base, index, .. } => {
+            expr_references_any_name(ast, *base, names)
+                || expr_references_any_name(ast, *index, names)
+        }
+        Expr::Binary { left, right, .. } => {
+            expr_references_any_name(ast, *left, names)
+                || expr_references_any_name(ast, *right, names)
+        }
+        Expr::Tuple(items) | Expr::Array(items) => items
+            .iter()
+            .any(|&it| expr_references_any_name(ast, it, names)),
+        _ => false,
+    }
+}
+
+fn format_condition_for_chain(
+    ast: &Ast,
+    src: &str,
+    cond: &lang_syntax::syntax::Condition,
+) -> String {
+    if let Some(single) = cond.as_single_expr() {
+        let s = ast.expr(single).span;
+        let raw = src.get(s.start..s.end).unwrap_or("").trim();
+        let needs_parens = matches!(
+            &ast.expr(single).value,
+            Expr::Binary { op, .. } if op.value == "||"
+        );
+        if needs_parens {
+            format!("({raw})")
+        } else {
+            raw.to_owned()
+        }
+    } else {
+        src.get(cond.span.start..cond.span.end)
+            .unwrap_or("")
+            .trim()
+            .to_owned()
+    }
+}
+
+fn needs_range_bound_parens(ast: &Ast, expr_id: ExprId) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::Binary { op, .. } => matches!(
+            op.value.as_str(),
+            "&&" | "||" | "??" | "==" | "!=" | "<" | "<=" | ">" | ">="
+        ),
+        Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. } | Expr::Closure { .. } => {
+            true
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_prefer_in_range(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    span: Span,
+    left: ExprId,
+    right: ExprId,
+    file_path: &str,
+) {
+    if file_path.ends_with("std/core.ril") {
+        return;
+    }
+    let Expr::Binary {
+        op: lop,
+        left: l1,
+        right: r1,
+    } = &ast.expr(left).value
+    else {
+        return;
+    };
+    let Expr::Binary {
+        op: rop,
+        left: l2,
+        right: r2,
+    } = &ast.expr(right).value
+    else {
+        return;
+    };
+
+    // Classify each comparison as `(var_expr, is_lower_bound, inclusive, bound_expr)`.
+    let classify = |op: &str, a: ExprId, b: ExprId| -> Option<(ExprId, bool, bool, ExprId)> {
+        match op {
+            ">=" => Some((a, true, true, b)),
+            "<=" => {
+                // `lo <= x` (lower bound on `b`) OR `x <= hi` (upper bound on `a`)
+                // Handled by trying both interpretations below.
+                None
+            }
+            "<" => Some((a, false, false, b)),
+            ">" => Some((b, false, false, a)),
+            _ => None,
+        }
+    };
+    let candidates = |op: &str, a: ExprId, b: ExprId| -> Vec<(ExprId, bool, bool, ExprId)> {
+        match op {
+            ">=" => vec![(a, true, true, b), (b, false, true, a)],
+            "<=" => vec![(b, true, true, a), (a, false, true, b)],
+            "<" => vec![(a, false, false, b)],
+            ">" => vec![(b, false, false, a)],
+            _ => Vec::new(),
+        }
+    };
+    let _ = classify;
+
+    let c1s = candidates(&lop.value, *l1, *r1);
+    let c2s = candidates(&rop.value, *l2, *r2);
+    for (v1, is_lo1, inc1, b1) in &c1s {
+        for (v2, is_lo2, inc2, b2) in &c2s {
+            if is_lo1 == is_lo2 {
+                continue;
+            }
+            let (var_expr, lo_expr, hi_expr, hi_inc) = if *is_lo1 {
+                if !*inc1 {
+                    continue;
+                }
+                (*v1, *b1, *b2, *inc2)
+            } else {
+                if !*inc2 {
+                    continue;
+                }
+                (*v2, *b2, *b1, *inc1)
+            };
+            let v1_span = ast.expr(*v1).span;
+            let v2_span = ast.expr(*v2).span;
+            let v1_txt = src.get(v1_span.start..v1_span.end).unwrap_or("").trim();
+            let v2_txt = src.get(v2_span.start..v2_span.end).unwrap_or("").trim();
+            if v1_txt.is_empty() || v1_txt != v2_txt {
+                continue;
+            }
+            if !is_simple_place(ast, var_expr) || !is_pure_syntactic(ast, var_expr) {
+                continue;
+            }
+            let var_ty = typed.types.get(&v1_span).map(unwrap_refined_ty);
+            if !matches!(var_ty, Some(Ty::Int | Ty::F64)) {
+                continue;
+            }
+            let lo_span = ast.expr(lo_expr).span;
+            let hi_span = ast.expr(hi_expr).span;
+            let Some(lo_raw) = src.get(lo_span.start..lo_span.end).map(str::trim) else {
+                continue;
+            };
+            let Some(hi_raw) = src.get(hi_span.start..hi_span.end).map(str::trim) else {
+                continue;
+            };
+            let lo_txt = if needs_range_bound_parens(ast, lo_expr) {
+                format!("({lo_raw})")
+            } else {
+                lo_raw.to_owned()
+            };
+            let hi_txt = if needs_range_bound_parens(ast, hi_expr) {
+                format!("({hi_raw})")
+            } else {
+                hi_raw.to_owned()
+            };
+            let dots = if hi_inc { "..=" } else { ".." };
+            let repl = format!("in({v1_txt}, {lo_txt}{dots}{hi_txt})");
+            ctx.report(
+                &registry::PREFER_IN_RANGE,
+                span,
+                format!("range comparison can be written as `{repl}`"),
+            )
+            .with_help(format!("use `{repl}`"))
+            .with_fix(Fix {
+                id: format!("prefer_in_range:{}:{}", file_id.0, span.start),
+                title: format!("Replace with `{repl}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(span, repl)],
+                delta: None,
+            });
+            return;
+        }
+    }
+}
+
+fn is_map_or_set_contains_callee(typed: &TypedProgram, ast: &Ast, callee: ExprId) -> bool {
+    let Expr::Path(p) = &ast.expr(callee).value else {
+        return false;
+    };
+    let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition()) else {
+        return false;
+    };
+    if typed.hir.intrinsic(def_id) == Some(Intrinsic::MapContains) {
+        return true;
+    }
+    let def = typed.hir.definition(def_id);
+    if def.name.value != "contains" {
+        return false;
+    }
+    let def_path = typed
+        .hir
+        .file(def.name.span.file)
+        .path
+        .to_string_lossy()
+        .replace('\\', "/");
+    def_path.ends_with("std/set.ril") || def_path.ends_with("std/map.ril")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_prefer_in_contains_call(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    span: Span,
+    callee: ExprId,
+    args: &[lang_syntax::syntax::Argument],
+    file_path: &str,
+) {
+    if file_path.ends_with("std/map.ril")
+        || file_path.ends_with("std/set.ril")
+        || file_path.ends_with("std/core.ril")
+    {
+        return;
+    }
+    if args.len() != 2 || args.iter().any(|a| a.name.is_some()) {
+        return;
+    }
+    if !is_map_or_set_contains_callee(typed, ast, callee) {
+        return;
+    }
+    let (Some(target_arg), Some(key_arg)) = (args.first(), args.get(1)) else {
+        return;
+    };
+    let target_span = ast.expr(target_arg.value).span;
+    let key_span = ast.expr(key_arg.value).span;
+    let (Some(target_txt), Some(key_txt)) = (
+        src.get(target_span.start..target_span.end).map(str::trim),
+        src.get(key_span.start..key_span.end).map(str::trim),
+    ) else {
+        return;
+    };
+    let repl = format!("in({key_txt}, {target_txt})");
+    ctx.report(
+        &registry::PREFER_IN_CONTAINS,
+        span,
+        format!("membership check can be written as `{repl}`"),
+    )
+    .with_help(format!("use `{repl}`"))
+    .with_fix(Fix {
+        id: format!("prefer_in_contains:{}:{}", file_id.0, span.start),
+        title: format!("Replace with `{repl}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(span, repl)],
+        delta: None,
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_prefer_in_contains_pipe(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    span: Span,
+    value: ExprId,
+    target: ExprId,
+    file_path: &str,
+) {
+    if file_path.ends_with("std/map.ril")
+        || file_path.ends_with("std/set.ril")
+        || file_path.ends_with("std/core.ril")
+    {
+        return;
+    }
+    let Expr::Call { callee, args } = &ast.expr(target).value else {
+        return;
+    };
+    if args.len() != 1 || args.iter().any(|a| a.name.is_some()) {
+        return;
+    }
+    if !is_map_or_set_contains_callee(typed, ast, *callee) {
+        return;
+    }
+    let Some(key_arg) = args.first() else {
+        return;
+    };
+    let target_span = ast.expr(value).span;
+    let key_span = ast.expr(key_arg.value).span;
+    let (Some(target_txt), Some(key_txt)) = (
+        src.get(target_span.start..target_span.end).map(str::trim),
+        src.get(key_span.start..key_span.end).map(str::trim),
+    ) else {
+        return;
+    };
+    let repl = format!("in({key_txt}, {target_txt})");
+    ctx.report(
+        &registry::PREFER_IN_CONTAINS,
+        span,
+        format!("membership check can be written as `{repl}`"),
+    )
+    .with_help(format!("use `{repl}`"))
+    .with_fix(Fix {
+        id: format!("prefer_in_contains:{}:{}", file_id.0, span.start),
+        title: format!("Replace with `{repl}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(span, repl)],
+        delta: None,
+    });
+}
+
+fn check_recur_string_accum(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    _loop_span: Span,
+    inits: &[lang_syntax::syntax::RecurInit],
+    body: ExprId,
+) {
+    if !ctx.may_fire(&registry::STRING_CONCAT_IN_LOOP) {
+        return;
+    }
+    let mut str_slots: Vec<(usize, String)> = Vec::new();
+    for (idx, init) in inits.iter().enumerate() {
+        let pat_span = ast.pattern(init.pattern).span;
+        let val_span = ast.expr(init.value).span;
+        let is_str = typed
+            .types
+            .get(&val_span)
+            .or_else(|| typed.types.get(&pat_span))
+            .map(unwrap_refined_ty)
+            .is_some_and(|t| matches!(t, Ty::Str));
+        if let Pattern::Binding(_, name) = &ast.pattern(init.pattern).value
+            && is_str
+        {
+            str_slots.push((idx, name.value.clone()));
+        }
+    }
+    if str_slots.is_empty() {
+        return;
+    }
+    let mut jumps: Vec<ExprId> = Vec::new();
+    collect_direct_recur_jumps(ast, body, &mut jumps);
+    for jump_id in jumps {
+        let Expr::RecurJump { args } = &ast.expr(jump_id).value else {
+            continue;
+        };
+        for (slot_idx, slot_name) in &str_slots {
+            let arg_expr = args
+                .iter()
+                .find(|a| a.name.as_ref().is_some_and(|n| n.value == *slot_name))
+                .or_else(|| args.get(*slot_idx).filter(|a| a.name.is_none()))
+                .map(|a| a.value);
+            let Some(val_id) = arg_expr else {
+                continue;
+            };
+            if let Expr::Interpolated(parts) = &ast.expr(val_id).value {
+                let refs_slot = parts.iter().any(|p| {
+                    matches!(
+                        p,
+                        StringPart::Interpolation(e)
+                            if src
+                                .get(ast.expr(*e).span.start..ast.expr(*e).span.end)
+                                .map(str::trim)
+                                == Some(slot_name.as_str())
+                    )
+                });
+                if refs_slot {
+                    ctx.report(
+                        &registry::STRING_CONCAT_IN_LOOP,
+                        ast.expr(val_id).span,
+                        format!(
+                            "repeated string interpolation on `recur` accumulator `{slot_name}` is O(n²)"
+                        ),
+                    )
+                    .with_help(
+                        "use `let mut b = String::builder()`, `String::push_str(mut b, ...)`, and `String::finish_builder(b)`",
+                    );
+                    return;
+                }
+            }
+        }
+    }
+}
+
+fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
+    match &ast.expr(expr_id).value {
+        Expr::RecurJump { .. } => out.push(expr_id),
+        Expr::RecurLoop { .. } | Expr::Closure { .. } => {}
+        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+            for &s in statements {
+                match &ast.stmt(s).value.kind {
+                    StmtKind::Expr(e) | StmtKind::Defer(e) => {
+                        collect_direct_recur_jumps(ast, *e, out);
+                    }
+                    StmtKind::Binding {
+                        value, fallback, ..
+                    } => {
+                        if let Some(v) = value {
+                            collect_direct_recur_jumps(ast, *v, out);
+                        }
+                        if let Some(f) = fallback {
+                            collect_direct_recur_jumps(ast, *f, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Expr::If { yes, no, .. } => {
+            collect_direct_recur_jumps(ast, *yes, out);
+            if let Some(n) = no {
+                collect_direct_recur_jumps(ast, *n, out);
+            }
+        }
+        Expr::Match { arms, .. } => {
+            for a in arms {
+                collect_direct_recur_jumps(ast, a.body, out);
+            }
+        }
+        Expr::GuardMatch { arms, .. } => {
+            for a in arms {
+                let b = match a {
+                    lang_syntax::syntax::GuardArm::Wildcard(b)
+                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                };
+                collect_direct_recur_jumps(ast, b, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn expr_ends_with_recur(ast: &Ast, expr_id: ExprId) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::RecurJump { .. } => true,
+        Expr::Block { statements, .. } => statements.last().is_some_and(|&s| {
+            matches!(ast.stmt(s).value.kind, StmtKind::Expr(e) if expr_ends_with_recur(ast, e))
+        }),
+        _ => false,
+    }
+}
+
+fn contains_nested_control_flow(ast: &Ast, expr_id: ExprId) -> bool {
+    match &ast.expr(expr_id).value {
+        Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. } | Expr::RecurLoop { .. } => {
+            true
+        }
+        Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+            statements.iter().any(|&s| match &ast.stmt(s).value.kind {
+                StmtKind::Expr(e) | StmtKind::Defer(e) => contains_nested_control_flow(ast, *e),
+                StmtKind::Binding {
+                    value, fallback, ..
+                } => {
+                    value.is_some_and(|v| contains_nested_control_flow(ast, v))
+                        || fallback.is_some_and(|f| contains_nested_control_flow(ast, f))
+                }
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+fn collect_stmts_binding_names(
+    ast: &Ast,
+    stmts: &[StmtId],
+    out: &mut std::collections::HashSet<String>,
+) {
+    for &s in stmts {
+        if let StmtKind::Binding { pattern, .. } = &ast.stmt(s).value.kind {
+            collect_pattern_binding_names(ast, *pattern, out);
+        }
+    }
+}
+
+fn block_has_scoped_effects_or_mut(ast: &Ast, stmts: &[StmtId]) -> bool {
+    stmts.iter().any(|&s| match &ast.stmt(s).value.kind {
+        StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::WithExpr { .. } => true,
+        StmtKind::Binding { storage, .. } => storage.mode != Mode::Plain,
+        _ => false,
+    })
+}
+
+fn extract_block_inner_text(ast: &Ast, src: &str, block_id: ExprId) -> Option<(String, bool)> {
+    let Expr::Block {
+        statements,
+        helpers,
+    } = &ast.expr(block_id).value
+    else {
+        return None;
+    };
+    if statements.is_empty() || !helpers.is_empty() {
+        return None;
+    }
+    let block_span = ast.expr(block_id).span;
+    let first_start = ast.stmt(*statements.first()?).span.start;
+    let last_end = ast.stmt(*statements.last()?).span.end;
+    let head_comment = src
+        .get(block_span.start..first_start)
+        .is_some_and(|s| s.contains("--"));
+    let tail_comment = src
+        .get(last_end..block_span.end)
+        .is_some_and(|s| s.contains("--"));
+    let inner = src.get(first_start..last_end)?;
+    Some((inner.to_owned(), head_comment || tail_comment))
+}
+
+fn line_indent_at(src: &str, byte_pos: usize) -> &str {
+    let prefix = src.get(..byte_pos).unwrap_or("");
+    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let line_prefix = prefix.get(line_start..).unwrap_or("");
+    let ws_len = line_prefix
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    line_prefix.get(..ws_len).unwrap_or("")
+}
+
+fn dedent_block_body(inner: &str, target_indent: &str) -> String {
+    let lines: Vec<&str> = inner.lines().collect();
+    if lines.len() <= 1 {
+        return format!("{target_indent}{}", inner.trim());
+    }
+    let mut out = String::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if idx == 0 {
+            out.push_str(target_indent);
+            out.push_str(line.trim_start());
+        } else if let Some(stripped) = line.strip_prefix("    ") {
+            out.push_str(stripped);
+        } else {
+            out.push_str(target_indent);
+            out.push_str(line.trim_start());
+        }
+    }
+    out
+}
+
+fn try_simple_negate_cond(
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    cond: &lang_syntax::syntax::Condition,
+) -> Option<String> {
+    let single = cond.as_single_expr()?;
+    match &ast.expr(single).value {
+        Expr::Unary { op, value } if op.value == "!" => {
+            let vspan = ast.expr(*value).span;
+            let raw = src.get(vspan.start..vspan.end)?.trim();
+            if ast.is_grouped(*value)
+                && let Some(inner) = raw.strip_prefix('(').and_then(|s| s.strip_suffix(')'))
+            {
+                Some(inner.trim().to_owned())
+            } else {
+                Some(raw.to_owned())
+            }
+        }
+        Expr::Binary { op, left, right } => {
+            let lspan = ast.expr(*left).span;
+            let rspan = ast.expr(*right).span;
+            let is_float = typed.types.get(&lspan).is_some_and(may_contain_f64)
+                || typed.types.get(&rspan).is_some_and(may_contain_f64);
+            let flipped = match op.value.as_str() {
+                "==" if !is_float => "!=",
+                "!=" if !is_float => "==",
+                "<" if !is_float => ">=",
+                "<=" if !is_float => ">",
+                ">" if !is_float => "<=",
+                ">=" if !is_float => "<",
+                _ => return None,
+            };
+            let ltxt = src.get(lspan.start..lspan.end)?.trim();
+            let rtxt = src.get(rspan.start..rspan.end)?.trim();
+            Some(format!("{ltxt} {flipped} {rtxt}"))
+        }
+        Expr::Path(_) | Expr::Call { .. } | Expr::In { .. } => {
+            let s = ast.expr(single).span;
+            let raw = src.get(s.start..s.end)?.trim();
+            Some(format!("!{raw}"))
+        }
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_block_if_stmt(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+    statements: &[StmtId],
+    idx: usize,
+    e_id: ExprId,
+    flags: WalkFlags<'_>,
+    has_with_ctl: bool,
+) {
+    let Expr::If {
+        is_meta: false,
+        condition,
+        yes,
+        no: Some(no_id),
+    } = &ast.expr(e_id).value
+    else {
+        return;
+    };
+    if matches!(ast.expr(*no_id).value, Expr::If { .. }) {
+        return;
+    }
+
+    let stmt_span = ast.expr(e_id).span;
+    let yes_span = ast.expr(*yes).span;
+    let no_span = ast.expr(*no_id).span;
+    let yes_diverges = typed.types.get(&yes_span) == Some(&Ty::Never);
+    let no_diverges = typed.types.get(&no_span) == Some(&Ty::Never);
+    let last_idx = statements.len().saturating_sub(1);
+    let is_tail = idx == last_idx;
+    let indent = line_indent_at(src, stmt_span.start);
+
+    let mut sibling_names = std::collections::HashSet::new();
+    for (i, &s) in statements.iter().enumerate() {
+        if i != idx {
+            collect_stmts_binding_names(ast, &[s], &mut sibling_names);
+        }
+    }
+
+    // 1. `prefer_let_else`: statement `if let Pat = expr { ... } else { <never> }`
+    // Fixed bug: allow `yes_diverges` when `yes` has >= 2 statements (e.g. ends in `recur(...)`)!
+    if let [
+        lang_syntax::syntax::ConditionItem::Let {
+            mode,
+            pattern,
+            value,
+            ..
+        },
+    ] = condition.items.as_slice()
+        && no_diverges
+    {
+        let yes_stmts_len = match &ast.expr(*yes).value {
+            Expr::Block { statements, .. } => statements.len(),
+            _ => 1,
+        };
+        if (!yes_diverges || yes_stmts_len >= 2) && ctx.may_fire(&registry::PREFER_LET_ELSE) {
+            let mut flattened_names = std::collections::HashSet::new();
+            collect_pattern_binding_names(ast, *pattern, &mut flattened_names);
+            let mut safe_fix = None;
+            if is_tail
+                && !has_with_ctl
+                && let Expr::Block {
+                    statements: yes_stmts,
+                    helpers: yes_helpers,
+                } = &ast.expr(*yes).value
+                && yes_helpers.is_empty()
+                && !yes_stmts.is_empty()
+            {
+                collect_stmts_binding_names(ast, yes_stmts, &mut flattened_names);
+                let has_collision = flattened_names.iter().any(|n| sibling_names.contains(n));
+                let no_header_comment = src
+                    .get(yes_span.end..no_span.start)
+                    .is_some_and(|g| g.contains("--"));
+                if !has_collision
+                    && !no_header_comment
+                    && let Some((inner_yes, inner_comment)) =
+                        extract_block_inner_text(ast, src, *yes)
+                    && !inner_comment
+                    && let (Some(pat_txt), Some(val_txt), Some(no_txt)) = (
+                        src.get(ast.pattern(*pattern).span.start..ast.pattern(*pattern).span.end)
+                            .map(str::trim),
+                        src.get(ast.expr(*value).span.start..ast.expr(*value).span.end)
+                            .map(str::trim),
+                        src.get(no_span.start..no_span.end).map(str::trim),
+                    )
+                {
+                    let mode_prefix = mode.as_str().map_or(String::new(), |m| format!("{m} "));
+                    let dedented = dedent_block_body(&inner_yes, indent);
+                    let repl =
+                        format!("let {mode_prefix}{pat_txt} = {val_txt} else {no_txt}\n{dedented}");
+                    safe_fix = Some(Fix {
+                        id: format!("prefer_let_else:{}:{}", file_id.0, stmt_span.start),
+                        title: "Convert `if let ... else` to `let ... else`".to_owned(),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(stmt_span, repl)],
+                        delta: None,
+                    });
+                }
+            }
+            let builder = ctx
+                .report(
+                    &registry::PREFER_LET_ELSE,
+                    stmt_span,
+                    "`if let ... else` with a diverging `else` branch can use `let ... else`",
+                )
+                .with_help("rewrite as `let Pat = expr else { diverge }; ...` to reduce nesting");
+            if let Some(fix) = safe_fix {
+                let _ = builder.with_fix(fix);
+            }
+        }
+        return;
+    }
+
+    // 2. `redundant_else_after_diverge`: `if c { return/panic/recur } else { ... }`
+    if yes_diverges && ctx.may_fire(&registry::REDUNDANT_ELSE_AFTER_DIVERGE) {
+        let no_stmts_len = match &ast.expr(*no_id).value {
+            Expr::Block { statements, .. } => statements.len(),
+            _ => 1,
+        };
+        let is_idiomatic_recur_tail = flags.in_recur_body_direct
+            && statements.len() == 1
+            && expr_ends_with_recur(ast, *yes)
+            && no_stmts_len <= 1
+            && !no_diverges;
+        if !is_idiomatic_recur_tail {
+            let mut safe_fix = None;
+            if !has_with_ctl
+                && let Expr::Block {
+                    statements: no_stmts,
+                    helpers: no_helpers,
+                } = &ast.expr(*no_id).value
+                && no_helpers.is_empty()
+                && !no_stmts.is_empty()
+            {
+                let mut no_names = std::collections::HashSet::new();
+                collect_stmts_binding_names(ast, no_stmts, &mut no_names);
+                let has_collision = no_names.iter().any(|n| sibling_names.contains(n));
+                let scope_risk = !is_tail && block_has_scoped_effects_or_mut(ast, no_stmts);
+                let gap_comment = src
+                    .get(yes_span.end..no_span.start)
+                    .is_some_and(|g| g.contains("--"));
+                if !has_collision
+                    && !scope_risk
+                    && !gap_comment
+                    && let Some((inner_no, inner_comment)) =
+                        extract_block_inner_text(ast, src, *no_id)
+                    && !inner_comment
+                    && let Some(if_head) = src.get(stmt_span.start..yes_span.end)
+                {
+                    let dedented = dedent_block_body(&inner_no, indent);
+                    let repl = format!("{if_head}\n{dedented}");
+                    safe_fix = Some(Fix {
+                        id: format!(
+                            "redundant_else_after_diverge:{}:{}",
+                            file_id.0, no_span.start
+                        ),
+                        title: "Remove redundant `else` and unindent body".to_owned(),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(stmt_span, repl)],
+                        delta: None,
+                    });
+                }
+            }
+            let builder = ctx
+                .report(
+                    &registry::REDUNDANT_ELSE_AFTER_DIVERGE,
+                    no_span,
+                    "redundant `else` block after diverging `if` branch",
+                )
+                .with_help(
+                    "remove `else { ... }` and place its statements directly after the `if` block",
+                );
+            if let Some(fix) = safe_fix {
+                let _ = builder.with_fix(fix);
+            }
+            return;
+        }
+    }
+
+    // 3. `invert_if_to_early_exit`: long `if c { ... } else { short_diverge }`
+    if !condition.has_let()
+        && no_diverges
+        && !yes_diverges
+        && ctx.may_fire(&registry::INVERT_IF_TO_EARLY_EXIT)
+    {
+        let yes_lines = src
+            .get(yes_span.start..yes_span.end)
+            .map_or(0, |s| s.lines().count());
+        let no_lines = src
+            .get(no_span.start..no_span.end)
+            .map_or(0, |s| s.lines().count());
+        let no_stmts_len = match &ast.expr(*no_id).value {
+            Expr::Block { statements, .. } => statements.len(),
+            _ => 1,
+        };
+        let yes_complex = yes_lines >= 6 || contains_nested_control_flow(ast, *yes);
+        let no_short =
+            no_stmts_len <= 1 && no_lines <= 3 && !contains_nested_control_flow(ast, *no_id);
+        let is_recur_guard = flags.in_recur_body_direct
+            && statements.len() == 1
+            && expr_ends_with_recur(ast, *no_id)
+            && yes_lines < 6;
+        if yes_complex && no_short && !is_recur_guard {
+            let simple_neg = try_simple_negate_cond(typed, ast, src, condition);
+            let mut fix_opt = None;
+            if !has_with_ctl
+                && let Expr::Block {
+                    statements: yes_stmts,
+                    helpers: yes_helpers,
+                } = &ast.expr(*yes).value
+                && yes_helpers.is_empty()
+                && !yes_stmts.is_empty()
+            {
+                let mut yes_names = std::collections::HashSet::new();
+                collect_stmts_binding_names(ast, yes_stmts, &mut yes_names);
+                let has_collision = yes_names.iter().any(|n| sibling_names.contains(n));
+                let scope_risk = !is_tail && block_has_scoped_effects_or_mut(ast, yes_stmts);
+                let gap_comment = src
+                    .get(yes_span.end..no_span.start)
+                    .is_some_and(|g| g.contains("--"));
+                if !has_collision
+                    && !scope_risk
+                    && !gap_comment
+                    && let Some((inner_yes, inner_comment)) =
+                        extract_block_inner_text(ast, src, *yes)
+                    && !inner_comment
+                    && let Some(no_txt) = src.get(no_span.start..no_span.end).map(str::trim)
+                {
+                    let (neg_cond, safety) = if let Some(clean_neg) = simple_neg {
+                        (clean_neg, FixSafety::Safe)
+                    } else {
+                        let raw_c = src
+                            .get(condition.span.start..condition.span.end)
+                            .unwrap_or("")
+                            .trim();
+                        (format!("!({raw_c})"), FixSafety::Assist)
+                    };
+                    let dedented = dedent_block_body(&inner_yes, indent);
+                    let repl = format!("if {neg_cond} {no_txt}\n{dedented}");
+                    fix_opt = Some(Fix {
+                        id: format!("invert_if_to_early_exit:{}:{}", file_id.0, stmt_span.start),
+                        title: "Invert `if` into early exit and unindent body".to_owned(),
+                        safety,
+                        kind: FixKind::Lint,
+                        is_preferred: safety == FixSafety::Safe,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(stmt_span, repl)],
+                        delta: None,
+                    });
+                }
+            }
+            let builder = ctx
+                .report(
+                    &registry::INVERT_IF_TO_EARLY_EXIT,
+                    stmt_span,
+                    "long `if` body with short diverging `else` can be inverted into an early exit",
+                )
+                .with_help(
+                    "invert condition to exit early: `if !cond { return/recur ... }; <body...>`",
+                );
+            if let Some(fix) = fix_opt {
+                let _ = builder.with_fix(fix);
+            }
+        }
     }
 }

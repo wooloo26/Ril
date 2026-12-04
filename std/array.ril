@@ -105,19 +105,17 @@ fn apply_permutation<T>(mut xs: [via]T, ref perm: []int) -> () {
             cur < 0 -> {
                 if start < Core::len(ref done) && !done[start] {
                     recur(cur: start)
-                } else {
-                    recur(start: start + 1)
                 }
+                recur(start: start + 1)
             }
             cur < n && cur < Core::len(ref done) && cur < Core::len(ref perm) && !done[cur] -> {
                 done[cur] = true
                 let next = perm[cur]
-                if next >= 0 && next < n && next < Core::len(ref done) && !done[next] {
+                if in(next, 0..n) && next < Core::len(ref done) && !done[next] {
                     swap(mut xs, cur, next)
                     recur(cur: next)
-                } else {
-                    recur(start + 1, -1)
                 }
+                recur(start + 1, -1)
             }
             _ -> recur(start + 1, -1)
         }
@@ -145,7 +143,7 @@ fn merge_order_run<
         let take_right = if i < mid && j < right {
             let ia = order[i]
             let ib = order[j]
-            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
+            if in(ia, 0..Core::len(ref xs)) && ib >= 0 && ib < Core::len(ref xs) {
                 let a = xs[ia]
                 let b = xs[ib]
                 meta if <T> == <f64> {
@@ -202,7 +200,7 @@ fn merge_order_run_by<
             j < Core::len(ref order) {
             let ia = order[i]
             let ib = order[j]
-            if ia >= 0 && ia < Core::len(ref xs) && ib >= 0 && ib < Core::len(ref xs) {
+            if in(ia, 0..Core::len(ref xs)) && ib >= 0 && ib < Core::len(ref xs) {
                 cmp(xs[ia], xs[ib]) == Ordering::Greater
             } else {
                 false
@@ -243,16 +241,15 @@ pub fn sort<T: Orderable>(mut xs: []T) -> () {
     }
     recur 1 as width, 0 as left {
         if width < n {
-            if left >= 0 && left < n {
+            if in(left, 0..n) {
                 let mid = min_int(left + width, n)
                 let right = min_int(left + width * 2, n)
                 if mid >= 0 && right >= 0 {
                     merge_order_run(ref xs, mut order, left, mid, right)
                 }
                 recur(width, left + width * 2)
-            } else {
-                recur(width * 2, 0)
             }
+            recur(width * 2, 0)
         }
     }
     apply_permutation(mut xs, ref order)
@@ -271,16 +268,15 @@ pub fn sort_by<T>(mut xs: []T, via cmp: fn(T, T) @& -> Ordering) -> () {
     }
     recur 1 as width, 0 as left {
         if width < n {
-            if left >= 0 && left < n {
+            if in(left, 0..n) {
                 let mid = min_int(left + width, n)
                 let right = min_int(left + width * 2, n)
                 if mid >= 0 && right >= 0 {
                     merge_order_run_by(ref xs, mut order, left, mid, right, cmp)
                 }
                 recur(width, left + width * 2)
-            } else {
-                recur(width * 2, 0)
             }
+            recur(width * 2, 0)
         }
     }
     apply_permutation(mut xs, ref order)

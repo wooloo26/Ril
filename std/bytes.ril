@@ -178,7 +178,7 @@ pub fn from_hex_bytes(hex: bytes) -> new ?bytes {
     let mut nibbles: []int = []
     recur 0..len(hex) as i {
         let b = hex[i]
-        if b == 32 || (b >= 9 && b <= 13) {
+        if b == 32 || in(b, 9..=13) {
             recur(i + 1)
         }
         match parse_hex_nibble(b) {

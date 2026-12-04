@@ -65,6 +65,32 @@ fn normalize_newlines(s: str) -> str {
     String::replace(s, "\r\n", "\n")
 }
 
+fn eval_compile_fail_output(
+    c: Model::CompileFailCase,
+    out: Process::Output,
+) -> new Model::Outcome {
+    let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
+    match {
+        out.status ==
+            0 -> make_outcome(
+            c.case_id,
+            c.tier,
+            "fail",
+            "expected compile failure {c.expect_code}, but check succeeded",
+        )
+        !contains_code(
+            combined,
+            c.expect_code,
+        ) -> make_outcome(
+            c.case_id,
+            c.tier,
+            "fail",
+            "expected diagnostic {c.expect_code} not found in output",
+        )
+        _ -> make_outcome(c.case_id, c.tier, "pass", "", c.expect_code)
+    }
+}
+
 -- Spawns and drains one wave of up to `max_workers` concurrent `compile-fail` checks.
 fn run_compile_fail_wave(
     ril_bin: str,
@@ -89,7 +115,7 @@ fn run_compile_fail_wave(
     }
     let mut wave_cases: []Model::CompileFailCase = []
     let cursor = recur start as cursor, 0 as spawned {
-        if cursor >= 0 && cursor < total && spawned < max_workers {
+        if in(cursor, 0..total) && spawned < max_workers {
             let c = cases[cursor]
             let next_cursor = cursor + 1
             let fname = Path::join(tmp_root, "cf_{next_cursor}.ril")
@@ -137,54 +163,19 @@ fn run_compile_fail_wave(
                     recur(next_cursor, spawned)
                 }
             }
-        } else {
-            cursor
         }
+        cursor
     }
     -- Drain every spawned linear `Child` handle via `Array::pop` (statically proved zero leaks).
     recur {
         if let Some(child) = Array::pop(mut active_children) {
             match Array::pop(mut wave_cases) {
                 Some(c) -> {
-                    match Process::wait(child, Some(15000)) {
-                        Ok(out) -> {
-                            let combined = "{Process::stdout_text(ref out)}\n{Process::stderr_text(ref out)}"
-                            match {
-                                out.status ==
-                                    0 -> Array::push(
-                                    mut outcomes,
-                                    make_outcome(
-                                        c.case_id,
-                                        c.tier,
-                                        "fail",
-                                        "expected compile failure {c.expect_code}, but check succeeded",
-                                    ),
-                                )
-                                !contains_code(
-                                    combined,
-                                    c.expect_code,
-                                ) -> Array::push(
-                                    mut outcomes,
-                                    make_outcome(
-                                        c.case_id,
-                                        c.tier,
-                                        "fail",
-                                        "expected diagnostic {c.expect_code} not found in output",
-                                    ),
-                                )
-                                _ -> Array::push(
-                                    mut outcomes,
-                                    make_outcome(c.case_id, c.tier, "pass", "", c.expect_code),
-                                )
-                            }
-                        }
-                        Err(e) -> {
-                            Array::push(
-                                mut outcomes,
-                                make_outcome(c.case_id, c.tier, "fail", "wait failed: {e}"),
-                            )
-                        }
+                    let outcome = match Process::wait(child, Some(15000)) {
+                        Ok(out) -> eval_compile_fail_output(c, out)
+                        Err(e) -> make_outcome(c.case_id, c.tier, "fail", "wait failed: {e}")
                     }
+                    Array::push(mut outcomes, outcome)
                 }
                 None -> Process::cleanup_child(child)
             }
@@ -214,7 +205,7 @@ pub fn run_compile_fail_batch(
     let total = len(cases)
 
     recur 0 as cursor {
-        if cursor >= 0 && cursor < total {
+        if in(cursor, 0..total) {
             let next = run_compile_fail_wave(
                 ril_bin,
                 profile,
@@ -385,26 +376,25 @@ fn run_inspect_case(
                     None -> ""
                 }
             }
-            if sym_name == expect.symbol {
-                if let Some(m) = check_bool_field(item, "pure", expect.pure) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "total", expect.total) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "may_panic", expect.may_panic) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "may_abort", expect.may_abort) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                if let Some(m) = check_bool_field(item, "may_diverge", expect.may_diverge) {
-                    return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
-                }
-                true
-            } else {
+            if sym_name != expect.symbol {
                 recur(ii + 1)
             }
+            if let Some(m) = check_bool_field(item, "pure", expect.pure) {
+                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+            }
+            if let Some(m) = check_bool_field(item, "total", expect.total) {
+                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+            }
+            if let Some(m) = check_bool_field(item, "may_panic", expect.may_panic) {
+                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+            }
+            if let Some(m) = check_bool_field(item, "may_abort", expect.may_abort) {
+                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+            }
+            if let Some(m) = check_bool_field(item, "may_diverge", expect.may_diverge) {
+                return make_outcome(c.case_id, c.tier, "fail", "{expect.symbol}: {m}")
+            }
+            true
         } else {
             false
         }

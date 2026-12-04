@@ -13,12 +13,8 @@ pub fn pad_left(text: str, width |> Nat, pad: str = " ") -> str {
         return text
     }
     let gap = width - n
-    if gap >= 0 {
-        let prefix = String::repeat(pad, gap)
-        "{prefix}{text}"
-    } else {
-        text
-    }
+    let prefix = String::repeat(pad, gap)
+    "{prefix}{text}"
 }
 
 -- Right-pads `text` with `pad` until `len(text) >= width`.
@@ -28,12 +24,8 @@ pub fn pad_right(text: str, width |> Nat, pad: str = " ") -> str {
         return text
     }
     let gap = width - n
-    if gap >= 0 {
-        let suffix = String::repeat(pad, gap)
-        "{text}{suffix}"
-    } else {
-        text
-    }
+    let suffix = String::repeat(pad, gap)
+    "{text}{suffix}"
 }
 
 -- Formats integer `value` in base `radix` (`2..=36`, lowercase digits).

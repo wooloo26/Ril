@@ -481,6 +481,70 @@ fn cli_lint_config_targets_cli_order_and_missing_path_errors() {
     );
 }
 
+#[test]
+fn cli_lint_compact_format_and_strict_pedantic_flags() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.ril");
+    std::fs::write(
+        &file,
+        concat!(
+            "pub fn f(x: int, n: int, a: ?int, b: ?int) -> int {\n",
+            "    let ok = x >= 0 && x < n\n",
+            "    if !ok {\n",
+            "        return 0\n",
+            "    }\n",
+            "    match a {\n",
+            "        Some(u) -> match b {\n",
+            "            Some(v) -> u + v\n",
+            "            None -> u\n",
+            "        }\n",
+            "        None -> 0\n",
+            "    }\n",
+            "}\n",
+        ),
+    )
+    .unwrap();
+
+    // Default compact output reports prefer_in_range, NOT pedantic nested_match_to_tuple.
+    let compact = Command::new(ril_bin())
+        .args(["lint", "--message-format", "compact"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let compact_stderr = String::from_utf8_lossy(&compact.stderr);
+    assert!(
+        compact_stderr.contains("warn[prefer_in_range]") && compact_stderr.contains("(fix: safe)"),
+        "expected compact prefer_in_range line, got:\n{compact_stderr}"
+    );
+    assert!(
+        !compact_stderr.contains("nested_match_to_tuple"),
+        "pedantic rule should not fire without --strict:\n{compact_stderr}"
+    );
+
+    // --strict enables pedantic rules like nested_match_to_tuple.
+    let strict = Command::new(ril_bin())
+        .args(["lint", "--strict", "--message-format", "compact"])
+        .arg(&file)
+        .output()
+        .unwrap();
+    let strict_stderr = String::from_utf8_lossy(&strict.stderr);
+    assert!(
+        strict_stderr.contains("warn[nested_match_to_tuple]"),
+        "expected nested_match_to_tuple under --strict, got:\n{strict_stderr}"
+    );
+
+    // --list-rules marks pedantic rules.
+    let list = Command::new(ril_bin())
+        .args(["lint", "--list-rules"])
+        .output()
+        .unwrap();
+    let list_stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(
+        list_stdout.contains("cognitive_complexity") && list_stdout.contains("[pedantic]"),
+        "expected [pedantic] marker in --list-rules output"
+    );
+}
+
 fn serde_json_escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');

@@ -122,6 +122,14 @@ fn default_max_effects() -> usize {
     4
 }
 
+fn default_max_match_arm_lines() -> usize {
+    30
+}
+
+fn default_max_cognitive_complexity() -> usize {
+    25
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct LintOptions {
     pub max_args: usize,
@@ -129,6 +137,10 @@ pub struct LintOptions {
     pub max_lines: usize,
     #[serde(default = "default_max_effects")]
     pub max_effects: usize,
+    #[serde(default = "default_max_match_arm_lines")]
+    pub max_match_arm_lines: usize,
+    #[serde(default = "default_max_cognitive_complexity")]
+    pub max_cognitive_complexity: usize,
     #[serde(default)]
     pub proof_placement: ProofPlacement,
 }
@@ -137,9 +149,11 @@ impl Default for LintOptions {
     fn default() -> Self {
         Self {
             max_args: 7,
-            max_nesting: 5,
+            max_nesting: 4,
             max_lines: 100,
             max_effects: default_max_effects(),
+            max_match_arm_lines: default_max_match_arm_lines(),
+            max_cognitive_complexity: default_max_cognitive_complexity(),
             proof_placement: ProofPlacement::Signature,
         }
     }
@@ -150,6 +164,7 @@ impl Default for LintOptions {
 pub enum CliTarget {
     All,
     Warnings,
+    Pedantic,
     Category(LintCategory),
     Rule(String),
 }
@@ -183,6 +198,8 @@ impl LintConfig {
         }
         let target = if key == "all" {
             CliTarget::All
+        } else if key == "pedantic" {
+            CliTarget::Pedantic
         } else if key == "warnings" {
             if level != LintLevel::Deny {
                 return Err("`warnings` target is only valid with `--deny warnings`".to_owned());
@@ -252,6 +269,7 @@ impl LintConfig {
             match &ov.target {
                 CliTarget::All => level = ov.level,
                 CliTarget::Warnings => deny_warnings = true,
+                CliTarget::Pedantic if rule.is_pedantic => level = ov.level,
                 CliTarget::Category(c) if *c == rule.category => level = ov.level,
                 CliTarget::Rule(id) if id == rule.id => level = ov.level,
                 _ => {}

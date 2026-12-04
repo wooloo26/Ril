@@ -10,7 +10,7 @@ use num_traits::ToPrimitive;
 use super::{
     NarrowDrop, NarrowDropCause, Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofPred},
+    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place},
     proofs::{CallReturnProof, LinExpr, ReturnAtom},
 };
 
@@ -856,22 +856,36 @@ impl Checker<'_> {
                 self.relate_non_diff_comparison(env, dbm, op, val_expr, hi);
             }
         } else {
-            let mut alts = Vec::new();
-            if let Some(lo) = start
-                && let Some(lo_lin) = self.lower_expr_to_lin(env, dbm, lo)
-                && let Some(pred) = LinExpr::compare("<", x_lin.clone(), lo_lin)
-            {
-                alts.push(pred);
-            }
-            if let Some(hi) = end
-                && let Some(hi_lin) = self.lower_expr_to_lin(env, dbm, hi)
-                && let Some(pred) =
-                    LinExpr::compare(if inclusive { ">" } else { ">=" }, x_lin, hi_lin)
-            {
-                alts.push(pred);
-            }
-            if !alts.is_empty() {
-                dbm.assume(&ProofPred::or(alts));
+            let lo_pair = start.and_then(|lo| {
+                let lo_lin = self.lower_expr_to_lin(env, dbm, lo)?;
+                let pos = LinExpr::compare(">=", x_lin.clone(), lo_lin.clone())?;
+                let neg = LinExpr::compare("<", x_lin.clone(), lo_lin)?;
+                Some((pos, neg))
+            });
+            let hi_pair = end.and_then(|hi| {
+                let hi_lin = self.lower_expr_to_lin(env, dbm, hi)?;
+                let pos = LinExpr::compare(
+                    if inclusive { "<=" } else { "<" },
+                    x_lin.clone(),
+                    hi_lin.clone(),
+                )?;
+                let neg = LinExpr::compare(if inclusive { ">" } else { ">=" }, x_lin, hi_lin)?;
+                Some((pos, neg))
+            });
+            match (lo_pair, hi_pair) {
+                (Some((lo_pos, lo_neg)), Some((hi_pos, hi_neg))) => {
+                    let lo_holds = dbm.entails(&lo_pos);
+                    let hi_holds = dbm.entails(&hi_pos);
+                    match (lo_holds, hi_holds) {
+                        (true, true) => dbm.unsat = true,
+                        (true, false) => dbm.assume(&hi_neg),
+                        (false, true) => dbm.assume(&lo_neg),
+                        (false, false) => {}
+                    }
+                }
+                (Some((_, lo_neg)), None) => dbm.assume(&lo_neg),
+                (None, Some((_, hi_neg))) => dbm.assume(&hi_neg),
+                (None, None) => {}
             }
         }
     }

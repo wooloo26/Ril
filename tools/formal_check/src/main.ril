@@ -109,7 +109,7 @@ fn verify_imports(output: str, root: str) @Fs::Read -> new !<(), str> {
     let exp_list = Set::to_array(ref expected)
     recur 0..len(exp_list) as i {
         let m = exp_list[i]
-        if !Set::contains(ref actual, m) {
+        if !in(m, actual) {
             Array::push(mut missing, m)
         }
         recur(i + 1)
@@ -131,7 +131,7 @@ fn audit_entrypoint(formal_dir: str, module_name: str) @io -> new !<str, str> {
     Io::print(output)
     verify_imports(output, formal_dir)?
     let mods = extract_audited_modules(output)
-    if !Set::contains(ref mods, module_name) {
+    if !in(module_name, mods) {
         return Err("Unaudited entrypoint module: {module_name}")
     }
     Ok(output)

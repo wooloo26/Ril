@@ -4,49 +4,40 @@ use std/env
 use std/fs
 use std/io
 
+fn starts_with_upper_ascii(s: str) -> bool {
+    let raw_bytes = String::encode_utf8(s)
+    len(raw_bytes) > 0 && in(raw_bytes[0], 65..=90)
+}
+
 -- Validates a Git commit message against repository rules:
 -- uppercase ASCII first non-blank line, and no colons (`:`).
 pkg fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
     let lines = String::lines(raw)
-    let saw_first = recur 0..len(lines) as i..n, false as saw_first {
-        if i >= n {
-            saw_first
-        } else {
-            let line = lines[i]
-            match {
-                strip_comments &&
-                    String::starts_with(
-                        line,
-                        "# ------------------------ >8 ------------------------",
-                    ) -> saw_first
-                strip_comments && String::starts_with(line, "#") -> recur((i + 1)..n, saw_first)
-                _ -> {
-                    let cleaned = String::trim_end(line)
-                    if !saw_first && len(cleaned) == 0 {
-                        recur((i + 1)..n, false)
-                    } else {
-                        if !saw_first {
-                            let raw_bytes = String::encode_utf8(cleaned)
-                            if len(raw_bytes) == 0 {
-                                return Err(
-                                    "Start the commit message with an uppercase ASCII letter.",
-                                )
-                            }
-                            let first = raw_bytes[0]
-                            if first < 65 || first > 90 {
-                                return Err(
-                                    "Start the commit message with an uppercase ASCII letter.",
-                                )
-                            }
-                        }
-                        if String::contains(cleaned, ":") {
-                            return Err("Remove colons (:) from the commit message.")
-                        }
-                        recur((i + 1)..n, true)
-                    }
+    let saw_first = recur 0..len(lines) as i, false as saw_first {
+        let line = lines[i]
+        match {
+            strip_comments &&
+                String::starts_with(
+                    line,
+                    "# ------------------------ >8 ------------------------",
+                ) -> saw_first
+            strip_comments && String::starts_with(line, "#") -> recur(i + 1, saw_first)
+            _ -> {
+                let cleaned = String::trim_end(line)
+                if !saw_first && len(cleaned) == 0 {
+                    recur(i + 1, false)
                 }
+                if !saw_first && !starts_with_upper_ascii(cleaned) {
+                    return Err("Start the commit message with an uppercase ASCII letter.")
+                }
+                if String::contains(cleaned, ":") {
+                    return Err("Remove colons (:) from the commit message.")
+                }
+                recur(i + 1, true)
             }
         }
+    } else {
+        saw_first
     }
     if !saw_first {
         return Err("Start the commit message with an uppercase ASCII letter.")

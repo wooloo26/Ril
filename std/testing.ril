@@ -69,9 +69,8 @@ pub fn eq<T>(via actual: T, via expected: T, msg: str = "") -> () {
         if String::contains(a, "\n") || String::contains(e, "\n") {
             let d = Diff::unified(e, a, "expected", "actual")
             panic("{header}:\n{d}")
-        } else {
-            panic("{header}:\n  expected: {e}\n    actual: {a}")
         }
+        panic("{header}:\n  expected: {e}\n    actual: {a}")
     }
 }
 

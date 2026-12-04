@@ -3045,6 +3045,24 @@ impl Checker<'_> {
         }
         let mut yes_env = Box::new(env.clone());
         let mut no_env = Box::new(self.check_condition_chain(env, &mut yes_env, condition, false));
+        if !env.shadow
+            && env.phase == Phase::Runtime
+            && !env.refinements.dbm.unsat
+            && (no_env.refinements.dbm.unsat || yes_env.refinements.dbm.unsat)
+            && let Some(cond_expr) = condition.as_single_expr()
+            && !matches!(self.ast(env.file).expr(cond_expr).value, Expr::Literal(_))
+            && !yes_env.has_effects_seen()
+        {
+            let mut mv = HashSet::new();
+            let mut rc = HashSet::new();
+            let mut ho = false;
+            self.collect_loop_mutations(env, cond_expr, &mut mv, &mut rc, &mut ho);
+            if mv.is_empty() && rc.is_empty() && !ho {
+                let cond_span = self.ast(env.file).expr(cond_expr).span;
+                self.proved_conditions
+                    .insert(cond_span, no_env.refinements.dbm.unsat);
+            }
+        }
         self.record_drained_containers(&yes_env.refinements.dbm, self.ast(env.file).expr(yes).span);
         if let Some(no_id) = no {
             self.record_drained_containers(
