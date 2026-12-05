@@ -41,7 +41,7 @@ pub fn analyze(source: str) -> new SourceMetrics {
                     }
                     (comments + 1, code, blank, d)
                 }
-                else -> (comments, code + 1, blank, directives)
+                _ -> (comments, code + 1, blank, directives)
             }
             if line_end >= i && line_end < end {
                 recur(

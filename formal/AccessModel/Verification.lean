@@ -271,8 +271,8 @@ structure CallableMatchGuarantees : Prop where
   exactRejectsMissingEnvironment : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
     o ∈ actual.createdEnvironments → o ∉ declared.createdEnvironments →
       Summary.exactSignature pureSources declared actual = false
-  exactRejectsMissingLocalRead : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
-    o.source.kind ≠ .module → o ∈ actual.namedReads → o ∉ declared.namedReads →
+  exactRejectsMissingLiveRead : ∀ (pureSources : List Source) (declared actual : Summary) (o : SourceInstance),
+    isPureInstance pureSources o = false → o ∈ actual.namedReads → o ∉ declared.namedReads →
       Summary.exactSignature pureSources declared actual = false
 
 structure CtlGuarantees : Prop where
@@ -356,7 +356,7 @@ theorem verified : Guarantees where
     fun _ _ _ _ hdecl hnoW => exactSignature_rejects_excess_write hdecl hnoW,
     fun _ _ _ _ hdecl hnoR => exactSignature_rejects_excess_retained hdecl hnoR,
     fun _ _ _ _ hactual hmissing => exactSignature_rejects_missing_environment hactual hmissing,
-    fun _ _ _ _ hlocal hactual hmissing => exactSignature_rejects_missing_local_read hlocal hactual hmissing⟩
+    fun _ _ _ _ hlive hactual hmissing => exactSignature_rejects_missing_live_read hlive hactual hmissing⟩
   effects := ⟨CoreBoundary.handled_effects_exact,
     fun _ _ _ _ => CoreBoundary.outer_environment_blocks_containment,
     fun _ _ _ _ _ _ h hr hi hd => CoreBoundary.complete_fn_op_revokes_call_binding h hr hi hd,

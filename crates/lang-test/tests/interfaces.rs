@@ -3558,7 +3558,7 @@ fn scoped_resource_examples_agree_with_lean() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn summary_signatures_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    check_access_examples("summary-signatures", 20)
+    check_access_examples("summary-signatures", 21)
 }
 
 #[test]

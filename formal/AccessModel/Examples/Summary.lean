@@ -43,7 +43,7 @@ def pureTable : List Source := [pureConst.source, parameterCapture.source, pureL
 def emptySummary : Summary := ⟨[], [], [], [], [], [], []⟩
 def pureReadSummary : Summary := { emptySummary with namedReads := [pureConst], createdEnvironments := [parameterCapture] }
 def moduleReadSummary : Summary := { emptySummary with namedReads := [pureConst] }
-def pureLocalReadSummary : Summary := { emptySummary with namedReads := [pureLocal, parameterCapture] }
+def pureLocalReadSummary : Summary := { emptySummary with namedReads := [pureLocal] }
 def factorySummary : Summary := { emptySummary with createdEnvironments := [parameterCapture] }
 def liveReadSummary : Summary := { emptySummary with namedReads := [liveVar] }
 def writeSummary : Summary := { emptySummary with writes := [liveVar], effects := [6] }
@@ -75,8 +75,10 @@ def signatureCases : List (String × Bool × Bool) :=
    ("a_pure_factory_declares_its_immutable_capture", exact factorySummary pureReadSummary, true),
    ("a_pure_factory_cannot_omit_its_immutable_capture", exact emptySummary pureReadSummary, false),
    ("an_environment_free_factory_cannot_declare_capture", exact factorySummary emptySummary, false),
-   ("a_named_helper_can_declare_a_pure_capture", exact pureLocalReadSummary pureLocalReadSummary, true),
-   ("a_named_helper_must_declare_its_capture", exact emptySummary pureLocalReadSummary, false),
+   ("a_named_helper_omits_up_for_pure_immutable_local", exact emptySummary pureLocalReadSummary, true),
+   ("a_named_helper_must_declare_its_live_capture", exact emptySummary liveReadSummary, false),
+   ("a_named_helper_rejects_redundant_up_for_pure_immutable_local",
+      exact pureLocalReadSummary pureLocalReadSummary, false),
    ("a_named_helper_cannot_declare_an_unused_pure_capture", exact pureLocalReadSummary emptySummary, false),
    ("a_module_constant_needs_no_captured_state_clause", exact emptySummary moduleReadSummary, true),
    ("immutable_return_source_requires_a_contained_dependency",
@@ -176,11 +178,10 @@ def examples : List (String × Bool) :=
       !Summary.exactSignature pureTable emptySummary pureReadSummary &&
       Summary.exactSignature pureTable factorySummary pureReadSummary &&
       !Summary.exactSignature pureTable factorySummary emptySummary),
-   ("named fn signature: pure outer locals and parameters still require &up (E0510)",
-      !Summary.exactSignature pureTable emptySummary pureLocalReadSummary &&
-      Summary.exactSignature pureTable pureLocalReadSummary pureLocalReadSummary &&
-      !Summary.exactSignature pureTable pureLocalReadSummary emptySummary),
-   ("named fn signature: only verified pure module reads need no state clause",
+   ("named fn signature: live outer reads require &up (E0510)",
+      !Summary.exactSignature pureTable emptySummary liveReadSummary &&
+      Summary.exactSignature pureTable liveReadSummary liveReadSummary),
+   ("named fn signature: verified pure module reads need no state clause",
       Summary.exactSignature pureTable emptySummary moduleReadSummary &&
       !Summary.exactSignature [] emptySummary moduleReadSummary),
    ("named fn signature: rows ignore ordering and duplicate provenance explanations",

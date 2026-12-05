@@ -165,7 +165,7 @@ def programs : List ProgramExample :=
    ⟨"call: formal valid scope ends", "a_mutable_formal_cannot_be_read_from_its_caller", formalCannotEscape, false⟩,
    ⟨"call: immutable input", "immutable_snapshot_can_be_passed_as_a_plain_argument", immutableInput, true⟩,
    ⟨"call: plain input cannot publish a live writer", "a_plain_argument_requires_a_snapshot", mutablePlainInput, false⟩,
-   ⟨"call: undeclared capture rejected", "a_named_helper_must_declare_its_capture", undeclaredCapture, false⟩,
+   ⟨"call: undeclared live capture rejected", "a_named_helper_must_declare_its_live_capture", undeclaredCapture, false⟩,
    ⟨"call: declared independent capture", "independent_capture_and_mutable_argument_can_be_used_together", declaredCapture, true⟩,
    ⟨"call: captured alias is a separate participant", "named_callable_capture_overlaps_a_mutable_argument", independentCapture, false⟩,
    ⟨"call: aliased shared participants can both be retained", "coincident_shared_arguments_can_both_be_retained", aliasedRetainedWriters, true⟩,

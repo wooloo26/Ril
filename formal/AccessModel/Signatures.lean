@@ -385,13 +385,9 @@ theorem sameMembers_iff [DecidableEq α] {left right : List α} :
   · intro h
     exact ⟨fun item hi => (h item).mp hi, fun item hi => (h item).mpr hi⟩
 
-/-- Pure module constants require no named state clause. Pure local reads and
-environment creation still require their definition-site `&up` / `&capture`. -/
-def isPureModuleConstant (pureSources : List Source) (srcInst : SourceInstance) : Bool :=
-  decide (srcInst.source.kind = .module) && isPureInstance pureSources srcInst
-
+/-- Only live reads require `&up`. Environment creation is checked separately. -/
 def Summary.requiredNamedReads (pureSources : List Source) (summary : Summary) : List SourceInstance :=
-  summary.namedReads.filter (fun srcInst => !isPureModuleConstant pureSources srcInst)
+  summary.namedReads.filter (fun srcInst => !isPureInstance pureSources srcInst)
 
 /-- Named definitions spell exact exercised obligations (`E0510`, `E0529`,
 `E0612`, `E0626`). Callable upper-bound matching and pure-capture reduction are separate. -/
@@ -402,7 +398,7 @@ def Summary.exactSignature (pureSources : List Source) (declared actual : Summar
   sameMembers declared.writes actual.writes &&
   sameMembers declared.retained actual.retained &&
   sameMembers declared.createdEnvironments actual.createdEnvironments &&
-  sameMembers (declared.requiredNamedReads pureSources) (actual.requiredNamedReads pureSources)
+  sameMembers declared.namedReads (actual.requiredNamedReads pureSources)
 
 structure SummaryExactSignature (pureSources : List Source) (declared actual : Summary) : Prop where
   effects : ∀ effect, effect ∈ declared.effects ↔ effect ∈ actual.effects
@@ -413,7 +409,7 @@ structure SummaryExactSignature (pureSources : List Source) (declared actual : S
   createdEnvironments : ∀ srcInst,
     srcInst ∈ declared.createdEnvironments ↔ srcInst ∈ actual.createdEnvironments
   namedReads : ∀ srcInst,
-    srcInst ∈ declared.requiredNamedReads pureSources ↔ srcInst ∈ actual.requiredNamedReads pureSources
+    srcInst ∈ declared.namedReads ↔ srcInst ∈ actual.requiredNamedReads pureSources
 
 theorem summary_exactSignature_iff {pureSources : List Source} {declared actual : Summary} :
     Summary.exactSignature pureSources declared actual = true ↔
@@ -455,18 +451,17 @@ theorem exactSignature_rejects_missing_environment {pureSources : List Source}
     exact False.elim (hmissing
       (((summary_exactSignature_iff.mp hex).createdEnvironments o).mpr hactual))
 
-theorem exactSignature_rejects_missing_local_read {pureSources : List Source}
+theorem exactSignature_rejects_missing_live_read {pureSources : List Source}
     {declared actual : Summary} {o : SourceInstance}
-    (hlocal : o.source.kind ≠ .module) (hactual : o ∈ actual.namedReads)
+    (hlive : isPureInstance pureSources o = false) (hactual : o ∈ actual.namedReads)
     (hmissing : o ∉ declared.namedReads) :
     Summary.exactSignature pureSources declared actual = false := by
   cases hex : Summary.exactSignature pureSources declared actual with
   | false => rfl
   | true =>
     have required : o ∈ actual.requiredNamedReads pureSources := by
-      simp [Summary.requiredNamedReads, isPureModuleConstant, hlocal, hactual]
-    have declaredRead := ((summary_exactSignature_iff.mp hex).namedReads o).mpr required
-    exact False.elim (hmissing (List.mem_filter.mp declaredRead).1)
+      simp [Summary.requiredNamedReads, hlive, hactual]
+    exact False.elim (hmissing (((summary_exactSignature_iff.mp hex).namedReads o).mpr required))
 
 def allocationBound : List Nat → Nat
   | [] => 0
