@@ -151,7 +151,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     Instruction::IntBinOp { op, left, right } => {
                         let a = reg(&registers, *left)?;
                         let b = reg(&registers, *right)?;
-                        let value = self.emit_int_binop(&mut builder, rt, *op, a, b)?;
+                        let both_known_small = function.reg_types.get(left.0)
+                            == Some(&MirTy::SmallInt)
+                            && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
+                        let value =
+                            self.emit_int_binop(&mut builder, rt, *op, a, b, both_known_small)?;
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
                     }
@@ -465,10 +469,43 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         op: IntBinOp,
         a: Value,
         b: Value,
+        both_known_small: bool,
     ) -> Result<Value> {
         let one = builder.ins().iconst(types::I64, 1);
-        let both_bits = builder.ins().band(a, b);
-        let both_small = builder.ins().band(both_bits, one);
+
+        // Zero-branch inline emission when both operands are statically known SmallInts
+        // and the operation can never overflow or trap.
+        if both_known_small {
+            match op {
+                IntBinOp::BitAnd => return Ok(builder.ins().band(a, b)),
+                IntBinOp::BitOr => return Ok(builder.ins().bor(a, b)),
+                IntBinOp::BitXor => {
+                    let x = builder.ins().bxor(a, b);
+                    return Ok(builder.ins().bor(x, one));
+                }
+                IntBinOp::Eq
+                | IntBinOp::Ne
+                | IntBinOp::Lt
+                | IntBinOp::Le
+                | IntBinOp::Gt
+                | IntBinOp::Ge => {
+                    let cc = match op {
+                        IntBinOp::Eq => IntCC::Equal,
+                        IntBinOp::Ne => IntCC::NotEqual,
+                        IntBinOp::Lt => IntCC::SignedLessThan,
+                        IntBinOp::Le => IntCC::SignedLessThanOrEqual,
+                        IntBinOp::Gt => IntCC::SignedGreaterThan,
+                        IntBinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+                        _ => unreachable!(),
+                    };
+                    let cmp = builder.ins().icmp(cc, a, b);
+                    let t = builder.ins().iconst(types::I64, TAG_TRUE);
+                    let f = builder.ins().iconst(types::I64, TAG_FALSE);
+                    return Ok(builder.ins().select(cmp, t, f));
+                }
+                _ => {}
+            }
+        }
 
         let fast_block = builder.create_block();
         let slow_block = builder.create_block();
@@ -476,9 +513,15 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder.append_block_param(merge_block, types::I64);
         builder.set_cold_block(slow_block);
 
-        builder
-            .ins()
-            .brif(both_small, fast_block, &[], slow_block, &[]);
+        if both_known_small {
+            builder.ins().jump(fast_block, &[]);
+        } else {
+            let both_bits = builder.ins().band(a, b);
+            let both_small = builder.ins().band(both_bits, one);
+            builder
+                .ins()
+                .brif(both_small, fast_block, &[], slow_block, &[]);
+        }
 
         builder.switch_to_block(fast_block);
         match op {
@@ -547,6 +590,74 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 builder.ins().brif(overflow, slow_block, &[], ok_block, &[]);
                 builder.switch_to_block(ok_block);
                 let res = builder.ins().bor(prod_even, one);
+                builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+            }
+            IntBinOp::Div => {
+                let a_raw = builder.ins().sshr(a, one);
+                let b_raw = builder.ins().sshr(b, one);
+                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, b_raw, 0);
+                let div_block = builder.create_block();
+                builder.ins().brif(is_zero, slow_block, &[], div_block, &[]);
+                builder.switch_to_block(div_block);
+                let q = builder.ins().sdiv(a_raw, b_raw);
+                let (q_even, overflow) = builder.ins().sadd_overflow(q, q);
+                let ok_block = builder.create_block();
+                builder.ins().brif(overflow, slow_block, &[], ok_block, &[]);
+                builder.switch_to_block(ok_block);
+                let res = builder.ins().bor(q_even, one);
+                builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+            }
+            IntBinOp::Rem => {
+                let a_raw = builder.ins().sshr(a, one);
+                let b_raw = builder.ins().sshr(b, one);
+                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, b_raw, 0);
+                let rem_block = builder.create_block();
+                builder.ins().brif(is_zero, slow_block, &[], rem_block, &[]);
+                builder.switch_to_block(rem_block);
+                let r = builder.ins().srem(a_raw, b_raw);
+                let r_even = builder.ins().ishl(r, one);
+                let res = builder.ins().bor(r_even, one);
+                builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+            }
+            IntBinOp::Shl => {
+                let a_raw = builder.ins().sshr(a, one);
+                let b_raw = builder.ins().sshr(b, one);
+                let in_range = builder.ins().icmp_imm_s(IntCC::UnsignedLessThan, b_raw, 63);
+                let shl_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_range, shl_block, &[], slow_block, &[]);
+                builder.switch_to_block(shl_block);
+                let shifted = builder.ins().ishl(a_raw, b_raw);
+                let back = builder.ins().sshr(shifted, b_raw);
+                let lossless = builder.ins().icmp(IntCC::Equal, back, a_raw);
+                let check_tag_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(lossless, check_tag_block, &[], slow_block, &[]);
+                builder.switch_to_block(check_tag_block);
+                let (sh_even, overflow) = builder.ins().sadd_overflow(shifted, shifted);
+                let ok_block = builder.create_block();
+                builder.ins().brif(overflow, slow_block, &[], ok_block, &[]);
+                builder.switch_to_block(ok_block);
+                let res = builder.ins().bor(sh_even, one);
+                builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+            }
+            IntBinOp::Shr => {
+                let a_raw = builder.ins().sshr(a, one);
+                let b_raw = builder.ins().sshr(b, one);
+                let neg = builder.ins().icmp_imm_s(IntCC::SignedLessThan, b_raw, 0);
+                let shr_block = builder.create_block();
+                builder.ins().brif(neg, slow_block, &[], shr_block, &[]);
+                builder.switch_to_block(shr_block);
+                let gt63 = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedGreaterThan, b_raw, 63);
+                let c63 = builder.ins().iconst(types::I64, 63);
+                let shift = builder.ins().select(gt63, c63, b_raw);
+                let r = builder.ins().sshr(a_raw, shift);
+                let r_even = builder.ins().ishl(r, one);
+                let res = builder.ins().bor(r_even, one);
                 builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
             }
         }

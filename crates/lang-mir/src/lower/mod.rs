@@ -537,6 +537,10 @@ impl<'a> Builder<'_, 'a> {
             && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::RawFnPtr;
+        } else if symbol == "lrt_len"
+            && let Some(ty) = self.function.reg_types.get_mut(result.0)
+        {
+            *ty = MirTy::SmallInt;
         } else if matches!(
             symbol,
             "lrt_f64_rem_raw" | "lrt_f64_array_get" | "lrt_record_get_f64"
@@ -575,6 +579,21 @@ impl<'a> Builder<'_, 'a> {
 
     pub(super) fn is_f64_array_expr(&self, expr: ExprId) -> bool {
         self.is_f64_array_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
+    }
+
+    pub(super) fn is_generic_array_ty(&self, ty: Option<&Ty>) -> bool {
+        let Some(ty) = ty else {
+            return false;
+        };
+        let mut concrete = self.concrete(ty).erased_base();
+        while let Ty::Draft(inner) = concrete {
+            concrete = *inner;
+        }
+        matches!(concrete, Ty::Array(elem) if elem.ty.erased_base() != Ty::F64)
+    }
+
+    pub(super) fn is_generic_array_expr(&self, expr: ExprId) -> bool {
+        self.is_generic_array_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
     }
 
     fn draft(&mut self, operation: DraftOp, arguments: Vec<Register>) -> Register {

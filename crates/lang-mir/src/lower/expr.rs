@@ -110,7 +110,7 @@ impl<'a> Builder<'_, 'a> {
                         .ok_or_else(|| self.unsupported(span, "unary operator")),
                 }
             }
-            Expr::Binary { op, left, right } => self.binary(op, *left, *right),
+            Expr::Binary { op, left, right } => self.binary(op, *left, *right, span),
             Expr::In { value, target, .. } => self.in_expr(*value, target, span),
             Expr::Call { callee, args } => self.call(*callee, args, span),
             Expr::Wrap { path, args } => self.wrap(path, args, span),
@@ -366,8 +366,9 @@ impl<'a> Builder<'_, 'a> {
             }
             Expr::Index { base, index, .. } => {
                 let is_f64_arr = self.is_f64_array_expr(*base);
+                let is_arr = self.is_generic_array_expr(*base);
                 let base = self.collection(*base)?;
-                self.index(base, *index, false, is_f64_arr)
+                self.index(base, *index, false, is_f64_arr, is_arr)
             }
             Expr::Interpolated(parts) => {
                 if parts.is_empty() {

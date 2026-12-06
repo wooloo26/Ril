@@ -127,9 +127,13 @@ pub enum IntBinOp {
     Add,
     Sub,
     Mul,
+    Div,
+    Rem,
     BitAnd,
     BitOr,
     BitXor,
+    Shl,
+    Shr,
     Eq,
     Ne,
     Lt,
@@ -144,9 +148,13 @@ impl IntBinOp {
             Self::Add => "lrt_int_add",
             Self::Sub => "lrt_int_sub",
             Self::Mul => "lrt_int_mul",
+            Self::Div => "lrt_int_div",
+            Self::Rem => "lrt_int_rem",
             Self::BitAnd => "lrt_int_and",
             Self::BitOr => "lrt_int_or",
             Self::BitXor => "lrt_int_xor",
+            Self::Shl => "lrt_int_shl",
+            Self::Shr => "lrt_int_shr",
             Self::Eq => "lrt_equal",
             Self::Ne => "lrt_not_equal",
             Self::Lt => "lrt_lt",
@@ -161,9 +169,13 @@ impl IntBinOp {
             "+" => Self::Add,
             "-" => Self::Sub,
             "*" => Self::Mul,
+            "/" => Self::Div,
+            "%" => Self::Rem,
             "&" => Self::BitAnd,
             "|" => Self::BitOr,
             "^" => Self::BitXor,
+            "<<" => Self::Shl,
+            ">>" => Self::Shr,
             "==" => Self::Eq,
             "!=" => Self::Ne,
             "<" => Self::Lt,
@@ -177,9 +189,16 @@ impl IntBinOp {
     pub const fn result_ty(self) -> MirTy {
         match self {
             Self::Eq | Self::Ne | Self::Lt | Self::Le | Self::Gt | Self::Ge => MirTy::Bool,
-            Self::Add | Self::Sub | Self::Mul | Self::BitAnd | Self::BitOr | Self::BitXor => {
-                MirTy::Any
-            }
+            Self::Add
+            | Self::Sub
+            | Self::Mul
+            | Self::Div
+            | Self::Rem
+            | Self::BitAnd
+            | Self::BitOr
+            | Self::BitXor
+            | Self::Shl
+            | Self::Shr => MirTy::Int,
         }
     }
 }

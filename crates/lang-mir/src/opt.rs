@@ -27,11 +27,108 @@ fn optimize_function(function: &mut Function) {
         changed |= unbox_f64_roundtrips(function);
         changed |= unbox_f64_block_params(function);
         changed |= fold_constants(function);
+        changed |= propagate_mir_types(function);
         changed |= eliminate_dead_instructions(function);
         if !changed {
             break;
         }
     }
+}
+
+/// Refines `MirTy::Any`/`MirTy::Int` on block parameters and bitwise/rem/shr results when
+/// all incoming values are guaranteed non-GC immediate types (`Bool`, `Unit`, `SmallInt`).
+fn propagate_mir_types(function: &mut Function) -> bool {
+    let order = function.rpo();
+    let mut invoke_targets = BTreeSet::new();
+    let mut incoming: BTreeMap<BlockId, Vec<Vec<Register>>> = BTreeMap::new();
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        match &block.terminator {
+            Some(Terminator::Jump(target, args)) => {
+                incoming.entry(*target).or_default().push(args.clone());
+            }
+            Some(Terminator::Invoke { normal, unwind, .. }) => {
+                invoke_targets.insert(*normal);
+                invoke_targets.insert(*unwind);
+            }
+            _ => {}
+        }
+    }
+    let mut changed = false;
+    for &bid in &order {
+        if let Some(block) = function.blocks.get(bid.0) {
+            if bid != BlockId(0)
+                && !invoke_targets.contains(&bid)
+                && let Some(edges) = incoming.get(&bid)
+                && !edges.is_empty()
+            {
+                for (idx, &param) in block.params.iter().enumerate() {
+                    let cur = function
+                        .reg_types
+                        .get(param.0)
+                        .copied()
+                        .unwrap_or(MirTy::Any);
+                    if !cur.is_gc_managed() {
+                        continue;
+                    }
+                    let mut agreed: Option<MirTy> = None;
+                    let mut ok = true;
+                    for edge in edges {
+                        let Some(&arg) = edge.get(idx) else {
+                            ok = false;
+                            break;
+                        };
+                        if arg == param {
+                            continue;
+                        }
+                        let ty = function.reg_types.get(arg.0).copied().unwrap_or(MirTy::Any);
+                        if !matches!(ty, MirTy::Bool | MirTy::Unit | MirTy::SmallInt) {
+                            ok = false;
+                            break;
+                        }
+                        match agreed {
+                            None => agreed = Some(ty),
+                            Some(prev) if prev == ty => {}
+                            Some(_) => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok
+                        && let Some(refined) = agreed
+                        && let Some(slot) = function.reg_types.get_mut(param.0)
+                    {
+                        *slot = refined;
+                        changed = true;
+                    }
+                }
+            }
+            for &(dst, ref inst) in &block.instructions {
+                if let Instruction::IntBinOp {
+                    op:
+                        IntBinOp::BitAnd
+                        | IntBinOp::BitOr
+                        | IntBinOp::BitXor
+                        | IntBinOp::Rem
+                        | IntBinOp::Shr,
+                    left,
+                    right,
+                } = inst
+                    && function.reg_types.get(dst.0) != Some(&MirTy::SmallInt)
+                    && function.reg_types.get(left.0) == Some(&MirTy::SmallInt)
+                    && function.reg_types.get(right.0) == Some(&MirTy::SmallInt)
+                    && let Some(slot) = function.reg_types.get_mut(dst.0)
+                {
+                    *slot = MirTy::SmallInt;
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
 }
 
 /// Cancels `UnboxF64(BoxF64(raw)) -> raw` across the function.
@@ -620,16 +717,26 @@ fn fold_constants(function: &mut Function) -> bool {
                             IntBinOp::Add
                             | IntBinOp::Sub
                             | IntBinOp::Mul
+                            | IntBinOp::Div
+                            | IntBinOp::Rem
                             | IntBinOp::BitAnd
                             | IntBinOp::BitOr
-                            | IntBinOp::BitXor => {
+                            | IntBinOp::BitXor
+                            | IntBinOp::Shl
+                            | IntBinOp::Shr => {
                                 let res = match op {
                                     IntBinOp::Add => a.checked_add(b),
                                     IntBinOp::Sub => a.checked_sub(b),
                                     IntBinOp::Mul => a.checked_mul(b),
+                                    IntBinOp::Div if b != 0 => a.checked_div(b),
+                                    IntBinOp::Rem if b != 0 => a.checked_rem(b),
                                     IntBinOp::BitAnd => Some(a & b),
                                     IntBinOp::BitOr => Some(a | b),
                                     IntBinOp::BitXor => Some(a ^ b),
+                                    IntBinOp::Shl if (0..63).contains(&b) => {
+                                        a.checked_mul(1_i64 << b)
+                                    }
+                                    IntBinOp::Shr if b >= 0 => Some(a >> b.min(63)),
                                     _ => None,
                                 };
                                 if let Some(val) =

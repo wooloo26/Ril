@@ -60,6 +60,23 @@ impl Builder<'_, '_> {
             }
             return Err(self.unsupported(span, "unresolved meta if condition"));
         }
+        if !is_meta
+            && let Some(test) = condition.as_single_expr()
+            && let Some(&proved) = self
+                .global
+                .typed
+                .proofs
+                .proved_conditions
+                .get(&self.ast().expr(test).span)
+        {
+            return if proved {
+                self.expr(yes)
+            } else if let Some(no) = no {
+                self.expr(no)
+            } else {
+                Ok(self.unit())
+            };
+        }
         let saved = self.locals.clone();
         let names: Vec<_> = saved.keys().copied().collect();
         let scopes = self.scopes.clone();

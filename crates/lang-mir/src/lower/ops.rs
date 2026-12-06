@@ -6,6 +6,7 @@ impl Builder<'_, '_> {
         operator: &Name,
         left: ExprId,
         right: ExprId,
+        span: Span,
     ) -> Result<Register> {
         let token = operator.value.as_str();
         if matches!(token, "==" | "!=")
@@ -54,10 +55,13 @@ impl Builder<'_, '_> {
                 } => {
                     let is_draft = self.is_draft(*base);
                     let is_f64_arr = !is_draft && self.is_f64_array_expr(*base);
+                    let is_arr = !is_draft && self.is_generic_array_expr(*base);
                     let base_reg = self.expr(*base)?;
                     let idx_reg = self.expr(*index)?;
                     if is_f64_arr {
                         Destination::FloatArrayElement(base_reg, idx_reg)
+                    } else if is_arr {
+                        Destination::ArrayElement(base_reg, idx_reg)
                     } else {
                         Destination::Object(base_reg, idx_reg, is_draft)
                     }
@@ -81,6 +85,9 @@ impl Builder<'_, '_> {
                     Destination::FloatArrayElement(base, idx) => {
                         let raw = self.runtime("lrt_f64_array_get", vec![base, idx]);
                         self.instruction(Instruction::BoxF64(raw))
+                    }
+                    Destination::ArrayElement(base, idx) => {
+                        self.runtime("lrt_array_get", vec![base, idx])
                     }
                     Destination::Object(base, key, draft) => {
                         let base = if draft {
@@ -110,7 +117,10 @@ impl Builder<'_, '_> {
                     let b = self.instruction(Instruction::UnboxF64(right));
                     let res = self.runtime("lrt_f64_rem_raw", vec![a, b]);
                     self.instruction(Instruction::BoxF64(res))
-                } else if let Some(op) = IntBinOp::from_token(token) {
+                } else if let Some(op) = IntBinOp::from_token(token)
+                    && (op != IntBinOp::Shl
+                        || self.global.typed.proofs.proved_small_shifts.contains(&span))
+                {
                     self.instruction(Instruction::IntBinOp {
                         op,
                         left: current,
@@ -146,6 +156,9 @@ impl Builder<'_, '_> {
                 Destination::FloatArrayElement(base, idx) => {
                     let raw = self.instruction(Instruction::UnboxF64(right));
                     self.runtime("lrt_f64_array_set", vec![base, idx, raw]);
+                }
+                Destination::ArrayElement(base, idx) => {
+                    self.runtime("lrt_array_set", vec![base, idx, right]);
                 }
                 Destination::Object(base, key, true) => {
                     self.draft(DraftOp::Write, vec![base, key, right]);
@@ -186,7 +199,9 @@ impl Builder<'_, '_> {
                 }));
             }
         }
-        if let Some(op) = IntBinOp::from_token(token) {
+        if let Some(op) = IntBinOp::from_token(token)
+            && (op != IntBinOp::Shl || self.global.typed.proofs.proved_small_shifts.contains(&span))
+        {
             return Ok(self.instruction(Instruction::IntBinOp { op, left, right }));
         }
         let name = ManagedInt
@@ -324,6 +339,7 @@ impl Builder<'_, '_> {
         index: ExprId,
         safe: bool,
         is_f64_arr: bool,
+        is_arr: bool,
     ) -> Result<Register> {
         if let Expr::Range {
             start,
@@ -351,6 +367,9 @@ impl Builder<'_, '_> {
             if !safe && is_f64_arr {
                 let raw = self.runtime("lrt_f64_array_get", vec![base, key]);
                 return Ok(self.instruction(Instruction::BoxF64(raw)));
+            }
+            if !safe && is_arr {
+                return Ok(self.runtime("lrt_array_get", vec![base, key]));
             }
             Ok(self.runtime(
                 if safe { "lrt_safe_load" } else { "lrt_load" },
@@ -396,6 +415,7 @@ impl Builder<'_, '_> {
                 }
                 Expr::Index { index, safe, .. } => {
                     let is_f64_arr = !*safe && self.is_f64_array_ty(receiver);
+                    let is_arr = !*safe && self.is_generic_array_ty(receiver);
                     if *safe {
                         if receiver
                             .is_some_and(|ty| self.concrete(ty).is_option(&self.global.typed.hir))
@@ -405,7 +425,7 @@ impl Builder<'_, '_> {
                             last_was_safe_index_on_non_option = true;
                         }
                     }
-                    value = self.index(value, *index, *safe, is_f64_arr)?;
+                    value = self.index(value, *index, *safe, is_f64_arr, is_arr)?;
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
                     }
@@ -531,5 +551,6 @@ enum Destination {
     Local(lang_hir::DefinitionId),
     RecordField(Register, usize, bool),
     FloatArrayElement(Register, Register),
+    ArrayElement(Register, Register),
     Object(Register, Register, bool),
 }

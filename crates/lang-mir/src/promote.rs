@@ -587,7 +587,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                         }),
                         (
                             AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
-                            "lrt_load",
+                            "lrt_load" | "lrt_array_get",
                             [_, idx_reg],
                         ) => const_int
                             .get(idx_reg)
@@ -599,7 +599,7 @@ fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool
                             }),
                         (
                             AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
-                            "lrt_store",
+                            "lrt_store" | "lrt_array_set",
                             [_, idx_reg, val_reg],
                         ) => const_int
                             .get(idx_reg)

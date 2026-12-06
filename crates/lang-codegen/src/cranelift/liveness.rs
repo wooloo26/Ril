@@ -92,7 +92,19 @@ fn inst_is_safepoint(inst: &Instruction) -> bool {
             | Instruction::Bytes(_)
             | Instruction::StaticText(_)
             | Instruction::StaticBytes(_)
-            | Instruction::IntBinOp { .. }
+            | Instruction::IntBinOp {
+                op: lang_mir::IntBinOp::Add
+                    | lang_mir::IntBinOp::Sub
+                    | lang_mir::IntBinOp::Mul
+                    | lang_mir::IntBinOp::Div
+                    | lang_mir::IntBinOp::Rem
+                    | lang_mir::IntBinOp::BitAnd
+                    | lang_mir::IntBinOp::BitOr
+                    | lang_mir::IntBinOp::BitXor
+                    | lang_mir::IntBinOp::Shl
+                    | lang_mir::IntBinOp::Shr,
+                ..
+            }
             | Instruction::IntUnaryOp { .. }
     )
 }

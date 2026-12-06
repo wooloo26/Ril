@@ -373,6 +373,75 @@ runtime_functions! {
         }
     }
     fn lrt_array(rt) -> Value { rt.gc.alloc(Object::Array(Vec::new())) }
+    fn lrt_array_get(rt, target: Value, key: Value) -> Value {
+        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let target = if has_drafts {
+            rt.gc.draft_read(target).unwrap_or(target)
+        } else {
+            target
+        };
+        let index = key
+            .small_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+        let Some(idx) = index else {
+            rt.raise("index out of bounds");
+            return Value::UNIT;
+        };
+        let value = match rt.gc.object(target) {
+            Some(Object::Array(values)) => match values.get(idx) {
+                Some(&v) => v,
+                None => {
+                    rt.raise("index out of bounds");
+                    return Value::UNIT;
+                }
+            },
+            _ => {
+                rt.raise("expected array");
+                return Value::UNIT;
+            }
+        };
+        if !has_drafts {
+            return value;
+        }
+        let child = rt.gc.draft_child(target, DraftSlot::Element(idx), value);
+        rt.checked(child.ok_or("index out of bounds"))
+    }
+    fn lrt_array_set(rt, target: Value, key: Value, value: Value) -> Value {
+        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let target = if has_drafts {
+            rt.gc.draft_read(target).unwrap_or(target)
+        } else {
+            target
+        };
+        let value = if has_drafts {
+            match rt.gc.draft_insertion(target, value) {
+                Ok(v) => v,
+                Err(message) => return rt.checked(Err(message)),
+            }
+        } else {
+            value
+        };
+        let index = key
+            .small_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+        let Some(idx) = index else {
+            rt.raise("index out of bounds");
+            return Value::UNIT;
+        };
+        match rt.gc.object_mut(target) {
+            Some(Object::Array(values)) => {
+                if let Some(slot) = values.get_mut(idx) {
+                    *slot = value;
+                } else {
+                    rt.raise("index out of bounds");
+                }
+            }
+            _ => rt.raise("expected array"),
+        }
+        Value::UNIT
+    }
     fn lrt_f64_array(rt) -> Value { rt.gc.alloc(Object::FloatArray(Vec::new())) }
     fn lrt_f64_array_push(rt, target: Value, val: f64) -> Value {
         let target = if rt.gc.draft_nodes.is_empty() {
