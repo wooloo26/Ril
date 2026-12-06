@@ -1,0 +1,33 @@
+-- Benchmark: Sieve of Eratosthenes up to 200,000.
+-- Exercises dense mutable bool array indexing, nested integer loops, and bounds checks.
+
+use std/array
+
+fn main() -> () {
+    let limit = 200000
+    let mut is_prime = Array::repeat(true, limit)
+    is_prime[0] = false
+    is_prime[1] = false
+
+    recur 2..limit as p {
+        if p * p < limit {
+            if is_prime[p] {
+                recur (p * p)..limit as m {
+                    is_prime[m] = false
+                    recur(m + p)
+                }
+            }
+            recur(p + 1)
+        }
+    } else {
+        ()
+    }
+
+    let count = recur 0..limit as i, 0 as acc {
+        let next = if is_prime[i] { acc + 1 } else { acc }
+        recur(i + 1, next)
+    } else {
+        acc
+    }
+    assert(count == 17984)
+}

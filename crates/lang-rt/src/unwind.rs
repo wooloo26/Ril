@@ -226,6 +226,7 @@ impl Runtime {
     }
 
     pub fn finish(&mut self, value: Value) -> i32 {
+        self.gc.report_stats_if_enabled();
         match self.finish_outcome(value) {
             FinishOutcome::Ok => 0,
             FinishOutcome::Panic(message) => {

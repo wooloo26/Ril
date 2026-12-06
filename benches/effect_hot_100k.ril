@@ -1,0 +1,65 @@
+-- Benchmark: Algebraic effects hot paths (100k `with fn` + 100k tail-resumptive `ctl` + 2k fiber `ctl`).
+-- Exercises handler stack dispatch, closure invocation, and one-shot continuation switching.
+
+eff Counter {
+    fn step(delta: int) -> int
+}
+
+eff TailAcc {
+    ctl add(delta: int) -> int
+}
+
+eff Yield {
+    ctl emit(v: int) -> ()
+}
+
+fn run_fn_effect(n: int) @Counter -> int {
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + Counter::step(i & 7))
+    } else {
+        acc
+    }
+}
+
+fn run_tail_ctl(n: int) @TailAcc -> int {
+    recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + TailAcc::add(i & 7))
+    } else {
+        acc
+    }
+}
+
+fn main() -> () {
+    var fn_state = 0
+    let fn_total = with {
+        Counter::step = \d -> {
+            fn_state += d
+            fn_state
+        }
+        run_fn_effect(100000)
+    }
+
+    var tail_state = 0
+    let tail_total = with {
+        ctl TailAcc::add = \d, k -> {
+            tail_state += d
+            k(tail_state)
+        }
+        run_tail_ctl(100000)
+    }
+
+    var yield_sum = 0
+    with {
+        ctl Yield::emit = \v, k -> {
+            yield_sum += v
+            k()
+        }
+        recur 0..2000 as i {
+            Yield::emit(i * 2)
+            recur(i + 1)
+        }
+    }
+
+    assert(fn_total == tail_total && fn_total > 0)
+    assert(yield_sum == 3998000)
+}

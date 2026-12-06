@@ -123,6 +123,16 @@ enum SlotState {
 
 const FREE_END: usize = usize::MAX;
 
+#[derive(Default)]
+struct GcStats {
+    allocs: u64,
+    gc_cycles: u64,
+    total_pause_ns: u64,
+    max_pause_ns: u64,
+    peak_live: usize,
+    peak_slots: usize,
+}
+
 #[repr(C)]
 pub struct GcRuntime {
     pub top_frame: *mut RootFrameHeader,
@@ -136,6 +146,8 @@ pub struct GcRuntime {
     active: u64,
     next_collection: usize,
     stress: bool,
+    stats_enabled: bool,
+    stats: GcStats,
 }
 
 impl Default for GcRuntime {
@@ -158,7 +170,21 @@ impl GcRuntime {
             active: 0,
             next_collection: 64,
             stress,
+            stats_enabled: std::env::var_os("RIL_GC_STATS").is_some(),
+            stats: GcStats::default(),
         }
+    }
+
+    pub fn report_stats_if_enabled(&self) {
+        if !self.stats_enabled {
+            return;
+        }
+        let pause_ms = (self.stats.total_pause_ns as f64) / 1_000_000.0;
+        let max_pause_ms = (self.stats.max_pause_ns as f64) / 1_000_000.0;
+        eprintln!(
+            "RIL_GC_STATS {{\"allocs\":{},\"gc_cycles\":{},\"gc_pause_ms\":{pause_ms:.3},\"gc_max_pause_ms\":{max_pause_ms:.3},\"peak_live\":{},\"peak_slots\":{}}}",
+            self.stats.allocs, self.stats.gc_cycles, self.stats.peak_live, self.stats.peak_slots
+        );
     }
 
     #[cfg(not(miri))]
@@ -213,6 +239,12 @@ impl GcRuntime {
 
     fn alloc_rooted(&mut self, object: Object) -> Value {
         self.live_count += 1;
+        if self.stats_enabled {
+            self.stats.allocs += 1;
+            if self.live_count > self.stats.peak_live {
+                self.stats.peak_live = self.live_count;
+            }
+        }
         if self.free_head != FREE_END {
             let index = self.free_head;
             if let Some(entry) = self.slots.get_mut(index) {
@@ -236,6 +268,9 @@ impl GcRuntime {
                 marked: false,
             },
         });
+        if self.stats_enabled && self.slots.len() > self.stats.peak_slots {
+            self.stats.peak_slots = self.slots.len();
+        }
         Value::from_slot(index, 0)
     }
 
@@ -296,6 +331,7 @@ impl GcRuntime {
     }
 
     pub fn collect(&mut self, additional: Vec<Value>) {
+        let start = self.stats_enabled.then(std::time::Instant::now);
         let mut pending: Vec<Value> = self.roots.keys().copied().chain(additional).collect();
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {
@@ -360,6 +396,14 @@ impl GcRuntime {
                 .retain(|&value, node| is_live(value) && is_live(node.draft));
         }
         self.next_collection = self.live_count.saturating_mul(2).max(64);
+        if let Some(t0) = start {
+            let elapsed = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.stats.gc_cycles += 1;
+            self.stats.total_pause_ns = self.stats.total_pause_ns.saturating_add(elapsed);
+            if elapsed > self.stats.max_pause_ns {
+                self.stats.max_pause_ns = elapsed;
+            }
+        }
     }
 
     pub fn live_objects(&self) -> usize {

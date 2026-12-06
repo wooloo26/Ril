@@ -1,0 +1,38 @@
+-- Benchmark: Stdlib JSON parse + stringify roundtrip over a realistic nested payload.
+-- Exercises Bytes::Cursor, String::Builder, Map, Array, Record, Sum, and std/json.
+
+use std/json
+use std/string
+
+fn build_payload(count: int) -> str {
+    let mut b = String::builder()
+    String::push(mut b, "{{\"service\":\"ril-bench\",\"version\":1,\"items\":[")
+    recur 0..count as i {
+        if i > 0 {
+            String::push(mut b, ",")
+        }
+        let active = if (i & 1) == 0 { "true" } else { "false" }
+        String::push(
+            mut b,
+            "{{\"id\":{i},\"name\":\"item_{i}_alpha\",\"score\":{i}.5,\"active\":{active},\"tags\":[\"fast\",\"gc\",\"ril_{i}\"]}}",
+        )
+        recur(i + 1)
+    }
+    String::push(mut b, "]}}")
+    String::finish(ref b)
+}
+
+fn main() -> () {
+    let payload = build_payload(60)
+    let total_len = recur 0..20 as round, 0 as acc {
+        let Ok(parsed) = Json::parse(payload) else {
+            assert(false)
+            return ()
+        }
+        let out = Json::stringify(parsed)
+        recur(round + 1, acc + len(out))
+    } else {
+        acc
+    }
+    assert(total_len > 100000)
+}

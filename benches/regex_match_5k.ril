@@ -1,0 +1,30 @@
+-- Benchmark: Stdlib Thompson NFA Regex compilation and matching (5,000 matches).
+-- Exercises std/regex pattern compile, NFA state stepping, array/string ops.
+
+use std/regex
+
+fn main() -> () {
+    let Ok(email_re) = Regex::compile("^[a-zA-Z0-9._-]+@[a-zA-Z0-9-]+\\.[a-zA-Z]+$") else {
+        assert(false)
+        return ()
+    }
+    let samples = [
+        "alice.smith_42@example.com",
+        "bob-jones@ril-lang.org",
+        "not-an-email-address",
+        "user123@sub-domain.io",
+        "invalid@@double.net",
+    ]
+    let hits = recur 0..1000 as round, 0 as acc {
+        let round_hits = recur 0..len(samples) as i, 0 as h {
+            let inc = if Regex::is_match(email_re, samples[i]) { 1 } else { 0 }
+            recur(i + 1, h + inc)
+        } else {
+            h
+        }
+        recur(round + 1, acc + round_hits)
+    } else {
+        acc
+    }
+    assert(hits == 3000)
+}

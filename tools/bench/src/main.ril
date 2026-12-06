@@ -1,4 +1,6 @@
--- Pure-Ril compiler-independent benchmark runner over `benches/*.ril`.
+-- Pure-Ril production benchmark runner over `benches/*.ril`.
+-- Supports warmup, median/min/p95 statistics, GC telemetry (`--gc-stats`),
+-- filtering (`--filter`), JSON export (`--json`), and baseline comparison (`--compare`).
 
 use std/array
 use std/cli
@@ -15,14 +17,71 @@ use std/process
 use std/string
 use std/time
 
+type GcReport = .{
+    allocs: int,
+    gc_cycles: int,
+    gc_pause_ms: f64,
+    gc_max_pause_ms: f64,
+    peak_live: int,
+    peak_slots: int,
+}
+
 type BenchResult = .{
     name: str,
     compile_ms: f64,
-    run_ms: f64,
+    median_ms: f64,
+    min_ms: f64,
+    p95_ms: f64,
+    gc: ?GcReport,
+}
+
+type BenchCfg = .{
+    ril_bin: str,
+    build_flags: []str,
+    tmp_root: str,
+    warmup: int,
+    runs: int,
+    gc_stats: bool,
 }
 
 fn ns_to_ms(ns: int) -> f64 {
     Numeric::to_f64(ns) / 1000000.0
+}
+
+fn json_num(obj: Json::Value, key: str) -> f64 {
+    match Json::get(obj, key) {
+        Some(Json::Value::Float(f)) -> f
+        Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+        _ -> 0.0
+    }
+}
+
+fn json_int(obj: Json::Value, key: str) -> int {
+    match Json::get(obj, key) {
+        Some(Json::Value::Int(i)) -> i
+        _ -> 0
+    }
+}
+
+fn parse_gc_stats(stderr_text: str) -> new ?GcReport {
+    let ls = String::lines(stderr_text)
+    recur 0..len(ls) as i {
+        if let Some(rest) = String::strip_prefix(ls[i], "RIL_GC_STATS ") &&
+            let Ok(val) = Json::parse(rest) {
+            return Some(
+                GcReport.{
+                    allocs: json_int(val, "allocs"),
+                    gc_cycles: json_int(val, "gc_cycles"),
+                    gc_pause_ms: json_num(val, "gc_pause_ms"),
+                    gc_max_pause_ms: json_num(val, "gc_max_pause_ms"),
+                    peak_live: json_int(val, "peak_live"),
+                    peak_slots: json_int(val, "peak_slots"),
+                },
+            )
+        }
+        recur(i + 1)
+    }
+    None
 }
 
 fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
@@ -40,16 +99,9 @@ fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
                 Some(v) -> Json::as_str(v) ?? ""
                 None -> ""
             }
-            let c_ms = match Json::get(item, "compile_ms") {
-                Some(Json::Value::Float(f)) -> f
-                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-                _ -> 0.0
-            }
-            let r_ms = match Json::get(item, "run_ms") {
-                Some(Json::Value::Float(f)) -> f
-                Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
-                _ -> 0.0
-            }
+            let c_ms = json_num(item, "compile_ms")
+            let med = json_num(item, "median_ms")
+            let r_ms = if med > 0.0 { med } else { json_num(item, "run_ms") }
             if name != "" {
                 out[name] = (c_ms, r_ms)
             }
@@ -68,19 +120,31 @@ fn fmt_fixed_safe(v: f64, decimals |> Between<0, 12>) -> str {
 }
 
 fn format_delta(cur: f64, base: f64) -> str {
-    if base <= 0.0 {
+    if base <= 0.0 || cur <= 0.0 {
         return ""
     }
     let pct = ((cur - base) / base) * 100.0
     let sign = if pct >= 0.0 { "+" } else { "" }
-    " ({sign}{fmt_fixed_safe(pct, 1)}%)"
+    let ratio = base / cur
+    " ({sign}{fmt_fixed_safe(pct, 1)}%, {fmt_fixed_safe(ratio, 2)}x)"
 }
 
-type BenchCfg = .{
-    ril_bin: str,
-    build_flags: []str,
-    tmp_root: str,
-    runs: int,
+fn summarize_samples(mut samples: []int) -> new (f64, f64, f64) {
+    Array::sort(mut samples)
+    let n = len(ref samples)
+    if n == 0 {
+        return (0.0, 0.0, 0.0)
+    }
+    let min_ms = ns_to_ms(samples[0])
+    let mid = n / 2
+    let median_ms = match {
+        (n & 1) == 1 -> ns_to_ms(samples[mid])
+        mid > 0 -> (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
+        _ -> min_ms
+    }
+    let p95_idx = ((n - 1) * 95) / 100
+    let p95_ms = ns_to_ms(samples?[p95_idx] ?? samples[n - 1])
+    (median_ms, min_ms, p95_ms)
 }
 
 fn run_one(
@@ -113,8 +177,19 @@ fn run_one(
         return Err("failed to compile {bench_file}: {err_text}")
     }
 
+    let warmup_count = if cfg.warmup < 0 { 0 } else { cfg.warmup }
+    recur 0..warmup_count as w {
+        let warm_out = Process::run_args(exe, [])?
+        if !Process::is_ok(ref warm_out) {
+            let err_text = Process::stderr_text(ref warm_out)
+            return Err("benchmark {name} failed in warmup (exit {warm_out.status}): {err_text}")
+        }
+        recur(w + 1)
+    }
+
     let iter_count = if cfg.runs < 1 { 1 } else { cfg.runs }
-    let total_run_ns = recur 0..iter_count as r, 0 as total {
+    let mut samples: []int = []
+    recur 0..iter_count as r {
         let rt0 = Time::now_ns()
         let run_out = Process::run_args(exe, [])?
         let rt1 = Time::now_ns()
@@ -122,15 +197,25 @@ fn run_one(
             let err_text = Process::stderr_text(ref run_out)
             return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
         }
-        recur(r + 1, total + (rt1 - rt0))
+        Array::push(mut samples, rt1 - rt0)
+        recur(r + 1)
+    }
+
+    let gc: ?GcReport = if cfg.gc_stats {
+        let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
+        let stats_out = Process::run(stats_cmd)?
+        if !Process::is_ok(ref stats_out) {
+            let err_text = Process::stderr_text(ref stats_out)
+            return Err("benchmark {name} failed in gc-stats run: {err_text}")
+        }
+        parse_gc_stats(Process::stderr_text(ref stats_out))
     } else {
-        total
+        None
     }
 
     let compile_ms = ns_to_ms(t1 - t0)
-    let run_ms = ns_to_ms(total_run_ns) / Numeric::to_f64(iter_count)
-    let res: BenchResult = BenchResult.{ name, compile_ms, run_ms }
-    Ok(res)
+    let (median_ms, min_ms, p95_ms) = summarize_samples(mut samples)
+    Ok(BenchResult.{ name, compile_ms, median_ms, min_ms, p95_ms, gc })
 }
 
 fn results_to_json(results: []BenchResult) -> str {
@@ -142,7 +227,23 @@ fn results_to_json(results: []BenchResult) -> str {
                 let mut m: [str: Json::Value] = [:]
                 m["name"] = Json::Value::Str(r.name)
                 m["compile_ms"] = Json::Value::Float(r.compile_ms)
-                m["run_ms"] = Json::Value::Float(r.run_ms)
+                m["run_ms"] = Json::Value::Float(r.median_ms)
+                m["median_ms"] = Json::Value::Float(r.median_ms)
+                m["min_ms"] = Json::Value::Float(r.min_ms)
+                m["p95_ms"] = Json::Value::Float(r.p95_ms)
+                if let Some(g) = r.gc {
+                    let gc_obj: [str: Json::Value] = {
+                        let mut gm: [str: Json::Value] = [:]
+                        gm["allocs"] = Json::Value::Int(g.allocs)
+                        gm["gc_cycles"] = Json::Value::Int(g.gc_cycles)
+                        gm["gc_pause_ms"] = Json::Value::Float(g.gc_pause_ms)
+                        gm["gc_max_pause_ms"] = Json::Value::Float(g.gc_max_pause_ms)
+                        gm["peak_live"] = Json::Value::Int(g.peak_live)
+                        gm["peak_slots"] = Json::Value::Int(g.peak_slots)
+                        gm
+                    }
+                    m["gc"] = Json::Value::Object(gc_obj)
+                }
                 m
             }
             Array::push(mut arr, Json::Value::Object(obj))
@@ -151,6 +252,30 @@ fn results_to_json(results: []BenchResult) -> str {
         arr
     }
     Json::stringify_pretty(Json::Value::Array(items))
+}
+
+fn format_gc_suffix(gc: ?GcReport) -> str {
+    match gc {
+        Some(g) -> {
+            let p_txt = fmt_fixed_safe(g.gc_pause_ms, 2)
+            "  allocs={g.allocs} gc={g.gc_cycles} ({p_txt}ms) peak={g.peak_live}"
+        }
+        None -> ""
+    }
+}
+
+fn resolve_compiler(root: str, cli_opt: ?str) @Env::Ops @Fs::Read -> str {
+    if let Some(p) = cli_opt {
+        return p
+    }
+    if let Some(p) = Env::get("RIL_BIN") {
+        return p
+    }
+    let rel = Path::join(root, "target/release/ril")
+    if Fs::exists(rel) {
+        return rel
+    }
+    Path::join(root, "target/debug/ril")
 }
 
 fn main() @io -> () {
@@ -163,8 +288,8 @@ fn main() @io -> () {
     }
     let spec = Cli::Spec::(
         .{
-            flags: ["help", "h"],
-            options: ["compiler", "flags", "runs", "json", "compare", "root"],
+            flags: ["help", "h", "gc-stats"],
+            options: ["compiler", "flags", "warmup", "runs", "filter", "json", "compare", "root"],
         },
     )
     let parsed = match Cli::parse(argv, spec) {
@@ -176,14 +301,13 @@ fn main() @io -> () {
     }
     if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
         Io::println(
-            "Usage: bench [--compiler BIN] [--flags FLAGS] [--runs N] [--json OUT] [--compare BASE.json] [--root DIR]",
+            "Usage: bench [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]",
         )
         return ()
     }
 
     let root = Cli::get_opt(ref parsed, "root") ?? "."
-    let compiler_bin = Cli::get_opt(ref parsed, "compiler")
-        ?? Env::get("RIL_BIN") ?? Path::join(root, "target/release/ril")
+    let compiler_bin = resolve_compiler(root, Cli::get_opt(ref parsed, "compiler"))
     if !Fs::exists(compiler_bin) {
         Io::eprintln(
             "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)",
@@ -194,10 +318,16 @@ fn main() @io -> () {
     let flags_str = Cli::get_opt(ref parsed, "flags")
         ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
     let build_flags = String::split_whitespace(flags_str)
-    let runs = match Cli::get_opt(ref parsed, "runs") {
+    let warmup = match Cli::get_opt(ref parsed, "warmup") {
         Some(s) -> Numeric::parse_int(s) ?? 1
         None -> 1
     }
+    let runs = match Cli::get_opt(ref parsed, "runs") {
+        Some(s) -> Numeric::parse_int(s) ?? 5
+        None -> 5
+    }
+    let filter_substr = Cli::get_opt(ref parsed, "filter") ?? ""
+    let gc_stats = Cli::has_flag(ref parsed, "gc-stats")
     let baseline: [str: (f64, f64)] = match Cli::get_opt(ref parsed, "compare") {
         Some(path) -> load_baseline(path)
         None -> [:]
@@ -216,11 +346,14 @@ fn main() @io -> () {
         recur 0..len(entries) as i {
             let entry = entries[i]
             let full = Path::join(bench_dir, entry.name)
-            if Path::extension(full) == Some("ril") {
+            let ext_ok = Path::extension(full) == Some("ril")
+            let name_ok = filter_substr == "" || String::contains(entry.name, filter_substr)
+            if ext_ok && name_ok {
                 Array::push(mut xs, full)
             }
             recur(i + 1)
         }
+        Array::sort(mut xs)
         xs
     }
 
@@ -234,22 +367,26 @@ fn main() @io -> () {
     defer Fs::cleanup_temp_dir(td)
     let tmp_root = Fs::temp_dir_path(ref td)
 
-    Io::println("=== Benchmark Suite ({compiler_bin}) ===")
-    let cfg = BenchCfg.{ ril_bin: compiler_bin, build_flags, tmp_root, runs }
+    Io::println("=== Benchmark Suite ({compiler_bin}, warmup={warmup}, runs={runs}) ===")
+    let cfg = BenchCfg.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats }
     let results: []BenchResult = {
         let mut out: []BenchResult = []
         recur 0..len(bench_files) as i {
             let bf = bench_files[i]
             match run_one(cfg, bf) {
                 Ok(res) -> {
-                    let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
-                    let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)
-                    let name_col = Fmt::pad_right(res.name, 28)
+                    let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 1), 7)
+                    let m_txt = Fmt::pad_left(fmt_fixed_safe(res.median_ms, 2), 8)
+                    let min_txt = Fmt::pad_left(fmt_fixed_safe(res.min_ms, 2), 8)
+                    let name_col = Fmt::pad_right(res.name, 26)
                     let delta = match baseline?[res.name] {
-                        Some((_, base_run)) -> format_delta(res.run_ms, base_run)
+                        Some((_, base_run)) -> format_delta(res.median_ms, base_run)
                         None -> ""
                     }
-                    Io::println("{name_col} compile={c_txt}ms  run={r_txt}ms{delta}")
+                    let gc_txt = format_gc_suffix(res.gc)
+                    Io::println(
+                        "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms{delta}{gc_txt}",
+                    )
                     Array::push(mut out, res)
                 }
                 Err(e) -> {

@@ -1,0 +1,50 @@
+-- Benchmark: CLBG / Hans Boehm Binary Trees GC benchmark (max_depth = 14).
+-- Exercises high-frequency short-lived Sum/Tree allocation, GC throughput, and long-lived retention.
+
+type Tree {
+    Leaf
+    Node(Tree, Tree)
+}
+
+fn make_tree(depth: int) -> new Tree {
+    if depth <= 0 {
+        Tree::Leaf
+    } else {
+        let left = make_tree(depth - 1)
+        let right = make_tree(depth - 1)
+        Tree::Node(left, right)
+    }
+}
+
+fn check_tree(t: Tree) -> int {
+    match t {
+        Tree::Leaf -> 1
+        Tree::Node(l, r) -> 1 + check_tree(l) + check_tree(r)
+    }
+}
+
+fn main() -> () {
+    let min_depth = 4
+    let max_depth = 14
+    let stretch_depth = max_depth + 1
+
+    let stretch_check = check_tree(make_tree(stretch_depth))
+    assert(stretch_check == 65535)
+
+    let long_lived = make_tree(max_depth)
+
+    let total_checks = recur min_depth..=max_depth as depth, 0 as grand_total {
+        let iterations = 1 << (max_depth - depth + min_depth)
+        let sum = recur 0..iterations as i, 0 as acc {
+            recur(i + 1, acc + check_tree(make_tree(depth)))
+        } else {
+            acc
+        }
+        recur(depth + 2, grand_total + sum)
+    } else {
+        grand_total
+    }
+
+    assert(check_tree(long_lived) == 32767)
+    assert(total_checks > 0)
+}
