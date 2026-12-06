@@ -157,8 +157,7 @@ impl Builder<'_, '_> {
             } else {
                 let hit = self.block(0);
                 let miss = self.block(names.len());
-                let tag_reg = self.string(&tag);
-                let cond = self.runtime("lrt_is_tag", vec![subject, tag_reg]);
+                let cond = self.is_tag(subject, &tag, arity == 0);
                 let miss_args: Vec<_> = names
                     .iter()
                     .filter_map(|id| self.locals.get(id).copied())

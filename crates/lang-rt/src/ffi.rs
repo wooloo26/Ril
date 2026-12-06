@@ -467,29 +467,74 @@ runtime_functions! {
         rt.gc.unpin(out);
         out
     }
-    fn lrt_tag(rt, name: Value) -> Value {
-        if let Ok(tag) = read_text(rt, name) { rt.gc.alloc(Object::Tag(tag, Vec::new())) }
-        else { rt.raise("constructor requires a tag"); Value::UNIT }
+    fn lrt_register_tag(rt, id: u64, data: *const u8, len: usize) {
+        // SAFETY: generated startup passes a rodata symbol alive for the program lifetime.
+        let data = unsafe { raw_bytes(data, len) };
+        if let Ok(name) = std::str::from_utf8(data)
+            && let Ok(tag_id) = u32::try_from(id)
+        {
+            rt.gc.register_tag_name(tag_id, name);
+        }
     }
-    fn lrt_is_tag(rt, object: Value, expected: Value) -> Value {
+    fn lrt_tag1(rt, tag_id: u64, v0: Value) -> Value {
+        let Ok(tag) = u32::try_from(tag_id) else {
+            rt.raise("invalid tag id");
+            return Value::UNIT;
+        };
+        rt.gc.alloc(Object::Tag1 { tag, payload: v0 })
+    }
+    fn lrt_tag2(rt, tag_id: u64, v0: Value, v1: Value) -> Value {
+        let Ok(tag) = u32::try_from(tag_id) else {
+            rt.raise("invalid tag id");
+            return Value::UNIT;
+        };
+        rt.gc.alloc(Object::Tag2 { tag, a: v0, b: v1 })
+    }
+    fn lrt_tag_n(rt, tag_id: u64) -> Value {
+        let Ok(tag) = u32::try_from(tag_id) else {
+            rt.raise("invalid tag id");
+            return Value::UNIT;
+        };
+        rt.gc.alloc(Object::TagN { tag, values: Vec::new() })
+    }
+    fn lrt_is_tag_id(rt, object: Value, expected: u64) -> Value {
+        let Ok(expected) = u32::try_from(expected) else {
+            return Value::FALSE;
+        };
         let object = if rt.gc.draft_nodes.is_empty() {
             object
         } else {
             rt.gc.draft_read(object).unwrap_or(object)
         };
+        if let Some(unit_id) = object.unit_tag_id() {
+            return Value::boolean(unit_id == expected);
+        }
         Value::boolean(matches!(
-            (rt.gc.object(object), borrow_str(rt, expected)),
-            (Some(Object::Tag(a, _)), Some(b)) if a.as_str() == b
+            rt.gc.object(object),
+            Some(
+                Object::Tag1 { tag, .. }
+                    | Object::Tag2 { tag, .. }
+                    | Object::TagN { tag, .. }
+            ) if *tag == expected
         ))
     }
     fn lrt_append(rt, target: Value, value: Value) -> Value {
-        let target = rt.gc.draft_read(target).unwrap_or(target);
-        let value = match rt.gc.draft_insertion(target, value) {
-            Ok(value) => value,
-            Err(message) => return rt.checked(Err(message)),
+        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let target = if has_drafts {
+            rt.gc.draft_read(target).unwrap_or(target)
+        } else {
+            target
+        };
+        let value = if has_drafts {
+            match rt.gc.draft_insertion(target, value) {
+                Ok(value) => value,
+                Err(message) => return rt.checked(Err(message)),
+            }
+        } else {
+            value
         };
         match rt.gc.object_mut(target) {
-            Some(Object::Array(values) | Object::Tuple(values) | Object::Tag(_, values)) => values.push(value),
+            Some(Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. }) => values.push(value),
             _ => rt.raise("append destination is not a sequence"),
         }
         Value::UNIT
@@ -507,34 +552,47 @@ runtime_functions! {
     }
     fn lrt_safe_load(rt, target: Value, key: Value) -> Value {
         let value = load(rt, target, key);
-        match value {
-            Some(value) => rt.gc.alloc(Object::Tag("Some".into(), vec![value])),
-            None => rt.gc.alloc(Object::Tag("None".into(), Vec::new())),
-        }
+        text::option(&mut rt.gc, value)
     }
     fn lrt_slice(rt, target: Value, start: Value, end: Value, inclusive: Value) -> Value {
         let result = slice(rt, target, start, end, inclusive == Value::TRUE).ok_or("slice bounds are outside the collection");
         rt.checked(result)
     }
     fn lrt_safe_slice(rt, target: Value, start: Value, end: Value, inclusive: Value) -> Value {
-        match slice(rt, target, start, end, inclusive == Value::TRUE) {
-            Some(result) => rt.gc.alloc(Object::Tag("Some".into(), vec![result])),
-            None => rt.gc.alloc(Object::Tag("None".into(), Vec::new())),
-        }
+        let result = slice(rt, target, start, end, inclusive == Value::TRUE);
+        text::option(&mut rt.gc, result)
     }
     fn lrt_safe_member(rt, target: Value, key: Value) -> Value {
-        let target = rt.gc.draft_read(target).unwrap_or(target);
+        let target = if rt.gc.draft_nodes.is_empty() {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        if target == Value::NONE {
+            return target;
+        }
         let payload = match rt.gc.object(target) {
-            Some(Object::Tag(tag, args)) if tag == "Some" => args.first().copied(),
-            Some(Object::Tag(tag, _)) if tag == "None" => return target,
-            _ => { rt.raise("safe member requires an Option"); return Value::UNIT; }
+            Some(Object::Tag1 {
+                tag: crate::gc::TAG_SOME,
+                payload,
+            }) => Some(*payload),
+            _ => {
+                rt.raise("safe member requires an Option");
+                return Value::UNIT;
+            }
         };
         if let Some(raw) = payload
             && let Some(payload) = rt.gc.draft_child(target, DraftSlot::Element(0), raw)
             && let Some(value) = load(rt, payload, key)
         {
-            rt.gc.alloc(Object::Tag("Some".into(), vec![value]))
-        } else { rt.raise("invalid optional member"); Value::UNIT }
+            rt.gc.alloc(Object::Tag1 {
+                tag: crate::gc::TAG_SOME,
+                payload: value,
+            })
+        } else {
+            rt.raise("invalid optional member");
+            Value::UNIT
+        }
     }
     fn lrt_clone(rt, value: Value) -> Value {
         rt.gc.safepoint();
@@ -651,9 +709,9 @@ fn float_to_int(rt: &mut Runtime, value: Value) -> Value {
     };
     if let Some(integer) = BigInt::from_f64(number.trunc()) {
         let payload = rt.gc.int(integer).into();
-        rt.gc.alloc(Object::Tag("Some".into(), vec![payload]))
+        text::option(&mut rt.gc, Some(payload))
     } else {
-        rt.gc.alloc(Object::Tag("None".into(), Vec::new()))
+        Value::NONE
     }
 }
 
@@ -696,19 +754,33 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
         value
     };
     match rt.gc.object(target) {
-        Some(Object::Array(_) | Object::Tuple(_) | Object::Tag(_, _)) => {
+        Some(
+            Object::Array(_)
+            | Object::Tuple(_)
+            | Object::Tag1 { .. }
+            | Object::Tag2 { .. }
+            | Object::TagN { .. },
+        ) => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
-            if let Some(Object::Array(items) | Object::Tuple(items) | Object::Tag(_, items)) =
-                rt.gc.object_mut(target)
-            {
-                if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
-                    *slot = value;
-                } else {
-                    rt.raise("index out of bounds");
+            match rt.gc.object_mut(target) {
+                Some(
+                    Object::Array(items)
+                    | Object::Tuple(items)
+                    | Object::TagN { values: items, .. },
+                ) => {
+                    if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
+                        *slot = value;
+                    } else {
+                        rt.raise("index out of bounds");
+                    }
                 }
+                Some(Object::Tag1 { payload, .. }) if index == Some(0) => *payload = value,
+                Some(Object::Tag2 { a, .. }) if index == Some(0) => *a = value,
+                Some(Object::Tag2 { b, .. }) if index == Some(1) => *b = value,
+                _ => rt.raise("index out of bounds"),
             }
         }
         Some(Object::Record(_)) => {
@@ -748,12 +820,41 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             }
             (DraftSlot::Field(key_str.to_owned()), value)
         }
-        Object::Array(values) | Object::Tuple(values) | Object::Tag(_, values) => {
+        Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. } => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key)?.to_usize())?;
             let value = values.get(index).copied()?;
+            if !has_drafts {
+                return Some(value);
+            }
+            (DraftSlot::Element(index), value)
+        }
+        Object::Tag1 { payload, .. } => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            if index != 0 {
+                return None;
+            }
+            let value = *payload;
+            if !has_drafts {
+                return Some(value);
+            }
+            (DraftSlot::Element(0), value)
+        }
+        Object::Tag2 { a, b, .. } => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            let value = match index {
+                0 => *a,
+                1 => *b,
+                _ => return None,
+            };
             if !has_drafts {
                 return Some(value);
             }

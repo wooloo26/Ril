@@ -75,6 +75,11 @@ pub(crate) fn bytes(gc: &GcRuntime, values: Value) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn option(gc: &mut GcRuntime, value: Option<Value>) -> Value {
-    let tag = if value.is_some() { "Some" } else { "None" };
-    gc.alloc(Object::Tag(tag.into(), value.into_iter().collect()))
+    match value {
+        Some(payload) => gc.alloc(Object::Tag1 {
+            tag: crate::gc::TAG_SOME,
+            payload,
+        }),
+        None => Value::NONE,
+    }
 }

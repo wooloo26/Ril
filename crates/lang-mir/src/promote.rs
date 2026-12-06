@@ -28,7 +28,7 @@ enum AllocKind {
     Record,
     Tuple,
     Array,
-    Tag(String),
+    Tag(u64, Vec<Register>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -100,6 +100,10 @@ enum CandidateUse {
         matches: bool,
         normal: BlockId,
         keep_result: bool,
+    },
+    EqConstFalse {
+        block: BlockId,
+        inst_idx: usize,
     },
 }
 
@@ -270,6 +274,7 @@ fn promote_pass(function: &mut Function) -> bool {
     let cfg = Cfg::build(function);
     let mut const_text = HashMap::new();
     let mut const_int = HashMap::new();
+    let mut const_u64 = HashMap::new();
     for &block_id in &cfg.order {
         let Some(block) = function.blocks.get(block_id.0) else {
             continue;
@@ -292,6 +297,9 @@ fn promote_pass(function: &mut Function) -> bool {
                     if let Ok(value) = usize::try_from(*n) {
                         const_int.insert(*reg, value);
                     }
+                }
+                Instruction::RawU64(n) => {
+                    const_u64.insert(*reg, *n);
                 }
                 _ => {}
             }
@@ -328,11 +336,23 @@ fn promote_pass(function: &mut Function) -> bool {
             ("lrt_record", []) => AllocKind::Record,
             ("lrt_tuple", []) => AllocKind::Tuple,
             ("lrt_array", []) => AllocKind::Array,
-            ("lrt_tag", [name_reg]) => {
-                let Some(tag) = const_text.get(name_reg) else {
+            ("lrt_tag1", [id_reg, v0]) => {
+                let Some(&tag) = const_u64.get(id_reg) else {
                     continue;
                 };
-                AllocKind::Tag(tag.clone())
+                AllocKind::Tag(tag, vec![*v0])
+            }
+            ("lrt_tag2", [id_reg, v0, v1]) => {
+                let Some(&tag) = const_u64.get(id_reg) else {
+                    continue;
+                };
+                AllocKind::Tag(tag, vec![*v0, *v1])
+            }
+            ("lrt_tag_n", [id_reg]) => {
+                let Some(&tag) = const_u64.get(id_reg) else {
+                    continue;
+                };
+                AllocKind::Tag(tag, Vec::new())
             }
             _ => continue,
         };
@@ -422,7 +442,22 @@ fn promote_pass(function: &mut Function) -> bool {
         let Some(block) = function.blocks.get(block_id.0) else {
             continue;
         };
-        for (_, inst) in &block.instructions {
+        for (inst_idx, (_, inst)) in block.instructions.iter().enumerate() {
+            if let Instruction::EqConst { value, constant } = inst
+                && (*constant == 0 || (*constant & 0b111) != 0)
+                && let Origin::Single(id) = origin_of(*value)
+                && let Some(cand) = candidates.get_mut(id)
+            {
+                if cfg.dominates(cand.def_block, block_id) {
+                    cand.uses.push(CandidateUse::EqConstFalse {
+                        block: block_id,
+                        inst_idx,
+                    });
+                } else {
+                    cand.valid = false;
+                }
+                continue;
+            }
             inst.visit_reads(|reg| invalidate(&mut candidates, reg));
         }
         match &block.terminator {
@@ -503,7 +538,7 @@ fn promote_pass(function: &mut Function) -> bool {
                             })
                         }
                         (
-                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_),
+                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
                             "lrt_append",
                             [_, val_reg],
                         ) => Some(CandidateUse::Append {
@@ -513,7 +548,7 @@ fn promote_pass(function: &mut Function) -> bool {
                             keep_result: *keep_result,
                         }),
                         (
-                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_),
+                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
                             "lrt_load",
                             [_, idx_reg],
                         ) => const_int
@@ -525,7 +560,7 @@ fn promote_pass(function: &mut Function) -> bool {
                                 keep_result: *keep_result,
                             }),
                         (
-                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_),
+                            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
                             "lrt_store",
                             [_, idx_reg, val_reg],
                         ) => const_int
@@ -544,7 +579,7 @@ fn promote_pass(function: &mut Function) -> bool {
                                 keep_result: *keep_result,
                             })
                         }
-                        (AllocKind::Tag(tag), "lrt_is_tag", [_, expected_reg]) => const_text
+                        (AllocKind::Tag(tag, _), "lrt_is_tag_id", [_, expected_reg]) => const_u64
                             .get(expected_reg)
                             .map(|expected| CandidateUse::IsTag {
                                 block: block_id,
@@ -616,22 +651,47 @@ fn promote_pass(function: &mut Function) -> bool {
                                 rewrite_load(function, block, slot, normal, keep_result);
                             }
                         }
+                        CandidateUse::EqConstFalse { block, inst_idx } => {
+                            if let Some(b) = function.blocks.get_mut(block.0)
+                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
+                            {
+                                *inst = Instruction::Handle(2);
+                            }
+                        }
                         _ => {}
                     }
                 }
                 let _ = cand.alloc_reg;
                 promoted_any = true;
             }
-            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_) => {
-                let Some(appends) = validate_sequence(&cfg, &cand) else {
+            AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _) => {
+                let init_values: Vec<Register> = match &cand.kind {
+                    AllocKind::Tag(_, init) => init.clone(),
+                    _ => Vec::new(),
+                };
+                let init_count = init_values.len();
+                let Some(appends) = validate_sequence(&cfg, &cand, init_count) else {
                     continue;
                 };
-                let count = appends.len();
+                let count = init_count + appends.len();
                 let base = function.stack_slots;
                 function.stack_slots += count;
-                rewrite_allocation(function, cand.alloc_block, cand.def_block);
+                rewrite_allocation_with_inits(
+                    function,
+                    cand.alloc_block,
+                    cand.def_block,
+                    base,
+                    &init_values,
+                );
                 for (index, &(block, value, normal, keep_result)) in appends.iter().enumerate() {
-                    rewrite_store(function, block, base + index, value, normal, keep_result);
+                    rewrite_store(
+                        function,
+                        block,
+                        base + init_count + index,
+                        value,
+                        normal,
+                        keep_result,
+                    );
                 }
                 for item in cand.uses {
                     match item {
@@ -688,6 +748,13 @@ fn promote_pass(function: &mut Function) -> bool {
                                 keep_result,
                             );
                         }
+                        CandidateUse::EqConstFalse { block, inst_idx } => {
+                            if let Some(b) = function.blocks.get_mut(block.0)
+                                && let Some((_, inst)) = b.instructions.get_mut(inst_idx)
+                            {
+                                *inst = Instruction::Handle(2);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -721,6 +788,7 @@ fn validate_record(cfg: &Cfg, cand: &Candidate) -> bool {
 fn validate_sequence(
     cfg: &Cfg,
     cand: &Candidate,
+    init_count: usize,
 ) -> Option<Vec<(BlockId, Register, BlockId, bool)>> {
     let mut appends = Vec::new();
     for item in &cand.uses {
@@ -753,7 +821,7 @@ fn validate_sequence(
         ordered.push(item);
     }
     let init_end = frontier;
-    let count = ordered.len();
+    let count = init_count + ordered.len();
     for item in &cand.uses {
         match item {
             CandidateUse::Append { .. } => {}
@@ -763,7 +831,9 @@ fn validate_sequence(
                     return None;
                 }
             }
-            CandidateUse::Len { block, .. } | CandidateUse::IsTag { block, .. } => {
+            CandidateUse::Len { block, .. }
+            | CandidateUse::IsTag { block, .. }
+            | CandidateUse::EqConstFalse { block, .. } => {
                 if !cfg.dominates(init_end, *block) {
                     return None;
                 }
@@ -782,8 +852,31 @@ fn alloc_reg(function: &mut Function) -> Register {
 }
 
 fn rewrite_allocation(function: &mut Function, alloc_block: BlockId, normal: BlockId) {
+    rewrite_allocation_with_inits(function, alloc_block, normal, 0, &[]);
+}
+
+fn rewrite_allocation_with_inits(
+    function: &mut Function,
+    alloc_block: BlockId,
+    normal: BlockId,
+    base_slot: usize,
+    init_values: &[Register],
+) {
+    let mut store_regs = Vec::with_capacity(init_values.len());
+    for _ in init_values {
+        store_regs.push(alloc_reg(function));
+    }
     let dummy = alloc_reg(function);
     if let Some(block) = function.blocks.get_mut(alloc_block.0) {
+        for (offset, (&reg_dst, &value)) in store_regs.iter().zip(init_values).enumerate() {
+            block.instructions.push((
+                reg_dst,
+                Instruction::StackStore {
+                    slot: base_slot + offset,
+                    value,
+                },
+            ));
+        }
         block.instructions.push((dummy, Instruction::Handle(0)));
         block.terminator = Some(Terminator::Jump(normal, vec![dummy]));
     }

@@ -11,7 +11,7 @@ mod text;
 mod unwind;
 
 pub use ffi::symbols;
-pub use gc::{GcRuntime, Object, RootFrameHeader, Value};
+pub use gc::{GcRuntime, Object, RESERVED_TAG_NAMES, RootFrameHeader, Value};
 pub use map::{RtMap, RtStr};
 pub use num::RtInt;
 pub use unwind::{FinishOutcome, Runtime};

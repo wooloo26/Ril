@@ -710,11 +710,37 @@ impl<'a> Builder<'_, 'a> {
     }
 
     pub(super) fn tag(&mut self, name: &str, args: Vec<Register>) -> Register {
-        let name = self.string(name);
-        let tag = self.runtime("lrt_tag", vec![name]);
-        for arg in args {
-            self.runtime("lrt_append", vec![tag, arg]);
+        let tag_id = self.global.intern_tag(name);
+        match args.as_slice() {
+            [] => self.instruction(Instruction::Handle((u64::from(tag_id) << 3) | 4)),
+            [v0] => {
+                let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+                self.runtime("lrt_tag1", vec![id, *v0])
+            }
+            [v0, v1] => {
+                let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+                self.runtime("lrt_tag2", vec![id, *v0, *v1])
+            }
+            _ => {
+                let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+                let tag = self.runtime("lrt_tag_n", vec![id]);
+                for arg in args {
+                    self.runtime("lrt_append", vec![tag, arg]);
+                }
+                tag
+            }
         }
-        tag
+    }
+
+    pub(super) fn is_tag(&mut self, value: Register, name: &str, inline_unit_ok: bool) -> Register {
+        let tag_id = self.global.intern_tag(name);
+        if inline_unit_ok {
+            return self.instruction(Instruction::EqConst {
+                value,
+                constant: (u64::from(tag_id) << 3) | 4,
+            });
+        }
+        let id = self.instruction(Instruction::RawU64(u64::from(tag_id)));
+        self.runtime("lrt_is_tag_id", vec![value, id])
     }
 }

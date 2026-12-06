@@ -131,6 +131,17 @@ impl<'a> Lowering<'a> {
         id
     }
 
+    pub(super) fn intern_tag(&mut self, name: &str) -> u32 {
+        if let Some(&id) = self.tag_index.get(name) {
+            return id;
+        }
+        let id = u32::try_from(self.tag_names.len())
+            .unwrap_or_else(|_| lang_source::ice!("tag table overflow"));
+        self.tag_names.push(name.to_owned());
+        self.tag_index.insert(name.to_owned(), id);
+        id
+    }
+
     pub(super) fn effect_op_id(&mut self, label: &str) -> u64 {
         if let Some(&id) = self.effect_ops.get(label) {
             return id;

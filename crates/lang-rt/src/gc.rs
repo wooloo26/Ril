@@ -8,6 +8,14 @@ use crate::{
     map::{RtMap, RtStr},
 };
 
+pub(crate) const TAG_NONE: u32 = 0;
+pub(crate) const TAG_SOME: u32 = 1;
+pub(crate) const TAG_OK: u32 = 2;
+pub(crate) const TAG_ERR: u32 = 3;
+pub(crate) const TAG_SET: u32 = 4;
+
+pub const RESERVED_TAG_NAMES: &[&str] = &["None", "Some", "Ok", "Err", "Set"];
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
 pub struct Value(pub u64);
@@ -16,6 +24,19 @@ impl Value {
     pub const UNIT: Self = Self(0);
     pub const FALSE: Self = Self(0b010);
     pub const TRUE: Self = Self(0b110);
+    pub const NONE: Self = Self::from_unit_tag(TAG_NONE);
+
+    pub const fn from_unit_tag(tag_id: u32) -> Self {
+        Self(((tag_id as u64) << 3) | 0b100)
+    }
+
+    pub const fn unit_tag_id(self) -> Option<u32> {
+        if (self.0 & 0b111) == 0b100 {
+            Some((self.0 >> 3) as u32)
+        } else {
+            None
+        }
+    }
 
     pub const fn boolean(value: bool) -> Self {
         if value { Self::TRUE } else { Self::FALSE }
@@ -70,7 +91,19 @@ pub enum Object {
     Tuple(Vec<Value>),
     Record(BTreeMap<String, Value>),
     Map(RtMap),
-    Tag(String, Vec<Value>),
+    Tag1 {
+        tag: u32,
+        payload: Value,
+    },
+    Tag2 {
+        tag: u32,
+        a: Value,
+        b: Value,
+    },
+    TagN {
+        tag: u32,
+        values: Vec<Value>,
+    },
     Closure {
         function: *const u8,
         arity: u64,
@@ -85,10 +118,15 @@ pub enum Object {
 impl Object {
     pub(crate) fn visit_children(&self, mut visit: impl FnMut(Value)) {
         match self {
-            Self::Array(values) | Self::Tuple(values) | Self::Tag(_, values) => {
+            Self::Array(values) | Self::Tuple(values) | Self::TagN { values, .. } => {
                 for &v in values {
                     visit(v);
                 }
+            }
+            Self::Tag1 { payload, .. } => visit(*payload),
+            Self::Tag2 { a, b, .. } => {
+                visit(*a);
+                visit(*b);
             }
             Self::Record(fields) => {
                 for &v in fields.values() {
@@ -145,6 +183,7 @@ pub struct GcRuntime {
     suspended_top_frames: BTreeMap<u64, *mut RootFrameHeader>,
     roots: BTreeMap<Value, usize>,
     static_str_cache: HashMap<(usize, usize), Value>,
+    tag_names: Vec<String>,
     mark_stack: Vec<Value>,
     #[cfg(not(miri))]
     active: u64,
@@ -171,6 +210,7 @@ impl GcRuntime {
             suspended_top_frames: BTreeMap::new(),
             roots: BTreeMap::new(),
             static_str_cache: HashMap::new(),
+            tag_names: RESERVED_TAG_NAMES.iter().map(|&s| s.to_owned()).collect(),
             mark_stack: Vec::new(),
             #[cfg(not(miri))]
             active: 0,
@@ -189,6 +229,33 @@ impl GcRuntime {
         let value = self.alloc(Object::Str(RtStr::from_static(text)));
         self.static_str_cache.insert(key, value);
         value
+    }
+
+    pub fn register_tag_name(&mut self, id: u32, name: &str) {
+        let idx = id as usize;
+        if idx >= self.tag_names.len() {
+            self.tag_names.resize_with(idx + 1, String::new);
+        }
+        if let Some(slot) = self.tag_names.get_mut(idx) {
+            *slot = name.to_owned();
+        }
+    }
+
+    pub fn register_tag_names(&mut self, names: &[String]) {
+        for (idx, name) in names.iter().enumerate() {
+            if let Ok(id) = u32::try_from(idx) {
+                self.register_tag_name(id, name);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn tag_name(&self, id: u32) -> &str {
+        self.tag_names
+            .get(id as usize)
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("?")
     }
 
     pub fn report_stats_if_enabled(&self) {

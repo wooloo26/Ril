@@ -383,6 +383,9 @@ impl GcRuntime {
         if let Some(n) = value.small_int() {
             return mix64(0x1001_u64 ^ u64::from_ne_bytes(n.to_ne_bytes()));
         }
+        if let Some(tag_id) = value.unit_tag_id() {
+            return mix64(0x2003_u64 ^ u64::from(tag_id));
+        }
         match value {
             Value::UNIT => return mix64(0x1000),
             Value::FALSE => return mix64(0x1002),
@@ -429,10 +432,18 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(Object::Tag(name, items)) => {
-                let mut h = hash_bytes(0x2003, name.as_bytes());
-                h = mix64(h ^ (items.len() as u64));
-                for &item in items {
+            Some(Object::Tag1 { tag, payload }) => {
+                let h = mix64(0x2003_u64 ^ u64::from(*tag) ^ 1);
+                mix64(h.wrapping_add(self.bisim_hash_depth(*payload, depth - 1)))
+            }
+            Some(Object::Tag2 { tag, a, b }) => {
+                let mut h = mix64(0x2003_u64 ^ u64::from(*tag) ^ 2);
+                h = mix64(h.wrapping_add(self.bisim_hash_depth(*a, depth - 1)));
+                mix64(h.wrapping_add(self.bisim_hash_depth(*b, depth - 1)))
+            }
+            Some(Object::TagN { tag, values }) => {
+                let mut h = mix64(0x2003_u64 ^ u64::from(*tag) ^ (values.len() as u64));
+                for &item in values {
                     h = mix64(h.wrapping_add(self.bisim_hash_depth(item, depth - 1)));
                 }
                 h

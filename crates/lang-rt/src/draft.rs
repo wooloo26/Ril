@@ -13,8 +13,11 @@ impl DraftSlot {
             (Self::Field(key), Object::Record(values)) => values.get_mut(key),
             (
                 Self::Element(index),
-                Object::Array(values) | Object::Tuple(values) | Object::Tag(_, values),
+                Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. },
             ) => values.get_mut(*index),
+            (Self::Element(0), Object::Tag1 { payload, .. }) => Some(payload),
+            (Self::Element(0), Object::Tag2 { a, .. }) => Some(a),
+            (Self::Element(1), Object::Tag2 { b, .. }) => Some(b),
             (Self::MapValue(index), Object::Map(map)) => map.value_mut(*index),
             _ => None,
         }
@@ -138,12 +141,17 @@ impl GcRuntime {
     }
 
     fn copy_draft_node(&mut self, value: Value) -> Option<Value> {
+        if value.unit_tag_id().is_some() {
+            return Some(value);
+        }
         match self.object(value)? {
             object @ (Object::Array(_)
             | Object::Tuple(_)
             | Object::Record(_)
             | Object::Map(_)
-            | Object::Tag(..)) => Some(self.alloc(object.clone())),
+            | Object::Tag1 { .. }
+            | Object::Tag2 { .. }
+            | Object::TagN { .. }) => Some(self.alloc(object.clone())),
             _ => None,
         }
     }

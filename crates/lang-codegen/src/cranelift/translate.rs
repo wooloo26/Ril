@@ -156,6 +156,17 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let out = builder.ins().bxor(a, mask);
                         registers.insert(*result, out);
                     }
+                    Instruction::EqConst { value, constant } => {
+                        let a = reg(&registers, *value)?;
+                        let expected = builder
+                            .ins()
+                            .iconst(types::I64, i64::from_ne_bytes(constant.to_ne_bytes()));
+                        let cond = builder.ins().icmp(IntCC::Equal, a, expected);
+                        let t_val = builder.ins().iconst(types::I64, TAG_TRUE);
+                        let f_val = builder.ins().iconst(types::I64, TAG_FALSE);
+                        let out = builder.ins().select(cond, t_val, f_val);
+                        registers.insert(*result, out);
+                    }
                     _ => {
                         let value = self.instruction(&mut builder, rt, instruction)?;
                         registers.insert(*result, value);
@@ -466,7 +477,8 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::StackStore { .. }
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
-            | Instruction::BoolNot(_) => Err(diagnostic("missing native incoming parameter")),
+            | Instruction::BoolNot(_)
+            | Instruction::EqConst { .. } => Err(diagnostic("missing native incoming parameter")),
             Instruction::ConstSmallInt(number) => {
                 let tagged = (u64::from_ne_bytes(number.to_ne_bytes()) << 1) | 1;
                 Ok(builder

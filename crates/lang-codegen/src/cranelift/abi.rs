@@ -71,7 +71,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .ok_or_else(|| diagnostic("runtime function has no return value"))
     }
 
-    pub(super) fn wrapper(&mut self, entry: FunctionId) -> Result<(FuncId, String)> {
+    pub(super) fn wrapper(
+        &mut self,
+        entry: FunctionId,
+        tag_names: &[String],
+    ) -> Result<(FuncId, String)> {
         let mut context = self.module.make_context();
         context.func.signature = self.signature(0, Some(types::I32));
         let id = self
@@ -83,6 +87,31 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let block = builder.create_block();
         builder.switch_to_block(block);
         let rt = self.handle(&mut builder, "lrt_create", &[])?;
+        for (idx, name) in tag_names.iter().enumerate().skip(5) {
+            let data = self
+                .module
+                .declare_anonymous_data(false, false)
+                .map_err(diagnostic)?;
+            let mut description = cranelift_module::DataDescription::new();
+            description.define(if name.is_empty() {
+                Box::new([0])
+            } else {
+                name.as_bytes().into()
+            });
+            self.module
+                .define_data(data, &description)
+                .map_err(diagnostic)?;
+            let global = self.module.declare_data_in_func(data, builder.func);
+            let ptr = builder.ins().symbol_value(types::I64, global);
+            let len = number(&mut builder, name.len())?;
+            let tag_id = number(&mut builder, idx)?;
+            self.native(
+                &mut builder,
+                "lrt_register_tag",
+                &[rt, tag_id, ptr, len],
+                None,
+            )?;
+        }
         let null = builder.ins().iconst(types::I64, TAG_UNIT);
         let function = self.function_id(entry)?;
         let value = self

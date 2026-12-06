@@ -141,6 +141,7 @@ fn eliminate_redundant_block_params(function: &mut Function) -> bool {
 enum ConstVal {
     SmallInt(i64),
     Bool(bool),
+    Handle(u64),
 }
 
 fn fold_constants(function: &mut Function) -> bool {
@@ -162,6 +163,17 @@ fn fold_constants(function: &mut Function) -> bool {
                 }
                 Instruction::Handle(TAG_FALSE) => {
                     constants.insert(*dst, ConstVal::Bool(false));
+                }
+                Instruction::Handle(raw) => {
+                    constants.insert(*dst, ConstVal::Handle(*raw));
+                }
+                Instruction::EqConst { value, constant } => {
+                    if let Some(ConstVal::Handle(raw)) = constants.get(value).copied() {
+                        let matched = raw == *constant;
+                        *inst = Instruction::Handle(if matched { TAG_TRUE } else { TAG_FALSE });
+                        constants.insert(*dst, ConstVal::Bool(matched));
+                        changed = true;
+                    }
                 }
                 Instruction::BoolNot(src) => {
                     if let Some(ConstVal::Bool(b)) = constants.get(src).copied() {

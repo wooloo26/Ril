@@ -224,6 +224,7 @@ pub struct Program {
     pub entry: FunctionId,
     pub source_locs: Vec<SourceLocEntry>,
     pub rodata: Vec<ConstBlob>,
+    pub tag_names: Vec<String>,
 }
 
 impl Program {
@@ -307,6 +308,10 @@ pub enum Instruction {
         value: Register,
     },
     BoolNot(Register),
+    EqConst {
+        value: Register,
+        constant: u64,
+    },
     StackLoad(usize),
     StackStore {
         slot: usize,
@@ -319,7 +324,8 @@ impl Instruction {
         match self {
             Self::StackStore { value, .. }
             | Self::IntUnaryOp { value, .. }
-            | Self::BoolNot(value) => visit(*value),
+            | Self::BoolNot(value)
+            | Self::EqConst { value, .. } => visit(*value),
             Self::IntBinOp { left, right, .. } => {
                 visit(*left);
                 visit(*right);
@@ -343,7 +349,8 @@ impl Instruction {
         match self {
             Self::StackStore { value, .. }
             | Self::IntUnaryOp { value, .. }
-            | Self::BoolNot(value) => remap(value),
+            | Self::BoolNot(value)
+            | Self::EqConst { value, .. } => remap(value),
             Self::IntBinOp { left, right, .. } => {
                 remap(left);
                 remap(right);

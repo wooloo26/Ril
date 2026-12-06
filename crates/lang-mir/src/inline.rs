@@ -532,6 +532,10 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
             value: *value,
         },
         Instruction::BoolNot(r) => Instruction::BoolNot(*r),
+        Instruction::EqConst { value, constant } => Instruction::EqConst {
+            value: *value,
+            constant: *constant,
+        },
         Instruction::StackLoad(s) => Instruction::StackLoad(*s),
         Instruction::StackStore { slot, value } => Instruction::StackStore {
             slot: *slot,

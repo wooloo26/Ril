@@ -214,10 +214,7 @@ impl Builder<'_, '_> {
         let early = self.block(0);
         let join = self.block(1 + names.len());
         let (condition, yes, no) = match op {
-            "??" => {
-                let tag = self.string("None");
-                (self.runtime("lrt_is_tag", vec![value, tag]), rhs, early)
-            }
+            "??" => (self.is_tag(value, "None", true), rhs, early),
             "&&" => (value, rhs, early),
             _ => (value, early, rhs),
         };
@@ -328,8 +325,7 @@ impl Builder<'_, '_> {
         join: BlockId,
         names: &[DefinitionId],
     ) -> Register {
-        let none = self.string("None");
-        let condition = self.runtime("lrt_is_tag", vec![option, none]);
+        let condition = self.is_tag(option, "None", true);
         let missing = self.block(0);
         let present = self.block(0);
         self.terminate(Terminator::Branch {

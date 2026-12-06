@@ -17,10 +17,22 @@ impl GcRuntime {
                 return Ok(f64::from_bits(*x) == f64::from_bits(*y));
             }
             (Some(Object::Int(x)), Some(Object::Int(y))) => return Ok(a == b || x == y),
-            (Some(Object::Tag(tx, ax)), Some(Object::Tag(ty, ay)))
-                if ax.is_empty() && ay.is_empty() =>
-            {
-                return Ok(tx == ty);
+            (
+                Some(Object::Tag1 {
+                    tag: tx,
+                    payload: px,
+                }),
+                Some(Object::Tag1 {
+                    tag: ty,
+                    payload: py,
+                }),
+            ) => {
+                if tx != ty {
+                    return Ok(false);
+                }
+                if px.is_immediate() || py.is_immediate() {
+                    return Ok(px == py);
+                }
             }
             (Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. }), _)
             | (_, Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. })) => {
@@ -65,9 +77,43 @@ impl GcRuntime {
                 {
                     pending.extend(a.iter().copied().zip(b.iter().copied()));
                 }
-                (Some(Object::Tag(a, aa)), Some(Object::Tag(b, bb)))
-                    if a == b && aa.len() == bb.len() =>
-                {
+                (
+                    Some(Object::Tag1 {
+                        tag: ta,
+                        payload: pa,
+                    }),
+                    Some(Object::Tag1 {
+                        tag: tb,
+                        payload: pb,
+                    }),
+                ) if ta == tb => {
+                    pending.push((*pa, *pb));
+                }
+                (
+                    Some(Object::Tag2 {
+                        tag: ta,
+                        a: a0,
+                        b: a1,
+                    }),
+                    Some(Object::Tag2 {
+                        tag: tb,
+                        a: b0,
+                        b: b1,
+                    }),
+                ) if ta == tb => {
+                    pending.push((*a0, *b0));
+                    pending.push((*a1, *b1));
+                }
+                (
+                    Some(Object::TagN {
+                        tag: ta,
+                        values: aa,
+                    }),
+                    Some(Object::TagN {
+                        tag: tb,
+                        values: bb,
+                    }),
+                ) if ta == tb && aa.len() == bb.len() => {
                     pending.extend(aa.iter().copied().zip(bb.iter().copied()));
                 }
                 (Some(Object::Record(a)), Some(Object::Record(b))) if a.len() == b.len() => {
@@ -152,9 +198,19 @@ impl GcRuntime {
                 Object::Tuple(values) => {
                     Object::Tuple(values.into_iter().map(copy).collect::<Result<_, _>>()?)
                 }
-                Object::Tag(tag, values) => {
-                    Object::Tag(tag, values.into_iter().map(copy).collect::<Result<_, _>>()?)
-                }
+                Object::Tag1 { tag, payload } => Object::Tag1 {
+                    tag,
+                    payload: copy(payload)?,
+                },
+                Object::Tag2 { tag, a, b } => Object::Tag2 {
+                    tag,
+                    a: copy(a)?,
+                    b: copy(b)?,
+                },
+                Object::TagN { tag, values } => Object::TagN {
+                    tag,
+                    values: values.into_iter().map(copy).collect::<Result<_, _>>()?,
+                },
                 Object::Record(fields) => Object::Record(
                     fields
                         .into_iter()
@@ -197,7 +253,9 @@ impl GcRuntime {
             Object::Closure { .. } => Ok(value),
             Object::Array(_)
             | Object::Tuple(_)
-            | Object::Tag(..)
+            | Object::Tag1 { .. }
+            | Object::Tag2 { .. }
+            | Object::TagN { .. }
             | Object::Record(_)
             | Object::Map(_) => {
                 // Pin unfinished copies until every incoming edge has been rebuilt.
@@ -265,6 +323,7 @@ impl GcRuntime {
             Value::UNIT => "()".into(),
             Value::TRUE => "true".into(),
             Value::FALSE => "false".into(),
+            _ if let Some(tag_id) = value.unit_tag_id() => self.tag_name(tag_id).to_owned(),
             _ => match self.object(value) {
                 Some(Object::Int(i)) => i.to_string(),
                 Some(Object::F64(f)) => format!("{:?}", f64::from_bits(*f)),
@@ -302,10 +361,12 @@ impl GcRuntime {
                         .join(", ")
                 ),
                 Some(Object::Map(map))
-                    if let Some(Object::Tag(kind, desc_args)) = descriptor
-                        && kind == "Set" =>
+                    if let Some(Object::Tag1 {
+                        tag: crate::gc::TAG_SET,
+                        payload,
+                    }) = descriptor =>
                 {
-                    let elem_desc = desc_args.first().copied();
+                    let elem_desc = Some(*payload);
                     format!(
                         "Set([{}])",
                         map.entries()
@@ -327,15 +388,38 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(Object::Tag(tag, fields)) if fields.is_empty() => tag.clone(),
-                Some(Object::Tag(tag, fields)) => {
-                    let ids = match field(tag).and_then(|child| self.object(child)) {
+                Some(Object::Tag1 { tag, payload }) => {
+                    let name = self.tag_name(*tag);
+                    let ids = match field(name).and_then(|child| self.object(child)) {
+                        Some(Object::Tuple(ids)) => ids.as_slice(),
+                        _ => &[],
+                    };
+                    format!("{name}({})", render(*payload, ids.first().copied()))
+                }
+                Some(Object::Tag2 { tag, a, b }) => {
+                    let name = self.tag_name(*tag);
+                    let ids = match field(name).and_then(|child| self.object(child)) {
                         Some(Object::Tuple(ids)) => ids.as_slice(),
                         _ => &[],
                     };
                     format!(
-                        "{tag}({})",
-                        fields
+                        "{name}({}, {})",
+                        render(*a, ids.first().copied()),
+                        render(*b, ids.get(1).copied())
+                    )
+                }
+                Some(Object::TagN { tag, values }) if values.is_empty() => {
+                    self.tag_name(*tag).to_owned()
+                }
+                Some(Object::TagN { tag, values }) => {
+                    let name = self.tag_name(*tag);
+                    let ids = match field(name).and_then(|child| self.object(child)) {
+                        Some(Object::Tuple(ids)) => ids.as_slice(),
+                        _ => &[],
+                    };
+                    format!(
+                        "{name}({})",
+                        values
                             .iter()
                             .enumerate()
                             .map(|(index, &value)| render(value, ids.get(index).copied()))

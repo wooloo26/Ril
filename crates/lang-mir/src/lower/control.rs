@@ -379,19 +379,17 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn propagate(&mut self, value: Register) -> Result<Register> {
-        let err = self.string("Err");
-        let none = self.string("None");
         let check_none = self.block(0);
         let fail = self.block(0);
         let continue_ = self.block(0);
-        let is_err = self.runtime("lrt_is_tag", vec![value, err]);
+        let is_err = self.is_tag(value, "Err", false);
         self.terminate(Terminator::Branch {
             condition: is_err,
             yes: fail,
             no: check_none,
         });
         self.current = Some(check_none);
-        let is_none = self.runtime("lrt_is_tag", vec![value, none]);
+        let is_none = self.is_tag(value, "None", true);
         self.terminate(Terminator::Branch {
             condition: is_none,
             yes: fail,

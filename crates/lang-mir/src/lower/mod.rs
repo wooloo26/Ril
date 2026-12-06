@@ -57,6 +57,15 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         })
         .map(|(id, _)| id)
         .ok_or_else(|| Diagnostic::unsupported("native lowering requires an executable entry"))?;
+    let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let tag_index: HashMap<String, u32> = reserved_tags
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.clone(), i as u32))
+        .collect();
     let mut lowering = Lowering {
         typed,
         queued: Vec::new(),
@@ -71,6 +80,8 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         source_locs: Vec::new(),
         rodata: Vec::new(),
         rodata_index: HashMap::new(),
+        tag_names: reserved_tags,
+        tag_index,
         effect_ops: HashMap::new(),
         top_level_fns: collect_top_level_functions(typed),
         boxed: captured_slots(typed),
@@ -90,6 +101,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         functions,
         source_locs: lowering.source_locs,
         rodata: lowering.rodata,
+        tag_names: lowering.tag_names,
     })
 }
 
@@ -97,6 +109,15 @@ pub(super) fn lower_tests(
     typed: &TypedProgram,
     tests: &[DefinitionId],
 ) -> Result<super::LoweredTestSuite> {
+    let reserved_tags: Vec<String> = ["None", "Some", "Ok", "Err", "Set"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let tag_index: HashMap<String, u32> = reserved_tags
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.clone(), i as u32))
+        .collect();
     let mut lowering = Lowering {
         typed,
         queued: Vec::new(),
@@ -111,6 +132,8 @@ pub(super) fn lower_tests(
         source_locs: Vec::new(),
         rodata: Vec::new(),
         rodata_index: HashMap::new(),
+        tag_names: reserved_tags,
+        tag_index,
         effect_ops: HashMap::new(),
         top_level_fns: collect_top_level_functions(typed),
         boxed: captured_slots(typed),
@@ -137,6 +160,7 @@ pub(super) fn lower_tests(
             functions,
             source_locs: lowering.source_locs,
             rodata: lowering.rodata,
+            tag_names: lowering.tag_names,
         },
         test_fns,
     })
@@ -187,6 +211,8 @@ struct Lowering<'a> {
     source_locs: Vec<SourceLocEntry>,
     rodata: Vec<crate::ConstBlob>,
     rodata_index: HashMap<[u8; 32], usize>,
+    tag_names: Vec<String>,
+    tag_index: HashMap<String, u32>,
     effect_ops: HashMap<String, u64>,
     top_level_fns: HashSet<DefinitionId>,
     boxed: BTreeSet<DefinitionId>,
@@ -390,7 +416,10 @@ impl<'a> Builder<'_, 'a> {
     fn instruction_ty(instruction: &Instruction) -> MirTy {
         match instruction {
             Instruction::Handle(0) | Instruction::StackStore { .. } => MirTy::Unit,
-            Instruction::Handle(2 | 6) | Instruction::BoolNot(_) => MirTy::Bool,
+            Instruction::Handle(2 | 6) | Instruction::BoolNot(_) | Instruction::EqConst { .. } => {
+                MirTy::Bool
+            }
+            Instruction::Handle(v) if (v & 0b111) == 0b100 => MirTy::Unit,
             Instruction::Handle(_) => MirTy::Any,
             Instruction::ConstSmallInt(_) => MirTy::SmallInt,
             Instruction::RawU64(_) => MirTy::RawU64,

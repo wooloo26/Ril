@@ -495,6 +495,18 @@ impl TypedProgram {
         )
     }
 
+    pub fn is_unit_variant(&self, variant_id: DefinitionId) -> bool {
+        let def = self.hir.definition(variant_id);
+        let lang_hir::DefinitionKind::Variant(owner) = def.kind else {
+            return false;
+        };
+        self.adts
+            .sum_variant_payloads
+            .get(&owner)
+            .and_then(|variants| variants.get(&def.name.value))
+            .is_some_and(Vec::is_empty)
+    }
+
     pub fn sum_variant_payloads_instantiated(&self, adt: &Adt) -> Option<Vec<Ty>> {
         Some(
             self.sum_variants_instantiated(adt)?

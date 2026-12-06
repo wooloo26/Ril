@@ -38,7 +38,10 @@ impl Drop for ManagedChild {
 
 fn ok(rt: &mut Runtime, payload: Value) -> Value {
     rt.gc.pin(payload);
-    let out = rt.gc.alloc(Object::Tag("Ok".into(), vec![payload]));
+    let out = rt.gc.alloc(Object::Tag1 {
+        tag: crate::gc::TAG_OK,
+        payload,
+    });
     rt.gc.unpin(payload);
     out
 }
@@ -46,7 +49,10 @@ fn ok(rt: &mut Runtime, payload: Value) -> Value {
 fn err_str(rt: &mut Runtime, message: String) -> Value {
     let payload = rt.gc.alloc(Object::Str(RtStr::new(message)));
     rt.gc.pin(payload);
-    let out = rt.gc.alloc(Object::Tag("Err".into(), vec![payload]));
+    let out = rt.gc.alloc(Object::Tag1 {
+        tag: crate::gc::TAG_ERR,
+        payload,
+    });
     rt.gc.unpin(payload);
     out
 }
@@ -77,24 +83,30 @@ fn read_str_array(rt: &Runtime, value: Value) -> Result<Vec<String>, &'static st
 }
 
 fn read_opt_str(rt: &Runtime, value: Value) -> Result<Option<String>, &'static str> {
+    if value == Value::NONE {
+        return Ok(None);
+    }
     match rt.gc.object(value) {
-        Some(Object::Tag(tag, vals)) if tag == "None" && vals.is_empty() => Ok(None),
-        Some(Object::Tag(tag, vals)) if tag == "Some" && vals.len() == 1 => {
-            let first = vals.first().copied().ok_or("expected ?str")?;
-            Ok(Some(read_str(rt, first)?))
-        }
+        Some(Object::Tag1 {
+            tag: crate::gc::TAG_SOME,
+            payload,
+        }) => Ok(Some(read_str(rt, *payload)?)),
         _ => Err("expected ?str"),
     }
 }
 
 fn read_opt_u64(rt: &Runtime, value: Value) -> Result<Option<u64>, &'static str> {
+    if value == Value::NONE {
+        return Ok(None);
+    }
     match rt.gc.object(value) {
-        Some(Object::Tag(tag, vals)) if tag == "None" && vals.is_empty() => Ok(None),
-        Some(Object::Tag(tag, vals)) if tag == "Some" && vals.len() == 1 => {
-            let first = vals.first().copied().ok_or("expected ?int")?;
+        Some(Object::Tag1 {
+            tag: crate::gc::TAG_SOME,
+            payload,
+        }) => {
             let n = rt
                 .gc
-                .integer(first)
+                .integer(*payload)
                 .and_then(|v| v.to_u64())
                 .ok_or("expected non-negative int")?;
             Ok(Some(n))

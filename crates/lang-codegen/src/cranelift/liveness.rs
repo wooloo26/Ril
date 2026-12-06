@@ -52,6 +52,8 @@ fn target_is_safepoint(target: &Target) -> bool {
         Target::Runtime(name) => !matches!(
             *name,
             "lrt_is_tag"
+                | "lrt_is_tag_id"
+                | "lrt_register_tag"
                 | "lrt_len"
                 | "lrt_closure_address"
                 | "lrt_closure_environment"

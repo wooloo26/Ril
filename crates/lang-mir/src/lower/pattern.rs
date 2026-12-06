@@ -17,8 +17,7 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         for (index, tag) in tags.iter().enumerate() {
-            let key = self.string(tag);
-            let condition = self.runtime("lrt_is_tag", vec![value, key]);
+            let condition = self.is_tag(value, tag, false);
             let last = index + 1 == tags.len();
             let fallback = if last { no } else { self.block(0) };
             self.terminate(Terminator::Branch {
@@ -74,8 +73,15 @@ impl Builder<'_, '_> {
                     .map(|id| self.global.typed.hir.definition(id).name.value.as_str())
                     .or_else(|| path.segments.last().map(|part| part.name.value.as_str()))
                     .ok_or_else(|| self.unsupported(node.span, "invalid constructor pattern"))?;
-                let tag = self.string(tag);
-                let test = self.runtime("lrt_is_tag", vec![value, tag]);
+                let is_unit_variant = payload.as_ref().is_none_or(Vec::is_empty)
+                    && resolved.is_some_and(|id| self.global.typed.is_unit_variant(id));
+                let is_draft = self
+                    .global
+                    .typed
+                    .types
+                    .get(&node.span)
+                    .is_some_and(|t| matches!(t, Ty::Draft(_)));
+                let test = self.is_tag(value, tag, is_unit_variant && !is_draft);
                 let Some(items) = payload.as_ref().filter(|items| !items.is_empty()) else {
                     self.terminate(Terminator::Branch {
                         condition: test,

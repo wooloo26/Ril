@@ -211,7 +211,20 @@ impl Runtime {
             return FinishOutcome::Exit(code);
         }
         match self.gc.object(value) {
-            Some(Object::Tag(tag, values)) if tag == "Err" => {
+            Some(Object::Tag1 {
+                tag: crate::gc::TAG_ERR,
+                payload,
+            }) => {
+                let message = match self.gc.object(*payload) {
+                    Some(Object::Str(msg)) => msg.as_str().to_owned(),
+                    _ => "invalid error result".to_owned(),
+                };
+                FinishOutcome::Err(message)
+            }
+            Some(Object::TagN {
+                tag: crate::gc::TAG_ERR,
+                values,
+            }) => {
                 let message = values
                     .first()
                     .and_then(|&v| match self.gc.object(v) {

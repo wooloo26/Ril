@@ -180,6 +180,7 @@ pub fn jit_with_opt(program: &lang_mir::Program, opt_level: OptLevel) -> Result<
 pub struct JitTestSession {
     module: cranelift_jit::JITModule,
     functions: Vec<FuncId>,
+    tag_names: Vec<String>,
 }
 
 #[cfg(feature = "native-runtime")]
@@ -192,7 +193,11 @@ impl JitTestSession {
         let mut module = JITModule::new(builder);
         let (_, _, functions) = MirToClifTranslator::compile_with_ids(&mut module, program, false)?;
         module.finalize_definitions().map_err(diagnostic)?;
-        Ok(Self { module, functions })
+        Ok(Self {
+            module,
+            functions,
+            tag_names: program.tag_names.clone(),
+        })
     }
 
     #[allow(
@@ -207,6 +212,7 @@ impl JitTestSession {
             .ok_or_else(|| diagnostic(format!("test function {:?} out of range", fn_id)))?;
         let address = self.module.get_finalized_function(func_id);
         let mut rt = lang_rt::Runtime::new_with_stress(gc_stress);
+        rt.gc.register_tag_names(&self.tag_names);
         // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
         // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
         let execute = unsafe {
@@ -234,6 +240,7 @@ impl JitTestSession {
             .ok_or_else(|| diagnostic(format!("function {:?} out of range", fn_id)))?;
         let address = self.module.get_finalized_function(func_id);
         let mut rt = lang_rt::Runtime::new_captured(gc_stress);
+        rt.gc.register_tag_names(&self.tag_names);
         // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
         // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
         let execute = unsafe {
@@ -384,7 +391,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             }
         }
         let entry = if cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
-            let (entry, wrapper) = compiler.wrapper(program.entry)?;
+            let (entry, wrapper) = compiler.wrapper(program.entry, &program.tag_names)?;
             if emit_text {
                 use std::fmt::Write as _;
                 writeln!(ir, "\n; executable entry\n{wrapper}").map_err(diagnostic)?;
