@@ -103,11 +103,15 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
                 && !file.ast.is_synthetic_span(**span)
         })
         .min_by_key(|(span, _)| span.end.saturating_sub(span.start))?;
-    let rendered = ty.display(&typed.hir).to_string();
+    let mut rendered = ty.display(&typed.hir).to_string();
+    let closure_fact = analysis
+        .as_deref()
+        .and_then(|a| a.behavior.closures.iter().find(|c| c.span == *span));
+    if let Some(closure) = closure_fact {
+        rendered = attach_inline_behavior_tags(&rendered, &closure.behavior);
+    }
     let mut markdown = format!("```ril\n{rendered}\n```");
-    if let Some(analysis) = analysis.as_deref()
-        && let Some(closure) = analysis.behavior.closures.iter().find(|c| c.span == *span)
-    {
+    if let Some(closure) = closure_fact {
         let mut details = Vec::new();
         if !closure.captures.is_empty() {
             details.push(format!("**Captures** `{}`", closure.captures.join("`, `")));
@@ -119,13 +123,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
             markdown.push_str("\n\n");
             markdown.push_str(&details.join(" · "));
         }
-        append_failure_sections(
-            &mut markdown,
-            &typed,
-            &closure.witnesses.may_panic,
-            &closure.witnesses.may_abort,
-            &closure.witnesses.may_diverge,
-        );
+        append_panic_section(&mut markdown, &typed, &closure.witnesses.may_panic);
     }
     let range = span_to_file_range(file.source(), *span);
     Some(json!({
@@ -142,7 +140,7 @@ pub(crate) fn render_definition_hover(
     let def = typed.hir.definition(id);
     let mut extra_sections = Vec::new();
     let code_block = if let Some(callable) = typed.callables.get(&id) {
-        let sig = lang_driver::inspect::format_expanded_signature(typed, analysis, id)
+        let mut sig = lang_driver::inspect::format_expanded_signature(typed, analysis, id)
             .unwrap_or_else(|| {
                 let ty = Ty::Callable(callable.clone())
                     .display(&typed.hir)
@@ -158,28 +156,23 @@ pub(crate) fn render_definition_hover(
                 .get(&id)
                 .cloned()
                 .unwrap_or_default();
-            let mut badges = Vec::new();
-            if is_pure(callable, &summary) {
-                badges.push("`pure`");
-            }
+            sig = attach_inline_behavior_tags(&sig, &behavior);
             if is_total(callable, &summary, &behavior) {
-                badges.push("`total`");
+                sig = format!("total {sig}");
             } else {
+                if is_pure(callable, &summary) {
+                    sig = format!("pure {sig}");
+                }
+                let mut badges = Vec::new();
                 if summary.nonreturning {
                     badges.push("`never`");
                 }
                 if behavior.may_panic {
                     badges.push("`@panic`");
                 }
-                if behavior.may_abort {
-                    badges.push("`@abort`");
+                if !badges.is_empty() {
+                    extra_sections.push(badges.join(" · "));
                 }
-                if behavior.may_diverge {
-                    badges.push("`@diverge`");
-                }
-            }
-            if !badges.is_empty() {
-                extra_sections.push(badges.join(" · "));
             }
 
             let (mut_params, shared_params) =
@@ -217,13 +210,7 @@ pub(crate) fn render_definition_hover(
 
             if let Some(witnesses) = analysis.behavior.witnesses.get(&id) {
                 let mut fail_md = String::new();
-                append_failure_sections(
-                    &mut fail_md,
-                    typed,
-                    &witnesses.may_panic,
-                    &witnesses.may_abort,
-                    &witnesses.may_diverge,
-                );
+                append_panic_section(&mut fail_md, typed, &witnesses.may_panic);
                 let trimmed = fail_md.trim();
                 if !trimmed.is_empty() {
                     extra_sections.push(trimmed.to_owned());
@@ -366,24 +353,93 @@ pub(crate) fn render_definition_hover(
     Some(out)
 }
 
-fn append_failure_sections(
-    out: &mut String,
-    typed: &TypedProgram,
-    may_panic: &[WitnessStep],
-    may_abort: &[WitnessStep],
-    may_diverge: &[WitnessStep],
-) {
+/// Appends lightweight `@abort` / `@diverge` tags inline on the `@Eff` effect row
+/// (right after explicit `@...` effects and before `&...` state clauses or `->`).
+fn attach_inline_behavior_tags(
+    sig: &str,
+    behavior: &lang_sema::behavior::BehaviorSummary,
+) -> String {
+    let mut tags = Vec::new();
+    if behavior.may_abort {
+        tags.push("@abort");
+    }
+    if behavior.may_diverge {
+        tags.push("@diverge");
+    }
+    if tags.is_empty() {
+        return sig.to_owned();
+    }
+    let Some(insert_at) = effect_row_insert_offset(sig) else {
+        return sig.to_owned();
+    };
+    let (Some(head), Some(tail)) = (sig.get(..insert_at), sig.get(insert_at..)) else {
+        return sig.to_owned();
+    };
+    let mut out = String::with_capacity(sig.len() + 18);
+    out.push_str(head);
+    for tag in tags {
+        out.push(' ');
+        out.push_str(tag);
+    }
+    out.push_str(tail);
+    out
+}
+
+/// Finds the byte offset immediately after the parameter list and any `@...` effect
+/// clauses (before the first top-level `&` state clause or `->`).
+pub(crate) fn effect_row_insert_offset(header: &str) -> Option<usize> {
+    let bytes = header.as_bytes();
+    let open = bytes.iter().position(|&b| b == b'(')?;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    let mut close = None;
+    for (idx, &b) in bytes.iter().enumerate().skip(open) {
+        match b {
+            b'(' => paren += 1,
+            b')' => {
+                paren = paren.saturating_sub(1);
+                if paren == 0 && bracket == 0 && brace == 0 {
+                    close = Some(idx + 1);
+                    break;
+                }
+            }
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let after_params = close?;
+    let tail = header.get(after_params..)?;
+    let tbytes = tail.as_bytes();
+    let mut t_paren = 0usize;
+    let mut t_angle = 0usize;
+    for (i, &b) in tbytes.iter().enumerate() {
+        match b {
+            b'(' => t_paren += 1,
+            b')' => t_paren = t_paren.saturating_sub(1),
+            b'<' => t_angle += 1,
+            b'>' => t_angle = t_angle.saturating_sub(1),
+            b'&' if t_paren == 0 && t_angle == 0 => {
+                let pos = tail.get(..i)?.trim_end().len();
+                return Some(after_params + pos);
+            }
+            b'-' if t_paren == 0 && t_angle == 0 && tbytes.get(i + 1) == Some(&b'>') => {
+                let pos = tail.get(..i)?.trim_end().len();
+                return Some(after_params + pos);
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn append_panic_section(out: &mut String, typed: &TypedProgram, may_panic: &[WitnessStep]) {
     if !may_panic.is_empty() {
         out.push_str("\n\n⚠ **Implicit `@panic`**\n");
         out.push_str(&format_witness_chain(typed, may_panic));
-    }
-    if !may_abort.is_empty() {
-        out.push_str("\n\n🛑 **Implicit `@abort`** *(uncatchable, bypasses `Panic::recover`)*\n");
-        out.push_str(&format_witness_chain(typed, may_abort));
-    }
-    if !may_diverge.is_empty() {
-        out.push_str("\n\n⏳ **Implicit `@diverge`** *(may not terminate)*\n");
-        out.push_str(&format_witness_chain(typed, may_diverge));
     }
 }
 

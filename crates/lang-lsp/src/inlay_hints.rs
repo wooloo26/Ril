@@ -76,13 +76,20 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                         let implicit = implicit_behavior_tags(behavior);
                         if !implicit.is_empty()
                             && let Some(header) = text.get(function.name.span.end..header_end)
-                            && let Some(arrow_rel) = header.rfind("->")
+                            && let Some((rel, label)) =
+                                crate::hover::effect_row_insert_offset(header)
+                                    .map(|pos| (pos, format!(" {}", implicit.join(" "))))
+                                    .or_else(|| {
+                                        header
+                                            .rfind("->")
+                                            .map(|pos| (pos, format!("{} ", implicit.join(" "))))
+                                    })
                         {
-                            let abs = function.name.span.end + arrow_rel;
+                            let abs = function.name.span.end + rel;
                             let (line, col) = offset_to_line_col(&text, abs);
                             hints.push(json!({
                                 "position": { "line": line, "character": col },
-                                "label": format!("{} ", implicit.join(" ")),
+                                "label": label,
                                 "kind": 1, // Type
                                 "paddingLeft": false,
                                 "paddingRight": false

@@ -24,6 +24,13 @@ pub struct LintDescriptor {
     pub is_pedantic: bool,
 }
 
+impl LintDescriptor {
+    /// Rules whose `-- lint: allow(...)` suppression MUST include an explanatory `-- <reason>` comment.
+    pub const fn requires_allow_reason(&self) -> bool {
+        matches!(self.id.as_bytes(), b"may_abort" | b"may_diverge")
+    }
+}
+
 const NO_TAGS: &[DiagnosticTag] = &[];
 const UNNECESSARY: &[DiagnosticTag] = &[DiagnosticTag::Unnecessary];
 
@@ -157,6 +164,26 @@ pub const IGNORED_OPTION_RESULT: LintDescriptor = LintDescriptor {
     stage: LintStage::Typed,
     summary: "Optional `?T` expression statement discarded without `let _ = ...`",
     fix_safety: Some(FixSafety::Unsafe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const MAY_ABORT: LintDescriptor = LintDescriptor {
+    id: "may_abort",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Deny,
+    stage: LintStage::Access,
+    summary: "Operation or recursion may trigger an unrecoverable process abort (`@abort`)",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const MAY_DIVERGE: LintDescriptor = LintDescriptor {
+    id: "may_diverge",
+    category: LintCategory::Correctness,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Access,
+    summary: "Loop, recursion, or indirect call is not statically proved terminating (`@diverge`)",
+    fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -1036,6 +1063,8 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &REDUNDANT_WITH_SHADOW,
     &UNUSED_PURE_EXPR,
     &IGNORED_OPTION_RESULT,
+    &MAY_ABORT,
+    &MAY_DIVERGE,
     &UNUSED_IMPORT,
     &UNUSED_BINDING,
     &UNUSED_PARAM,

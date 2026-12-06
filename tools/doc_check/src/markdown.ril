@@ -50,6 +50,7 @@ fn count_byte_run(data: bytes, start: int, target: int) -> new (int, int) {
 }
 
 -- Strips inline Markdown formatting (`code`, **bold**, *em*, [text](url)) to plain heading text.
+-- lint: allow(may_abort, may_diverge) -- recurses only on strictly shorter link label slice inside heading
 fn strip_heading_inline(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
@@ -257,6 +258,7 @@ fn has_url_scheme(target: str) -> bool {
     }
 }
 
+-- lint: allow(may_diverge) -- each iteration pops one entry from the finite section stack
 fn pop_sections_to(level: int, mut sec_levels: []int, mut sec_titles: []str) -> () {
     recur {
         let slen = len(ref sec_levels)

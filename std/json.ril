@@ -88,6 +88,7 @@ fn parse_unicode_escape(data: bytes, start: int) -> new !<(str, int), str> {
     Ok((String::from_scalar(full) ?? "", after_lo))
 }
 
+-- lint: allow(may_diverge) -- each iteration consumes one byte or escape sequence within finite input
 fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
     if byte_at(data, start) != '"' {
         return Err("expected '\"' at byte {start}")
@@ -186,6 +187,7 @@ fn parse_number(data: bytes, start: int) -> new !<(Value, int), str> {
     }
 }
 
+-- lint: allow(may_abort, may_diverge) -- recursive descent consumes at least one delimiter per nested JSON value
 fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
     let pos = skip_ws(data, start)
     let ch = byte_at(data, pos)
@@ -307,6 +309,7 @@ where
         }
     }
 
+    -- lint: allow(may_abort, may_diverge) -- structural descent over finite acyclic JSON Value tree
     fn write_value(v: Value, depth: int) &up(mut b) -> () {
         match v {
             Value::Null -> String::push(mut b, "null")

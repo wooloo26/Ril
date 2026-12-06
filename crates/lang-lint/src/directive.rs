@@ -41,6 +41,8 @@ pub struct ParsedDirective {
     pub span: Span,
     pub action: DirectiveAction,
     pub targets: Vec<DirectiveTarget>,
+    /// Optional non-empty explanation comment after `--` (mandatory for `may_abort` / `may_diverge`).
+    pub reason: Option<String>,
     /// Covered byte range in the file (whole file for `--! lint:`, attached `Stmt` span or line span).
     pub scope: (usize, usize),
     pub fulfilled: bool,
@@ -155,7 +157,12 @@ impl FileDirectives {
 
             // Trailing text after `)` must be empty or start with `--` reason comment.
             let tail = after_close.trim();
-            if !tail.is_empty() && !tail.starts_with("--") {
+            let reason = if tail.is_empty() {
+                None
+            } else if let Some(after_dash) = tail.strip_prefix("--") {
+                let text = after_dash.trim();
+                (!text.is_empty()).then(|| text.to_owned())
+            } else {
                 out.issues.push(DirectiveIssue {
                     rule: &registry::MALFORMED_LINT_DIRECTIVE,
                     span: triv.span,
@@ -164,7 +171,7 @@ impl FileDirectives {
                     help: None,
                 });
                 continue;
-            }
+            };
 
             let mut targets = Vec::new();
             for raw_item in inside.split(',') {
@@ -187,7 +194,23 @@ impl FileDirectives {
                     targets.push(DirectiveTarget::All);
                 } else if let Ok(cat) = LintCategory::from_str(item) {
                     targets.push(DirectiveTarget::Category(cat));
-                } else if registry::find_rule(item).is_some() {
+                } else if let Some(rule) = registry::find_rule(item) {
+                    if action == DirectiveAction::Allow
+                        && rule.requires_allow_reason()
+                        && reason.is_none()
+                    {
+                        out.issues.push(DirectiveIssue {
+                            rule: &registry::MALFORMED_LINT_DIRECTIVE,
+                            span: triv.span,
+                            message: format!(
+                                "suppressing `{item}` requires an explanatory `-- <reason>` comment"
+                            ),
+                            help: Some(format!(
+                                "explain why `{item}` is acceptable, e.g. `-- lint: allow({item}) -- <reason>`"
+                            )),
+                        });
+                        continue;
+                    }
                     targets.push(DirectiveTarget::Rule(item.to_owned()));
                 } else {
                     let help = registry::suggest_rule(item).map(|s| format!("did you mean `{s}`?"));
@@ -254,6 +277,7 @@ impl FileDirectives {
                 span: triv.span,
                 action,
                 targets,
+                reason,
                 scope,
                 fulfilled: false,
             });
@@ -271,6 +295,12 @@ impl FileDirectives {
                 && span.start <= dir.scope.1
                 && dir.targets.iter().any(|t| t.matches(rule))
             {
+                if dir.action == DirectiveAction::Allow
+                    && rule.requires_allow_reason()
+                    && dir.reason.is_none()
+                {
+                    continue;
+                }
                 dir.fulfilled = true;
                 suppressed = true;
             }

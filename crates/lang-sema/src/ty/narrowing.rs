@@ -2461,6 +2461,12 @@ impl Checker<'_> {
         scratch.is_nonneg(&t)
     }
 
+    pub(super) fn is_proved_small_shift(&self, env: &Env, expr: ExprId) -> bool {
+        let mut scratch = env.refinements.dbm.clone();
+        let t = self.expr_to_atom(env, &mut scratch, expr);
+        scratch.is_nonneg(&t) && scratch.entails_le(&t, &Atom::Zero, 64)
+    }
+
     pub(super) fn is_proved_index(
         &self,
         env: &Env,

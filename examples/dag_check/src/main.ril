@@ -44,6 +44,7 @@ fn find_cycle(graph: [str: []str], names: []str) -> new ?str {
         }
         None
     where
+        -- lint: allow(may_abort, may_diverge) -- DFS guarded by visited/visiting sets over finite module graph
         fn visit(node: str) @Cycle &up(mut visiting, mut visited) -> () {
             if in(node, ref visited) {
                 return ()

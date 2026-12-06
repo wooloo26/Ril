@@ -198,6 +198,7 @@ pub fn copy_file(src: str, dst: str) @Ops -> new !<(), str> {
 }
 
 -- Recursively copies directory `src` into `dst` (`@Fs::Ops`).
+-- lint: allow(may_abort, may_diverge) -- bounded by host directory tree depth (symlinks skipped)
 pub fn copy_dir_all(src: str, dst: str) @Ops -> new !<(), str> {
     Write::create_dir_all(dst)?
     let entries = Read::read_dir(src)?
@@ -215,6 +216,7 @@ pub fn copy_dir_all(src: str, dst: str) @Ops -> new !<(), str> {
     Ok()
 }
 
+-- lint: allow(may_abort, may_diverge) -- bounded by host directory tree depth (symlinks skipped)
 fn walk_into(
     dir: str,
     via should_skip_dir: fn(str) @& -> bool,

@@ -52,9 +52,6 @@ pub enum WitnessCause {
     IoTrap,
     DeferDoublePanic,
     StackOverflow,
-    FfiAbort,
-    CtlStackAlloc,
-    LoopAlloc,
     BigShift,
     Loop,
     Recursion,
@@ -75,9 +72,6 @@ impl WitnessCause {
             Self::IoTrap => "io_trap",
             Self::DeferDoublePanic => "defer_double_panic",
             Self::StackOverflow => "stack_overflow",
-            Self::FfiAbort => "ffi_abort",
-            Self::CtlStackAlloc => "ctl_stack_alloc",
-            Self::LoopAlloc => "loop_alloc",
             Self::BigShift => "big_shift",
             Self::Loop => "loop",
             Self::Recursion => "recursion",
@@ -148,10 +142,21 @@ pub struct EffectCallSiteFact {
     pub bound_by: Option<Span>,
 }
 
+/// Direct source-level origin where a function introduces `@abort` or `@diverge`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DirectBehaviorSite {
+    pub span: Span,
+    pub enclosing_fn: Option<DefinitionId>,
+    pub cause: WitnessCause,
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BehaviorAnalysis {
     pub summaries: BTreeMap<DefinitionId, BehaviorSummary>,
     pub witnesses: BTreeMap<DefinitionId, BehaviorWitnesses>,
+    pub direct_aborts: Vec<DirectBehaviorSite>,
+    pub direct_diverges: Vec<DirectBehaviorSite>,
     pub defer_panics: Vec<DeferPanicSite>,
     pub defer_warnings: Vec<DeferDoublePanicWarning>,
     pub closures: Vec<ClosureSiteFact>,
@@ -226,9 +231,10 @@ struct WalkCtx {
     owner: Owner,
     enclosing_fn: Option<DefinitionId>,
     file: FileId,
-    in_loop: bool,
     in_defer: bool,
     formal_indices: BTreeMap<DefinitionId, usize>,
+    /// Formal callback parameters of this callable or any enclosing callable (parametric).
+    parametric_formals: BTreeSet<DefinitionId>,
     local_closures: BTreeMap<DefinitionId, Span>,
     non_zero_locals: BTreeSet<DefinitionId>,
     active_post_defers: Vec<Owner>,
@@ -262,6 +268,9 @@ struct Collector<'a> {
     defer_effects: BTreeMap<DefinitionId, BTreeSet<String>>,
     call_site_handlers: Vec<CallSiteHandlers>,
     defer_records: Vec<(Span, Option<DefinitionId>, Owner, Owner, bool)>,
+    defer_callback_records: Vec<(Span, Option<DefinitionId>, Owner)>,
+    direct_aborts: Vec<DirectBehaviorSite>,
+    direct_diverges: Vec<DirectBehaviorSite>,
     closures_meta: Vec<ClosureMeta>,
     with_sites: Vec<WithSiteFact>,
     effect_calls: Vec<EffectCallSiteFact>,
@@ -278,6 +287,9 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
         defer_effects: BTreeMap::new(),
         call_site_handlers: Vec::new(),
         defer_records: Vec::new(),
+        defer_callback_records: Vec::new(),
+        direct_aborts: Vec::new(),
+        direct_diverges: Vec::new(),
         closures_meta: Vec::new(),
         with_sites: Vec::new(),
         effect_calls: Vec::new(),
@@ -357,18 +369,30 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
                     follow_premise: None,
                 },
             );
+            collector.direct_diverges.push(DirectBehaviorSite {
+                span: call_span,
+                enclosing_fn: Some(fn_id),
+                cause: WitnessCause::Recursion,
+                detail: Some(format!("recursive call cycle in `{name}`")),
+            });
         }
         collector.seed(
             Owner::Fn(fn_id),
             BKind::Abort,
             RuleOrigin {
                 at: Some(call_span),
-                call: Some(name),
+                call: Some(name.clone()),
                 cause: Some(WitnessCause::StackOverflow),
                 detail: Some("recursive call cycle".into()),
                 follow_premise: None,
             },
         );
+        collector.direct_aborts.push(DirectBehaviorSite {
+            span: call_span,
+            enclosing_fn: Some(fn_id),
+            cause: WitnessCause::StackOverflow,
+            detail: Some(format!("recursive call cycle in `{name}`")),
+        });
     }
 
     // 3b. Propagate `defer_effects` across calls and check `with` handler arms covering defer-used fn effects.
@@ -456,6 +480,8 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
     let (facts, derived_by) = horn::solve_with_witnesses(&collector.rules);
 
     let mut out = BehaviorAnalysis {
+        direct_aborts: collector.direct_aborts,
+        direct_diverges: collector.direct_diverges,
         with_sites: collector.with_sites,
         effect_calls: collector.effect_calls,
         ..BehaviorAnalysis::default()
@@ -620,17 +646,32 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
         });
     }
 
-    // Extract hard `E0627` defer-panic sites for user-file `defer` statements.
-    for (defer_span, enclosing_fn, defer_owner, _post_owner, _nested_in_defer) in
+    // Extract hard `E0627` defer-panic sites for user-file `defer` statements,
+    // and record proved `DeferDoublePanic` direct abort origins.
+    for (defer_span, enclosing_fn, defer_owner, post_owner, nested_in_defer) in
         collector.defer_records
     {
-        if program.hir.is_stdlib_file(defer_span.file) {
-            continue;
-        }
         let defer_panics = facts.contains(&BFact {
             owner: defer_owner,
             kind: BKind::Panic,
         });
+        if defer_panics
+            && (nested_in_defer
+                || facts.contains(&BFact {
+                    owner: post_owner,
+                    kind: BKind::Panic,
+                }))
+        {
+            out.direct_aborts.push(DirectBehaviorSite {
+                span: defer_span,
+                enclosing_fn,
+                cause: WitnessCause::DeferDoublePanic,
+                detail: Some("panic in defer during unwind".into()),
+            });
+        }
+        if program.hir.is_stdlib_file(defer_span.file) {
+            continue;
+        }
         if defer_panics {
             let witness = extract_witness(
                 program,
@@ -646,6 +687,19 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
                 defer_span,
                 enclosing_fn,
                 witness,
+            });
+        }
+    }
+    for (call_span, enclosing_fn, cb_owner) in collector.defer_callback_records {
+        if facts.contains(&BFact {
+            owner: cb_owner,
+            kind: BKind::Panic,
+        }) {
+            out.direct_aborts.push(DirectBehaviorSite {
+                span: call_span,
+                enclosing_fn,
+                cause: WitnessCause::DeferDoublePanic,
+                detail: Some("panicking callback invoked in callee defer".into()),
             });
         }
     }
@@ -755,6 +809,11 @@ impl<'a> Collector<'a> {
         user_file: bool,
         all_fns: &mut Vec<DefinitionId>,
     ) {
+        // Compile-time `meta fn` runs under `E0811` static step budget and never executes at runtime.
+        if function.is_meta {
+            return;
+        }
+
         let owner = Owner::Fn(def_id);
 
         // Walk `where` helpers attached to the function first so helper functions are registered.
@@ -778,29 +837,11 @@ impl<'a> Collector<'a> {
                             },
                         );
                     }
-                    Intrinsic::Print
-                    | Intrinsic::Eprint
-                    | Intrinsic::ReadStdinBytes
-                    | Intrinsic::EnvArgs
-                    | Intrinsic::EnvVar
-                    | Intrinsic::EnvVars
-                    | Intrinsic::EnvCurrentDir
-                    | Intrinsic::FsReadBytes
-                    | Intrinsic::FsWriteBytes
-                    | Intrinsic::FsReadDir
-                    | Intrinsic::FsMetadata
-                    | Intrinsic::FsCanonicalize
-                    | Intrinsic::FsCreateDirAll
-                    | Intrinsic::FsRemoveFile
-                    | Intrinsic::FsRemoveDirAll
-                    | Intrinsic::FsRename
-                    | Intrinsic::FsMakeTempDir
+                    Intrinsic::ReadStdinBytes
                     | Intrinsic::ProcRun
                     | Intrinsic::ProcExit
-                    | Intrinsic::ProcSpawn
                     | Intrinsic::ProcWait
-                    | Intrinsic::ProcTryWait
-                    | Intrinsic::ProcKill => {
+                    | Intrinsic::TimeSleepMs => {
                         self.seed(
                             owner,
                             BKind::Diverge,
@@ -828,13 +869,15 @@ impl<'a> Collector<'a> {
             }
         }
 
+        let parametric_formals: BTreeSet<DefinitionId> = formal_indices.keys().copied().collect();
+
         let mut ctx = WalkCtx {
             owner,
             enclosing_fn: Some(def_id),
             file,
-            in_loop: false,
             in_defer: false,
             formal_indices,
+            parametric_formals,
             local_closures: BTreeMap::new(),
             non_zero_locals: BTreeSet::new(),
             active_post_defers: Vec::new(),
@@ -904,9 +947,9 @@ impl<'a> Collector<'a> {
                         owner: defer_owner,
                         enclosing_fn: ctx.enclosing_fn,
                         file: ctx.file,
-                        in_loop: ctx.in_loop,
                         in_defer: true,
                         formal_indices: ctx.formal_indices.clone(),
+                        parametric_formals: ctx.parametric_formals.clone(),
                         local_closures: ctx.local_closures.clone(),
                         non_zero_locals: ctx.non_zero_locals.clone(),
                         active_post_defers: Vec::new(),
@@ -1003,34 +1046,6 @@ impl<'a> Collector<'a> {
         scope: Span,
         all_fns: &mut Vec<DefinitionId>,
     ) {
-        if handler.is_ctl {
-            let omit_k = self
-                .resolve_def(handler.operation.span)
-                .is_some_and(|op| self.program.hir.is_abort_only_ctl_operation(op));
-            let wildcard_k = matches!(
-                &self.ast(ctx.file).expr(handler.value).value,
-                Expr::Closure { params, .. }
-                    if params.last().is_some_and(|p| {
-                        p.name.as_ref().is_some_and(|n| n.value == "_")
-                            || p.pattern.is_some_and(|pat| {
-                                matches!(self.ast(ctx.file).pattern(pat).value, Pattern::Wildcard)
-                            })
-                    })
-            );
-            if !omit_k && !wildcard_k {
-                self.seed_in_ctx(
-                    ctx,
-                    BKind::Abort,
-                    RuleOrigin {
-                        at: Some(with_span),
-                        call: None,
-                        cause: Some(WitnessCause::CtlStackAlloc),
-                        detail: Some("with ctl stack allocation".into()),
-                        follow_premise: None,
-                    },
-                );
-            }
-        }
         self.walk_expr(ctx, handler.value, all_fns);
         let handler_owner = self.callable_owner(ctx, handler.value);
         let op_name = format_handler_op(handler);
@@ -1083,19 +1098,6 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, *inner, all_fns);
                     }
                 }
-                if ctx.in_loop {
-                    self.seed_in_ctx(
-                        ctx,
-                        BKind::Abort,
-                        RuleOrigin {
-                            at: Some(span),
-                            call: None,
-                            cause: Some(WitnessCause::LoopAlloc),
-                            detail: Some("string allocation in loop".into()),
-                            follow_premise: None,
-                        },
-                    );
-                }
             }
             Expr::Block {
                 statements,
@@ -1132,29 +1134,17 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, *index, all_fns);
                         let left_span = self.ast(ctx.file).expr(*left).span;
                         let base_ty = self.program.types.get(&self.ast(ctx.file).expr(*base).span);
-                        if !matches!(base_ty, Some(Ty::Map(..))) {
-                            if !self.program.proved_ops.contains(&left_span) {
-                                self.seed_in_ctx(
-                                    ctx,
-                                    BKind::Panic,
-                                    RuleOrigin {
-                                        at: Some(left_span),
-                                        call: None,
-                                        cause: Some(WitnessCause::IndexOob),
-                                        detail: None,
-                                        follow_premise: None,
-                                    },
-                                );
-                            }
-                        } else if ctx.in_loop {
+                        if !matches!(base_ty, Some(Ty::Map(..)))
+                            && !self.program.proved_ops.contains(&left_span)
+                        {
                             self.seed_in_ctx(
                                 ctx,
-                                BKind::Abort,
+                                BKind::Panic,
                                 RuleOrigin {
-                                    at: Some(span),
+                                    at: Some(left_span),
                                     call: None,
-                                    cause: Some(WitnessCause::LoopAlloc),
-                                    detail: Some("map insertion in loop".into()),
+                                    cause: Some(WitnessCause::IndexOob),
+                                    detail: None,
                                     follow_premise: None,
                                 },
                             );
@@ -1199,6 +1189,7 @@ impl<'a> Collector<'a> {
                             );
                         }
                         if matches!(op_str, "<<" | "<<=")
+                            && !self.program.proved_small_shifts.contains(&span)
                             && !self.is_small_nonneg_int_literal(ctx, *right)
                         {
                             self.seed_in_ctx(
@@ -1212,6 +1203,12 @@ impl<'a> Collector<'a> {
                                     follow_premise: None,
                                 },
                             );
+                            self.direct_aborts.push(DirectBehaviorSite {
+                                span,
+                                enclosing_fn: ctx.enclosing_fn,
+                                cause: WitnessCause::BigShift,
+                                detail: Some("unbounded left shift allocation".into()),
+                            });
                         }
                     }
                     _ => {}
@@ -1284,55 +1281,16 @@ impl<'a> Collector<'a> {
                         self.walk_expr(ctx, v, all_fns);
                     }
                 }
-                if ctx.in_loop {
-                    self.seed_in_ctx(
-                        ctx,
-                        BKind::Abort,
-                        RuleOrigin {
-                            at: Some(span),
-                            call: None,
-                            cause: Some(WitnessCause::LoopAlloc),
-                            detail: Some("record allocation in loop".into()),
-                            follow_premise: None,
-                        },
-                    );
-                }
             }
             Expr::Array(items) | Expr::Tuple(items) => {
                 for &item in items {
                     self.walk_expr(ctx, item, all_fns);
-                }
-                if ctx.in_loop && !items.is_empty() {
-                    self.seed_in_ctx(
-                        ctx,
-                        BKind::Abort,
-                        RuleOrigin {
-                            at: Some(span),
-                            call: None,
-                            cause: Some(WitnessCause::LoopAlloc),
-                            detail: Some("collection allocation in loop".into()),
-                            follow_premise: None,
-                        },
-                    );
                 }
             }
             Expr::Map(entries) => {
                 for &(k, v) in entries {
                     self.walk_expr(ctx, k, all_fns);
                     self.walk_expr(ctx, v, all_fns);
-                }
-                if ctx.in_loop && !entries.is_empty() {
-                    self.seed_in_ctx(
-                        ctx,
-                        BKind::Abort,
-                        RuleOrigin {
-                            at: Some(span),
-                            call: None,
-                            cause: Some(WitnessCause::LoopAlloc),
-                            detail: Some("map allocation in loop".into()),
-                            follow_premise: None,
-                        },
-                    );
                 }
             }
             Expr::If {
@@ -1376,14 +1334,15 @@ impl<'a> Collector<'a> {
                             follow_premise: None,
                         },
                     );
+                    self.direct_diverges.push(DirectBehaviorSite {
+                        span,
+                        enclosing_fn: ctx.enclosing_fn,
+                        cause: WitnessCause::Loop,
+                        detail: Some("unproved `recur` loop".into()),
+                    });
                 }
                 self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
-                let prev_loop = ctx.in_loop;
-                if !self.program.zero_jump_loops.contains(&span) {
-                    ctx.in_loop = true;
-                }
                 self.walk_expr(ctx, *body, all_fns);
-                ctx.in_loop = prev_loop;
                 if let Some(exit) = exit {
                     self.walk_expr(ctx, *exit, all_fns);
                 }
@@ -1453,20 +1412,22 @@ impl<'a> Collector<'a> {
             Expr::Closure { params, body, .. } => {
                 let closure_owner = Owner::Closure(span);
                 let mut formal_indices = BTreeMap::new();
+                let mut parametric_formals = ctx.parametric_formals.clone();
                 for (idx, param) in params.iter().enumerate() {
                     if let Some(name) = &param.name
                         && let Some(id) = self.resolve_def(name.span)
                     {
                         formal_indices.insert(id, idx);
+                        parametric_formals.insert(id);
                     }
                 }
                 let mut closure_ctx = WalkCtx {
                     owner: closure_owner,
                     enclosing_fn: ctx.enclosing_fn,
                     file: ctx.file,
-                    in_loop: false,
                     in_defer: false,
                     formal_indices,
+                    parametric_formals,
                     local_closures: BTreeMap::new(),
                     non_zero_locals: BTreeSet::new(),
                     active_post_defers: Vec::new(),
@@ -1478,19 +1439,6 @@ impl<'a> Collector<'a> {
                 if ctx.user_file {
                     let captures = self.collect_closure_captures(span);
                     let effect_ops = self.collect_closure_effect_ops(span);
-                    if ctx.in_loop && !captures.is_empty() {
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Abort,
-                            RuleOrigin {
-                                at: Some(span),
-                                call: None,
-                                cause: Some(WitnessCause::LoopAlloc),
-                                detail: Some("closure environment allocation in loop".into()),
-                                follow_premise: None,
-                            },
-                        );
-                    }
                     self.closures_meta.push(ClosureMeta {
                         span,
                         enclosing: ctx.enclosing_fn,
@@ -1721,19 +1669,6 @@ impl<'a> Collector<'a> {
                                 },
                             );
                         }
-                        if ctx.in_loop {
-                            self.seed_in_ctx(
-                                ctx,
-                                BKind::Abort,
-                                RuleOrigin {
-                                    at: Some(call_span),
-                                    call: Some("derive".into()),
-                                    cause: Some(WitnessCause::LoopAlloc),
-                                    detail: None,
-                                    follow_premise: None,
-                                },
-                            );
-                        }
                         return;
                     }
                     Intrinsic::MetaDispatch => {
@@ -1757,28 +1692,6 @@ impl<'a> Collector<'a> {
                     Intrinsic::UnwindCtl => {
                         return;
                     }
-                    Intrinsic::Clone
-                    | Intrinsic::ArrayPush
-                    | Intrinsic::MapReplace
-                    | Intrinsic::MapKeys
-                    | Intrinsic::MapEntries
-                    | Intrinsic::StringFromScalars
-                    | Intrinsic::BytesFromArray
-                        if ctx.in_loop =>
-                    {
-                        let name = display_def_name(&self.program.hir, def_id);
-                        self.seed_in_ctx(
-                            ctx,
-                            BKind::Abort,
-                            RuleOrigin {
-                                at: Some(call_span),
-                                call: Some(name),
-                                cause: Some(WitnessCause::LoopAlloc),
-                                detail: None,
-                                follow_premise: None,
-                            },
-                        );
-                    }
                     _ => {}
                 }
             }
@@ -1796,9 +1709,10 @@ impl<'a> Collector<'a> {
                 return;
             }
 
-            // 1d. Formal parameter callback call (`f(...)`).
-            if let Some(&formal_idx) = ctx.formal_indices.get(&def_id) {
-                if ctx.in_defer
+            // 1d. Formal parameter callback call (`f(...)`, including captured outer formal params).
+            if ctx.parametric_formals.contains(&def_id) {
+                if let Some(&formal_idx) = ctx.formal_indices.get(&def_id)
+                    && ctx.in_defer
                     && let Some(fn_id) = ctx.enclosing_fn
                 {
                     self.defer_invoked
@@ -1921,24 +1835,11 @@ impl<'a> Collector<'a> {
                 return;
             }
 
-            // 1g. Variant / nominal constructor call (never panics or diverges).
+            // 1g. Variant / nominal constructor call (never panics, aborts, or diverges).
             if matches!(
                 def.kind,
                 DefinitionKind::Variant(_) | DefinitionKind::Type | DefinitionKind::Sum(_)
             ) {
-                if ctx.in_loop && !args.is_empty() {
-                    self.seed_in_ctx(
-                        ctx,
-                        BKind::Abort,
-                        RuleOrigin {
-                            at: Some(call_span),
-                            call: Some(def.name.value.clone()),
-                            cause: Some(WitnessCause::LoopAlloc),
-                            detail: None,
-                            follow_premise: None,
-                        },
-                    );
-                }
                 return;
             }
         }
@@ -1982,26 +1883,21 @@ impl<'a> Collector<'a> {
         );
         self.seed_in_ctx(
             ctx,
-            BKind::Abort,
-            RuleOrigin {
-                at: Some(call_span),
-                call: None,
-                cause: Some(WitnessCause::StackOverflow),
-                detail: detail.clone(),
-                follow_premise: None,
-            },
-        );
-        self.seed_in_ctx(
-            ctx,
             BKind::Diverge,
             RuleOrigin {
                 at: Some(call_span),
                 call: None,
                 cause: Some(WitnessCause::IndirectCall),
-                detail,
+                detail: detail.clone(),
                 follow_premise: None,
             },
         );
+        self.direct_diverges.push(DirectBehaviorSite {
+            span: call_span,
+            enclosing_fn: ctx.enclosing_fn,
+            cause: WitnessCause::IndirectCall,
+            detail,
+        });
     }
 
     fn link_callback_arg(
@@ -2021,10 +1917,17 @@ impl<'a> Collector<'a> {
             };
             self.link_all_in_ctx(cb_owner, ctx, origin);
             if in_callee_defer {
-                self.link_in_ctx(
-                    cb_owner,
-                    ctx,
-                    BKind::Abort,
+                self.push_rule(
+                    horn::Rule {
+                        premises: vec![BFact {
+                            owner: cb_owner,
+                            kind: BKind::Panic,
+                        }],
+                        conclusion: BFact {
+                            owner: ctx.owner,
+                            kind: BKind::Abort,
+                        },
+                    },
                     RuleOrigin {
                         at: Some(call_span),
                         call: None,
@@ -2033,13 +1936,15 @@ impl<'a> Collector<'a> {
                         follow_premise: Some(0),
                     },
                 );
+                self.defer_callback_records
+                    .push((call_span, ctx.enclosing_fn, cb_owner));
             }
             return;
         }
         // Check if passing a formal parameter of the caller (parametric, do not taint caller).
         if let Expr::Path(path) = &self.ast(ctx.file).expr(arg_expr).value
             && let Some(def_id) = self.resolve_def(path.span)
-            && ctx.formal_indices.contains_key(&def_id)
+            && ctx.parametric_formals.contains(&def_id)
         {
             return;
         }
@@ -2066,16 +1971,29 @@ impl<'a> Collector<'a> {
                 follow_premise: None,
             },
         );
+        self.direct_diverges.push(DirectBehaviorSite {
+            span: call_span,
+            enclosing_fn: ctx.enclosing_fn,
+            cause: WitnessCause::IndirectCall,
+            detail: Some("dynamic callback".into()),
+        });
     }
 
     fn is_small_nonneg_int_literal(&self, ctx: &WalkCtx, expr_id: ExprId) -> bool {
         let node = self.ast(ctx.file).expr(expr_id);
-        matches!(
-            &node.value,
-            Expr::Literal(lit)
-                if lit.kind == LiteralKind::Int
-                    && parse_int_literal(&lit.text).is_some_and(|n| (0..=64).contains(&n))
-        )
+        if let Expr::Literal(lit) = &node.value
+            && lit.kind == LiteralKind::Int
+            && parse_int_literal(&lit.text).is_some_and(|n| (0..=64).contains(&n))
+        {
+            return true;
+        }
+        if let Some(crate::ty::Value::Int(n)) = self.program.static_values.get(&node.span) {
+            use num_traits::ToPrimitive as _;
+            if n.to_i128().is_some_and(|v| (0..=64).contains(&v)) {
+                return true;
+            }
+        }
+        false
     }
 
     fn collect_closure_captures(&self, closure_span: Span) -> Vec<String> {

@@ -2041,3 +2041,125 @@ fn too_many_arguments_exempts_record_constructors_and_tailors_live_state_help() 
     );
     Ok(())
 }
+
+#[test]
+fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> Result<(), String> {
+    // 1. Default enforcement:
+    //    - recursion -> `may_abort` (Error/Deny) + `may_diverge` (Warning)
+    //    - unbounded left shift -> `may_abort` (Error/Deny); proved `0..=64` shift -> clean
+    //    - unproved `recur` -> `may_diverge` (Warning); bounded `recur` with heap alloc -> clean (no LoopAlloc!)
+    //    - callers of annotated functions do NOT re-trigger `may_abort`/`may_diverge`
+    let src = concat!(
+        "pub fn bad_rec(n: int) -> int {\n",
+        "    if n <= 0 { 0 } else { bad_rec(n - 1) }\n",
+        "}\n",
+        "\n",
+        "pub fn bad_shift(x: int, k |> Nat) -> int {\n",
+        "    x << k\n",
+        "}\n",
+        "\n",
+        "pub fn ok_shift(x: int, k |> Between<0, 64>) -> int {\n",
+        "    x << k\n",
+        "}\n",
+        "\n",
+        "pub fn bad_loop(x: int) -> int {\n",
+        "    recur x as v {\n",
+        "        if v == 0 { 0 } else { recur(v + 1) }\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "pub fn ok_loop_alloc(n |> Nat) -> new []int {\n",
+        "    let mut out: []int = []\n",
+        "    recur 0..n as i {\n",
+        "        Array::push(mut out, i)\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    out\n",
+        "}\n",
+        "\n",
+        "-- lint: allow(may_abort, may_diverge) -- bounded by caller depth\n",
+        "fn allowed_rec(n: int) -> int {\n",
+        "    if n <= 0 { 0 } else { allowed_rec(n - 1) }\n",
+        "}\n",
+        "\n",
+        "pub fn caller_of_allowed(n: int) -> int {\n",
+        "    allowed_rec(n)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let aborts: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "may_abort")
+        .collect();
+    let diverges: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "may_diverge")
+        .collect();
+    assert_eq!(
+        aborts.len(),
+        2,
+        "expected 2 may_abort hits, got: {aborts:?}"
+    );
+    assert!(
+        aborts.iter().all(|d| d.level == lang_lint::LintLevel::Deny),
+        "may_abort must default to Deny: {aborts:?}"
+    );
+    assert_eq!(
+        diverges.len(),
+        2,
+        "expected 2 may_diverge hits (bad_rec + bad_loop), got: {diverges:?}"
+    );
+    assert!(
+        diverges
+            .iter()
+            .all(|d| d.level == lang_lint::LintLevel::Warn),
+        "may_diverge must default to Warn: {diverges:?}"
+    );
+
+    // 2. Bare `allow(may_abort)` / `allow(may_diverge)` / `allow(all)` without `-- <reason>`
+    //    MUST NOT suppress and MUST flag `malformed_lint_directive` for explicit bare allow.
+    let bare_src = concat!(
+        "-- lint: allow(may_abort, may_diverge)\n",
+        "pub fn bare_rec(n: int) -> int {\n",
+        "    if n <= 0 { 0 } else { bare_rec(n - 1) }\n",
+        "}\n",
+        "\n",
+        "-- lint: allow(all)\n",
+        "pub fn bare_all_loop(x: int) -> int {\n",
+        "    recur x as v {\n",
+        "        if v == 0 { 0 } else { recur(v + 1) }\n",
+        "    }\n",
+        "}\n",
+    );
+    let bare_report = run(bare_src, &LintConfig::default())?;
+    assert!(
+        bare_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "malformed_lint_directive"
+                && d.message.contains("requires an explanatory `-- <reason>`")),
+        "expected malformed_lint_directive for bare allow, got: {:?}",
+        bare_report.diagnostics
+    );
+    assert!(
+        bare_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "may_abort"),
+        "bare allow(may_abort) must NOT suppress may_abort: {:?}",
+        bare_report.diagnostics
+    );
+    assert_eq!(
+        bare_report
+            .diagnostics
+            .iter()
+            .filter(|d| d.rule == "may_diverge")
+            .count(),
+        2,
+        "neither bare allow(may_diverge) nor bare allow(all) may suppress may_diverge: {:?}",
+        bare_report.diagnostics
+    );
+    Ok(())
+}

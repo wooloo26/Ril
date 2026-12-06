@@ -1286,6 +1286,9 @@ impl Checker<'_> {
                     }
                 } else if self.is_proved_nonneg(env, right) {
                     self.proved_ops.insert(span);
+                    if base == "<<" && self.is_proved_small_shift(env, right) {
+                        self.proved_small_shifts.insert(span);
+                    }
                 } else {
                     self.error(
                         Code::E0361,

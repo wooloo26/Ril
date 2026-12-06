@@ -951,34 +951,58 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "expected E0627 error diagnostic for panicking defer, got: {diags:?}"
     );
 
-    // Hover on `clamp` shows `pure` and `total`, and no implicit @panic/@abort/@diverge noise
+    // Hover on `clamp` prefixes `total fn` directly on the signature (subsuming `pure fn`),
+    // with no separate `pure`/`total` badge row or implicit @panic/@abort/@diverge noise.
     let clamp_hover = frames
         .get(2)
         .and_then(|v| v.pointer("/result/contents/value"))
         .and_then(Value::as_str)
         .unwrap_or("");
+    let clamp_sig = clamp_hover
+        .strip_prefix("```ril\n")
+        .and_then(|rest| rest.split_once("\n```"))
+        .map(|(sig, _)| sig)
+        .unwrap_or("");
+    let clamp_prose = clamp_hover
+        .split_once("\n```")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
     assert!(
-        clamp_hover.contains("`pure`")
-            && clamp_hover.contains("`total`")
+        clamp_sig.starts_with("total fn clamp(")
+            && !clamp_sig.contains("pure")
+            && !clamp_prose.contains("`pure`")
+            && !clamp_prose.contains("`total`")
             && !clamp_hover.contains("@panic")
             && !clamp_hover.contains("@abort")
             && !clamp_hover.contains("@diverge"),
         "unexpected clamp hover: {clamp_hover}"
     );
 
-    // Hover on `strict_rec` shows implicit `@panic`, `@abort`, and `@diverge` badges & witness sections
+    // Hover on `strict_rec` prefixes `pure fn`, hangs lightweight `@abort @diverge` directly on
+    // the signature's effect row, and keeps only `@panic` in prose.
     let rec_hover = frames
         .get(3)
         .and_then(|v| v.pointer("/result/contents/value"))
         .and_then(Value::as_str)
         .unwrap_or("");
+    let sig_block = rec_hover
+        .strip_prefix("```ril\n")
+        .and_then(|rest| rest.split_once("\n```"))
+        .map(|(sig, _)| sig)
+        .unwrap_or("");
+    let prose = rec_hover
+        .split_once("\n```")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
     assert!(
-        rec_hover.contains("`@panic`")
-            && rec_hover.contains("`@abort`")
-            && rec_hover.contains("`@diverge`")
-            && rec_hover.contains("Implicit `@panic`")
-            && rec_hover.contains("Implicit `@abort`")
-            && rec_hover.contains("Implicit `@diverge`"),
+        sig_block.starts_with("pure fn strict_rec(")
+            && sig_block.contains("@abort @diverge ->")
+            && prose.contains("`@panic`")
+            && prose.contains("Implicit `@panic`")
+            && !prose.contains("`pure`")
+            && !prose.contains("`total`")
+            && !prose.contains("@abort")
+            && !prose.contains("@diverge"),
         "unexpected strict_rec hover: {rec_hover}"
     );
 

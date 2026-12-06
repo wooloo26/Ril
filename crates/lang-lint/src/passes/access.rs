@@ -67,6 +67,76 @@ pub fn run(ctx: &mut LintContext<'_>) {
         }
     }
 
+    // 1b. `may_abort` (default Deny): direct unrecoverable abort origins.
+    if ctx.may_fire(&registry::MAY_ABORT) {
+        let mut seen = std::collections::HashSet::new();
+        for site in &analysis.behavior.direct_aborts {
+            if !ctx.is_target_file(site.span.file) || !seen.insert((site.span, site.cause)) {
+                continue;
+            }
+            let (msg, help) = match site.cause {
+                behavior::WitnessCause::StackOverflow => (
+                    "recursive call cycle may abort on stack overflow (`@abort`)".to_owned(),
+                    "rewrite as constant-stack `recur`, or justify with `-- lint: allow(may_abort) -- <reason>`",
+                ),
+                behavior::WitnessCause::BigShift => (
+                    "unbounded left shift may abort on excessive BigInt allocation (`@abort`)"
+                        .to_owned(),
+                    "prove shift count is in `0..=64` (e.g. `|> Between<0, 64>` or `if k <= 64`), or justify with `-- lint: allow(may_abort) -- <reason>`",
+                ),
+                behavior::WitnessCause::DeferDoublePanic => (
+                    "panicking cleanup during unwind may abort the process (`@abort`)".to_owned(),
+                    "make cleanup non-panicking, or justify with `-- lint: allow(may_abort) -- <reason>`",
+                ),
+                _ => (
+                    "operation may trigger an unrecoverable process abort (`@abort`)".to_owned(),
+                    "avoid abortable operations, or justify with `-- lint: allow(may_abort) -- <reason>`",
+                ),
+            };
+            let builder = ctx
+                .report(&registry::MAY_ABORT, site.span, msg)
+                .with_help(help);
+            if let Some(detail) = &site.detail {
+                let _ = builder.with_note(detail.clone());
+            }
+        }
+    }
+
+    // 1c. `may_diverge` (default Warn): direct unproved non-termination origins.
+    if ctx.may_fire(&registry::MAY_DIVERGE) {
+        let mut seen = std::collections::HashSet::new();
+        for site in &analysis.behavior.direct_diverges {
+            if !ctx.is_target_file(site.span.file) || !seen.insert((site.span, site.cause)) {
+                continue;
+            }
+            let (msg, help) = match site.cause {
+                behavior::WitnessCause::Loop => (
+                    "`recur` loop is not statically proved terminating (`@diverge`)".to_owned(),
+                    "use a bounded range/structural `recur` or `proof rank`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                ),
+                behavior::WitnessCause::Recursion => (
+                    "recursive call cycle is not statically proved terminating (`@diverge`)"
+                        .to_owned(),
+                    "add a `proof rank` measure or rewrite as bounded `recur`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                ),
+                behavior::WitnessCause::IndirectCall => (
+                    "opaque indirect call may not terminate (`@diverge`)".to_owned(),
+                    "pass the callback as a direct parameter, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                ),
+                _ => (
+                    "expression may not terminate (`@diverge`)".to_owned(),
+                    "justify with `-- lint: allow(may_diverge) -- <reason>`",
+                ),
+            };
+            let builder = ctx
+                .report(&registry::MAY_DIVERGE, site.span, msg)
+                .with_help(help);
+            if let Some(detail) = &site.detail {
+                let _ = builder.with_note(detail.clone());
+            }
+        }
+    }
+
     // 2. `unused_effect_handler`: check `analysis.behavior.with_sites` against `effect_calls`.
     if ctx.may_fire(&registry::UNUSED_EFFECT_HANDLER) {
         for site in &analysis.behavior.with_sites {

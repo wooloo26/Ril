@@ -82,8 +82,7 @@ pub fn discover_tests(
                         step.cause,
                         Some(
                             behavior::WitnessCause::DeferDoublePanic
-                                | behavior::WitnessCause::FfiAbort
-                                | behavior::WitnessCause::CtlStackAlloc
+                                | behavior::WitnessCause::BigShift
                                 | behavior::WitnessCause::StackOverflow
                         )
                     )
