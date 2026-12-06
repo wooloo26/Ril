@@ -70,6 +70,16 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         let entry = labels(BlockId(0))?;
         builder.append_block_params_for_function_params(entry);
         let root_layout = RootLayout::build(function, &order, &self.fn_nounwind);
+        let mut small_consts = BTreeMap::new();
+        for &bid in &order {
+            if let Some(block) = function.blocks.get(bid.0) {
+                for &(dst, ref inst) in &block.instructions {
+                    if let Instruction::ConstSmallInt(v) = inst {
+                        small_consts.insert(dst, *v);
+                    }
+                }
+            }
+        }
         let root_frame = if root_layout.total_slots > 0 {
             let bytes = u32::try_from(16 + root_layout.total_slots * 8).map_err(diagnostic)?;
             Some(builder.create_sized_stack_slot(ir::StackSlotData::new(
@@ -175,8 +185,16 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let both_known_small = function.reg_types.get(left.0)
                             == Some(&MirTy::SmallInt)
                             && function.reg_types.get(right.0) == Some(&MirTy::SmallInt);
-                        let value =
-                            self.emit_int_binop(&mut builder, rt, *op, a, b, both_known_small)?;
+                        let const_rhs = small_consts.get(right).copied();
+                        let value = self.emit_int_binop(
+                            &mut builder,
+                            rt,
+                            *op,
+                            a,
+                            b,
+                            both_known_small,
+                            const_rhs,
+                        )?;
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
                     }
@@ -494,6 +512,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         Ok(text)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_int_binop(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -502,6 +521,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         a: Value,
         b: Value,
         both_known_small: bool,
+        const_rhs: Option<i64>,
     ) -> Result<Value> {
         let one = builder.ins().iconst(types::I64, 1);
 
@@ -625,31 +645,72 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
             }
             IntBinOp::Div => {
-                let a_raw = builder.ins().sshr(a, one);
-                let b_raw = builder.ins().sshr(b, one);
-                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, b_raw, 0);
-                let div_block = builder.create_block();
-                builder.ins().brif(is_zero, slow_block, &[], div_block, &[]);
-                builder.switch_to_block(div_block);
-                let q = builder.ins().sdiv(a_raw, b_raw);
-                let (q_even, overflow) = builder.ins().sadd_overflow(q, q);
-                let ok_block = builder.create_block();
-                builder.ins().brif(overflow, slow_block, &[], ok_block, &[]);
-                builder.switch_to_block(ok_block);
-                let res = builder.ins().bor(q_even, one);
-                builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+                if let Some(k) = const_rhs
+                    && k > 0
+                    && (k & (k - 1)) == 0
+                {
+                    if k == 1 {
+                        builder.ins().jump(merge_block, &[BlockArg::Value(a)]);
+                    } else {
+                        let shift = i64::from(k.trailing_zeros());
+                        let a_raw = builder.ins().sshr_imm_s(a, 1);
+                        let sign = builder.ins().sshr_imm_s(a_raw, 63);
+                        let bias = builder.ins().band_imm_s(sign, k - 1);
+                        let adj = builder.ins().iadd(a_raw, bias);
+                        let q = builder.ins().sshr_imm_s(adj, shift);
+                        let q_even = builder.ins().ishl_imm_s(q, 1);
+                        let res = builder.ins().bor_imm_s(q_even, 1);
+                        builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+                    }
+                } else {
+                    let a_raw = builder.ins().sshr(a, one);
+                    let b_raw = builder.ins().sshr(b, one);
+                    let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, b_raw, 0);
+                    let div_block = builder.create_block();
+                    builder.ins().brif(is_zero, slow_block, &[], div_block, &[]);
+                    builder.switch_to_block(div_block);
+                    let q = builder.ins().sdiv(a_raw, b_raw);
+                    let (q_even, overflow) = builder.ins().sadd_overflow(q, q);
+                    let ok_block = builder.create_block();
+                    builder.ins().brif(overflow, slow_block, &[], ok_block, &[]);
+                    builder.switch_to_block(ok_block);
+                    let res = builder.ins().bor(q_even, one);
+                    builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+                }
             }
             IntBinOp::Rem => {
-                let a_raw = builder.ins().sshr(a, one);
-                let b_raw = builder.ins().sshr(b, one);
-                let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, b_raw, 0);
-                let rem_block = builder.create_block();
-                builder.ins().brif(is_zero, slow_block, &[], rem_block, &[]);
-                builder.switch_to_block(rem_block);
-                let r = builder.ins().srem(a_raw, b_raw);
-                let r_even = builder.ins().ishl(r, one);
-                let res = builder.ins().bor(r_even, one);
-                builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+                if let Some(k) = const_rhs
+                    && k > 0
+                    && (k & (k - 1)) == 0
+                {
+                    if k == 1 {
+                        let zero = builder.ins().iconst(types::I64, 1);
+                        builder.ins().jump(merge_block, &[BlockArg::Value(zero)]);
+                    } else {
+                        let shift = i64::from(k.trailing_zeros());
+                        let a_raw = builder.ins().sshr_imm_s(a, 1);
+                        let sign = builder.ins().sshr_imm_s(a_raw, 63);
+                        let bias = builder.ins().band_imm_s(sign, k - 1);
+                        let adj = builder.ins().iadd(a_raw, bias);
+                        let q = builder.ins().sshr_imm_s(adj, shift);
+                        let qk = builder.ins().ishl_imm_s(q, shift);
+                        let r = builder.ins().isub(a_raw, qk);
+                        let r_even = builder.ins().ishl_imm_s(r, 1);
+                        let res = builder.ins().bor_imm_s(r_even, 1);
+                        builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+                    }
+                } else {
+                    let a_raw = builder.ins().sshr(a, one);
+                    let b_raw = builder.ins().sshr(b, one);
+                    let is_zero = builder.ins().icmp_imm_s(IntCC::Equal, b_raw, 0);
+                    let rem_block = builder.create_block();
+                    builder.ins().brif(is_zero, slow_block, &[], rem_block, &[]);
+                    builder.switch_to_block(rem_block);
+                    let r = builder.ins().srem(a_raw, b_raw);
+                    let r_even = builder.ins().ishl(r, one);
+                    let res = builder.ins().bor(r_even, one);
+                    builder.ins().jump(merge_block, &[BlockArg::Value(res)]);
+                }
             }
             IntBinOp::Shl => {
                 let a_raw = builder.ins().sshr(a, one);
