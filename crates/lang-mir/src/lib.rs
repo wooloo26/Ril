@@ -88,6 +88,7 @@ pub enum MirTy {
     SmallInt,
     Int,
     F64,
+    RawF64,
     Never,
     Str,
     Bytes,
@@ -110,7 +111,13 @@ impl MirTy {
     pub const fn is_gc_managed(self) -> bool {
         !matches!(
             self,
-            Self::Unit | Self::Bool | Self::SmallInt | Self::Never | Self::RawFnPtr | Self::RawU64
+            Self::Unit
+                | Self::Bool
+                | Self::SmallInt
+                | Self::RawF64
+                | Self::Never
+                | Self::RawFnPtr
+                | Self::RawU64
         )
     }
 }
@@ -192,6 +199,59 @@ impl IntUnaryOp {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FloatBinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+}
+
+impl FloatBinOp {
+    pub fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "+" => Self::Add,
+            "-" => Self::Sub,
+            "*" => Self::Mul,
+            "/" => Self::Div,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FloatCmpOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl FloatCmpOp {
+    pub fn from_token(token: &str) -> Option<Self> {
+        Some(match token {
+            "==" => Self::Eq,
+            "!=" => Self::Ne,
+            "<" => Self::Lt,
+            "<=" => Self::Le,
+            ">" => Self::Gt,
+            ">=" => Self::Ge,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum FloatUnaryOp {
+    Neg,
+    Sqrt,
+    Floor,
+    Ceil,
+    Trunc,
+}
+
 /// Source-location table entry attached to lowered MIR functions for debugger/profiler mapping.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SourceLocEntry {
@@ -225,7 +285,7 @@ pub struct Program {
     pub source_locs: Vec<SourceLocEntry>,
     pub rodata: Vec<ConstBlob>,
     pub tag_names: Vec<String>,
-    pub record_shapes: Vec<Vec<String>>,
+    pub record_shapes: Vec<Vec<(String, bool)>>,
 }
 
 impl Program {
@@ -295,6 +355,25 @@ pub enum Instruction {
     FunctionAddress(FunctionId),
     Integer(Box<[u8]>),
     Float(u64),
+    FloatConst(u64),
+    BoxF64(Register),
+    UnboxF64(Register),
+    BitcastF64ToU64(Register),
+    FloatBinOp {
+        op: FloatBinOp,
+        left: Register,
+        right: Register,
+    },
+    FloatCmp {
+        op: FloatCmpOp,
+        left: Register,
+        right: Register,
+    },
+    FloatUnaryOp {
+        op: FloatUnaryOp,
+        value: Register,
+    },
+    IntToF64(Register),
     Text(Box<[u8]>),
     Bytes(Box<[u8]>),
     StaticText(usize),
@@ -325,9 +404,16 @@ impl Instruction {
         match self {
             Self::StackStore { value, .. }
             | Self::IntUnaryOp { value, .. }
+            | Self::FloatUnaryOp { value, .. }
+            | Self::BoxF64(value)
+            | Self::UnboxF64(value)
+            | Self::BitcastF64ToU64(value)
+            | Self::IntToF64(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => visit(*value),
-            Self::IntBinOp { left, right, .. } => {
+            Self::IntBinOp { left, right, .. }
+            | Self::FloatBinOp { left, right, .. }
+            | Self::FloatCmp { left, right, .. } => {
                 visit(*left);
                 visit(*right);
             }
@@ -338,6 +424,7 @@ impl Instruction {
             | Self::FunctionAddress(_)
             | Self::Integer(_)
             | Self::Float(_)
+            | Self::FloatConst(_)
             | Self::Text(_)
             | Self::Bytes(_)
             | Self::StaticText(_)
@@ -350,9 +437,16 @@ impl Instruction {
         match self {
             Self::StackStore { value, .. }
             | Self::IntUnaryOp { value, .. }
+            | Self::FloatUnaryOp { value, .. }
+            | Self::BoxF64(value)
+            | Self::UnboxF64(value)
+            | Self::BitcastF64ToU64(value)
+            | Self::IntToF64(value)
             | Self::BoolNot(value)
             | Self::EqConst { value, .. } => remap(value),
-            Self::IntBinOp { left, right, .. } => {
+            Self::IntBinOp { left, right, .. }
+            | Self::FloatBinOp { left, right, .. }
+            | Self::FloatCmp { left, right, .. } => {
                 remap(left);
                 remap(right);
             }
@@ -363,6 +457,7 @@ impl Instruction {
             | Self::FunctionAddress(_)
             | Self::Integer(_)
             | Self::Float(_)
+            | Self::FloatConst(_)
             | Self::Text(_)
             | Self::Bytes(_)
             | Self::StaticText(_)

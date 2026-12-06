@@ -146,6 +146,7 @@ impl GcRuntime {
         }
         match self.object(value)? {
             object @ (Object::Array(_)
+            | Object::FloatArray(_)
             | Object::Tuple(_)
             | Object::Record { .. }
             | Object::Map(_)

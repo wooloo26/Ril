@@ -55,6 +55,11 @@ fn target_is_safepoint(target: &Target) -> bool {
                 | "lrt_is_tag_id"
                 | "lrt_register_tag"
                 | "lrt_register_shape"
+                | "lrt_f64_unbox"
+                | "lrt_to_f64_raw"
+                | "lrt_f64_rem_raw"
+                | "lrt_f64_array_get"
+                | "lrt_record_get_f64"
                 | "lrt_len"
                 | "lrt_closure_address"
                 | "lrt_closure_environment"
@@ -81,6 +86,7 @@ fn inst_is_safepoint(inst: &Instruction) -> bool {
     matches!(
         inst,
         Instruction::Float(_)
+            | Instruction::BoxF64(_)
             | Instruction::Integer(_)
             | Instruction::Text(_)
             | Instruction::Bytes(_)

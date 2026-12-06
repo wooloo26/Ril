@@ -5,14 +5,15 @@ use super::{BlockId, Function, Instruction, Program, Register, Target, Terminato
 const MAX_PASSES: usize = 8;
 
 pub(super) fn promote_program(program: &mut Program) {
+    let shapes = &program.record_shapes;
     for function in &mut program.functions {
-        promote_function(function);
+        promote_function(function, shapes);
     }
 }
 
-fn promote_function(function: &mut Function) {
+fn promote_function(function: &mut Function, shapes: &[Vec<(String, bool)>]) {
     for _ in 0..MAX_PASSES {
-        let promoted = promote_pass(function);
+        let promoted = promote_pass(function, shapes);
         let simplified = simplify_stack_slots(function);
         let coalesced = coalesce_blocks(function);
         let cleaned = super::opt::eliminate_dead_instructions(function);
@@ -257,7 +258,7 @@ fn has_bit(words: &[u64], index: usize) -> bool {
         .is_some_and(|word| (*word & (1_u64 << (index % 64))) != 0)
 }
 
-fn promote_pass(function: &mut Function) -> bool {
+fn promote_pass(function: &mut Function, shapes: &[Vec<(String, bool)>]) -> bool {
     let cfg = Cfg::build(function);
     let mut const_int = HashMap::new();
     let mut const_u64 = HashMap::new();
@@ -313,28 +314,43 @@ fn promote_pass(function: &mut Function) -> bool {
         let [alloc_reg] = normal_block.params.as_slice() else {
             continue;
         };
+        let shape_has_raw_f64 = |shape_reg: &Register| {
+            const_u64
+                .get(shape_reg)
+                .and_then(|&id| usize::try_from(id).ok())
+                .and_then(|id| shapes.get(id))
+                .is_none_or(|fields| fields.iter().any(|(_, is_f64)| *is_f64))
+        };
         let kind = match (*symbol, arguments.as_slice()) {
-            ("lrt_record0", [_]) => AllocKind::Record {
+            ("lrt_record0", [shape_reg]) if !shape_has_raw_f64(shape_reg) => AllocKind::Record {
                 len: 0,
                 init: Vec::new(),
             },
-            ("lrt_record1", [_, v0]) => AllocKind::Record {
-                len: 1,
-                init: vec![*v0],
-            },
-            ("lrt_record2", [_, v0, v1]) => AllocKind::Record {
-                len: 2,
-                init: vec![*v0, *v1],
-            },
-            ("lrt_record3", [_, v0, v1, v2]) => AllocKind::Record {
-                len: 3,
-                init: vec![*v0, *v1, *v2],
-            },
-            ("lrt_record4", [_, v0, v1, v2, v3]) => AllocKind::Record {
-                len: 4,
-                init: vec![*v0, *v1, *v2, *v3],
-            },
-            ("lrt_record_new", [_, len_reg]) => {
+            ("lrt_record1", [shape_reg, v0]) if !shape_has_raw_f64(shape_reg) => {
+                AllocKind::Record {
+                    len: 1,
+                    init: vec![*v0],
+                }
+            }
+            ("lrt_record2", [shape_reg, v0, v1]) if !shape_has_raw_f64(shape_reg) => {
+                AllocKind::Record {
+                    len: 2,
+                    init: vec![*v0, *v1],
+                }
+            }
+            ("lrt_record3", [shape_reg, v0, v1, v2]) if !shape_has_raw_f64(shape_reg) => {
+                AllocKind::Record {
+                    len: 3,
+                    init: vec![*v0, *v1, *v2],
+                }
+            }
+            ("lrt_record4", [shape_reg, v0, v1, v2, v3]) if !shape_has_raw_f64(shape_reg) => {
+                AllocKind::Record {
+                    len: 4,
+                    init: vec![*v0, *v1, *v2, *v3],
+                }
+            }
+            ("lrt_record_new", [shape_reg, len_reg]) if !shape_has_raw_f64(shape_reg) => {
                 let Some(&len) = const_u64.get(len_reg) else {
                     continue;
                 };

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use num_traits::ToPrimitive;
 
-use crate::{GcRuntime, Object, Value, text};
+use crate::{GcRuntime, Object, Value, gc::FieldKind, text};
 
 impl GcRuntime {
     pub fn equal(&self, a: Value, b: Value) -> Result<bool, &'static str> {
@@ -33,6 +33,24 @@ impl GcRuntime {
                 if px.is_immediate() || py.is_immediate() {
                     return Ok(px == py);
                 }
+            }
+            (Some(Object::FloatArray(x)), Some(Object::FloatArray(y))) => {
+                return Ok(x == y);
+            }
+            (Some(Object::FloatArray(x)), Some(Object::Array(y)))
+            | (Some(Object::Array(y)), Some(Object::FloatArray(x))) => {
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                for (&fx, &vy) in x.iter().zip(y.iter()) {
+                    let Some(Object::F64(bits)) = self.object(vy) else {
+                        return Ok(false);
+                    };
+                    if fx != f64::from_bits(*bits) {
+                        return Ok(false);
+                    }
+                }
+                return Ok(true);
             }
             (Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. }), _)
             | (_, Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. })) => {
@@ -71,6 +89,20 @@ impl GcRuntime {
                     if f64::from_bits(*a) == f64::from_bits(*b) => {}
                 (Some(Object::Str(a)), Some(Object::Str(b))) if a == b => {}
                 (Some(Object::Bytes(a)), Some(Object::Bytes(b))) if a == b => {}
+                (Some(Object::FloatArray(a)), Some(Object::FloatArray(b))) if a == b => {}
+                (Some(Object::FloatArray(x)), Some(Object::Array(y)))
+                | (Some(Object::Array(y)), Some(Object::FloatArray(x)))
+                    if x.len() == y.len() =>
+                {
+                    for (&fx, &vy) in x.iter().zip(y.iter()) {
+                        let Some(Object::F64(bits)) = self.object(vy) else {
+                            return Ok(false);
+                        };
+                        if fx != f64::from_bits(*bits) {
+                            return Ok(false);
+                        }
+                    }
+                }
                 (Some(Object::Array(a)), Some(Object::Array(b)))
                 | (Some(Object::Tuple(a)), Some(Object::Tuple(b)))
                     if a.len() == b.len() =>
@@ -129,7 +161,37 @@ impl GcRuntime {
                     && (*sa == *sb
                         || self.record_shape_names(*sa) == self.record_shape_names(*sb)) =>
                 {
-                    pending.extend(fa.iter().copied().zip(fb.iter().copied()));
+                    for (idx, (&va, &vb)) in fa.iter().zip(fb.iter()).enumerate() {
+                        match (
+                            self.record_field_kind(*sa, idx),
+                            self.record_field_kind(*sb, idx),
+                        ) {
+                            (FieldKind::RawF64, FieldKind::RawF64) => {
+                                if f64::from_bits(va.0) != f64::from_bits(vb.0) {
+                                    return Ok(false);
+                                }
+                            }
+                            (FieldKind::RawF64, FieldKind::GcValue) => {
+                                let Some(Object::F64(bits)) = self.object(vb) else {
+                                    return Ok(false);
+                                };
+                                if f64::from_bits(va.0) != f64::from_bits(*bits) {
+                                    return Ok(false);
+                                }
+                            }
+                            (FieldKind::GcValue, FieldKind::RawF64) => {
+                                let Some(Object::F64(bits)) = self.object(va) else {
+                                    return Ok(false);
+                                };
+                                if f64::from_bits(*bits) != f64::from_bits(vb.0) {
+                                    return Ok(false);
+                                }
+                            }
+                            (FieldKind::GcValue, FieldKind::GcValue) => {
+                                pending.push((va, vb));
+                            }
+                        }
+                    }
                 }
                 (Some(Object::Map(a)), Some(Object::Map(b))) if a.len() == b.len() => {
                     for &(hash, key, value) in a.entries() {
@@ -202,6 +264,7 @@ impl GcRuntime {
                 Object::Array(values) => {
                     Object::Array(values.into_iter().map(copy).collect::<Result<_, _>>()?)
                 }
+                Object::FloatArray(values) => Object::FloatArray(values),
                 Object::Tuple(values) => {
                     Object::Tuple(values.into_iter().map(copy).collect::<Result<_, _>>()?)
                 }
@@ -220,8 +283,12 @@ impl GcRuntime {
                 },
                 Object::Record { shape, fields } => {
                     let mut cloned = Vec::with_capacity(fields.len());
-                    for value in fields {
-                        cloned.push(copy(value)?);
+                    for (idx, value) in fields.into_iter().enumerate() {
+                        if self.record_field_kind(shape, idx) == FieldKind::RawF64 {
+                            cloned.push(value);
+                        } else {
+                            cloned.push(self.queue_copy(value, copied, &mut pending)?);
+                        }
                     }
                     Object::Record {
                         shape,
@@ -263,6 +330,7 @@ impl GcRuntime {
             // it retains no live capture or stateful handler.
             Object::Closure { .. } => Ok(value),
             Object::Array(_)
+            | Object::FloatArray(_)
             | Object::Tuple(_)
             | Object::Tag1 { .. }
             | Object::Tag2 { .. }
@@ -345,6 +413,14 @@ impl GcRuntime {
                 Some(Object::Continuation(_)) => "<ctl>".into(),
                 Some(Object::Draft { .. }) => "<Derived>".into(),
                 Some(Object::Bytes(bytes)) => text::inspect_bytes(bytes),
+                Some(Object::FloatArray(items)) => format!(
+                    "[{}]",
+                    items
+                        .iter()
+                        .map(|&f| format!("{f:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
                 Some(Object::Array(items)) => {
                     let index = self.integer(descriptor_handle).map(|_| descriptor_handle);
                     format!(
@@ -370,7 +446,16 @@ impl GcRuntime {
                     self.record_shape_names(*shape)
                         .iter()
                         .zip(fields.iter())
-                        .map(|(name, &value)| format!("{name}: {}", render(value, field(name))))
+                        .enumerate()
+                        .map(|(idx, (name, &value))| {
+                            let rendered =
+                                if self.record_field_kind(*shape, idx) == FieldKind::RawF64 {
+                                    format!("{:?}", f64::from_bits(value.0))
+                                } else {
+                                    render(value, field(name))
+                                };
+                            format!("{name}: {rendered}")
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),

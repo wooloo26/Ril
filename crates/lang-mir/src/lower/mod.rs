@@ -25,8 +25,9 @@ use lang_ty::{self as ty, Ty, TypedProgram, Value};
 
 use self::work::build_test_dispatch;
 use super::{
-    Block, BlockId, DraftOp, Function, FunctionId, Instruction, IntBinOp, IntLowering, IntUnaryOp,
-    ManagedInt, MirTy, Program, Register, SourceLocEntry, Target, Terminator,
+    Block, BlockId, DraftOp, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, FunctionId,
+    Instruction, IntBinOp, IntLowering, IntUnaryOp, ManagedInt, MirTy, Program, Register,
+    SourceLocEntry, Target, Terminator,
 };
 
 type Result<T> = std::result::Result<T, Diagnostic>;
@@ -219,8 +220,8 @@ struct Lowering<'a> {
     rodata_index: HashMap<[u8; 32], usize>,
     tag_names: Vec<String>,
     tag_index: HashMap<String, u32>,
-    record_shapes: Vec<Vec<String>>,
-    record_shape_index: HashMap<Vec<String>, u32>,
+    record_shapes: Vec<Vec<(String, bool)>>,
+    record_shape_index: HashMap<Vec<(String, bool)>, u32>,
     effect_ops: HashMap<String, u64>,
     top_level_fns: HashSet<DefinitionId>,
     boxed: BTreeSet<DefinitionId>,
@@ -424,17 +425,23 @@ impl<'a> Builder<'_, 'a> {
     fn instruction_ty(instruction: &Instruction) -> MirTy {
         match instruction {
             Instruction::Handle(0) | Instruction::StackStore { .. } => MirTy::Unit,
-            Instruction::Handle(2 | 6) | Instruction::BoolNot(_) | Instruction::EqConst { .. } => {
-                MirTy::Bool
-            }
+            Instruction::Handle(2 | 6)
+            | Instruction::BoolNot(_)
+            | Instruction::EqConst { .. }
+            | Instruction::FloatCmp { .. } => MirTy::Bool,
             Instruction::Handle(v) if (v & 0b111) == 0b100 => MirTy::Unit,
             Instruction::Handle(_) => MirTy::Any,
             Instruction::ConstSmallInt(_) => MirTy::SmallInt,
-            Instruction::RawU64(_) => MirTy::RawU64,
+            Instruction::RawU64(_) | Instruction::BitcastF64ToU64(_) => MirTy::RawU64,
             Instruction::FunctionAddress(_) => MirTy::RawFnPtr,
             Instruction::Environment => MirTy::Obj,
             Instruction::Integer(_) => MirTy::Int,
-            Instruction::Float(_) => MirTy::F64,
+            Instruction::Float(_) | Instruction::BoxF64(_) => MirTy::F64,
+            Instruction::FloatConst(_)
+            | Instruction::UnboxF64(_)
+            | Instruction::FloatBinOp { .. }
+            | Instruction::FloatUnaryOp { .. }
+            | Instruction::IntToF64(_) => MirTy::RawF64,
             Instruction::Text(_) | Instruction::StaticText(_) => MirTy::Str,
             Instruction::Bytes(_) | Instruction::StaticBytes(_) => MirTy::Bytes,
             Instruction::IntBinOp { op, .. } => op.result_ty(),
@@ -530,8 +537,44 @@ impl<'a> Builder<'_, 'a> {
             && let Some(ty) = self.function.reg_types.get_mut(result.0)
         {
             *ty = MirTy::RawFnPtr;
+        } else if matches!(
+            symbol,
+            "lrt_f64_rem_raw" | "lrt_f64_array_get" | "lrt_record_get_f64"
+        ) && let Some(ty) = self.function.reg_types.get_mut(result.0)
+        {
+            *ty = MirTy::RawF64;
         }
         result
+    }
+
+    pub(super) fn is_f64_ty(&self, ty: Option<&Ty>) -> bool {
+        let Some(ty) = ty else {
+            return false;
+        };
+        let mut concrete = self.concrete(ty).erased_base();
+        while let Ty::Draft(inner) = concrete {
+            concrete = *inner;
+        }
+        concrete == Ty::F64
+    }
+
+    pub(super) fn is_f64_expr(&self, expr: ExprId) -> bool {
+        self.is_f64_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
+    }
+
+    pub(super) fn is_f64_array_ty(&self, ty: Option<&Ty>) -> bool {
+        let Some(ty) = ty else {
+            return false;
+        };
+        let mut concrete = self.concrete(ty).erased_base();
+        while let Ty::Draft(inner) = concrete {
+            concrete = *inner;
+        }
+        matches!(concrete, Ty::Array(elem) if elem.ty.erased_base() == Ty::F64)
+    }
+
+    pub(super) fn is_f64_array_expr(&self, expr: ExprId) -> bool {
+        self.is_f64_array_ty(self.global.typed.types.get(&self.ast().expr(expr).span))
     }
 
     fn draft(&mut self, operation: DraftOp, arguments: Vec<Register>) -> Register {

@@ -81,6 +81,18 @@ pub struct RootFrameHeader {
     pub count: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum FieldKind {
+    GcValue,
+    RawF64,
+}
+
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub(crate) struct RecordShape {
+    pub(crate) names: Vec<String>,
+    pub(crate) kinds: Vec<FieldKind>,
+}
+
 #[derive(Clone, Debug)]
 pub enum Object {
     Int(BigInt),
@@ -88,6 +100,7 @@ pub enum Object {
     Str(RtStr),
     Bytes(std::borrow::Cow<'static, [u8]>),
     Array(Vec<Value>),
+    FloatArray(Vec<f64>),
     Tuple(Vec<Value>),
     Record {
         shape: u32,
@@ -119,7 +132,7 @@ pub enum Object {
 }
 
 impl Object {
-    pub(crate) fn visit_children(&self, mut visit: impl FnMut(Value)) {
+    pub(crate) fn visit_children(&self, shapes: &[RecordShape], mut visit: impl FnMut(Value)) {
         match self {
             Self::Array(values) | Self::Tuple(values) | Self::TagN { values, .. } => {
                 for &v in values {
@@ -131,9 +144,14 @@ impl Object {
                 visit(*a);
                 visit(*b);
             }
-            Self::Record { fields, .. } => {
-                for &v in fields {
-                    visit(v);
+            Self::Record { shape, fields } => {
+                let kinds = shapes
+                    .get(*shape as usize)
+                    .map_or(&[][..], |s| s.kinds.as_slice());
+                for (idx, &v) in fields.iter().enumerate() {
+                    if kinds.get(idx).copied().unwrap_or(FieldKind::GcValue) == FieldKind::GcValue {
+                        visit(v);
+                    }
                 }
             }
             Self::Map(map) => {
@@ -146,8 +164,12 @@ impl Object {
                 visit(*environment);
             }
             Self::Draft { copy } => visit(*copy),
-            Self::Continuation(_) | Self::Int(_) | Self::F64(_) | Self::Str(_) | Self::Bytes(_) => {
-            }
+            Self::FloatArray(_)
+            | Self::Continuation(_)
+            | Self::Int(_)
+            | Self::F64(_)
+            | Self::Str(_)
+            | Self::Bytes(_) => {}
         }
     }
 }
@@ -187,7 +209,7 @@ pub struct GcRuntime {
     roots: BTreeMap<Value, usize>,
     static_str_cache: HashMap<(usize, usize), Value>,
     tag_names: Vec<String>,
-    record_shapes: Vec<Vec<String>>,
+    record_shapes: Vec<RecordShape>,
     mark_stack: Vec<Value>,
     #[cfg(not(miri))]
     active: u64,
@@ -263,20 +285,37 @@ impl GcRuntime {
             .unwrap_or("?")
     }
 
-    pub fn register_record_shape(&mut self, id: u32, fields: Vec<String>) {
+    pub(crate) fn register_record_shape(
+        &mut self,
+        id: u32,
+        names: Vec<String>,
+        kinds: Vec<FieldKind>,
+    ) {
         let idx = id as usize;
         if idx >= self.record_shapes.len() {
-            self.record_shapes.resize_with(idx + 1, Vec::new);
+            self.record_shapes
+                .resize_with(idx + 1, RecordShape::default);
         }
         if let Some(slot) = self.record_shapes.get_mut(idx) {
-            *slot = fields;
+            *slot = RecordShape { names, kinds };
         }
     }
 
-    pub fn register_record_shapes(&mut self, shapes: &[Vec<String>]) {
+    pub fn register_record_shapes(&mut self, shapes: &[Vec<(String, bool)>]) {
         for (idx, fields) in shapes.iter().enumerate() {
             if let Ok(id) = u32::try_from(idx) {
-                self.register_record_shape(id, fields.clone());
+                let names = fields.iter().map(|(n, _)| n.clone()).collect();
+                let kinds = fields
+                    .iter()
+                    .map(|(_, is_f64)| {
+                        if *is_f64 {
+                            FieldKind::RawF64
+                        } else {
+                            FieldKind::GcValue
+                        }
+                    })
+                    .collect();
+                self.register_record_shape(id, names, kinds);
             }
         }
     }
@@ -285,7 +324,15 @@ impl GcRuntime {
     pub fn record_shape_names(&self, id: u32) -> &[String] {
         self.record_shapes
             .get(id as usize)
-            .map_or(&[], Vec::as_slice)
+            .map_or(&[], |s| s.names.as_slice())
+    }
+
+    #[inline]
+    pub(crate) fn record_field_kind(&self, shape: u32, index: usize) -> FieldKind {
+        self.record_shapes
+            .get(shape as usize)
+            .and_then(|s| s.kinds.get(index).copied())
+            .unwrap_or(FieldKind::GcValue)
     }
 
     #[inline]
@@ -351,7 +398,7 @@ impl GcRuntime {
         }
         if self.stress || self.live_count >= self.next_collection {
             let mut extra = Vec::new();
-            object.visit_children(|child| extra.push(child));
+            object.visit_children(&self.record_shapes, |child| extra.push(child));
             self.collect(extra);
         }
         self.alloc_rooted(object)
@@ -477,7 +524,7 @@ impl GcRuntime {
             };
             if *slot_gen == generation && !*marked {
                 *marked = true;
-                object.visit_children(|child| {
+                object.visit_children(&self.record_shapes, |child| {
                     if !child.is_immediate() {
                         pending.push(child);
                     }
@@ -548,8 +595,17 @@ impl GcRuntime {
         let Some(Object::Record { shape, .. }) = self.object(target) else {
             return false;
         };
-        let Some(idx) = self.record_field_index(*shape, key_str.as_str()) else {
+        let shape = *shape;
+        let Some(idx) = self.record_field_index(shape, key_str.as_str()) else {
             return false;
+        };
+        let stored = if self.record_field_kind(shape, idx) == FieldKind::RawF64 {
+            let Some(Object::F64(bits)) = self.object(value) else {
+                return false;
+            };
+            Value(*bits)
+        } else {
+            value
         };
         let Some(Object::Record { fields, .. }) = self.object_mut(target) else {
             return false;
@@ -557,7 +613,7 @@ impl GcRuntime {
         let Some(slot) = fields.get_mut(idx) else {
             return false;
         };
-        *slot = value;
+        *slot = stored;
         true
     }
 }

@@ -142,7 +142,7 @@ impl<'a> Lowering<'a> {
         id
     }
 
-    pub(super) fn intern_record_shape(&mut self, fields: Vec<String>) -> u32 {
+    pub(super) fn intern_record_shape(&mut self, fields: Vec<(String, bool)>) -> u32 {
         if let Some(&id) = self.record_shape_index.get(&fields) {
             return id;
         }

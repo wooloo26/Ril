@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use super::{BlockId, Function, Instruction, IntBinOp, IntUnaryOp, Program, Register, Terminator};
+use super::{
+    BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Function, Instruction, IntBinOp, IntUnaryOp,
+    MirTy, Program, Register, Terminator,
+};
 
 const SMALL_MIN: i64 = i64::MIN >> 1;
 const SMALL_MAX: i64 = i64::MAX >> 1;
@@ -21,12 +24,338 @@ fn optimize_function(function: &mut Function) {
     for _ in 0..6 {
         let mut changed = false;
         changed |= eliminate_redundant_block_params(function);
+        changed |= unbox_f64_roundtrips(function);
+        changed |= unbox_f64_block_params(function);
         changed |= fold_constants(function);
         changed |= eliminate_dead_instructions(function);
         if !changed {
             break;
         }
     }
+}
+
+/// Cancels `UnboxF64(BoxF64(raw)) -> raw` across the function.
+fn unbox_f64_roundtrips(function: &mut Function) -> bool {
+    let order = function.rpo();
+    let mut boxed_from: HashMap<Register, Register> = HashMap::new();
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            if let Instruction::BoxF64(raw) = inst {
+                boxed_from.insert(dst, *raw);
+            }
+        }
+    }
+    if boxed_from.is_empty() {
+        return false;
+    }
+    let mut replacements: HashMap<Register, Register> = HashMap::new();
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            if let Instruction::UnboxF64(src) = inst
+                && let Some(&raw) = boxed_from.get(src)
+            {
+                replacements.insert(dst, raw);
+            }
+        }
+    }
+    if replacements.is_empty() {
+        return false;
+    }
+    substitute_registers(function, &replacements);
+    // Remove cancelled UnboxF64 instructions so they do not keep BoxF64 alive.
+    for &bid in &order {
+        if let Some(block) = function.blocks.get_mut(bid.0) {
+            block
+                .instructions
+                .retain(|(dst, _)| !replacements.contains_key(dst));
+        }
+    }
+    true
+}
+
+/// Promotes Jump-only block parameters (such as `recur` f64 accumulators and `if`/`match`
+/// f64 merge values) from boxed `Value` to unboxed `MirTy::RawF64` whenever all incoming
+/// edges provide `BoxF64(raw)` or another promoted block parameter.
+fn unbox_f64_block_params(function: &mut Function) -> bool {
+    let order = function.rpo();
+    let mut boxed_from: HashMap<Register, Register> = HashMap::new();
+    let mut unbox_sources: BTreeSet<Register> = BTreeSet::new();
+    let mut invoke_targets: BTreeSet<BlockId> = BTreeSet::new();
+    let mut incoming: BTreeMap<BlockId, Vec<Vec<Register>>> = BTreeMap::new();
+
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            match inst {
+                Instruction::BoxF64(raw) => {
+                    boxed_from.insert(dst, *raw);
+                }
+                Instruction::UnboxF64(src) => {
+                    unbox_sources.insert(*src);
+                }
+                _ => {}
+            }
+        }
+        match &block.terminator {
+            Some(Terminator::Jump(target, args)) => {
+                incoming.entry(*target).or_default().push(args.clone());
+            }
+            Some(Terminator::Invoke { normal, unwind, .. }) => {
+                invoke_targets.insert(*normal);
+                invoke_targets.insert(*unwind);
+            }
+            _ => {}
+        }
+    }
+
+    if boxed_from.is_empty() || unbox_sources.is_empty() {
+        return false;
+    }
+
+    // Collect all Jump-only non-entry non-RawF64 block parameters.
+    let mut param_location: HashMap<Register, (BlockId, usize)> = HashMap::new();
+    let mut candidates: BTreeSet<Register> = BTreeSet::new();
+    for &bid in &order {
+        if bid == BlockId(0) || invoke_targets.contains(&bid) {
+            continue;
+        }
+        let Some(edges) = incoming.get(&bid) else {
+            continue;
+        };
+        if edges.is_empty() {
+            continue;
+        }
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for (idx, &param) in block.params.iter().enumerate() {
+            if function.reg_types.get(param.0) != Some(&MirTy::RawF64) {
+                param_location.insert(param, (bid, idx));
+                candidates.insert(param);
+            }
+        }
+    }
+
+    // Fixed-point pruning: every incoming arg to a candidate must be BoxF64(raw) or another candidate.
+    loop {
+        let mut to_remove = Vec::new();
+        for &param in &candidates {
+            let Some(&(bid, idx)) = param_location.get(&param) else {
+                continue;
+            };
+            let Some(edges) = incoming.get(&bid) else {
+                to_remove.push(param);
+                continue;
+            };
+            let ok = edges.iter().all(|edge| {
+                edge.get(idx)
+                    .is_some_and(|arg| boxed_from.contains_key(arg) || candidates.contains(arg))
+            });
+            if !ok {
+                to_remove.push(param);
+            }
+        }
+        if to_remove.is_empty() {
+            break;
+        }
+        for p in to_remove {
+            candidates.remove(&p);
+        }
+    }
+
+    // Keep only candidates that actually feed an UnboxF64 (directly or through Jump chains).
+    let mut useful: BTreeSet<Register> = candidates
+        .iter()
+        .copied()
+        .filter(|p| unbox_sources.contains(p))
+        .collect();
+    loop {
+        let mut grew = false;
+        for &target_p in &useful.clone() {
+            if let Some(&(bid, idx)) = param_location.get(&target_p)
+                && let Some(edges) = incoming.get(&bid)
+            {
+                for edge in edges {
+                    if let Some(&arg) = edge.get(idx)
+                        && candidates.contains(&arg)
+                        && useful.insert(arg)
+                    {
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    if useful.is_empty() {
+        return false;
+    }
+
+    // 1. Mark promoted params as MirTy::RawF64.
+    for &p in &useful {
+        if let Some(ty) = function.reg_types.get_mut(p.0) {
+            *ty = MirTy::RawF64;
+        }
+    }
+
+    // 2. Cancel every UnboxF64(p) where p is now RawF64.
+    let mut replacements: HashMap<Register, Register> = HashMap::new();
+    for &bid in &order {
+        if let Some(block) = function.blocks.get(bid.0) {
+            for &(dst, ref inst) in &block.instructions {
+                if let Instruction::UnboxF64(src) = inst
+                    && useful.contains(src)
+                {
+                    replacements.insert(dst, *src);
+                }
+            }
+        }
+    }
+    if !replacements.is_empty() {
+        substitute_registers(function, &replacements);
+        for &bid in &order {
+            if let Some(block) = function.blocks.get_mut(bid.0) {
+                block
+                    .instructions
+                    .retain(|(dst, _)| !replacements.contains_key(dst));
+            }
+        }
+    }
+
+    // 3. Rewrite incoming Jump args targeting promoted params: BoxF64(raw) -> raw.
+    let target_params: HashMap<BlockId, Vec<Register>> = function
+        .blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (BlockId(i), b.params.clone()))
+        .collect();
+    for &bid in &order {
+        if let Some(block) = function.blocks.get_mut(bid.0)
+            && let Some(Terminator::Jump(target, args)) = &mut block.terminator
+            && let Some(params) = target_params.get(target)
+        {
+            for (arg, param) in args.iter_mut().zip(params) {
+                if useful.contains(param)
+                    && !useful.contains(arg)
+                    && let Some(&raw) = boxed_from.get(arg)
+                {
+                    *arg = raw;
+                }
+            }
+        }
+    }
+
+    // 4. For any remaining boxed-expecting use of a promoted param `p`, materialize BoxF64(p)
+    // right before the use inside that block.
+    for &bid in &order {
+        let Some(block) = function.blocks.get_mut(bid.0) else {
+            continue;
+        };
+        let mut local_boxed: HashMap<Register, Register> = HashMap::new();
+        let mut new_insts = Vec::with_capacity(block.instructions.len());
+        let old_insts = std::mem::take(&mut block.instructions);
+        for (dst, mut inst) in old_insts {
+            // Instructions that genuinely expect RawF64 operands do not need boxing.
+            let expects_raw_f64 = matches!(
+                inst,
+                Instruction::BoxF64(_)
+                    | Instruction::BitcastF64ToU64(_)
+                    | Instruction::FloatBinOp { .. }
+                    | Instruction::FloatCmp { .. }
+                    | Instruction::FloatUnaryOp { .. }
+            );
+            if !expects_raw_f64 {
+                inst.remap_reads(|r| {
+                    if useful.contains(r) {
+                        let boxed = *local_boxed.entry(*r).or_insert_with(|| {
+                            let id = Register(function.registers);
+                            function.registers += 1;
+                            function.reg_types.push(MirTy::F64);
+                            new_insts.push((id, Instruction::BoxF64(*r)));
+                            id
+                        });
+                        *r = boxed;
+                    }
+                });
+            }
+            new_insts.push((dst, inst));
+        }
+        if let Some(term) = &mut block.terminator {
+            match term {
+                Terminator::Jump(target, args) => {
+                    let params = target_params.get(target);
+                    for (idx, arg) in args.iter_mut().enumerate() {
+                        let param_is_raw = params
+                            .and_then(|ps| ps.get(idx))
+                            .is_some_and(|p| function.reg_types.get(p.0) == Some(&MirTy::RawF64));
+                        if !param_is_raw && useful.contains(arg) {
+                            let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*arg)));
+                                id
+                            });
+                            *arg = boxed;
+                        }
+                    }
+                }
+                Terminator::Invoke {
+                    target: crate::Target::Runtime(sym),
+                    arguments,
+                    ..
+                } => {
+                    for (idx, arg) in arguments.iter_mut().enumerate() {
+                        let arg_is_raw_f64 = matches!(
+                            (*sym, idx),
+                            ("lrt_f64_rem_raw", 0 | 1)
+                                | ("lrt_f64_array_push", 1)
+                                | ("lrt_f64_array_set", 2)
+                                | ("lrt_record_set_f64", 2)
+                        );
+                        if !arg_is_raw_f64 && useful.contains(arg) {
+                            let boxed = *local_boxed.entry(*arg).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*arg)));
+                                id
+                            });
+                            *arg = boxed;
+                        }
+                    }
+                }
+                _ => {
+                    term.remap_reads(|r| {
+                        if useful.contains(r) {
+                            let boxed = *local_boxed.entry(*r).or_insert_with(|| {
+                                let id = Register(function.registers);
+                                function.registers += 1;
+                                function.reg_types.push(MirTy::F64);
+                                new_insts.push((id, Instruction::BoxF64(*r)));
+                                id
+                            });
+                            *r = boxed;
+                        }
+                    });
+                }
+            }
+        }
+        block.instructions = new_insts;
+    }
+
+    true
 }
 
 /// Removes any block parameter `p` of a Jump-targeted block `B` where every incoming edge
@@ -140,6 +469,7 @@ fn eliminate_redundant_block_params(function: &mut Function) -> bool {
 #[derive(Clone, Copy)]
 enum ConstVal {
     SmallInt(i64),
+    F64(u64),
     Bool(bool),
     Handle(u64),
 }
@@ -157,6 +487,68 @@ fn fold_constants(function: &mut Function) -> bool {
             match inst {
                 Instruction::ConstSmallInt(n) => {
                     constants.insert(*dst, ConstVal::SmallInt(*n));
+                }
+                Instruction::FloatConst(bits) => {
+                    constants.insert(*dst, ConstVal::F64(*bits));
+                }
+                Instruction::FloatUnaryOp { op, value } => {
+                    if let Some(ConstVal::F64(bits)) = constants.get(value).copied() {
+                        let f = f64::from_bits(bits);
+                        let res = match op {
+                            FloatUnaryOp::Neg => -f,
+                            FloatUnaryOp::Sqrt => f.sqrt(),
+                            FloatUnaryOp::Floor => f.floor(),
+                            FloatUnaryOp::Ceil => f.ceil(),
+                            FloatUnaryOp::Trunc => f.trunc(),
+                        };
+                        let res_bits = res.to_bits();
+                        *inst = Instruction::FloatConst(res_bits);
+                        constants.insert(*dst, ConstVal::F64(res_bits));
+                        changed = true;
+                    }
+                }
+                Instruction::FloatBinOp { op, left, right } => {
+                    if let (Some(ConstVal::F64(a)), Some(ConstVal::F64(b))) =
+                        (constants.get(left).copied(), constants.get(right).copied())
+                    {
+                        let (fa, fb) = (f64::from_bits(a), f64::from_bits(b));
+                        let res = match op {
+                            FloatBinOp::Add => fa + fb,
+                            FloatBinOp::Sub => fa - fb,
+                            FloatBinOp::Mul => fa * fb,
+                            FloatBinOp::Div => fa / fb,
+                        };
+                        let res_bits = res.to_bits();
+                        *inst = Instruction::FloatConst(res_bits);
+                        constants.insert(*dst, ConstVal::F64(res_bits));
+                        changed = true;
+                    }
+                }
+                Instruction::FloatCmp { op, left, right } => {
+                    if let (Some(ConstVal::F64(a)), Some(ConstVal::F64(b))) =
+                        (constants.get(left).copied(), constants.get(right).copied())
+                    {
+                        let (fa, fb) = (f64::from_bits(a), f64::from_bits(b));
+                        let res = match op {
+                            FloatCmpOp::Eq => fa == fb,
+                            FloatCmpOp::Ne => fa != fb,
+                            FloatCmpOp::Lt => fa < fb,
+                            FloatCmpOp::Le => fa <= fb,
+                            FloatCmpOp::Gt => fa > fb,
+                            FloatCmpOp::Ge => fa >= fb,
+                        };
+                        *inst = Instruction::Handle(if res { TAG_TRUE } else { TAG_FALSE });
+                        constants.insert(*dst, ConstVal::Bool(res));
+                        changed = true;
+                    }
+                }
+                Instruction::IntToF64(value) => {
+                    if let Some(ConstVal::SmallInt(n)) = constants.get(value).copied() {
+                        let bits = (n as f64).to_bits();
+                        *inst = Instruction::FloatConst(bits);
+                        constants.insert(*dst, ConstVal::F64(bits));
+                        changed = true;
+                    }
                 }
                 Instruction::Handle(TAG_TRUE) => {
                     constants.insert(*dst, ConstVal::Bool(true));

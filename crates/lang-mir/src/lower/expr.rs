@@ -82,11 +82,20 @@ impl<'a> Builder<'_, 'a> {
                 }
             }
             Expr::Unary { op, value } => {
+                let is_f64 = self.is_f64_expr(*value);
                 let value = self.expr(*value)?;
                 match op.value.as_str() {
                     "new" | "ref" | "^mut" => Ok(value),
                     "?" => self.propagate(value),
                     "!" => Ok(self.instruction(Instruction::BoolNot(value))),
+                    "-" if is_f64 => {
+                        let raw = self.instruction(Instruction::UnboxF64(value));
+                        let neg = self.instruction(Instruction::FloatUnaryOp {
+                            op: FloatUnaryOp::Neg,
+                            value: raw,
+                        });
+                        Ok(self.instruction(Instruction::BoxF64(neg)))
+                    }
                     "-" => Ok(self.instruction(Instruction::IntUnaryOp {
                         op: IntUnaryOp::Neg,
                         value,
@@ -187,7 +196,8 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(name) = name {
                     self.defaults(name, &mut provided)?;
                 }
-                Ok(self.build_record(provided))
+                let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
+                Ok(self.build_record(provided, &f64_fields))
             }
             Expr::MappedRecord { name, value, .. } => {
                 let items =
@@ -224,7 +234,8 @@ impl<'a> Builder<'_, 'a> {
                 if let Some(name) = name {
                     self.defaults(name, &mut provided)?;
                 }
-                Ok(self.build_record(provided))
+                let f64_fields = self.record_f64_fields(self.global.typed.types.get(&span));
+                Ok(self.build_record(provided, &f64_fields))
             }
             Expr::MappedTuple { value, .. } => {
                 let items =
@@ -305,6 +316,15 @@ impl<'a> Builder<'_, 'a> {
                     }
                 }
             }
+            Expr::Array(items) if self.is_f64_array_ty(self.global.typed.types.get(&span)) => {
+                let list = self.runtime("lrt_f64_array", Vec::new());
+                for &item in items {
+                    let value = self.expr(item)?;
+                    let raw = self.instruction(Instruction::UnboxF64(value));
+                    self.runtime("lrt_f64_array_push", vec![list, raw]);
+                }
+                Ok(list)
+            }
             Expr::Array(items) | Expr::Tuple(items) => {
                 let symbol = if matches!(node.value, Expr::Array(_)) {
                     "lrt_array"
@@ -332,17 +352,22 @@ impl<'a> Builder<'_, 'a> {
                 let base_ty = self.global.typed.types.get(&self.ast().expr(*base).span);
                 let base = self.collection(*base)?;
                 if let Member::Name(name) = member
-                    && let Some(slot) = self.record_field_slot(base_ty, &name.value)
+                    && let Some((slot, is_f64)) = self.record_field_info(base_ty, &name.value)
                 {
                     let idx = self.instruction(Instruction::RawU64(slot as u64));
+                    if is_f64 {
+                        let raw = self.runtime("lrt_record_get_f64", vec![base, idx]);
+                        return Ok(self.instruction(Instruction::BoxF64(raw)));
+                    }
                     return Ok(self.runtime("lrt_record_get", vec![base, idx]));
                 }
                 let key = self.member_key(member)?;
                 Ok(self.runtime("lrt_load", vec![base, key]))
             }
             Expr::Index { base, index, .. } => {
+                let is_f64_arr = self.is_f64_array_expr(*base);
                 let base = self.collection(*base)?;
-                self.index(base, *index, false)
+                self.index(base, *index, false, is_f64_arr)
             }
             Expr::Interpolated(parts) => {
                 if parts.is_empty() {
@@ -533,30 +558,76 @@ impl<'a> Builder<'_, 'a> {
         result
     }
 
-    pub(super) fn build_record(&mut self, provided: BTreeMap<String, Register>) -> Register {
-        let keys: Vec<String> = provided.keys().cloned().collect();
-        let values: Vec<Register> = provided.into_values().collect();
-        let shape_id = self.global.intern_record_shape(keys);
-        let shape = self.instruction(Instruction::RawU64(u64::from(shape_id)));
-        match values.as_slice() {
-            [] => self.runtime("lrt_record0", vec![shape]),
-            [v0] => self.runtime("lrt_record1", vec![shape, *v0]),
-            [v0, v1] => self.runtime("lrt_record2", vec![shape, *v0, *v1]),
-            [v0, v1, v2] => self.runtime("lrt_record3", vec![shape, *v0, *v1, *v2]),
-            [v0, v1, v2, v3] => self.runtime("lrt_record4", vec![shape, *v0, *v1, *v2, *v3]),
-            _ => {
-                let len = self.instruction(Instruction::RawU64(values.len() as u64));
-                let record = self.runtime("lrt_record_new", vec![shape, len]);
-                for (i, val) in values.into_iter().enumerate() {
-                    let idx = self.instruction(Instruction::RawU64(i as u64));
-                    self.runtime("lrt_record_set", vec![record, idx, val]);
+    pub(super) fn record_f64_fields(&self, ty: Option<&Ty>) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let Some(ty) = ty else {
+            return out;
+        };
+        let mut concrete = self.concrete(ty).erased_base();
+        while let Ty::Draft(inner) = concrete {
+            concrete = *inner;
+        }
+        if let Ty::Record(fields, false) = concrete {
+            for (name, member) in fields {
+                if member.ty.erased_base() == Ty::F64 {
+                    out.insert(name);
                 }
-                record
             }
         }
+        out
     }
 
-    pub(super) fn record_field_slot(&self, ty: Option<&Ty>, field: &str) -> Option<usize> {
+    pub(super) fn build_record(
+        &mut self,
+        provided: BTreeMap<String, Register>,
+        f64_fields: &BTreeSet<String>,
+    ) -> Register {
+        let shape_spec: Vec<(String, bool)> = provided
+            .keys()
+            .map(|k| (k.clone(), f64_fields.contains(k)))
+            .collect();
+        let values: Vec<(Register, bool)> = provided
+            .into_iter()
+            .map(|(k, v)| (v, f64_fields.contains(&k)))
+            .collect();
+        let shape_id = self.global.intern_record_shape(shape_spec);
+        let shape = self.instruction(Instruction::RawU64(u64::from(shape_id)));
+        if values.len() <= 4 {
+            let mut args = Vec::with_capacity(values.len() + 1);
+            args.push(shape);
+            for (v, is_f64) in values {
+                if is_f64 {
+                    let raw = self.instruction(Instruction::UnboxF64(v));
+                    let bits = self.instruction(Instruction::BitcastF64ToU64(raw));
+                    args.push(bits);
+                } else {
+                    args.push(v);
+                }
+            }
+            let sym = match args.len() - 1 {
+                0 => "lrt_record0",
+                1 => "lrt_record1",
+                2 => "lrt_record2",
+                3 => "lrt_record3",
+                _ => "lrt_record4",
+            };
+            return self.runtime(sym, args);
+        }
+        let len = self.instruction(Instruction::RawU64(values.len() as u64));
+        let record = self.runtime("lrt_record_new", vec![shape, len]);
+        for (i, (val, is_f64)) in values.into_iter().enumerate() {
+            let idx = self.instruction(Instruction::RawU64(i as u64));
+            if is_f64 {
+                let raw = self.instruction(Instruction::UnboxF64(val));
+                self.runtime("lrt_record_set_f64", vec![record, idx, raw]);
+            } else {
+                self.runtime("lrt_record_set", vec![record, idx, val]);
+            }
+        }
+        record
+    }
+
+    pub(super) fn record_field_info(&self, ty: Option<&Ty>, field: &str) -> Option<(usize, bool)> {
         let mut concrete = self.concrete(ty?).erased_base();
         while let Ty::Draft(inner) = concrete {
             concrete = *inner;
@@ -564,7 +635,11 @@ impl<'a> Builder<'_, 'a> {
         let Ty::Record(fields, false) = concrete else {
             return None;
         };
-        fields.keys().position(|k| k == field)
+        let (idx, (_, member)) = fields
+            .iter()
+            .enumerate()
+            .find(|(_, (k, _))| k.as_str() == field)?;
+        Some((idx, member.ty.erased_base() == Ty::F64))
     }
 
     pub(super) fn constant(&mut self, value: &Value, span: Span) -> Result<Register> {
@@ -572,10 +647,25 @@ impl<'a> Builder<'_, 'a> {
             Value::Unit => self.unit(),
             Value::Bool(value) => self.boolean(*value),
             Value::Int(value) => self.integer(&value.to_string()),
-            Value::F64(bits) => self.instruction(Instruction::Float(*bits)),
+            Value::F64(bits) => {
+                let raw = self.instruction(Instruction::FloatConst(*bits));
+                self.instruction(Instruction::BoxF64(raw))
+            }
             Value::Str(text) => self.string(text),
             Value::Bytes(bytes) => {
                 self.instruction(Instruction::Bytes(bytes.clone().into_boxed_slice()))
+            }
+            Value::Array(items)
+                if self.is_f64_array_ty(self.global.typed.types.get(&span))
+                    || (!items.is_empty() && items.iter().all(|v| matches!(v, Value::F64(_)))) =>
+            {
+                let array = self.runtime("lrt_f64_array", Vec::new());
+                for item in items {
+                    let item = self.constant(item, span)?;
+                    let raw = self.instruction(Instruction::UnboxF64(item));
+                    self.runtime("lrt_f64_array_push", vec![array, raw]);
+                }
+                array
             }
             Value::Array(items) | Value::Tuple(items) => {
                 let symbol = if matches!(value, Value::Array(_)) {
@@ -592,11 +682,15 @@ impl<'a> Builder<'_, 'a> {
             }
             Value::Record(fields) => {
                 let mut provided = BTreeMap::new();
+                let mut f64_fields = BTreeSet::new();
                 for (key, item) in fields {
+                    if matches!(item, Value::F64(_)) {
+                        f64_fields.insert(key.clone());
+                    }
                     let item = self.constant(item, span)?;
                     provided.insert(key.clone(), item);
                 }
-                self.build_record(provided)
+                self.build_record(provided, &f64_fields)
             }
             Value::Map(fields) => {
                 let map = self.runtime("lrt_map", Vec::new());

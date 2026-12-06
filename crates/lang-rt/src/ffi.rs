@@ -7,7 +7,7 @@ use std::io::Write as _;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive as _, ToPrimitive as _};
 
-use crate::{Object, RtMap, RtStr, Runtime, Value, draft::DraftSlot, text};
+use crate::{Object, RtMap, RtStr, Runtime, Value, draft::DraftSlot, gc::FieldKind, text};
 
 macro_rules! runtime_functions {
     ($(fn $name:ident($ctx:ident $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)? $body:block)*) => {
@@ -68,6 +68,30 @@ runtime_functions! {
         else { rt.raise("invalid native integer literal"); Value::UNIT }
     }
     fn lrt_f64_literal(rt, bits: u64) -> Value { rt.gc.alloc(Object::F64(bits)) }
+    fn lrt_f64_unbox(rt, value: Value) -> f64 {
+        match rt.gc.object(value) {
+            Some(Object::F64(bits)) => f64::from_bits(*bits),
+            _ => {
+                rt.raise("expected f64");
+                0.0
+            }
+        }
+    }
+    fn lrt_to_f64_raw(rt, value: Value) -> f64 {
+        if let Some(number) = rt.gc.integer(value) {
+            number.to_f64().unwrap_or_else(|| {
+                if number.is_negative() {
+                    f64::NEG_INFINITY
+                } else {
+                    f64::INFINITY
+                }
+            })
+        } else {
+            rt.raise("expected int");
+            0.0
+        }
+    }
+    fn lrt_f64_rem_raw(_rt, a: f64, b: f64) -> f64 { a % b }
     fn lrt_string(rt, data: *const u8, len: usize) -> Value {
         // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
         let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
@@ -209,6 +233,7 @@ runtime_functions! {
             Some(Object::Str(s)) => s.scalar_len(),
             Some(Object::Bytes(bytes)) => bytes.len(),
             Some(Object::Array(items) | Object::Tuple(items)) => items.len(),
+            Some(Object::FloatArray(items)) => items.len(),
             Some(Object::Map(map)) => map.len(),
             _ => { rt.raise("len requires a collection, bytes, or str"); return Value::UNIT; }
         };
@@ -330,17 +355,166 @@ runtime_functions! {
         // SAFETY: generated startup passes a rodata symbol alive for the program lifetime.
         let data = unsafe { raw_bytes(data, len) };
         if let Ok(shape_id) = u32::try_from(id) {
-            let fields = if data.is_empty() {
-                Vec::new()
-            } else {
-                data.split(|&b| b == 0)
-                    .map(|part| std::str::from_utf8(part).unwrap_or("").to_owned())
-                    .collect()
-            };
-            rt.gc.register_record_shape(shape_id, fields);
+            let mut names = Vec::new();
+            let mut kinds = Vec::new();
+            if !data.is_empty() {
+                for part in data.split(|&b| b == 0) {
+                    if let Some((&tag, rest)) = part.split_first() {
+                        kinds.push(if tag == b'F' {
+                            FieldKind::RawF64
+                        } else {
+                            FieldKind::GcValue
+                        });
+                        names.push(std::str::from_utf8(rest).unwrap_or("").to_owned());
+                    }
+                }
+            }
+            rt.gc.register_record_shape(shape_id, names, kinds);
         }
     }
     fn lrt_array(rt) -> Value { rt.gc.alloc(Object::Array(Vec::new())) }
+    fn lrt_f64_array(rt) -> Value { rt.gc.alloc(Object::FloatArray(Vec::new())) }
+    fn lrt_f64_array_push(rt, target: Value, val: f64) -> Value {
+        let target = if rt.gc.draft_nodes.is_empty() {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        match rt.gc.object_mut(target) {
+            Some(Object::FloatArray(values)) => values.push(val),
+            Some(Object::Array(_)) => {
+                let boxed = rt.gc.alloc(Object::F64(val.to_bits()));
+                if let Some(Object::Array(values)) = rt.gc.object_mut(target) {
+                    values.push(boxed);
+                }
+            }
+            _ => rt.raise("f64 array push requires an array"),
+        }
+        Value::UNIT
+    }
+    fn lrt_f64_array_get(rt, target: Value, key: Value) -> f64 {
+        let target = if rt.gc.draft_nodes.is_empty() {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        let index = key
+            .small_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+        let Some(idx) = index else {
+            rt.raise("index out of bounds");
+            return 0.0;
+        };
+        match rt.gc.object(target) {
+            Some(Object::FloatArray(values)) => {
+                if let Some(&val) = values.get(idx) {
+                    return val;
+                }
+                rt.raise("index out of bounds");
+                0.0
+            }
+            Some(Object::Array(values)) => {
+                if let Some(&val) = values.get(idx)
+                    && let Some(Object::F64(bits)) = rt.gc.object(val)
+                {
+                    return f64::from_bits(*bits);
+                }
+                rt.raise("index out of bounds");
+                0.0
+            }
+            _ => {
+                rt.raise("expected array");
+                0.0
+            }
+        }
+    }
+    fn lrt_f64_array_set(rt, target: Value, key: Value, val: f64) -> Value {
+        let target = if rt.gc.draft_nodes.is_empty() {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        let index = key
+            .small_int()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+        let Some(idx) = index else {
+            rt.raise("index out of bounds");
+            return Value::UNIT;
+        };
+        match rt.gc.object_mut(target) {
+            Some(Object::FloatArray(values)) => {
+                if let Some(slot) = values.get_mut(idx) {
+                    *slot = val;
+                } else {
+                    rt.raise("index out of bounds");
+                }
+            }
+            Some(Object::Array(_)) => {
+                let boxed = rt.gc.alloc(Object::F64(val.to_bits()));
+                if let Some(Object::Array(values)) = rt.gc.object_mut(target) {
+                    if let Some(slot) = values.get_mut(idx) {
+                        *slot = boxed;
+                    } else {
+                        rt.raise("index out of bounds");
+                    }
+                }
+            }
+            _ => rt.raise("expected array"),
+        }
+        Value::UNIT
+    }
+    fn lrt_record_get_f64(rt, target: Value, idx: u64) -> f64 {
+        let idx = usize::try_from(idx).unwrap_or(usize::MAX);
+        let target = if rt.gc.draft_nodes.is_empty() {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        let Some(Object::Record { shape, fields }) = rt.gc.object(target) else {
+            rt.raise("expected record");
+            return 0.0;
+        };
+        let Some(&value) = fields.get(idx) else {
+            rt.raise("record field index out of bounds");
+            return 0.0;
+        };
+        if rt.gc.record_field_kind(*shape, idx) == FieldKind::RawF64 {
+            f64::from_bits(value.0)
+        } else if let Some(Object::F64(bits)) = rt.gc.object(value) {
+            f64::from_bits(*bits)
+        } else {
+            rt.raise("expected f64 record field");
+            0.0
+        }
+    }
+    fn lrt_record_set_f64(rt, target: Value, idx: u64, val: f64) -> Value {
+        let idx = usize::try_from(idx).unwrap_or(usize::MAX);
+        let target = if rt.gc.draft_nodes.is_empty() {
+            target
+        } else {
+            rt.gc.draft_read(target).unwrap_or(target)
+        };
+        let Some(Object::Record { shape, .. }) = rt.gc.object(target) else {
+            rt.raise("expected record");
+            return Value::UNIT;
+        };
+        let is_raw = rt.gc.record_field_kind(*shape, idx) == FieldKind::RawF64;
+        let stored = if is_raw {
+            Value(val.to_bits())
+        } else {
+            rt.gc.alloc(Object::F64(val.to_bits()))
+        };
+        if let Some(Object::Record { fields, .. }) = rt.gc.object_mut(target) {
+            if let Some(slot) = fields.get_mut(idx) {
+                *slot = stored;
+            } else {
+                rt.raise("record field index out of bounds");
+            }
+        }
+        Value::UNIT
+    }
     fn lrt_tuple(rt) -> Value { rt.gc.alloc(Object::Tuple(Vec::new())) }
     fn lrt_record0(rt, shape: u64) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
@@ -375,14 +549,18 @@ runtime_functions! {
         } else {
             target
         };
-        let Some(Object::Record { fields, .. }) = rt.gc.object(target) else {
+        let Some(Object::Record { shape, fields }) = rt.gc.object(target) else {
             rt.raise("expected record");
             return Value::UNIT;
         };
+        let shape = *shape;
         let Some(&value) = fields.get(idx) else {
             rt.raise("record field index out of bounds");
             return Value::UNIT;
         };
+        if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
+            return rt.gc.alloc(Object::F64(value.0));
+        }
         if !has_drafts {
             return value;
         }
@@ -405,10 +583,24 @@ runtime_functions! {
         } else {
             value
         };
+        let Some(Object::Record { shape, .. }) = rt.gc.object(target) else {
+            rt.raise("expected record");
+            return Value::UNIT;
+        };
+        let shape = *shape;
+        let stored = if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
+            let Some(Object::F64(bits)) = rt.gc.object(value) else {
+                rt.raise("expected f64");
+                return Value::UNIT;
+            };
+            Value(*bits)
+        } else {
+            value
+        };
         match rt.gc.object_mut(target) {
             Some(Object::Record { fields, .. }) => {
                 if let Some(slot) = fields.get_mut(idx) {
-                    *slot = value;
+                    *slot = stored;
                 } else {
                     rt.raise("record field index out of bounds");
                 }
@@ -422,6 +614,10 @@ runtime_functions! {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let item = match rt.gc.object_mut(target) {
             Some(Object::Array(values)) => values.pop(),
+            Some(Object::FloatArray(values)) => {
+                let popped = values.pop();
+                popped.map(|f| rt.gc.alloc(Object::F64(f.to_bits())))
+            }
             _ => return rt.checked(Err("Array::pop requires an array")),
         };
         text::option(&mut rt.gc, item)
@@ -439,7 +635,10 @@ runtime_functions! {
             Some(Object::Array(values)) if i < values.len() && j < values.len() => {
                 values.swap(i, j);
             }
-            Some(Object::Array(_)) => rt.raise("index out of bounds"),
+            Some(Object::FloatArray(values)) if i < values.len() && j < values.len() => {
+                values.swap(i, j);
+            }
+            Some(Object::Array(_) | Object::FloatArray(_)) => rt.raise("index out of bounds"),
             _ => rt.raise("Array::swap requires an array"),
         }
         Value::UNIT
@@ -452,7 +651,11 @@ runtime_functions! {
         };
         match rt.gc.object_mut(target) {
             Some(Object::Array(values)) if index < values.len() => values.remove(index),
-            Some(Object::Array(_)) => {
+            Some(Object::FloatArray(values)) if index < values.len() => {
+                let f = values.remove(index);
+                rt.gc.alloc(Object::F64(f.to_bits()))
+            }
+            Some(Object::Array(_) | Object::FloatArray(_)) => {
                 rt.raise("index out of bounds");
                 Value::UNIT
             }
@@ -621,6 +824,17 @@ runtime_functions! {
         } else {
             value
         };
+        if matches!(rt.gc.object(target), Some(Object::FloatArray(_))) {
+            let Some(Object::F64(bits)) = rt.gc.object(value) else {
+                rt.raise("expected f64");
+                return Value::UNIT;
+            };
+            let f = f64::from_bits(*bits);
+            if let Some(Object::FloatArray(values)) = rt.gc.object_mut(target) {
+                values.push(f);
+            }
+            return Value::UNIT;
+        }
         match rt.gc.object_mut(target) {
             Some(Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. }) => values.push(value),
             _ => rt.raise("append destination is not a sequence"),
@@ -842,6 +1056,24 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
         value
     };
     match rt.gc.object(target) {
+        Some(Object::FloatArray(_)) => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+            let Some(Object::F64(bits)) = rt.gc.object(value) else {
+                rt.raise("expected f64");
+                return Value::UNIT;
+            };
+            let f = f64::from_bits(*bits);
+            if let Some(Object::FloatArray(items)) = rt.gc.object_mut(target) {
+                if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
+                    *slot = f;
+                } else {
+                    rt.raise("index out of bounds");
+                }
+            }
+        }
         Some(
             Object::Array(_)
             | Object::Tuple(_)
@@ -902,12 +1134,24 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
     let (slot, value) = match rt.gc.object(target)? {
         Object::Record { shape, fields } => {
             let key_str = borrow_str(rt, key)?;
-            let idx = rt.gc.record_field_index(*shape, key_str)?;
+            let shape = *shape;
+            let idx = rt.gc.record_field_index(shape, key_str)?;
             let value = fields.get(idx).copied()?;
+            if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
+                return Some(rt.gc.alloc(Object::F64(value.0)));
+            }
             if !has_drafts {
                 return Some(value);
             }
             (DraftSlot::RecordSlot(idx), value)
+        }
+        Object::FloatArray(values) => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            let f = *values.get(index)?;
+            return Some(rt.gc.alloc(Object::F64(f.to_bits())));
         }
         Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. } => {
             let index = key
@@ -1006,6 +1250,7 @@ fn slice(
         Object::Str(text) => text.scalar_len(),
         Object::Bytes(bytes) => bytes.len(),
         Object::Array(items) => items.len(),
+        Object::FloatArray(items) => items.len(),
         _ => return None,
     };
     let start = if start == Value::UNIT {
@@ -1034,6 +1279,7 @@ fn slice(
             }
             Object::Array(values)
         }
+        Object::FloatArray(items) => Object::FloatArray(items.get(start..end)?.to_vec()),
         Object::Bytes(bytes) => {
             Object::Bytes(std::borrow::Cow::Owned(bytes.get(start..end)?.to_vec()))
         }

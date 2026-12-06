@@ -1,12 +1,19 @@
 use std::collections::BTreeMap;
 
 use cranelift_codegen::{
-    ir::{self, BlockArg, InstBuilder as _, Value, condcodes::IntCC, types},
+    ir::{
+        self, BlockArg, InstBuilder as _, Value,
+        condcodes::{FloatCC, IntCC},
+        types,
+    },
     verify_function,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataDescription, FuncId, Module};
-use lang_mir::{BlockId, Instruction, IntBinOp, IntUnaryOp, Target, Terminator};
+use lang_mir::{
+    BlockId, FloatBinOp, FloatCmpOp, FloatUnaryOp, Instruction, IntBinOp, IntUnaryOp, MirTy,
+    Target, Terminator,
+};
 
 use super::{
     MirToClifTranslator, Result, TAG_FALSE, TAG_TRUE, TAG_UNIT,
@@ -69,7 +76,12 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         .copied()
                         .ok_or_else(|| diagnostic("entry argument count"))?
                 } else {
-                    builder.append_block_param(labels(id)?, types::I64)
+                    let param_ty = if function.reg_types.get(register.0) == Some(&MirTy::RawF64) {
+                        types::F64
+                    } else {
+                        types::I64
+                    };
+                    builder.append_block_param(labels(id)?, param_ty)
                 };
                 registers.insert(register, value);
             }
@@ -167,6 +179,83 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         let out = builder.ins().select(cond, t_val, f_val);
                         registers.insert(*result, out);
                     }
+                    Instruction::FloatConst(bits) => {
+                        let val = builder.ins().f64const(f64::from_bits(*bits));
+                        registers.insert(*result, val);
+                    }
+                    Instruction::BoxF64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let bits = builder
+                            .ins()
+                            .bitcast(types::I64, ir::MemFlagsData::new(), v);
+                        let boxed = self.handle(&mut builder, "lrt_f64_literal", &[rt, bits])?;
+                        registers.insert(*result, boxed);
+                        store_root(&mut builder, root_frame, &root_layout, *result, boxed);
+                    }
+                    Instruction::UnboxF64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let raw = self
+                            .native_typed(
+                                &mut builder,
+                                "lrt_f64_unbox",
+                                &[types::I64, types::I64],
+                                &[rt, v],
+                                Some(types::F64),
+                            )?
+                            .ok_or_else(|| diagnostic("lrt_f64_unbox must return f64"))?;
+                        registers.insert(*result, raw);
+                    }
+                    Instruction::BitcastF64ToU64(value) => {
+                        let v = reg(&registers, *value)?;
+                        let bits = builder
+                            .ins()
+                            .bitcast(types::I64, ir::MemFlagsData::new(), v);
+                        registers.insert(*result, bits);
+                    }
+                    Instruction::FloatBinOp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let out = match op {
+                            FloatBinOp::Add => builder.ins().fadd(a, b),
+                            FloatBinOp::Sub => builder.ins().fsub(a, b),
+                            FloatBinOp::Mul => builder.ins().fmul(a, b),
+                            FloatBinOp::Div => builder.ins().fdiv(a, b),
+                        };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::FloatCmp { op, left, right } => {
+                        let a = reg(&registers, *left)?;
+                        let b = reg(&registers, *right)?;
+                        let cc = match op {
+                            FloatCmpOp::Eq => FloatCC::Equal,
+                            FloatCmpOp::Ne => FloatCC::NotEqual,
+                            FloatCmpOp::Lt => FloatCC::LessThan,
+                            FloatCmpOp::Le => FloatCC::LessThanOrEqual,
+                            FloatCmpOp::Gt => FloatCC::GreaterThan,
+                            FloatCmpOp::Ge => FloatCC::GreaterThanOrEqual,
+                        };
+                        let cond = builder.ins().fcmp(cc, a, b);
+                        let t_val = builder.ins().iconst(types::I64, TAG_TRUE);
+                        let f_val = builder.ins().iconst(types::I64, TAG_FALSE);
+                        let out = builder.ins().select(cond, t_val, f_val);
+                        registers.insert(*result, out);
+                    }
+                    Instruction::FloatUnaryOp { op, value } => {
+                        let a = reg(&registers, *value)?;
+                        let out = match op {
+                            FloatUnaryOp::Neg => builder.ins().fneg(a),
+                            FloatUnaryOp::Sqrt => builder.ins().sqrt(a),
+                            FloatUnaryOp::Floor => builder.ins().floor(a),
+                            FloatUnaryOp::Ceil => builder.ins().ceil(a),
+                            FloatUnaryOp::Trunc => builder.ins().trunc(a),
+                        };
+                        registers.insert(*result, out);
+                    }
+                    Instruction::IntToF64(value) => {
+                        let a = reg(&registers, *value)?;
+                        let out = self.emit_int_to_f64(&mut builder, rt, a)?;
+                        registers.insert(*result, out);
+                    }
                     _ => {
                         let value = self.instruction(&mut builder, rt, instruction)?;
                         registers.insert(*result, value);
@@ -230,7 +319,71 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         }
                         Target::Runtime(name) => {
                             let args = std::iter::once(rt).chain(args).collect::<Vec<_>>();
-                            self.handle(&mut builder, name, &args)?
+                            match *name {
+                                "lrt_f64_rem_raw" => self
+                                    .native_typed(
+                                        &mut builder,
+                                        name,
+                                        &[types::I64, types::F64, types::F64],
+                                        &args,
+                                        Some(types::F64),
+                                    )?
+                                    .ok_or_else(|| diagnostic("lrt_f64_rem_raw missing return"))?,
+                                "lrt_f64_array_push" => self
+                                    .native_typed(
+                                        &mut builder,
+                                        name,
+                                        &[types::I64, types::I64, types::F64],
+                                        &args,
+                                        Some(types::I64),
+                                    )?
+                                    .ok_or_else(|| {
+                                        diagnostic("lrt_f64_array_push missing return")
+                                    })?,
+                                "lrt_f64_array_get" => {
+                                    self.native_typed(
+                                        &mut builder,
+                                        name,
+                                        &[types::I64, types::I64, types::I64],
+                                        &args,
+                                        Some(types::F64),
+                                    )?
+                                    .ok_or_else(|| diagnostic("lrt_f64_array_get missing return"))?
+                                }
+                                "lrt_f64_array_set" => {
+                                    self.native_typed(
+                                        &mut builder,
+                                        name,
+                                        &[types::I64, types::I64, types::I64, types::F64],
+                                        &args,
+                                        Some(types::I64),
+                                    )?
+                                    .ok_or_else(|| diagnostic("lrt_f64_array_set missing return"))?
+                                }
+                                "lrt_record_get_f64" => self
+                                    .native_typed(
+                                        &mut builder,
+                                        name,
+                                        &[types::I64, types::I64, types::I64],
+                                        &args,
+                                        Some(types::F64),
+                                    )?
+                                    .ok_or_else(|| {
+                                        diagnostic("lrt_record_get_f64 missing return")
+                                    })?,
+                                "lrt_record_set_f64" => self
+                                    .native_typed(
+                                        &mut builder,
+                                        name,
+                                        &[types::I64, types::I64, types::I64, types::F64],
+                                        &args,
+                                        Some(types::I64),
+                                    )?
+                                    .ok_or_else(|| {
+                                        diagnostic("lrt_record_set_f64 missing return")
+                                    })?,
+                                _ => self.handle(&mut builder, name, &args)?,
+                            }
                         }
                         Target::Draft(operation) => {
                             let args = std::iter::once(rt).chain(args).collect::<Vec<_>>();
@@ -465,6 +618,52 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .ok_or_else(|| diagnostic("missing merge param for IntUnaryOp"))
     }
 
+    fn emit_int_to_f64(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        a: Value,
+    ) -> Result<Value> {
+        let one = builder.ins().iconst(types::I64, 1);
+        let is_small = builder.ins().band(a, one);
+
+        let fast_block = builder.create_block();
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::F64);
+        builder.set_cold_block(slow_block);
+
+        builder
+            .ins()
+            .brif(is_small, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let untagged = builder.ins().sshr(a, one);
+        let fast = builder.ins().fcvt_from_sint(types::F64, untagged);
+        builder.ins().jump(merge_block, &[BlockArg::Value(fast)]);
+
+        builder.switch_to_block(slow_block);
+        let fallback = self
+            .native_typed(
+                builder,
+                "lrt_to_f64_raw",
+                &[types::I64, types::I64],
+                &[rt, a],
+                Some(types::F64),
+            )?
+            .ok_or_else(|| diagnostic("lrt_to_f64_raw must return f64"))?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fallback)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for IntToF64"))
+    }
+
     fn instruction(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -478,7 +677,15 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
             | Instruction::BoolNot(_)
-            | Instruction::EqConst { .. } => Err(diagnostic("missing native incoming parameter")),
+            | Instruction::EqConst { .. }
+            | Instruction::FloatConst(_)
+            | Instruction::BoxF64(_)
+            | Instruction::UnboxF64(_)
+            | Instruction::BitcastF64ToU64(_)
+            | Instruction::FloatBinOp { .. }
+            | Instruction::FloatCmp { .. }
+            | Instruction::FloatUnaryOp { .. }
+            | Instruction::IntToF64(_) => Err(diagnostic("missing native incoming parameter")),
             Instruction::ConstSmallInt(number) => {
                 let tagged = (u64::from_ne_bytes(number.to_ne_bytes()) << 1) | 1;
                 Ok(builder

@@ -367,6 +367,18 @@ fn hash_bytes(tag: u64, bytes: &[u8]) -> u64 {
 const BISIM_MAX_DEPTH: usize = 8;
 const DEPTH_SENTINEL: u64 = 0x9e37_79b9_7f4a_7c15;
 
+fn hash_f64_bits(bits: u64) -> u64 {
+    let f = f64::from_bits(bits);
+    let canonical = if f == 0.0 {
+        0.0_f64.to_bits()
+    } else if f.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        bits
+    };
+    mix64(0x1020_u64 ^ canonical)
+}
+
 impl GcRuntime {
     /// Bisimulation-invariant structural hash (`equal(a, b) => bisim_hash(a) == bisim_hash(b)`).
     ///
@@ -405,23 +417,25 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(Object::F64(bits)) => {
-                let f = f64::from_bits(*bits);
-                let canonical = if f == 0.0 {
-                    0.0_f64.to_bits()
-                } else if f.is_nan() {
-                    f64::NAN.to_bits()
-                } else {
-                    *bits
-                };
-                mix64(0x1020_u64 ^ canonical)
-            }
+            Some(Object::F64(bits)) => hash_f64_bits(*bits),
             Some(Object::Str(s)) => hash_bytes(0x1030, s.as_bytes()),
             Some(Object::Bytes(b)) => hash_bytes(0x1040, b),
             Some(Object::Array(items)) => {
                 let mut h = mix64(0x2001_u64 ^ (items.len() as u64));
                 for &item in items {
                     h = mix64(h.wrapping_add(self.bisim_hash_depth(item, depth - 1)));
+                }
+                h
+            }
+            Some(Object::FloatArray(items)) => {
+                let mut h = mix64(0x2001_u64 ^ (items.len() as u64));
+                for &item in items {
+                    let elem_h = if depth <= 1 {
+                        DEPTH_SENTINEL
+                    } else {
+                        hash_f64_bits(item.to_bits())
+                    };
+                    h = mix64(h.wrapping_add(elem_h));
                 }
                 h
             }
@@ -449,9 +463,19 @@ impl GcRuntime {
                 h
             }
             Some(Object::Record { shape, fields }) => {
-                let mut h = mix64(0x2004_u64 ^ u64::from(*shape) ^ (fields.len() as u64));
-                for &val in fields {
-                    h = mix64(h.wrapping_add(self.bisim_hash_depth(val, depth - 1)));
+                let mut h = mix64(0x2004_u64 ^ (fields.len() as u64));
+                for (idx, &val) in fields.iter().enumerate() {
+                    let fh = if self.record_field_kind(*shape, idx) == crate::gc::FieldKind::RawF64
+                    {
+                        if depth <= 1 {
+                            DEPTH_SENTINEL
+                        } else {
+                            hash_f64_bits(val.0)
+                        }
+                    } else {
+                        self.bisim_hash_depth(val, depth - 1)
+                    };
+                    h = mix64(h.wrapping_add(fh));
                 }
                 h
             }

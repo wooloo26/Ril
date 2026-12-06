@@ -107,14 +107,20 @@ impl Builder<'_, '_> {
                 let pat_ty = self.global.typed.types.get(&node.span);
                 for item in fields.iter().filter(|item| item.pattern.is_some()) {
                     if let Some(pattern) = item.pattern {
-                        let field =
-                            if let Some(slot) = self.record_field_slot(pat_ty, &item.name.value) {
-                                let idx = self.instruction(Instruction::RawU64(slot as u64));
-                                self.runtime("lrt_record_get", vec![value, idx])
+                        let field = if let Some((slot, is_f64)) =
+                            self.record_field_info(pat_ty, &item.name.value)
+                        {
+                            let idx = self.instruction(Instruction::RawU64(slot as u64));
+                            if is_f64 {
+                                let raw = self.runtime("lrt_record_get_f64", vec![value, idx]);
+                                self.instruction(Instruction::BoxF64(raw))
                             } else {
-                                let key = self.string(&item.name.value);
-                                self.runtime("lrt_load", vec![value, key])
-                            };
+                                self.runtime("lrt_record_get", vec![value, idx])
+                            }
+                        } else {
+                            let key = self.string(&item.name.value);
+                            self.runtime("lrt_load", vec![value, key])
+                        };
                         let next = self.block(0);
                         self.test_pattern(pattern, field, next, no)?;
                         self.current = Some(next);
@@ -314,10 +320,16 @@ impl Builder<'_, '_> {
             Pattern::Record { fields, .. } => {
                 let pat_ty = self.global.typed.types.get(&node.span);
                 for field in fields {
-                    let next = if let Some(slot) = self.record_field_slot(pat_ty, &field.name.value)
+                    let next = if let Some((slot, is_f64)) =
+                        self.record_field_info(pat_ty, &field.name.value)
                     {
                         let idx = self.instruction(Instruction::RawU64(slot as u64));
-                        self.runtime("lrt_record_get", vec![value, idx])
+                        if is_f64 {
+                            let raw = self.runtime("lrt_record_get_f64", vec![value, idx]);
+                            self.instruction(Instruction::BoxF64(raw))
+                        } else {
+                            self.runtime("lrt_record_get", vec![value, idx])
+                        }
                     } else {
                         let key = self.string(&field.name.value);
                         self.runtime("lrt_load", vec![value, key])

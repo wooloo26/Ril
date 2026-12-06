@@ -129,7 +129,13 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                         ));
                     }
                 }
-                Instruction::RawU64(_) => {
+                Instruction::RawU64(_)
+                | Instruction::FloatConst(_)
+                | Instruction::UnboxF64(_)
+                | Instruction::BitcastF64ToU64(_)
+                | Instruction::FloatBinOp { .. }
+                | Instruction::FloatUnaryOp { .. }
+                | Instruction::IntToF64(_) => {
                     if function
                         .reg_types
                         .get(dst.0)
@@ -137,7 +143,7 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                     {
                         return Err(err(
                             function,
-                            format!("RawU64 register {:?} must not be GC-managed", dst),
+                            format!("unboxed register {:?} must not be GC-managed", dst),
                         ));
                     }
                 }
@@ -150,6 +156,50 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                             "stack slot {slot} out of range (max {})",
                             function.stack_slots
                         ),
+                    ));
+                }
+                _ => {}
+            }
+            let is_raw_f64 = |r: Register| function.reg_types.get(r.0) == Some(&MirTy::RawF64);
+            match inst {
+                Instruction::FloatConst(_)
+                | Instruction::UnboxF64(_)
+                | Instruction::FloatBinOp { .. }
+                | Instruction::FloatUnaryOp { .. }
+                | Instruction::IntToF64(_)
+                    if !is_raw_f64(*dst) =>
+                {
+                    return Err(err(
+                        function,
+                        format!("float instruction dst {:?} must be MirTy::RawF64", dst),
+                    ));
+                }
+                Instruction::BoxF64(r)
+                | Instruction::BitcastF64ToU64(r)
+                | Instruction::FloatUnaryOp { value: r, .. }
+                    if !is_raw_f64(*r) =>
+                {
+                    return Err(err(
+                        function,
+                        format!("float op operand {:?} must be MirTy::RawF64", r),
+                    ));
+                }
+                Instruction::FloatBinOp { left, right, .. }
+                | Instruction::FloatCmp { left, right, .. }
+                    if !is_raw_f64(*left) || !is_raw_f64(*right) =>
+                {
+                    return Err(err(
+                        function,
+                        format!(
+                            "float binary operands {:?}, {:?} must be MirTy::RawF64",
+                            left, right
+                        ),
+                    ));
+                }
+                Instruction::StackStore { value, .. } if is_raw_f64(*value) => {
+                    return Err(err(
+                        function,
+                        format!("StackStore value {:?} must not be MirTy::RawF64", value),
                     ));
                 }
                 _ => {}
@@ -170,7 +220,15 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
         if let Some(term) = &block.terminator {
             match term {
                 Terminator::Unreachable => {}
-                Terminator::Return(r) => check_reg(*r)?,
+                Terminator::Return(r) => {
+                    check_reg(*r)?;
+                    if function.reg_types.get(r.0) == Some(&MirTy::RawF64) {
+                        return Err(err(
+                            function,
+                            format!("Return value {:?} must not be MirTy::RawF64", r),
+                        ));
+                    }
+                }
                 Terminator::Branch { condition, yes, no } => {
                     check_reg(*condition)?;
                     for &target in &[yes, no] {
@@ -200,8 +258,19 @@ fn verify_function(function: &Function, function_count: usize) -> Result<(), Dia
                             ),
                         ));
                     }
-                    for &arg in args {
+                    for (&arg, &param) in args.iter().zip(&target_block.params) {
                         check_reg(arg)?;
+                        let arg_f64 = function.reg_types.get(arg.0) == Some(&MirTy::RawF64);
+                        let param_f64 = function.reg_types.get(param.0) == Some(&MirTy::RawF64);
+                        if arg_f64 != param_f64 {
+                            return Err(err(
+                                function,
+                                format!(
+                                    "jump arg {:?} (RawF64={arg_f64}) mismatches param {:?} (RawF64={param_f64})",
+                                    arg, param
+                                ),
+                            ));
+                        }
                     }
                 }
                 Terminator::Invoke {

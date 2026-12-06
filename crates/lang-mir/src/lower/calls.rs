@@ -33,7 +33,13 @@ impl Builder<'_, '_> {
                         provided.insert(field.name.value.clone(), value);
                     }
                     self.defaults(path, &mut provided)?;
-                    return Ok(self.build_record(provided));
+                    let f64_fields = self.record_f64_fields(
+                        self.global
+                            .typed
+                            .types
+                            .get(&self.ast().expr(arg.value).span),
+                    );
+                    return Ok(self.build_record(provided, &f64_fields));
                 }
                 self.expr(arg.value)
             }

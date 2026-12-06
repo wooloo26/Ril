@@ -6,7 +6,7 @@ use lang_syntax::syntax::{Argument, Expr, ExprId};
 use lang_ty::Value;
 
 use super::{Builder, Result};
-use crate::{DraftOp, Register, Target, Terminator};
+use crate::{DraftOp, FloatUnaryOp, Instruction, Register, Target, Terminator};
 
 impl Builder<'_, '_> {
     pub(super) fn primitive(
@@ -93,6 +93,53 @@ impl Builder<'_, '_> {
         let Some(symbol) = self.global.typed.hir.runtime_symbol(id) else {
             return Err(self.unsupported(span, &format!("primitive {name}")));
         };
+        match (symbol, values.as_slice()) {
+            ("lrt_math_sqrt", [x]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let res = self.instruction(Instruction::FloatUnaryOp {
+                    op: FloatUnaryOp::Sqrt,
+                    value: raw,
+                });
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
+            ("lrt_math_floor", [x]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let res = self.instruction(Instruction::FloatUnaryOp {
+                    op: FloatUnaryOp::Floor,
+                    value: raw,
+                });
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
+            ("lrt_math_ceil", [x]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let res = self.instruction(Instruction::FloatUnaryOp {
+                    op: FloatUnaryOp::Ceil,
+                    value: raw,
+                });
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
+            ("lrt_math_trunc", [x]) => {
+                let raw = self.instruction(Instruction::UnboxF64(*x));
+                let res = self.instruction(Instruction::FloatUnaryOp {
+                    op: FloatUnaryOp::Trunc,
+                    value: raw,
+                });
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
+            ("lrt_to_f64", [x]) => {
+                let res = self.instruction(Instruction::IntToF64(*x));
+                return Ok(self.instruction(Instruction::BoxF64(res)));
+            }
+            ("lrt_append", [arr, item])
+                if args
+                    .first()
+                    .is_some_and(|a| self.is_f64_array_expr(a.value)) =>
+            {
+                let raw = self.instruction(Instruction::UnboxF64(*item));
+                return Ok(self.runtime("lrt_f64_array_push", vec![*arr, raw]));
+            }
+            _ => {}
+        }
         Ok(self.runtime(symbol, values))
     }
 

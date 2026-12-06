@@ -27,6 +27,19 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         signature
     }
 
+    pub(super) fn signature_typed(
+        &self,
+        params: &[ir::Type],
+        output: Option<ir::Type>,
+    ) -> ir::Signature {
+        let mut signature = self.module.make_signature();
+        signature
+            .params
+            .extend(params.iter().copied().map(AbiParam::new));
+        signature.returns.extend(output.map(AbiParam::new));
+        signature
+    }
+
     pub(super) fn import(
         &mut self,
         name: &str,
@@ -37,6 +50,22 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         self.module
             .declare_function(name, Linkage::Import, &signature)
             .map_err(diagnostic)
+    }
+
+    pub(super) fn native_typed(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        name: &str,
+        param_types: &[ir::Type],
+        params: &[Value],
+        result: Option<ir::Type>,
+    ) -> Result<Option<Value>> {
+        let signature = self.signature_typed(param_types, result);
+        let function = self
+            .module
+            .declare_function(name, Linkage::Import, &signature)
+            .map_err(diagnostic)?;
+        Ok(self.call(builder, function, params))
     }
 
     pub(super) fn call(
@@ -75,7 +104,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         &mut self,
         entry: FunctionId,
         tag_names: &[String],
-        record_shapes: &[Vec<String>],
+        record_shapes: &[Vec<(String, bool)>],
     ) -> Result<(FuncId, String)> {
         let mut context = self.module.make_context();
         context.func.signature = self.signature(0, Some(types::I32));
@@ -114,7 +143,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             )?;
         }
         for (idx, fields) in record_shapes.iter().enumerate() {
-            let encoded = fields.join("\0");
+            let encoded = fields
+                .iter()
+                .map(|(name, is_f64)| format!("{}{name}", if *is_f64 { 'F' } else { 'V' }))
+                .collect::<Vec<_>>()
+                .join("\0");
             let data = self
                 .module
                 .declare_anonymous_data(false, false)

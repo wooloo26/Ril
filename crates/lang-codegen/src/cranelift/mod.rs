@@ -181,7 +181,7 @@ pub struct JitTestSession {
     module: cranelift_jit::JITModule,
     functions: Vec<FuncId>,
     tag_names: Vec<String>,
-    record_shapes: Vec<Vec<String>>,
+    record_shapes: Vec<Vec<(String, bool)>>,
 }
 
 #[cfg(feature = "native-runtime")]
