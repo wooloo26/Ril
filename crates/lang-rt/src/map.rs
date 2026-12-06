@@ -195,15 +195,68 @@ impl RtMap {
         if index >= self.entries.len() {
             return None;
         }
-        let (_, key, value) = self.entries.remove(index);
+        let is_last = index + 1 == self.entries.len();
+        let (hash, key, value) = if is_last {
+            self.entries.pop()?
+        } else {
+            self.entries.remove(index)
+        };
         if !self.table.is_empty() {
             if self.entries.len() <= 8 {
                 self.table.clear();
+            } else if is_last {
+                self.remove_last_bucket(hash, index);
             } else {
                 self.rehash();
             }
         }
         Some((key, value))
+    }
+
+    fn remove_last_bucket(&mut self, hash: u64, removed_idx: usize) {
+        let Ok(target_u32) = u32::try_from(removed_idx) else {
+            self.rehash();
+            return;
+        };
+        let mask = self.table.len() - 1;
+        let mut slot = (hash as usize) & mask;
+        loop {
+            let Some(&cell) = self.table.get(slot) else {
+                return;
+            };
+            if cell == EMPTY_BUCKET {
+                return;
+            }
+            if cell == target_u32 {
+                break;
+            }
+            slot = (slot + 1) & mask;
+        }
+        // Backward-shift deletion preserves linear-probing chains with zero tombstones.
+        let mut hole = slot;
+        let mut cur = (hole + 1) & mask;
+        while let Some(&entry_idx) = self.table.get(cur) {
+            if entry_idx == EMPTY_BUCKET {
+                if let Some(cell) = self.table.get_mut(hole) {
+                    *cell = EMPTY_BUCKET;
+                }
+                break;
+            }
+            let Some(&(entry_hash, _, _)) = self.entries.get(entry_idx as usize) else {
+                self.rehash();
+                return;
+            };
+            let natural = (entry_hash as usize) & mask;
+            let dist_cur = cur.wrapping_sub(natural) & mask;
+            let dist_hole = hole.wrapping_sub(natural) & mask;
+            if dist_hole < dist_cur {
+                if let Some(cell) = self.table.get_mut(hole) {
+                    *cell = entry_idx;
+                }
+                hole = cur;
+            }
+            cur = (cur + 1) & mask;
+        }
     }
 
     /// Removes all entries from the map.
@@ -294,8 +347,19 @@ const fn mix64(mut x: u64) -> u64 {
 
 fn hash_bytes(tag: u64, bytes: &[u8]) -> u64 {
     let mut h = mix64(tag ^ (bytes.len() as u64));
-    for &b in bytes {
-        h = mix64(h ^ u64::from(b));
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in &mut chunks {
+        if let Ok(arr) = <[u8; 8]>::try_from(chunk) {
+            h = mix64(h ^ u64::from_le_bytes(arr));
+        }
+    }
+    let rem = chunks.remainder();
+    if !rem.is_empty() {
+        let mut tail = 0u64;
+        for (i, &b) in rem.iter().enumerate() {
+            tail |= u64::from(b) << (i * 8);
+        }
+        h = mix64(h ^ tail);
     }
     h
 }
@@ -327,13 +391,16 @@ impl GcRuntime {
         }
         match self.object(value) {
             Some(Object::Int(big)) => {
-                let (sign, digits) = big.to_bytes_le();
-                let tag = match sign {
+                let tag: u64 = match big.sign() {
                     num_bigint::Sign::Minus => 0x1011,
                     num_bigint::Sign::NoSign => 0x1012,
                     num_bigint::Sign::Plus => 0x1013,
                 };
-                hash_bytes(tag, &digits)
+                let mut h = mix64(tag);
+                for limb in big.iter_u64_digits() {
+                    h = mix64(h ^ limb);
+                }
+                h
             }
             Some(Object::F64(bits)) => {
                 let f = f64::from_bits(*bits);

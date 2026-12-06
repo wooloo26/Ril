@@ -81,7 +81,8 @@ struct ContState {
 #[derive(Default)]
 pub(crate) struct State {
     handler_stack: Vec<HandlerFrame>,
-    saved_frames: Vec<Vec<HandlerFrame>>,
+    saved_frames_flat: Vec<HandlerFrame>,
+    saved_frame_counts: Vec<usize>,
     #[cfg_attr(miri, allow(dead_code))]
     next_id: u64,
     #[cfg(not(miri))]
@@ -91,6 +92,21 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn detach_from(&mut self, idx: usize) {
+        let count = self.handler_stack.len().saturating_sub(idx);
+        self.saved_frames_flat
+            .extend(self.handler_stack.drain(idx..));
+        self.saved_frame_counts.push(count);
+    }
+
+    fn restore_detached(&mut self) {
+        if let Some(count) = self.saved_frame_counts.pop() {
+            let start = self.saved_frames_flat.len().saturating_sub(count);
+            self.handler_stack
+                .extend(self.saved_frames_flat.drain(start..));
+        }
+    }
+
     #[cfg(not(miri))]
     fn fresh_id(&mut self) -> u64 {
         self.next_id += 1;
@@ -157,15 +173,12 @@ pub(crate) fn enter_fn_handler(rt: &mut Runtime, op: u64) -> Value {
         rt.raise("missing dynamic fn effect handler");
         return Value::UNIT;
     };
-    let detached = rt.ctl.handler_stack.split_off(idx);
-    rt.ctl.saved_frames.push(detached);
+    rt.ctl.detach_from(idx);
     handler
 }
 
 pub(crate) fn leave_fn_handler(rt: &mut Runtime) {
-    if let Some(restored) = rt.ctl.saved_frames.pop() {
-        rt.ctl.handler_stack.extend(restored);
-    }
+    rt.ctl.restore_detached();
 }
 
 fn decode_arms(rt: &Runtime, entries: Value) -> Option<Vec<HandlerEntry>> {
@@ -308,11 +321,14 @@ mod native {
     }
 
     fn stack_size() -> usize {
-        std::env::var("RIL_CTL_STACK")
-            .ok()
-            .and_then(|n| n.parse::<usize>().ok())
-            .unwrap_or(1024 * 1024)
-            .max(64 * 1024)
+        static CACHED: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(|| {
+            std::env::var("RIL_CTL_STACK")
+                .ok()
+                .and_then(|n| n.parse::<usize>().ok())
+                .unwrap_or(1024 * 1024)
+                .max(64 * 1024)
+        })
     }
 
     fn cleanup_finished(rt: &mut Runtime, cont: ContState) {
@@ -618,17 +634,14 @@ mod native {
                     // SAFETY: detach target frame and inner frames so arm runs against parent stack.
                     let rt = unsafe { ctx(raw) };
                     rt.gc.pin(args);
-                    let detached = rt.ctl.handler_stack.split_off(idx);
-                    rt.ctl.saved_frames.push(detached);
+                    rt.ctl.detach_from(idx);
                 }
                 // SAFETY: invoke tail-resumptive 2-arg adapter directly on current native stack.
                 let result = unsafe { invoke2(raw, arm_handler, args, Value::UNIT) };
                 {
                     // SAFETY: restore detached frames and unpin args.
                     let rt = unsafe { ctx(raw) };
-                    if let Some(restored) = rt.ctl.saved_frames.pop() {
-                        rt.ctl.handler_stack.extend(restored);
-                    }
+                    rt.ctl.restore_detached();
                     rt.gc.unpin(args);
                 }
                 return result;

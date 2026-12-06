@@ -41,15 +41,6 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         };
         let entry = labels(BlockId(0))?;
         builder.append_block_params_for_function_params(entry);
-        let stack_slots: Vec<_> = (0..function.stack_slots)
-            .map(|_| {
-                builder.create_sized_stack_slot(ir::StackSlotData::new(
-                    ir::StackSlotKind::ExplicitSlot,
-                    8,
-                    3,
-                ))
-            })
-            .collect();
         let root_layout = RootLayout::build(function, &order);
         let root_frame = if root_layout.total_slots > 0 {
             let bytes = u32::try_from(16 + root_layout.total_slots * 8).map_err(diagnostic)?;
@@ -109,9 +100,6 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         .ins()
                         .store(ir::MemFlagsData::trusted(), frame_addr, rt, 8);
                 }
-                for &slot in &stack_slots {
-                    builder.ins().stack_store(types::I64, zero, slot, 0);
-                }
             }
             for &parameter in &source.params {
                 let val = reg(&registers, parameter)?;
@@ -120,25 +108,21 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             for (result, instruction) in &source.instructions {
                 match instruction {
                     Instruction::StackLoad(slot) => {
-                        let clif_slot = *stack_slots
-                            .get(*slot)
-                            .ok_or_else(|| diagnostic("invalid MIR stack slot"))?;
+                        let frame = root_frame
+                            .ok_or_else(|| diagnostic("missing root frame for MIR stack slot"))?;
+                        let offset = root_layout.stack_offset(*slot)?;
                         let value = builder
                             .ins()
-                            .stack_load(types::I64, types::I64, clif_slot, 0);
+                            .stack_load(types::I64, types::I64, frame, offset);
                         registers.insert(*result, value);
                         store_root(&mut builder, root_frame, &root_layout, *result, value);
                     }
                     Instruction::StackStore { slot, value } => {
-                        let clif_slot = *stack_slots
-                            .get(*slot)
-                            .ok_or_else(|| diagnostic("invalid MIR stack slot"))?;
+                        let frame = root_frame
+                            .ok_or_else(|| diagnostic("missing root frame for MIR stack slot"))?;
+                        let offset = root_layout.stack_offset(*slot)?;
                         let value = reg(&registers, *value)?;
-                        builder.ins().stack_store(types::I64, value, clif_slot, 0);
-                        if let Some(frame) = root_frame {
-                            let offset = root_layout.stack_offset(*slot)?;
-                            builder.ins().stack_store(types::I64, value, frame, offset);
-                        }
+                        builder.ins().stack_store(types::I64, value, frame, offset);
                         let unit = builder.ins().iconst(types::I64, TAG_UNIT);
                         registers.insert(*result, unit);
                     }
@@ -269,9 +253,11 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     } else {
                         Vec::new()
                     };
+                    let unwind_block = labels(*unwind)?;
+                    builder.set_cold_block(unwind_block);
                     builder
                         .ins()
-                        .brif(flag, labels(*unwind)?, &[], labels(*normal)?, &args);
+                        .brif(flag, unwind_block, &[], labels(*normal)?, &args);
                 }
                 Terminator::Return(value) => {
                     let value = reg(&registers, *value)?;

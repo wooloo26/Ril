@@ -665,13 +665,14 @@ fn promote_pass(function: &mut Function) -> bool {
                             normal,
                             keep_result,
                         } => {
-                            rewrite_const(
-                                function,
-                                block,
-                                Instruction::Integer(count.to_string().into_bytes().into()),
-                                normal,
-                                keep_result,
-                            );
+                            let len_inst = i64::try_from(count)
+                                .ok()
+                                .filter(|&n| (-(1i64 << 62)..(1i64 << 62)).contains(&n))
+                                .map_or_else(
+                                    || Instruction::Integer(count.to_string().into_bytes().into()),
+                                    Instruction::ConstSmallInt,
+                                );
+                            rewrite_const(function, block, len_inst, normal, keep_result);
                         }
                         CandidateUse::IsTag {
                             block,

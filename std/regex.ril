@@ -438,8 +438,17 @@ pub fn is_match(re: Regex, text: str) -> bool {
     let n = len(data)
     let n_insts = len(insts)
     let mut visited = Array::repeat(0, n_insts)
+    let mut stack: []int = Array::repeat(0, n_insts + 4)
     var gen = 1
-    recur 0..=n as start_pos {
+    let max_start = if n_insts > 0 {
+        match insts[0] {
+            Inst::AnchorStart -> 0
+            _ -> n
+        }
+    } else {
+        n
+    }
+    recur 0..=max_start as start_pos {
         let init_cur: []int = {
             let mut init: []int = []
             add_state(0, start_pos, mut init)
@@ -471,36 +480,55 @@ pub fn is_match(re: Regex, text: str) -> bool {
     }
 -- lint: allow(may_diverge) -- visited[pc] == gen visits each instruction at most once per step
 where
-    fn add_state(start_pc: int, pos: int, mut list: []int) &up(mut visited, gen) -> () {
-        let mut stack: []int = [start_pc]
-        recur {
-            if let Some(pc) = Array::pop(mut stack) {
+    fn push_stack(val: int, sp: int) &up(mut stack) -> int {
+        if in(sp, 0..len(ref stack)) {
+            stack[sp] = val
+        } else {
+            Array::push(mut stack, val)
+        }
+        sp + 1
+    }
+
+    fn add_state(start_pc: int, pos: int, mut list: []int) &up(mut visited, mut stack, gen) -> () {
+        let init_sp = push_stack(start_pc, 0)
+        -- lint: allow(may_diverge) -- visited[pc] == gen visits each instruction at most once per step
+        recur init_sp as sp {
+            if sp > 0 && sp - 1 < len(ref stack) {
+                let next_sp = sp - 1
+                let pc = stack[next_sp]
                 if pc < 0 || pc >= len(insts) || pc >= len(ref visited) {
-                    recur()
+                    recur(next_sp)
                 }
                 if visited[pc] == gen {
-                    recur()
+                    recur(next_sp)
                 }
                 visited[pc] = gen
-                match insts[pc] {
-                    Inst::Jmp(target) -> Array::push(mut stack, target)
+                let updated_sp = match insts[pc] {
+                    Inst::Jmp(target) -> push_stack(target, next_sp)
                     Inst::Split(a, b) -> {
-                        Array::push(mut stack, b)
-                        Array::push(mut stack, a)
+                        let s1 = push_stack(b, next_sp)
+                        push_stack(a, s1)
                     }
                     Inst::AnchorStart -> {
                         if pos == 0 {
-                            Array::push(mut stack, pc + 1)
+                            push_stack(pc + 1, next_sp)
+                        } else {
+                            next_sp
                         }
                     }
                     Inst::AnchorEnd -> {
                         if pos == n {
-                            Array::push(mut stack, pc + 1)
+                            push_stack(pc + 1, next_sp)
+                        } else {
+                            next_sp
                         }
                     }
-                    _ -> Array::push(mut list, pc)
+                    _ -> {
+                        Array::push(mut list, pc)
+                        next_sp
+                    }
                 }
-                recur()
+                recur(updated_sp)
             }
         }
     }

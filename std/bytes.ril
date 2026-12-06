@@ -310,8 +310,10 @@ pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
 
 -- Consumes `expected` and returns `true` iff `c.pos` currently holds `expected`.
 pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
-    if c.data?[c.pos] == Some(expected) {
-        c.pos += 1
+    let data = c.data
+    let pos = c.pos
+    if in(pos, 0..len(data)) && data[pos] == expected {
+        c.pos = pos + 1
         true
     } else {
         false

@@ -248,24 +248,51 @@ pub fn parse(text: str) -> new !<Value, str> {
 
 -- Escapes `text` as a double-quoted JSON string literal.
 pub fn escape_str(text: str) -> str {
+    let data = String::encode_utf8(text)
+    let n = len(data)
+    let first_esc = recur 0..n as i {
+        let ch = data[i]
+        if ch == '"' || ch == '\\' || ch < ' ' {
+            i
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        n
+    }
+    if !in(first_esc, 0..n) {
+        return "\"{text}\""
+    }
     let mut b = String::builder()
     String::push(mut b, "\"")
-    let sc = String::scalars(text)
-    recur 0..len(sc) as i {
-        let ch = sc[i]
-        match {
-            ch == '"' -> String::push(mut b, "\\\"")
-            ch == '\\' -> String::push(mut b, "\\\\")
-            ch == '\n' -> String::push(mut b, "\\n")
-            ch == '\r' -> String::push(mut b, "\\r")
-            ch == '\t' -> String::push(mut b, "\\t")
-            ch < ' ' -> {
-                let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
-                String::push(mut b, "\\u{h}")
+    if first_esc > 0 {
+        String::push(mut b, String::decode_utf8(data[0..first_esc]) ?? "")
+    }
+    let seg_start = recur first_esc..n as i, first_esc as start {
+        let ch = data[i]
+        if ch == '"' || ch == '\\' || ch < ' ' {
+            if in(start, 0..i) {
+                String::push(mut b, String::decode_utf8(data[start..i]) ?? "")
             }
-            _ -> String::push(mut b, String::from_scalar(ch) ?? "")
+            match {
+                ch == '"' -> String::push(mut b, "\\\"")
+                ch == '\\' -> String::push(mut b, "\\\\")
+                ch == '\n' -> String::push(mut b, "\\n")
+                ch == '\r' -> String::push(mut b, "\\r")
+                ch == '\t' -> String::push(mut b, "\\t")
+                _ -> {
+                    let h = Fmt::pad_left(Fmt::hex(ch), 4, "0")
+                    String::push(mut b, "\\u{h}")
+                }
+            }
+            recur(i + 1, i + 1)
         }
-        recur(i + 1)
+        recur(i + 1, start)
+    } else {
+        start
+    }
+    if in(seg_start, 0..n) {
+        String::push(mut b, String::decode_utf8(data[seg_start..n]) ?? "")
     }
     String::push(mut b, "\"")
     String::finish(ref b)

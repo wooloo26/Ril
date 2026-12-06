@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use num_bigint::BigInt;
 use num_traits::ToPrimitive as _;
@@ -123,6 +123,8 @@ enum SlotState {
 
 const FREE_END: usize = usize::MAX;
 
+const MIN_COLLECTION_THRESHOLD: usize = 4096;
+
 #[derive(Default)]
 struct GcStats {
     allocs: u64,
@@ -142,6 +144,8 @@ pub struct GcRuntime {
     pub(crate) draft_nodes: BTreeMap<Value, DraftNode>,
     suspended_top_frames: BTreeMap<u64, *mut RootFrameHeader>,
     roots: BTreeMap<Value, usize>,
+    static_str_cache: HashMap<(usize, usize), Value>,
+    mark_stack: Vec<Value>,
     #[cfg(not(miri))]
     active: u64,
     next_collection: usize,
@@ -166,13 +170,25 @@ impl GcRuntime {
             draft_nodes: BTreeMap::new(),
             suspended_top_frames: BTreeMap::new(),
             roots: BTreeMap::new(),
+            static_str_cache: HashMap::new(),
+            mark_stack: Vec::new(),
             #[cfg(not(miri))]
             active: 0,
-            next_collection: 64,
+            next_collection: MIN_COLLECTION_THRESHOLD,
             stress,
             stats_enabled: std::env::var_os("RIL_GC_STATS").is_some(),
             stats: GcStats::default(),
         }
+    }
+
+    pub fn intern_static_str(&mut self, text: &'static str) -> Value {
+        let key = (text.as_ptr() as usize, text.len());
+        if let Some(&cached) = self.static_str_cache.get(&key) {
+            return cached;
+        }
+        let value = self.alloc(Object::Str(RtStr::from_static(text)));
+        self.static_str_cache.insert(key, value);
+        value
     }
 
     pub fn report_stats_if_enabled(&self) {
@@ -324,7 +340,9 @@ impl GcRuntime {
             for i in 0..count {
                 // SAFETY: generated prologues zero-initialize all `count` slots before linking.
                 let slot = unsafe { std::ptr::read(slots.add(i)) };
-                pending.push(slot);
+                if !slot.is_immediate() {
+                    pending.push(slot);
+                }
             }
             cursor = prev;
         }
@@ -332,7 +350,11 @@ impl GcRuntime {
 
     pub fn collect(&mut self, additional: Vec<Value>) {
         let start = self.stats_enabled.then(std::time::Instant::now);
-        let mut pending: Vec<Value> = self.roots.keys().copied().chain(additional).collect();
+        let mut pending = std::mem::take(&mut self.mark_stack);
+        pending.clear();
+        pending.extend(self.roots.keys().copied());
+        pending.extend(self.static_str_cache.values().copied());
+        pending.extend(additional.into_iter().filter(|v| !v.is_immediate()));
         Self::push_stack_frames(self.top_frame, &mut pending);
         for &suspended in self.suspended_top_frames.values() {
             Self::push_stack_frames(suspended, &mut pending);
@@ -395,7 +417,11 @@ impl GcRuntime {
             self.draft_nodes
                 .retain(|&value, node| is_live(value) && is_live(node.draft));
         }
-        self.next_collection = self.live_count.saturating_mul(2).max(64);
+        self.mark_stack = pending;
+        self.next_collection = self
+            .live_count
+            .saturating_mul(2)
+            .max(MIN_COLLECTION_THRESHOLD);
         if let Some(t0) = start {
             let elapsed = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
             self.stats.gc_cycles += 1;
@@ -408,5 +434,59 @@ impl GcRuntime {
 
     pub fn live_objects(&self) -> usize {
         self.live_count
+    }
+
+    /// Updates or inserts a record field without cloning the key string when the field already exists.
+    pub fn set_record_field(&mut self, target: Value, key: Value, value: Value) -> bool {
+        let (Some((t_idx, t_gen)), Some((k_idx, k_gen))) = (target.slot_parts(), key.slot_parts())
+        else {
+            return false;
+        };
+        if t_idx == k_idx || t_idx >= self.slots.len() || k_idx >= self.slots.len() {
+            return false;
+        }
+        let (target_entry, key_entry) = if t_idx < k_idx {
+            let (left, right) = self.slots.split_at_mut(k_idx);
+            let Some(t) = left.get_mut(t_idx) else {
+                return false;
+            };
+            let Some(k) = right.first() else {
+                return false;
+            };
+            (t, k)
+        } else {
+            let (left, right) = self.slots.split_at_mut(t_idx);
+            let Some(k) = left.get(k_idx) else {
+                return false;
+            };
+            let Some(t) = right.first_mut() else {
+                return false;
+            };
+            (t, k)
+        };
+        if target_entry.generation != t_gen || key_entry.generation != k_gen {
+            return false;
+        }
+        let SlotState::Occupied {
+            object: Object::Str(key_str),
+            ..
+        } = &key_entry.state
+        else {
+            return false;
+        };
+        let SlotState::Occupied {
+            object: Object::Record(fields),
+            ..
+        } = &mut target_entry.state
+        else {
+            return false;
+        };
+        let k = key_str.as_str();
+        if let Some(slot) = fields.get_mut(k) {
+            *slot = value;
+        } else {
+            fields.insert(k.to_owned(), value);
+        }
+        true
     }
 }

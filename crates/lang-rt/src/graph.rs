@@ -9,6 +9,30 @@ impl GcRuntime {
         if a.is_immediate() || b.is_immediate() {
             return Ok(a == b);
         }
+        // Fast path for non-recursive leaf objects (avoids BTreeSet + Vec allocation).
+        match (self.object(a), self.object(b)) {
+            (Some(Object::Str(x)), Some(Object::Str(y))) => return Ok(a == b || x == y),
+            (Some(Object::Bytes(x)), Some(Object::Bytes(y))) => return Ok(a == b || x == y),
+            (Some(Object::F64(x)), Some(Object::F64(y))) => {
+                return Ok(f64::from_bits(*x) == f64::from_bits(*y));
+            }
+            (Some(Object::Int(x)), Some(Object::Int(y))) => return Ok(a == b || x == y),
+            (Some(Object::Tag(tx, ax)), Some(Object::Tag(ty, ay)))
+                if ax.is_empty() && ay.is_empty() =>
+            {
+                return Ok(tx == ty);
+            }
+            (Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. }), _)
+            | (_, Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. })) => {
+                return Err("object does not support equality");
+            }
+            (Some(obj_a), Some(obj_b))
+                if std::mem::discriminant(obj_a) != std::mem::discriminant(obj_b) =>
+            {
+                return Ok(false);
+            }
+            _ => {}
+        }
         self.equal_from(a, b, &mut BTreeSet::new())
     }
 

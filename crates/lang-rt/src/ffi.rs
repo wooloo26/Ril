@@ -42,11 +42,17 @@ unsafe fn raw_bytes<'a>(data: *const u8, length: usize) -> &'a [u8] {
     unsafe { std::slice::from_raw_parts(data, length) }
 }
 
-fn read_text(rt: &Runtime, value: Value) -> Result<String, &'static str> {
+fn borrow_str(rt: &Runtime, value: Value) -> Option<&str> {
     match rt.gc.object(value) {
-        Some(Object::Str(s)) => Ok(s.as_str().to_owned()),
-        _ => Err("expected str"),
+        Some(Object::Str(s)) => Some(s.as_str()),
+        _ => None,
     }
+}
+
+fn read_text(rt: &Runtime, value: Value) -> Result<String, &'static str> {
+    borrow_str(rt, value)
+        .map(str::to_owned)
+        .ok_or("expected str")
 }
 
 runtime_functions! {
@@ -63,10 +69,10 @@ runtime_functions! {
     }
     fn lrt_f64_literal(rt, bits: u64) -> Value { rt.gc.alloc(Object::F64(bits)) }
     fn lrt_string(rt, data: *const u8, len: usize) -> Value {
-        // SAFETY: generated code passes the address and length of the string's data symbol.
-        let data = unsafe { raw_bytes(data, len) };
+        // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
+        let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
         match std::str::from_utf8(data) {
-            Ok(text) => rt.gc.alloc(Object::Str(RtStr::new(text.to_owned()))),
+            Ok(text) => rt.gc.intern_static_str(text),
             Err(_) => { rt.raise("invalid native string literal"); Value::UNIT }
         }
     }
@@ -79,7 +85,7 @@ runtime_functions! {
         // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
         let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
         match std::str::from_utf8(data) {
-            Ok(text) => rt.gc.alloc(Object::Str(RtStr::from_static(text))),
+            Ok(text) => rt.gc.intern_static_str(text),
             Err(_) => { rt.raise("invalid static string resource"); Value::UNIT }
         }
     }
@@ -224,8 +230,16 @@ runtime_functions! {
         else { let text = rt.gc.inspect(value); rt.gc.alloc(Object::Str(RtStr::new(text))) }
     }
     fn lrt_concat(rt, left: Value, right: Value) -> Value {
-        let result = read_text(rt, left).and_then(|mut left| { left.push_str(&read_text(rt, right)?); Ok(left) });
-        match result {
+        let combined = match (borrow_str(rt, left), borrow_str(rt, right)) {
+            (Some(l), Some(r)) => {
+                let mut out = String::with_capacity(l.len() + r.len());
+                out.push_str(l);
+                out.push_str(r);
+                Ok(out)
+            }
+            _ => Err("expected str"),
+        };
+        match combined {
             Ok(text) => rt.gc.alloc(Object::Str(RtStr::new(text))),
             Err(msg) => { rt.raise(msg); Value::UNIT }
         }
@@ -254,11 +268,17 @@ runtime_functions! {
         rt.gc.alloc(Object::Str(RtStr::new(out)))
     }
     fn lrt_str_starts_with(rt, value: Value, prefix: Value) -> Value {
-        let test = read_text(rt, value).and_then(|text| read_text(rt, prefix).map(|prefix| Value::boolean(text.starts_with(&prefix))));
+        let test = match (borrow_str(rt, value), borrow_str(rt, prefix)) {
+            (Some(text), Some(prefix)) => Ok(Value::boolean(text.starts_with(prefix))),
+            _ => Err("expected str"),
+        };
         rt.checked(test)
     }
     fn lrt_str_ends_with(rt, value: Value, suffix: Value) -> Value {
-        let test = read_text(rt, value).and_then(|text| read_text(rt, suffix).map(|suffix| Value::boolean(text.ends_with(&suffix))));
+        let test = match (borrow_str(rt, value), borrow_str(rt, suffix)) {
+            (Some(text), Some(suffix)) => Ok(Value::boolean(text.ends_with(suffix))),
+            _ => Err("expected str"),
+        };
         rt.checked(test)
     }
     fn lrt_str_at(rt, value: Value, index: Value) -> Value {
@@ -369,7 +389,13 @@ runtime_functions! {
                 }
             }
             None => {
-                store(rt, target, key, value);
+                let inserted = match rt.gc.draft_insertion(target, value) {
+                    Ok(v) => v,
+                    Err(message) => return rt.checked(Err(message)),
+                };
+                if let Some(Object::Map(map)) = rt.gc.object_mut(target) {
+                    map.push_new(hash, key, inserted);
+                }
                 None
             }
         };
@@ -446,9 +472,15 @@ runtime_functions! {
         else { rt.raise("constructor requires a tag"); Value::UNIT }
     }
     fn lrt_is_tag(rt, object: Value, expected: Value) -> Value {
-        let object = rt.gc.draft_read(object).unwrap_or(object);
-        let name = read_text(rt, expected);
-        Value::boolean(matches!((rt.gc.object(object), name), (Some(Object::Tag(a, _)), Ok(b)) if *a == b))
+        let object = if rt.gc.draft_nodes.is_empty() {
+            object
+        } else {
+            rt.gc.draft_read(object).unwrap_or(object)
+        };
+        Value::boolean(matches!(
+            (rt.gc.object(object), borrow_str(rt, expected)),
+            (Some(Object::Tag(a, _)), Some(b)) if a.as_str() == b
+        ))
     }
     fn lrt_append(rt, target: Value, value: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
@@ -636,48 +668,58 @@ fn unary(rt: &mut Runtime, op: &str, a: Value) -> Value {
 }
 
 fn print(rt: &mut Runtime, value: Value) -> Value {
-    if let Ok(text) = read_text(rt, value) {
+    if let Some(Object::Str(text)) = rt.gc.object(value) {
+        let bytes = text.as_bytes();
         if let Some(buf) = &mut rt.stdout_capture {
-            buf.extend_from_slice(text.as_bytes());
+            buf.extend_from_slice(bytes);
         } else {
             let mut stdout = std::io::stdout().lock();
-            let _ = stdout
-                .write_all(text.as_bytes())
-                .and_then(|()| stdout.flush());
+            let _ = stdout.write_all(bytes).and_then(|()| stdout.flush());
         }
     }
     Value::UNIT
 }
 
 fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
-    let target = rt.gc.draft_read(target).unwrap_or(target);
-    let value = match rt.gc.draft_insertion(target, value) {
-        Ok(value) => value,
-        Err(message) => return rt.checked(Err(message)),
+    let has_drafts = !rt.gc.draft_nodes.is_empty();
+    let target = if has_drafts {
+        rt.gc.draft_read(target).unwrap_or(target)
+    } else {
+        target
     };
-    let key_text = read_text(rt, key).ok();
-    let index = rt.gc.integer(key).and_then(|key| key.to_usize());
-    let map_lookup = match rt.gc.object(target) {
-        Some(Object::Map(map)) => {
-            let hash = rt.gc.bisim_hash(key);
-            let existing = map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false));
-            Some((hash, existing))
+    let value = if has_drafts {
+        match rt.gc.draft_insertion(target, value) {
+            Ok(value) => value,
+            Err(message) => return rt.checked(Err(message)),
         }
-        _ => None,
+    } else {
+        value
     };
-    match rt.gc.object_mut(target) {
-        Some(Object::Record(fields)) if let Some(key) = key_text => {
-            fields.insert(key, value);
+    match rt.gc.object(target) {
+        Some(Object::Array(_) | Object::Tuple(_) | Object::Tag(_, _)) => {
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
+            if let Some(Object::Array(items) | Object::Tuple(items) | Object::Tag(_, items)) =
+                rt.gc.object_mut(target)
+            {
+                if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
+                    *slot = value;
+                } else {
+                    rt.raise("index out of bounds");
+                }
+            }
         }
-        Some(Object::Array(items) | Object::Tuple(items) | Object::Tag(_, items)) => {
-            if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
-                *slot = value;
-            } else {
-                rt.raise("index out of bounds");
+        Some(Object::Record(_)) => {
+            if !rt.gc.set_record_field(target, key, value) {
+                rt.raise("invalid destination for object update");
             }
         }
         Some(Object::Map(map)) => {
-            if let Some((hash, existing)) = map_lookup {
+            let hash = rt.gc.bisim_hash(key);
+            let existing = map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false));
+            if let Some(Object::Map(map)) = rt.gc.object_mut(target) {
                 if let Some(slot) = existing.and_then(|idx| map.value_mut(idx)) {
                     *slot = value;
                 } else {
@@ -691,29 +733,55 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
 }
 
 fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
-    let target = rt.gc.draft_read(target).unwrap_or(target);
+    let has_drafts = !rt.gc.draft_nodes.is_empty();
+    let target = if has_drafts {
+        rt.gc.draft_read(target).unwrap_or(target)
+    } else {
+        target
+    };
     let (slot, value) = match rt.gc.object(target)? {
         Object::Record(fields) => {
-            let key = read_text(rt, key).ok()?;
-            let value = fields.get(&key).copied()?;
-            (DraftSlot::Field(key), value)
+            let key_str = borrow_str(rt, key)?;
+            let value = fields.get(key_str).copied()?;
+            if !has_drafts {
+                return Some(value);
+            }
+            (DraftSlot::Field(key_str.to_owned()), value)
         }
         Object::Array(values) | Object::Tuple(values) | Object::Tag(_, values) => {
-            let index = rt.gc.integer(key)?.to_usize()?;
-            (DraftSlot::Element(index), values.get(index).copied()?)
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            let value = values.get(index).copied()?;
+            if !has_drafts {
+                return Some(value);
+            }
+            (DraftSlot::Element(index), value)
         }
         Object::Map(map) => {
             let hash = rt.gc.bisim_hash(key);
             let index = map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false))?;
             let (_, value) = map.get_entry(index)?;
+            if !has_drafts {
+                return Some(value);
+            }
             (DraftSlot::MapValue(index), value)
         }
         Object::Str(text) => {
-            let item = text.scalar_at(rt.gc.integer(key)?.to_usize()?)?.to_string();
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            let item = text.scalar_at(index)?.to_string();
             return Some(rt.gc.alloc(Object::Str(RtStr::new(item))));
         }
         Object::Bytes(bytes) => {
-            let byte = *bytes.get(rt.gc.integer(key)?.to_usize()?)?;
+            let index = key
+                .small_int()
+                .and_then(|n| usize::try_from(n).ok())
+                .or_else(|| rt.gc.integer(key)?.to_usize())?;
+            let byte = *bytes.get(index)?;
             return Some(rt.gc.int_i64(i64::from(byte)));
         }
         _ => return None,

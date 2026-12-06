@@ -47,6 +47,33 @@ impl RootLayout {
     }
 }
 
+fn target_is_safepoint(target: &Target) -> bool {
+    match target {
+        Target::Runtime(name) => !matches!(
+            *name,
+            "lrt_is_tag"
+                | "lrt_len"
+                | "lrt_closure_address"
+                | "lrt_closure_environment"
+                | "lrt_handler_pop"
+                | "lrt_handler_enter_fn"
+                | "lrt_handler_leave_fn"
+                | "lrt_cleanup_enter"
+                | "lrt_cleanup_leave"
+                | "lrt_array_swap"
+                | "lrt_map_contains"
+                | "lrt_str_starts_with"
+                | "lrt_str_ends_with"
+                | "lrt_print"
+                | "lrt_eprint"
+        ),
+        Target::Function(_)
+        | Target::FunctionWithEnv { .. }
+        | Target::Indirect { .. }
+        | Target::Draft(_) => true,
+    }
+}
+
 fn inst_is_safepoint(inst: &Instruction) -> bool {
     matches!(
         inst,
@@ -119,7 +146,9 @@ fn compute_safepoint_liveness(
                         }
                         Target::Function(_) | Target::Runtime(_) | Target::Draft(_) => {}
                     }
-                    at_safepoint.extend(live.iter().copied());
+                    if target_is_safepoint(target) {
+                        at_safepoint.extend(live.iter().copied());
+                    }
                 }
                 Some(Terminator::Return(reg)) => {
                     live.insert(*reg);
