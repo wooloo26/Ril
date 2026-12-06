@@ -1,0 +1,187 @@
+use std::{
+    io::IsTerminal as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Instant,
+};
+
+use clap::Args;
+use lang_driver::{OptLevel, infer_unit, load_package};
+use lang_source::diag::Severity;
+use lang_test::Unit;
+
+use crate::common::{
+    MessageFormat, compiler_for, prepare_lint_targets, render_diagnostic, render_lint_diagnostic,
+    resolve_target_lint_config,
+};
+
+#[derive(Args)]
+pub(crate) struct LintArgs {
+    pub(crate) paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub(crate) unit: Option<Unit>,
+    #[arg(long, value_name = "TOML")]
+    pub(crate) config: Option<PathBuf>,
+    #[arg(long = "allow", value_name = "RULE|CATEGORY|pedantic|all")]
+    pub(crate) allow: Vec<String>,
+    #[arg(long = "warn", value_name = "RULE|CATEGORY|pedantic|all")]
+    pub(crate) warn: Vec<String>,
+    #[arg(long = "deny", value_name = "RULE|CATEGORY|pedantic|warnings|all")]
+    pub(crate) deny: Vec<String>,
+    #[arg(long)]
+    pub(crate) strict: bool,
+    #[arg(long, value_enum, default_value = "human")]
+    pub(crate) message_format: MessageFormat,
+    #[arg(long, num_args = 0..=1, default_missing_value = ".ril-cache", value_name = "CACHE_DIR")]
+    pub(crate) incremental: Option<PathBuf>,
+    #[arg(long)]
+    pub(crate) list_rules: bool,
+    #[arg(long)]
+    pub(crate) timings: bool,
+}
+
+pub(crate) fn run(
+    args: LintArgs,
+    lint_cli_overrides: Vec<(lang_lint::LintLevel, String)>,
+) -> Result<ExitCode, String> {
+    if args.list_rules {
+        for desc in lang_lint::ALL_LINTS {
+            let fix_tag = desc.fix_safety.map_or("none", |s| s.as_str());
+            let pedantic_tag = if desc.is_pedantic { " [pedantic]" } else { "" };
+            println!(
+                "{:<34} {:<12} {:<6} fix={:<6} {}{}",
+                desc.id,
+                desc.category.as_str(),
+                desc.default_level.as_str(),
+                fix_tag,
+                desc.summary,
+                pedantic_tag
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let prepared = match prepare_lint_targets(
+        args.paths,
+        args.unit,
+        args.config.as_deref(),
+        args.strict,
+        lint_cli_overrides,
+        "lint",
+    ) {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
+
+    let t_all = Instant::now();
+    let compiler = compiler_for(false, OptLevel::None, args.incremental);
+    let use_color = std::io::stderr().is_terminal();
+    let cwd = std::env::current_dir().ok();
+    let display_target = |p: &Path| -> String {
+        if let Some(ref base) = cwd
+            && let Ok(canon_base) = base.canonicalize()
+            && let Ok(rel) = p.strip_prefix(&canon_base)
+        {
+            if rel.as_os_str().is_empty() {
+                return ".".to_owned();
+            }
+            return rel.display().to_string();
+        }
+        p.display().to_string()
+    };
+
+    let mut any_failed = false;
+    for target in &prepared.targets {
+        let lint_cfg = match resolve_target_lint_config(
+            target,
+            prepared.explicit_cfg.as_ref(),
+            &prepared.parsed_overrides,
+        ) {
+            Ok(cfg) => cfg,
+            Err(code) => return Ok(code),
+        };
+
+        let t0 = Instant::now();
+        let package = load_package(target, args.unit.unwrap_or_else(|| infer_unit(target)))?;
+        let t_load = t0.elapsed();
+        let t1 = Instant::now();
+        let linted = compiler.lint_package(&package, &lint_cfg);
+        let t_lint = t1.elapsed();
+
+        let mut fixable_count = 0usize;
+        for diag in &linted.partial.diagnostics {
+            if diag
+                .fixes()
+                .iter()
+                .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+            {
+                fixable_count += 1;
+            }
+            render_diagnostic(
+                diag,
+                &linted.partial.sources,
+                args.message_format,
+                use_color,
+            )?;
+        }
+        for diag in &linted.lint.diagnostics {
+            if diag
+                .fixes
+                .iter()
+                .any(|f| f.safety == lang_source::fix::FixSafety::Safe)
+            {
+                fixable_count += 1;
+            }
+            render_lint_diagnostic(
+                diag,
+                &linted.partial.sources,
+                args.message_format,
+                use_color,
+            )?;
+        }
+        if matches!(args.message_format, MessageFormat::Human) && fixable_count > 0 {
+            eprintln!(
+                "hint: {fixable_count} issue(s) are auto-fixable; run `ril fix {}`",
+                display_target(target)
+            );
+        }
+        if args.timings {
+            if prepared.targets.len() == 1 {
+                eprintln!(
+                    "timings: load={:.2}ms lint={:.2}ms total={:.2}ms",
+                    t_load.as_secs_f64() * 1000.0,
+                    t_lint.as_secs_f64() * 1000.0,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                );
+            } else {
+                eprintln!(
+                    "timings [{}]: load={:.2}ms lint={:.2}ms total={:.2}ms",
+                    display_target(target),
+                    t_load.as_secs_f64() * 1000.0,
+                    t_lint.as_secs_f64() * 1000.0,
+                    t0.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
+        }
+        let has_errors = linted
+            .partial
+            .diagnostics
+            .iter()
+            .any(|d| d.severity == Severity::Error);
+        if has_errors || linted.lint.has_denied() {
+            any_failed = true;
+        }
+    }
+    if args.timings && prepared.targets.len() > 1 {
+        eprintln!(
+            "timings: total={:.2}ms ({} targets)",
+            t_all.elapsed().as_secs_f64() * 1000.0,
+            prepared.targets.len()
+        );
+    }
+    Ok(if any_failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}

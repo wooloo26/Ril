@@ -1,0 +1,170 @@
+use std::{
+    io::{IsTerminal as _, Write as _},
+    path::PathBuf,
+    process::ExitCode,
+};
+
+use clap::Args;
+
+use crate::common::{MessageFormat, render_diagnostic, resolve_cli_roots};
+
+#[derive(Args)]
+pub(crate) struct FmtArgs {
+    #[arg(conflicts_with = "stdin")]
+    pub(crate) paths: Vec<PathBuf>,
+    #[arg(long)]
+    pub(crate) check: bool,
+    #[arg(long)]
+    pub(crate) diff: bool,
+    #[arg(long)]
+    pub(crate) stdin: bool,
+    #[arg(long, value_enum, default_value = "human")]
+    pub(crate) message_format: MessageFormat,
+}
+
+fn format_buffer(
+    logical: PathBuf,
+    bytes: &[u8],
+    message_format: MessageFormat,
+    use_color: bool,
+) -> Result<Option<String>, String> {
+    let mut sources = lang_source::span::SourceMap::default();
+    let file_id = match sources.add(logical, bytes) {
+        Ok(id) => id,
+        Err(diag) => {
+            render_diagnostic(&diag, &sources, message_format, use_color)?;
+            return Ok(None);
+        }
+    };
+    let Some(source) = sources.get(file_id) else {
+        return Ok(None);
+    };
+    match lang_syntax::fmt::format_source_auto(source) {
+        Ok(formatted) => Ok(Some(formatted)),
+        Err(diags) => {
+            for diag in &diags {
+                render_diagnostic(diag, &sources, message_format, use_color)?;
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn report_unformatted(label: &str, message_format: MessageFormat) {
+    match message_format {
+        MessageFormat::Human | MessageFormat::Compact => {
+            eprintln!("would reformat {label}");
+        }
+        MessageFormat::Json => {
+            let escaped = serde_json::to_string(label).unwrap_or_else(|_| "\"\"".to_owned());
+            println!("{{\"kind\":\"unformatted\",\"path\":{escaped}}}");
+        }
+    }
+}
+
+pub(crate) fn run(args: FmtArgs) -> Result<ExitCode, String> {
+    let use_color = std::io::stderr().is_terminal();
+    if args.stdin {
+        let mut buf = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut buf)
+            .map_err(|e| format!("<stdin>: {e}"))?;
+        let original = String::from_utf8(buf).map_err(|e| format!("<stdin>: {e}"))?;
+        if lang_syntax::directive::is_suite_file(&original) {
+            std::io::stdout()
+                .write_all(original.as_bytes())
+                .map_err(|e| e.to_string())?;
+            return Ok(ExitCode::SUCCESS);
+        }
+        let Some(formatted) = format_buffer(
+            PathBuf::from("<stdin>"),
+            original.as_bytes(),
+            args.message_format,
+            use_color,
+        )?
+        else {
+            return Ok(ExitCode::from(2));
+        };
+        if args.diff {
+            print!(
+                "{}",
+                lang_syntax::fmt::unified_diff("<stdin>", &original, &formatted)
+            );
+        } else if !args.check {
+            std::io::stdout()
+                .write_all(formatted.as_bytes())
+                .map_err(|e| e.to_string())?;
+        }
+        if (args.check || args.diff) && formatted != original {
+            if args.check {
+                report_unformatted("<stdin>", args.message_format);
+            }
+            return Ok(ExitCode::FAILURE);
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let (raw_roots, raw_excludes) = match resolve_cli_roots(args.paths, None) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let files = match lang_driver::collect_ril_files_checked(&raw_roots, &raw_excludes) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(ExitCode::from(2));
+        }
+    };
+    let mut needs_formatting = false;
+    let mut had_error = false;
+    for path in files {
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                had_error = true;
+                continue;
+            }
+        };
+        let original = match String::from_utf8(bytes.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("{}: {e}", path.display());
+                had_error = true;
+                continue;
+            }
+        };
+        if lang_syntax::directive::is_suite_file(&original) {
+            continue;
+        }
+        let Some(formatted) = format_buffer(path.clone(), &bytes, args.message_format, use_color)?
+        else {
+            had_error = true;
+            continue;
+        };
+        if formatted != original {
+            if args.diff {
+                let label = path.display().to_string();
+                print!(
+                    "{}",
+                    lang_syntax::fmt::unified_diff(&label, &original, &formatted)
+                );
+                needs_formatting = true;
+            } else if args.check {
+                report_unformatted(&path.display().to_string(), args.message_format);
+                needs_formatting = true;
+            } else {
+                std::fs::write(&path, formatted).map_err(|e| format!("{}: {e}", path.display()))?;
+            }
+        }
+    }
+    if had_error {
+        return Ok(ExitCode::from(2));
+    }
+    if (args.check || args.diff) && needs_formatting {
+        return Ok(ExitCode::FAILURE);
+    }
+    Ok(ExitCode::SUCCESS)
+}

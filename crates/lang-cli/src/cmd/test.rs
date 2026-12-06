@@ -1,0 +1,241 @@
+use std::{
+    io::IsTerminal as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
+
+use clap::Args;
+use lang_driver::{CompileOptions, Driver};
+use lang_test::Stage;
+
+use crate::common::{Backend, MessageFormat, TestFormatArg, parse_opt_level, render_diagnostic};
+
+#[derive(Args)]
+pub(crate) struct TestArgs {
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) filter_pos: Option<String>,
+    #[arg(long, conflicts_with = "doc")]
+    pub(crate) sync_spec_md: bool,
+    #[arg(long, conflicts_with = "sync_spec_md")]
+    pub(crate) doc: bool,
+    #[arg(long, conflicts_with_all = ["doc", "sync_spec_md"])]
+    pub(crate) suite: bool,
+    #[arg(long)]
+    pub(crate) stage: Option<Stage>,
+    #[arg(short = 'f', long = "filter")]
+    pub(crate) filters: Vec<String>,
+    #[arg(long)]
+    pub(crate) exact: bool,
+    #[arg(long = "tag")]
+    pub(crate) tags: Vec<String>,
+    #[arg(long = "exclude-tag")]
+    pub(crate) exclude_tags: Vec<String>,
+    #[arg(long)]
+    pub(crate) include_skipped: bool,
+    #[arg(long)]
+    pub(crate) pure_only: bool,
+    #[arg(long)]
+    pub(crate) list: bool,
+    #[arg(long, value_enum, default_value = "jit")]
+    pub(crate) backend: Backend,
+    #[arg(long)]
+    pub(crate) gc_stress: bool,
+    #[arg(long)]
+    pub(crate) isolate: bool,
+    #[arg(short = 'j', long)]
+    pub(crate) jobs: Option<usize>,
+    #[arg(long)]
+    pub(crate) fail_fast: bool,
+    #[arg(long, default_value_t = 30000)]
+    pub(crate) timeout: u64,
+    #[arg(long, value_enum, default_value = "pretty")]
+    pub(crate) format: TestFormatArg,
+    #[arg(long)]
+    pub(crate) opt_stack_promote: bool,
+    #[arg(long)]
+    pub(crate) release: bool,
+    #[arg(short = 'O', value_name = "0|1|2|s")]
+    pub(crate) opt: Option<String>,
+}
+
+fn path_has_suite_files(path: &Path) -> bool {
+    if path.is_file() {
+        return std::fs::read_to_string(path)
+            .is_ok_and(|text| lang_syntax::directive::is_suite_file(&text));
+    }
+    if path.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("ril")
+                && std::fs::read_to_string(&p)
+                    .is_ok_and(|text| lang_syntax::directive::is_suite_file(&text))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn run(mut args: TestArgs) -> Result<ExitCode, String> {
+    if let Some(pos) = args.filter_pos.take() {
+        args.filters.push(pos);
+    }
+    if !args.sync_spec_md && !args.doc && args.stage.is_some() {
+        return Err("--stage requires --sync-spec-md or --doc".into());
+    }
+    let (opt_level, opt_enables_promote) = parse_opt_level(args.release, args.opt.as_deref())?;
+    let compiler = Driver.with_options(CompileOptions {
+        opt_stack_promote: args.opt_stack_promote || opt_enables_promote,
+        opt_level,
+    });
+
+    if args.sync_spec_md
+        || args.doc
+        || args.suite
+        || args.path.as_deref().is_some_and(path_has_suite_files)
+    {
+        let suites = if args.sync_spec_md {
+            let path = args.path.unwrap_or_else(|| PathBuf::from("doc/SPEC.md"));
+            let source = std::fs::read_to_string(&path)
+                .map_err(|err| format!("{}: {err}", path.display()))?;
+            vec![lang_test::spec_suite(
+                &path,
+                &source,
+                args.stage.unwrap_or(Stage::Parse),
+            )?]
+        } else if args.doc {
+            let path = args.path.unwrap_or_else(|| PathBuf::from("std"));
+            lang_test::discover_doc(&path, args.stage.unwrap_or(Stage::Run))?
+        } else {
+            lang_test::discover(&args.path.unwrap_or_else(|| PathBuf::from("tests")))?
+        };
+        let work: Vec<_> = suites
+            .into_iter()
+            .flat_map(|suite| {
+                let path = suite.path;
+                let name = suite.name;
+                suite
+                    .cases
+                    .into_iter()
+                    .map(move |case| (path.clone(), name.clone(), case))
+            })
+            .collect();
+        let workers = args
+            .jobs
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1)
+            })
+            .clamp(1, work.len().max(1));
+        let shared = lang_driver::Compiler::incremental(compiler.options());
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let failures = std::sync::Mutex::new(Vec::<(usize, String)>::new());
+        let passed = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((path, suite_name, case)) = work.get(idx) else {
+                            break;
+                        };
+                        if let Err(error) = lang_test::run_case(case, &shared) {
+                            let msg = format!(
+                                "{}:{} {}::{}\n{error}",
+                                path.display(),
+                                case.line,
+                                suite_name,
+                                case.id
+                            );
+                            if let Ok(mut guard) = failures.lock() {
+                                guard.push((idx, msg));
+                            }
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        if let Ok(mut guard) = failures.lock() {
+            guard.sort_by_key(|(idx, _)| *idx);
+            for (_, msg) in guard.iter() {
+                eprintln!("{msg}");
+            }
+        }
+        let passed = passed.load(std::sync::atomic::Ordering::Relaxed);
+        let failed = failed.load(std::sync::atomic::Ordering::Relaxed);
+        println!("{passed} passed, {failed} failed");
+        return Ok(if failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    }
+
+    let target_path = args.path.unwrap_or_else(|| PathBuf::from("."));
+    let targets = lang_driver::discover_test_targets(&target_path)?;
+    if targets.is_empty() {
+        println!("no native Ril tests found under {}", target_path.display());
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    let run_opts = lang_driver::test_runner::TestRunOptions {
+        filters: args.filters,
+        exact: args.exact,
+        tags: args.tags,
+        exclude_tags: args.exclude_tags,
+        include_skipped: args.include_skipped,
+        pure_only: args.pure_only,
+        list_only: args.list,
+        backend: match args.backend {
+            Backend::Jit => lang_driver::test_runner::TestBackend::Jit,
+            Backend::Aot => lang_driver::test_runner::TestBackend::Aot,
+        },
+        gc_stress: args.gc_stress,
+        isolate: args.isolate,
+        jobs: args.jobs.unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(4)
+        }),
+        fail_fast: args.fail_fast,
+        timeout_ms: args.timeout,
+        format: match args.format {
+            TestFormatArg::Pretty => lang_driver::test_runner::TestOutputFormat::Pretty,
+            TestFormatArg::Compact => lang_driver::test_runner::TestOutputFormat::Compact,
+            TestFormatArg::Json => lang_driver::test_runner::TestOutputFormat::Json,
+        },
+    };
+
+    let mut stdout = std::io::stdout().lock();
+    match lang_driver::test_runner::run_native_tests(&compiler, &targets, &run_opts, &mut stdout) {
+        Ok(summary) => Ok(if summary.failed == 0 {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        }),
+        Err(errors) => {
+            drop(stdout);
+            let use_color = std::io::stderr().is_terminal();
+            let msg_fmt = if matches!(args.format, TestFormatArg::Json) {
+                MessageFormat::Json
+            } else {
+                MessageFormat::Human
+            };
+            for err in errors {
+                eprintln!("test compilation failed for `{}`:", err.target_name);
+                for diag in &err.diagnostics {
+                    render_diagnostic(diag, &err.sources, msg_fmt, use_color)?;
+                }
+            }
+            Ok(ExitCode::from(2))
+        }
+    }
+}

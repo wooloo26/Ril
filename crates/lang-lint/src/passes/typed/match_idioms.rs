@@ -1,0 +1,537 @@
+use lang_sema::ty::{Ty, TypedProgram};
+use lang_source::{
+    fix::{Fix, FixKind, FixSafety, TextEdit},
+    span::Span,
+};
+use lang_syntax::syntax::{Ast, Expr, ExprId, LiteralKind, Mode, Pattern, Transfer};
+
+use crate::{LintContext, passes::util::TypedEnv, registry};
+
+use super::{
+    WalkFlags,
+    util::{
+        collect_pattern_binding_names, contains_control_transfer, expr_references_any_name,
+        is_ctor_identity_arm, is_ctor_name, is_ctor_name_with_single_binding, is_path_name,
+        is_pure_syntactic, is_stdlib_non_test_file, is_unit_expr, pattern_has_bindings,
+        single_ctor_binding_name, unwrap_refined_ty, unwrap_single_block_expr,
+    },
+};
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum ManualQuestionMarkKind {
+    Result,
+    Option,
+}
+
+fn is_ctor_unit_identity_arm(
+    ast: &Ast,
+    pat_id: lang_syntax::syntax::PatternId,
+    body_id: ExprId,
+    ctor_name: &str,
+    payload_is_unit: bool,
+) -> bool {
+    let body = unwrap_single_block_expr(ast, body_id);
+    if is_ctor_name_with_single_binding(ast, pat_id, ctor_name, body) {
+        return true;
+    }
+    if !payload_is_unit || !is_unit_expr(ast, body) {
+        return false;
+    }
+    let Pattern::Constructor(p, Some(items)) = &ast.pattern(pat_id).value else {
+        return false;
+    };
+    if !p.segments.last().is_some_and(|s| s.name.value == ctor_name) {
+        return false;
+    }
+    items.is_empty()
+        || (items.len() == 1
+            && items.first().is_some_and(|&item| {
+                matches!(ast.pattern(item).value, Pattern::Unit | Pattern::Wildcard)
+            }))
+}
+
+fn is_err_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {
+    let Some(err_name) = single_ctor_binding_name(ast, pat_id, "Err") else {
+        return false;
+    };
+    let body = unwrap_single_block_expr(ast, body_id);
+    let Expr::Transfer {
+        kind: Transfer::Return,
+        value: Some(ret_val),
+    } = ast.expr(body).value
+    else {
+        return false;
+    };
+    let Expr::Call { callee, args } = &ast.expr(ret_val).value else {
+        return false;
+    };
+    is_ctor_path_name(ast, *callee, "Err")
+        && args.len() == 1
+        && args.first().is_some_and(|a| {
+            a.name.is_none() && a.mode == Mode::Plain && is_path_name(ast, a.value, &err_name)
+        })
+}
+
+fn is_none_return_arm(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, body_id: ExprId) -> bool {
+    if !is_ctor_unit_pat(ast, pat_id, "None") {
+        return false;
+    }
+    let body = unwrap_single_block_expr(ast, body_id);
+    let Expr::Transfer {
+        kind: Transfer::Return,
+        value: Some(ret_val),
+    } = ast.expr(body).value
+    else {
+        return false;
+    };
+    is_ctor_path_name(ast, ret_val, "None")
+}
+
+pub(super) fn classify_manual_question_mark(
+    typed: &TypedProgram,
+    ast: &Ast,
+    scrutinee: ExprId,
+    arms: &[lang_syntax::syntax::MatchArm],
+    in_option_fn: bool,
+) -> Option<ManualQuestionMarkKind> {
+    if arms.len() != 2 || arms.iter().any(|a| a.guard.is_some()) {
+        return None;
+    }
+    let (Some(a0), Some(a1)) = (arms.first(), arms.get(1)) else {
+        return None;
+    };
+    let scr_ty = typed.types.get(&ast.expr(scrutinee).span)?;
+    if let Some((ok_ty, _)) = scr_ty.as_result(&typed.hir) {
+        let ok_is_unit = matches!(unwrap_refined_ty(ok_ty), Ty::Unit);
+        let fwd = is_ctor_unit_identity_arm(ast, a0.pattern, a0.body, "Ok", ok_is_unit)
+            && is_err_return_arm(ast, a1.pattern, a1.body);
+        let rev = is_err_return_arm(ast, a0.pattern, a0.body)
+            && is_ctor_unit_identity_arm(ast, a1.pattern, a1.body, "Ok", ok_is_unit);
+        if fwd || rev {
+            return Some(ManualQuestionMarkKind::Result);
+        }
+    }
+    if in_option_fn && let Some(inner_ty) = scr_ty.as_option(&typed.hir) {
+        let inner_is_unit = matches!(unwrap_refined_ty(inner_ty), Ty::Unit);
+        let fwd = is_ctor_unit_identity_arm(ast, a0.pattern, a0.body, "Some", inner_is_unit)
+            && is_none_return_arm(ast, a1.pattern, a1.body);
+        let rev = is_none_return_arm(ast, a0.pattern, a0.body)
+            && is_ctor_unit_identity_arm(ast, a1.pattern, a1.body, "Some", inner_is_unit);
+        if fwd || rev {
+            return Some(ManualQuestionMarkKind::Option);
+        }
+    }
+    None
+}
+
+fn is_ctor_unit_pat(ast: &Ast, pat_id: lang_syntax::syntax::PatternId, ctor: &str) -> bool {
+    matches!(
+        &ast.pattern(pat_id).value,
+        Pattern::Constructor(p, None) if p.segments.last().is_some_and(|s| s.name.value == ctor)
+    )
+}
+
+fn is_err_wildcard_pattern(ast: &Ast, pat_id: lang_syntax::syntax::PatternId) -> bool {
+    let Pattern::Constructor(p, Some(items)) = &ast.pattern(pat_id).value else {
+        return false;
+    };
+    p.segments.last().is_some_and(|s| s.name.value == "Err")
+        && items.len() == 1
+        && items
+            .first()
+            .is_some_and(|&item| matches!(ast.pattern(item).value, Pattern::Wildcard))
+}
+
+pub(super) fn is_let_else_fallback_arm_pattern(
+    ast: &Ast,
+    pat_id: lang_syntax::syntax::PatternId,
+) -> bool {
+    matches!(ast.pattern(pat_id).value, Pattern::Wildcard)
+        || is_ctor_unit_pat(ast, pat_id, "None")
+        || is_err_wildcard_pattern(ast, pat_id)
+}
+
+pub(super) fn is_ctor_path_name(ast: &Ast, expr_id: ExprId, ctor: &str) -> bool {
+    matches!(
+        &ast.expr(expr_id).value,
+        Expr::Path(p) if p.segments.last().is_some_and(|s| s.name.value == ctor)
+            && (p.segments.len() == 1
+                || (p.segments.len() == 2
+                    && p.segments
+                        .first()
+                        .is_some_and(|s| matches!(s.name.value.as_str(), "Option" | "Result"))))
+    )
+}
+
+pub(super) fn check_match_idioms(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    match_span: Span,
+    match_mode: Mode,
+    scrutinee: ExprId,
+    arms: &[lang_syntax::syntax::MatchArm],
+    flags: WalkFlags<'_>,
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    let scr_span = ast.expr(scrutinee).span;
+    let scr_ty = typed.types.get(&scr_span);
+    let scr_txt = src.get(scr_span.start..scr_span.end).unwrap_or("");
+    let is_std = is_stdlib_non_test_file(typed, file_id, flags.file_path);
+
+    // `match_on_bool`
+    if scr_ty == Some(&Ty::Bool)
+        && arms.len() == 2
+        && arms.iter().all(|a| a.guard.is_none())
+        && ctx.may_fire(&registry::MATCH_ON_BOOL)
+        && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
+        && matches!(
+            (&ast.pattern(a0.pattern).value, &ast.pattern(a1.pattern).value),
+            (Pattern::Literal(l0), Pattern::Literal(l1))
+                if l0.kind == LiteralKind::Bool && l1.kind == LiteralKind::Bool
+        )
+    {
+        ctx.report(
+            &registry::MATCH_ON_BOOL,
+            match_span,
+            "`match` on `bool` is clearer as `if / else`",
+        );
+    }
+
+    // Option match idioms (exempt linear / must-consume types!).
+    if arms.len() == 2
+        && arms.iter().all(|a| a.guard.is_none())
+        && scr_ty.is_some_and(|t| t.is_option(&typed.hir) && !typed.is_must_consume(t))
+        && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
+    {
+        // `single_arm_match`
+        if is_ctor_name(ast, a0.pattern, "Some")
+            && (is_ctor_name(ast, a1.pattern, "None")
+                || matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard))
+            && is_unit_expr(ast, a1.body)
+            && ctx.may_fire(&registry::SINGLE_ARM_MATCH)
+        {
+            ctx.report(
+                &registry::SINGLE_ARM_MATCH,
+                match_span,
+                "single-action `match` on `?T` can be written with `if let Some(...) = ...`",
+            );
+        }
+
+        // `manual_fallback` (`Option`): `match opt { Some(v) -> v; (None | _) -> fb }` → `opt ?? fb`
+        let opt_fb_body = if is_ctor_name_with_single_binding(
+            ast,
+            a0.pattern,
+            "Some",
+            unwrap_single_block_expr(ast, a0.body),
+        ) && (is_ctor_unit_pat(ast, a1.pattern, "None")
+            || matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard))
+        {
+            Some(a1.body)
+        } else if is_ctor_unit_pat(ast, a0.pattern, "None")
+            && is_ctor_name_with_single_binding(
+                ast,
+                a1.pattern,
+                "Some",
+                unwrap_single_block_expr(ast, a1.body),
+            )
+        {
+            Some(a0.body)
+        } else {
+            None
+        };
+        if let Some(fb_body) = opt_fb_body
+            && !contains_control_transfer(ast, fb_body)
+            && typed.types.get(&ast.expr(fb_body).span) != Some(&Ty::Never)
+            && ctx.may_fire(&registry::MANUAL_FALLBACK)
+        {
+            let fb_span = ast.expr(fb_body).span;
+            if let Some(fb_txt) = src.get(fb_span.start..fb_span.end) {
+                let fix = Fix {
+                    id: format!("manual_fallback:{}:{}", file_id.0, match_span.start),
+                    title: format!("Simplify to `{scr_txt} ?? {fb_txt}`"),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(match_span, format!("{scr_txt} ?? {fb_txt}"))],
+                    delta: None,
+                };
+                ctx.report(
+                    &registry::MANUAL_FALLBACK,
+                    match_span,
+                    "manual `Option` fallback `match` can use `??`",
+                )
+                .with_fix(fix);
+            }
+        }
+
+        // `manual_safe_nav`: `match opt { Some(v) -> Some(v.f); None -> None }`
+        let mut fired_safe_nav = false;
+        if is_ctor_name(ast, a1.pattern, "None")
+            && is_path_name(ast, a1.body, "None")
+            && let Some(bound_name) = single_ctor_binding_name(ast, a0.pattern, "Some")
+            && let Expr::Call { callee, args } = &ast.expr(a0.body).value
+            && is_path_name(ast, *callee, "Some")
+            && args.len() == 1
+            && let Some(arg0) = args.first()
+            && let Expr::Member {
+                base,
+                member,
+                safe: false,
+            } = &ast.expr(arg0.value).value
+            && is_path_name(ast, *base, &bound_name)
+            && let lang_syntax::syntax::Member::Name(field_name) = member
+            && !typed
+                .types
+                .get(&ast.expr(arg0.value).span)
+                .is_some_and(|t| t.is_option(&typed.hir))
+            && ctx.may_fire(&registry::MANUAL_SAFE_NAV)
+        {
+            fired_safe_nav = true;
+            let repl = format!("{scr_txt}?.{}", field_name.value);
+            let fix = Fix {
+                id: format!("manual_safe_nav:{}:{}", file_id.0, match_span.start),
+                title: format!("Simplify to `{repl}`"),
+                safety: FixSafety::Safe,
+                kind: FixKind::Lint,
+                is_preferred: true,
+                is_organize_imports: false,
+                edits: vec![TextEdit::new(match_span, repl)],
+                delta: None,
+            };
+            ctx.report(
+                &registry::MANUAL_SAFE_NAV,
+                match_span,
+                "manual `Option` projection can use `?.` safe navigation",
+            )
+            .with_fix(fix);
+        }
+
+        // `manual_option_combinator`: `match opt { Some(v) -> Some(expr); None -> None }`
+        if !fired_safe_nav
+            && !is_std
+            && match_mode == Mode::Plain
+            && ctx.may_fire(&registry::MANUAL_OPTION_COMBINATOR)
+        {
+            let opt_map_pair = if is_ctor_unit_pat(ast, a1.pattern, "None")
+                && is_ctor_path_name(ast, unwrap_single_block_expr(ast, a1.body), "None")
+            {
+                Some(a0)
+            } else if is_ctor_unit_pat(ast, a0.pattern, "None")
+                && is_ctor_path_name(ast, unwrap_single_block_expr(ast, a0.body), "None")
+            {
+                Some(a1)
+            } else {
+                None
+            };
+            if let Some(some_arm) = opt_map_pair
+                && let Some(bound_name) = single_ctor_binding_name(ast, some_arm.pattern, "Some")
+                && let Expr::Call { callee, args } =
+                    &ast.expr(unwrap_single_block_expr(ast, some_arm.body)).value
+                && is_ctor_path_name(ast, *callee, "Some")
+                && args.len() == 1
+                && let Some(arg0) = args.first()
+                && arg0.name.is_none()
+                && arg0.mode == Mode::Plain
+            {
+                let inner = arg0.value;
+                let is_bare_v = is_path_name(ast, inner, &bound_name);
+                let is_v_field = matches!(
+                    &ast.expr(inner).value,
+                    Expr::Member {
+                        base,
+                        member: lang_syntax::syntax::Member::Name(_),
+                        safe: false,
+                    } if is_path_name(ast, *base, &bound_name)
+                );
+                if !is_bare_v && !is_v_field && !contains_control_transfer(ast, inner) {
+                    let inner_span = ast.expr(inner).span;
+                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                    ctx.report(
+                        &registry::MANUAL_OPTION_COMBINATOR,
+                        match_span,
+                        "manual `Option` mapping `match` can use `Options::map`",
+                    )
+                    .with_help(format!(
+                        "consider `Options::map({scr_txt}, \\{bound_name} -> {inner_txt})`"
+                    ));
+                }
+            }
+        }
+    }
+
+    // `manual_fallback` (`Result`): `match r { Ok(v) -> v; (Err(_) | _) -> fb }` → `Results::ok(r) ?? fb`
+    if !is_std
+        && arms.len() == 2
+        && arms.iter().all(|a| a.guard.is_none())
+        && scr_ty.is_some_and(|t| t.is_result(&typed.hir) && !typed.is_must_consume(t))
+        && ctx.may_fire(&registry::MANUAL_FALLBACK)
+        && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
+    {
+        let res_fb_body = if is_ctor_name_with_single_binding(
+            ast,
+            a0.pattern,
+            "Ok",
+            unwrap_single_block_expr(ast, a0.body),
+        ) && (is_err_wildcard_pattern(ast, a1.pattern)
+            || matches!(ast.pattern(a1.pattern).value, Pattern::Wildcard))
+        {
+            Some(a1.body)
+        } else if is_err_wildcard_pattern(ast, a0.pattern)
+            && is_ctor_name_with_single_binding(
+                ast,
+                a1.pattern,
+                "Ok",
+                unwrap_single_block_expr(ast, a1.body),
+            )
+        {
+            Some(a0.body)
+        } else {
+            None
+        };
+        if let Some(fb_body) = res_fb_body
+            && !contains_control_transfer(ast, fb_body)
+            && typed.types.get(&ast.expr(fb_body).span) != Some(&Ty::Never)
+        {
+            let fb_span = ast.expr(fb_body).span;
+            let fb_txt = src.get(fb_span.start..fb_span.end).unwrap_or("...");
+            ctx.report(
+                &registry::MANUAL_FALLBACK,
+                match_span,
+                "manual `Result` fallback `match` can use `Results::ok(...) ?? ...`",
+            )
+            .with_help(format!("consider `Results::ok({scr_txt}) ?? {fb_txt}`"));
+        }
+    }
+
+    // `manual_result_combinator`: `match r { Ok(v) -> Ok(expr); Err(e) -> Err(e) }`
+    if !is_std
+        && match_mode == Mode::Plain
+        && arms.len() == 2
+        && arms.iter().all(|a| a.guard.is_none())
+        && scr_ty.is_some_and(|t| t.is_result(&typed.hir) && !typed.is_must_consume(t))
+        && ctx.may_fire(&registry::MANUAL_RESULT_COMBINATOR)
+        && let (Some(a0), Some(a1)) = (arms.first(), arms.get(1))
+    {
+        let ok_arm_opt = if is_ctor_identity_arm(ast, a1.pattern, a1.body, "Err") {
+            Some(a0)
+        } else if is_ctor_identity_arm(ast, a0.pattern, a0.body, "Err") {
+            Some(a1)
+        } else {
+            None
+        };
+        if let Some(ok_arm) = ok_arm_opt
+            && let Some(bound_name) = single_ctor_binding_name(ast, ok_arm.pattern, "Ok")
+            && let Expr::Call { callee, args } =
+                &ast.expr(unwrap_single_block_expr(ast, ok_arm.body)).value
+            && is_ctor_path_name(ast, *callee, "Ok")
+            && args.len() == 1
+            && let Some(arg0) = args.first()
+            && arg0.name.is_none()
+            && arg0.mode == Mode::Plain
+        {
+            let inner = arg0.value;
+            if !is_path_name(ast, inner, &bound_name) && !contains_control_transfer(ast, inner) {
+                let inner_span = ast.expr(inner).span;
+                let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("...");
+                let repl = format!("Results::map({scr_txt}, \\{bound_name} -> {inner_txt})");
+                ctx.report(
+                    &registry::MANUAL_RESULT_COMBINATOR,
+                    match_span,
+                    "manual `Result` mapping `match` can use `Results::map`",
+                )
+                .with_help(format!("consider `{repl}`"))
+                .with_fix(Fix {
+                    id: format!(
+                        "manual_result_combinator:{}:{}",
+                        file_id.0, match_span.start
+                    ),
+                    title: format!("Replace with `{repl}`"),
+                    safety: FixSafety::Assist,
+                    kind: FixKind::Lint,
+                    is_preferred: false,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(match_span, repl)],
+                    delta: None,
+                });
+            }
+        }
+    }
+
+    // `nested_match_to_tuple` (Pedantic): direct nested `match b` inside arm of `match a`
+    if match_mode == Mode::Plain && ctx.may_fire(&registry::NESTED_MATCH_TO_TUPLE) {
+        for arm in arms {
+            let body = unwrap_single_block_expr(ast, arm.body);
+            if let Expr::Match {
+                is_meta: false,
+                mode: Mode::Plain,
+                value: inner_scrut,
+                ..
+            } = &ast.expr(body).value
+                && is_pure_syntactic(ast, *inner_scrut)
+            {
+                let mut bound = std::collections::HashSet::new();
+                collect_pattern_binding_names(ast, arm.pattern, &mut bound);
+                let inner_span = ast.expr(*inner_scrut).span;
+                let refs_outer_bound =
+                    !bound.is_empty() && expr_references_any_name(ast, *inner_scrut, &bound);
+                if !refs_outer_bound {
+                    let inner_txt = src.get(inner_span.start..inner_span.end).unwrap_or("b");
+                    ctx.report(
+                        &registry::NESTED_MATCH_TO_TUPLE,
+                        ast.expr(body).span,
+                        "nested `match` on an independent pure expression can be flattened into a tuple `match`",
+                    )
+                    .with_help(format!(
+                        "flatten to `match ({scr_txt}, {inner_txt}) {{ (PatA, PatB) -> ... }}`"
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+
+    // `manual_question_mark`: `Result` (`Ok(v)/Ok(())/Ok(_)` + `Err(e) -> return Err(e)`)
+    // and `Option` (`Some(v) -> v` + `None -> return None`, only in `?T`-returning fns).
+    if ctx.may_fire(&registry::MANUAL_QUESTION_MARK)
+        && let Some(kind) =
+            classify_manual_question_mark(typed, ast, scrutinee, arms, flags.in_option_fn)
+    {
+        let msg = match kind {
+            ManualQuestionMarkKind::Result => "trivial `Result` propagation `match` can use `?`",
+            ManualQuestionMarkKind::Option => "trivial `Option` propagation `match` can use `?`",
+        };
+        ctx.report(&registry::MANUAL_QUESTION_MARK, match_span, msg)
+            .with_help(format!("consider replacing with `{scr_txt}?`"));
+    }
+
+    // `identical_branches` across adjacent match arms (when neither binds new names).
+    if arms.len() >= 2 && ctx.may_fire(&registry::IDENTICAL_BRANCHES) {
+        let mut seen: Vec<(Span, &str)> = Vec::new();
+        for arm in arms {
+            if arm.guard.is_some() || pattern_has_bindings(ast, arm.pattern) {
+                continue;
+            }
+            let b_span = ast.expr(arm.body).span;
+            let b_txt = src.get(b_span.start..b_span.end).unwrap_or("").trim();
+            if b_txt.is_empty() || b_txt == "()" {
+                continue;
+            }
+            if let Some(&(prev_span, _)) = seen.iter().find(|&&(_, txt)| txt == b_txt) {
+                ctx.report(
+                    &registry::IDENTICAL_BRANCHES,
+                    b_span,
+                    "match arm body is identical to an earlier arm (consider merging with `|`)",
+                )
+                .with_label(prev_span, "identical arm here");
+                break;
+            }
+            seen.push((b_span, b_txt));
+        }
+    }
+}

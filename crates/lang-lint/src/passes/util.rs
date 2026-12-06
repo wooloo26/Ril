@@ -1,0 +1,111 @@
+use lang_hir::Program;
+use lang_sema::{access::Analysis, ty::TypedProgram};
+use lang_source::span::{FileId, Span};
+use lang_syntax::{
+    lexer::Token,
+    syntax::{Ast, Expr, ExprId, StmtId, StmtKind},
+    visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt},
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct SyntaxEnv<'a> {
+    pub(super) file_id: FileId,
+    pub(super) ast: &'a Ast,
+    pub(super) tokens: &'a [Token],
+    pub(super) src: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct HirEnv<'a> {
+    pub(super) hir: &'a Program,
+    pub(super) file_id: FileId,
+    pub(super) ast: &'a Ast,
+    pub(super) src: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct TypedEnv<'a> {
+    pub(super) typed: &'a TypedProgram,
+    pub(super) file_id: FileId,
+    pub(super) ast: &'a Ast,
+    pub(super) src: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct AccessEnv<'a> {
+    pub(super) typed: &'a TypedProgram,
+    pub(super) analysis: &'a Analysis,
+    pub(super) file_id: FileId,
+    pub(super) ast: &'a Ast,
+    pub(super) src: &'a str,
+}
+
+pub(super) fn line_indent_at(src: &str, byte_pos: usize) -> &str {
+    let prefix = src.get(..byte_pos).unwrap_or("");
+    let line_start = prefix.rfind('\n').map_or(0, |idx| idx + 1);
+    let line_prefix = src.get(line_start..byte_pos).unwrap_or("");
+    let ws_len = line_prefix
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
+        .count();
+    line_prefix.get(..ws_len).unwrap_or("")
+}
+
+pub(super) fn line_removal_span(src: &str, span: Span) -> Span {
+    let mut start = span.start;
+    let mut end = span.end;
+    let bytes = src.as_bytes();
+    while start > 0 && matches!(bytes.get(start - 1), Some(b' ' | b'\t')) {
+        start -= 1;
+    }
+    if bytes.get(end) == Some(&b'\n') {
+        end += 1;
+    } else if bytes.get(end) == Some(&b'\r') && bytes.get(end + 1) == Some(&b'\n') {
+        end += 2;
+    }
+    Span::new(span.file, start, end)
+}
+
+/// Collects every `Expr::RecurJump` targeting the immediately enclosing `recur` loop
+/// (stopping at nested `RecurLoop` bodies, `Closure`, `Meta`, `MetaBlock`, `Function`, `Defer`,
+/// while still visiting inner `RecurLoop.inits` and `RecurLoop.exit`).
+pub(super) fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>) {
+    struct Collector<'a> {
+        out: &'a mut Vec<ExprId>,
+    }
+
+    impl<'ast> AstVisitor<'ast> for Collector<'_> {
+        fn with_expr_mode(&self) -> WithExprMode {
+            WithExprMode::Syntax
+        }
+
+        fn visit_ty(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::TypeId) {}
+        fn visit_pattern(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::PatternId) {}
+
+        fn visit_stmt(&mut self, ast: &'ast Ast, id: StmtId) {
+            match &ast.stmt(id).value.kind {
+                StmtKind::Function(_) | StmtKind::Defer(_) => {}
+                _ => walk_stmt(self, ast, id),
+            }
+        }
+
+        fn visit_expr(&mut self, ast: &'ast Ast, id: ExprId) {
+            match &ast.expr(id).value {
+                Expr::RecurJump { .. } => self.out.push(id),
+                Expr::RecurLoop { inits, exit, .. } => {
+                    for init in inits {
+                        self.visit_expr(ast, init.value);
+                    }
+                    if let Some(exit) = exit {
+                        self.visit_expr(ast, *exit);
+                    }
+                }
+                Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                _ => walk_expr(self, ast, id),
+            }
+        }
+    }
+
+    let mut collector = Collector { out };
+    collector.visit_expr(ast, expr_id);
+}

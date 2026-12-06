@@ -1,0 +1,406 @@
+use std::{
+    io::Write as _,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::SystemTime,
+};
+
+use clap::ValueEnum;
+use lang_driver::{CompileOptions, Driver, OptLevel};
+use lang_source::diag::Diagnostic;
+use lang_test::Unit;
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum Backend {
+    Jit,
+    Aot,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum IrFormat {
+    Mir,
+    Clif,
+    Horn,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum MessageFormat {
+    Human,
+    Compact,
+    Json,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum FixFilterArg {
+    All,
+    Errors,
+    Lints,
+    Sigs,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(crate) enum TestFormatArg {
+    Pretty,
+    Compact,
+    Json,
+}
+
+pub(crate) type ExplicitConfig = (PathBuf, PathBuf, lang_driver::PackageManifest);
+
+pub(crate) struct PreparedLintTargets {
+    pub(crate) parsed_overrides: Vec<lang_lint::CliOverride>,
+    pub(crate) explicit_cfg: Option<ExplicitConfig>,
+    pub(crate) targets: Vec<PathBuf>,
+}
+
+pub(crate) fn parse_opt_level(
+    release: bool,
+    opt: Option<&str>,
+) -> Result<(OptLevel, bool), String> {
+    match opt {
+        Some("0") => Ok((OptLevel::None, false)),
+        Some("1" | "2") => Ok((OptLevel::Speed, true)),
+        Some("s" | "z") => Ok((OptLevel::SpeedAndSize, true)),
+        Some(other) => Err(format!(
+            "invalid optimization level `-O {other}` (expected 0, 1, 2, or s)"
+        )),
+        None if release => Ok((OptLevel::Speed, true)),
+        None => Ok((OptLevel::None, false)),
+    }
+}
+
+pub(crate) fn compiler_for(
+    opt_stack_promote: bool,
+    opt_level: OptLevel,
+    incremental: Option<PathBuf>,
+) -> lang_driver::Compiler {
+    let options = CompileOptions {
+        opt_stack_promote,
+        opt_level,
+    };
+    match incremental {
+        Some(dir) => Driver.with_disk_cache(options, dir),
+        None => Driver.with_options(options),
+    }
+}
+
+pub(crate) fn ordered_lint_overrides(
+    sub: &clap::ArgMatches,
+) -> Vec<(lang_lint::LintLevel, String)> {
+    let mut entries: Vec<(usize, lang_lint::LintLevel, String)> = Vec::new();
+    for (arg, level) in [
+        ("allow", lang_lint::LintLevel::Allow),
+        ("warn", lang_lint::LintLevel::Warn),
+        ("deny", lang_lint::LintLevel::Deny),
+    ] {
+        if let (Some(indices), Some(values)) = (sub.indices_of(arg), sub.get_many::<String>(arg)) {
+            for (idx, val) in indices.zip(values) {
+                entries.push((idx, level, val.clone()));
+            }
+        }
+    }
+    entries.sort_by_key(|(idx, _, _)| *idx);
+    entries
+        .into_iter()
+        .map(|(_, level, val)| (level, val))
+        .collect()
+}
+
+pub(crate) fn prepare_lint_targets(
+    paths: Vec<PathBuf>,
+    unit: Option<Unit>,
+    config: Option<&Path>,
+    strict: bool,
+    lint_cli_overrides: Vec<(lang_lint::LintLevel, String)>,
+    verb: &str,
+) -> Result<PreparedLintTargets, ExitCode> {
+    let mut parsed_overrides = Vec::with_capacity(lint_cli_overrides.len() + usize::from(strict));
+    if strict {
+        parsed_overrides.push(lang_lint::CliOverride {
+            level: lang_lint::LintLevel::Warn,
+            target: lang_lint::CliTarget::Pedantic,
+        });
+    }
+    for (level, raw) in lint_cli_overrides {
+        match lang_lint::LintConfig::parse_cli_override(level, &raw) {
+            Ok(ov) => parsed_overrides.push(ov),
+            Err(e) => {
+                eprintln!("{e}");
+                return Err(ExitCode::from(2));
+            }
+        }
+    }
+    let explicit_cfg = match load_explicit_config(config) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    let (raw_roots, raw_excludes) = match resolve_cli_roots(paths, explicit_cfg.as_ref()) {
+        Ok(pair) => pair,
+        Err(e) => {
+            eprintln!("{e}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    let targets = match lang_driver::discover_targets(&raw_roots, &raw_excludes) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("{e}");
+            return Err(ExitCode::from(2));
+        }
+    };
+    if targets.is_empty() {
+        eprintln!("no {verb} targets found");
+        return Err(ExitCode::from(2));
+    }
+    if unit.is_some() && targets.len() > 1 {
+        eprintln!("`--unit` cannot be used when {verb}ing multiple targets");
+        return Err(ExitCode::from(2));
+    }
+    Ok(PreparedLintTargets {
+        parsed_overrides,
+        explicit_cfg,
+        targets,
+    })
+}
+
+pub(crate) fn resolve_target_lint_config(
+    target: &Path,
+    explicit_cfg: Option<&ExplicitConfig>,
+    parsed_overrides: &[lang_lint::CliOverride],
+) -> Result<lang_lint::LintConfig, ExitCode> {
+    let mut lint_cfg = if let Some((_, _, manifest)) = explicit_cfg {
+        manifest.lint.clone()
+    } else {
+        match lang_driver::resolve_lint_config_for(target) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("{e}");
+                return Err(ExitCode::from(2));
+            }
+        }
+    };
+    lint_cfg
+        .cli_overrides
+        .extend(parsed_overrides.iter().cloned());
+    Ok(lint_cfg)
+}
+
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || b.canonicalize()
+            .is_ok_and(|output| a.canonicalize().is_ok_and(|input| output == input))
+}
+
+pub(crate) fn exit(status: std::process::ExitStatus) -> ExitCode {
+    if let Some(code) = status.code().and_then(|code| u8::try_from(code).ok()) {
+        return ExitCode::from(code);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt as _;
+        if let Some(code) = status
+            .signal()
+            .and_then(|signal| u8::try_from(128 + signal).ok())
+        {
+            return ExitCode::from(code);
+        }
+    }
+    ExitCode::FAILURE
+}
+
+pub(crate) fn load_explicit_config(
+    config: Option<&Path>,
+) -> Result<Option<ExplicitConfig>, String> {
+    let Some(cfg_path) = config else {
+        return Ok(None);
+    };
+    let canon = cfg_path
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", cfg_path.display()))?;
+    let text = std::fs::read_to_string(&canon).map_err(|e| format!("{}: {e}", canon.display()))?;
+    let manifest =
+        lang_driver::parse_manifest(&text).map_err(|e| format!("{}: {e}", canon.display()))?;
+    let dir = canon
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    Ok(Some((canon, dir, manifest)))
+}
+
+pub(crate) fn resolve_cli_roots(
+    paths: Vec<PathBuf>,
+    explicit_cfg: Option<&ExplicitConfig>,
+) -> Result<(Vec<PathBuf>, Vec<PathBuf>), String> {
+    if !paths.is_empty() {
+        let excludes = explicit_cfg
+            .map(|(_, dir, m)| m.targets.exclude.iter().map(|p| dir.join(p)).collect())
+            .unwrap_or_default();
+        return Ok((paths, excludes));
+    }
+    if let Some((cfg_file, dir, manifest)) = explicit_cfg {
+        if let Some(cfg_paths) = &manifest.targets.paths {
+            if cfg_paths.is_empty() {
+                return Err(format!(
+                    "`[targets].paths` in `{}` is empty",
+                    cfg_file.display()
+                ));
+            }
+            return Ok((
+                cfg_paths.iter().map(|p| dir.join(p)).collect(),
+                manifest
+                    .targets
+                    .exclude
+                    .iter()
+                    .map(|p| dir.join(p))
+                    .collect(),
+            ));
+        }
+        if manifest.is_package() {
+            return Ok((vec![dir.clone()], Vec::new()));
+        }
+        return Err(format!(
+            "missing <PATH> argument and `{}` defines no `[targets].paths`",
+            cfg_file.display()
+        ));
+    }
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let Some((dir, manifest)) = lang_driver::find_targets_manifest(&cwd)? else {
+        return Err("missing <PATH> argument (no enclosing `ril.toml` found)".to_owned());
+    };
+    if let Some(cfg_paths) = &manifest.targets.paths {
+        if cfg_paths.is_empty() {
+            return Err(format!(
+                "`[targets].paths` in `{}` is empty",
+                dir.join("ril.toml").display()
+            ));
+        }
+        Ok((
+            cfg_paths.iter().map(|p| dir.join(p)).collect(),
+            manifest
+                .targets
+                .exclude
+                .iter()
+                .map(|p| dir.join(p))
+                .collect(),
+        ))
+    } else {
+        Ok((vec![dir], Vec::new()))
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+pub(crate) fn watch_fingerprint(path: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
+    let mut watched = Vec::new();
+    let root = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map_or_else(|| path.to_path_buf(), Path::to_path_buf)
+    };
+    let files = lang_driver::collect_ril_files_checked(std::slice::from_ref(&root), &[])
+        .unwrap_or_default();
+    let manifest_info = lang_driver::find_manifest_for(&root);
+    let res_roots = manifest_info
+        .as_ref()
+        .and_then(|(_, m)| m.resource_roots.clone())
+        .unwrap_or_else(|| vec!["assets".to_owned(), "resources".to_owned()]);
+    for file in files {
+        let stamp = file_stamp(&file);
+        if let Some((manifest_dir, _)) = &manifest_info
+            && let Ok(bytes) = std::fs::read(&file)
+            && let Ok(src) = lang_source::span::SourceFile::from_bytes(
+                lang_source::span::FileId::from_path(&file),
+                file.clone(),
+                &bytes,
+            )
+        {
+            let lexed = lang_syntax::lexer::lex_with_recovery(&src);
+            for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
+                if let Ok(norm) = lang_driver::validate_resource_path(&raw_path, &res_roots) {
+                    let res_path = manifest_dir.join(&norm);
+                    let res_stamp = file_stamp(&res_path);
+                    watched.push((res_path, res_stamp));
+                }
+            }
+        }
+        watched.push((file, stamp));
+    }
+    for ancestor in root.ancestors() {
+        let manifest = ancestor.join("ril.toml");
+        if manifest.is_file() {
+            let stamp = file_stamp(&manifest);
+            watched.push((manifest, stamp));
+        }
+        if ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    if watched.is_empty() {
+        watched.push((path.to_path_buf(), file_stamp(path)));
+    }
+    watched
+}
+
+pub(crate) fn render_diagnostic(
+    diagnostic: &Diagnostic,
+    sources: &lang_source::span::SourceMap,
+    message_format: MessageFormat,
+    use_color: bool,
+) -> Result<(), String> {
+    match message_format {
+        MessageFormat::Human => diagnostic
+            .render_with_color(sources, use_color, std::io::stderr().lock())
+            .map_err(|err| err.to_string()),
+        MessageFormat::Compact => writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            diagnostic.to_compact_line(sources)
+        )
+        .map_err(|err| err.to_string()),
+        MessageFormat::Json => writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            diagnostic.to_json_line(sources)
+        )
+        .map_err(|err| err.to_string()),
+    }
+}
+
+pub(crate) fn render_lint_diagnostic(
+    diagnostic: &lang_lint::LintDiagnostic,
+    sources: &lang_source::span::SourceMap,
+    message_format: MessageFormat,
+    use_color: bool,
+) -> Result<(), String> {
+    match message_format {
+        MessageFormat::Human => diagnostic
+            .render_with_color(sources, use_color, std::io::stderr().lock())
+            .map_err(|err| err.to_string()),
+        MessageFormat::Compact => writeln!(
+            std::io::stderr().lock(),
+            "{}",
+            diagnostic.to_compact_line(sources)
+        )
+        .map_err(|err| err.to_string()),
+        MessageFormat::Json => writeln!(
+            std::io::stdout().lock(),
+            "{}",
+            diagnostic.to_json_line(sources)
+        )
+        .map_err(|err| err.to_string()),
+    }
+}
+
+pub(crate) fn display(diagnostics: Vec<Diagnostic>) -> String {
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}

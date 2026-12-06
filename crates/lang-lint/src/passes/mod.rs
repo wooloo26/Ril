@@ -4,6 +4,7 @@ pub mod hir;
 pub mod oo;
 pub mod syntax;
 pub mod typed;
+pub(crate) mod util;
 
 use crate::LintContext;
 

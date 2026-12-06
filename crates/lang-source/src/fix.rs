@@ -122,6 +122,57 @@ pub struct Fix {
 }
 
 impl Fix {
+    pub fn safe_lint(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        edits: Vec<TextEdit>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            safety: FixSafety::Safe,
+            kind: FixKind::Lint,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits,
+            delta: None,
+        }
+    }
+
+    pub fn assist_lint(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        edits: Vec<TextEdit>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            safety: FixSafety::Assist,
+            kind: FixKind::Lint,
+            is_preferred: false,
+            is_organize_imports: false,
+            edits,
+            delta: None,
+        }
+    }
+
+    pub fn unsafe_lint(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        edits: Vec<TextEdit>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            safety: FixSafety::Unsafe,
+            kind: FixKind::Lint,
+            is_preferred: false,
+            is_organize_imports: false,
+            edits,
+            delta: None,
+        }
+    }
+
     /// True iff this fix is safe for silent save-time application (LSP `source.fixAll.ril`):
     /// must be Tier 1 `Safe` AND must not widen any capability contract.
     pub fn is_non_widening_safe(&self) -> bool {

@@ -15,7 +15,11 @@ use lang_syntax::syntax::{
     TypeDefinition, Visibility,
 };
 
-use crate::{LintContext, registry};
+use crate::{
+    LintContext,
+    passes::util::{HirEnv, line_removal_span},
+    registry,
+};
 
 pub fn run(ctx: &mut LintContext<'_>) {
     let Some(hir) = ctx.hir else {
@@ -50,12 +54,15 @@ pub fn run(ctx: &mut LintContext<'_>) {
         let src = ctx.source_text(file_id);
         let is_executable = file.kind == lang_syntax::parser::FileKind::Executable;
 
-        check_imports_in_block(
-            ctx,
+        let env = HirEnv {
             hir,
             file_id,
-            &ast,
+            ast: &ast,
             src,
+        };
+        check_imports_in_block(
+            ctx,
+            env,
             &ast.items,
             &referenced_defs,
             &referenced_scopes,
@@ -66,10 +73,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         for &stmt_id in &ast.items {
             walk_stmt(
                 ctx,
-                hir,
-                file_id,
-                &ast,
-                src,
+                env,
                 stmt_id,
                 is_executable,
                 false,
@@ -80,18 +84,20 @@ pub fn run(ctx: &mut LintContext<'_>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_imports_in_block(
     ctx: &mut LintContext<'_>,
-    hir: &Program,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
+    env: HirEnv<'_>,
     stmts: &[StmtId],
     referenced_defs: &BTreeSet<DefinitionId>,
     _referenced_scopes: &BTreeSet<lang_hir::ScopeId>,
     file_refs: &[(Span, Resolution)],
 ) {
+    let HirEnv {
+        hir,
+        file_id,
+        ast,
+        src,
+    } = env;
     let mut seen_modules: BTreeMap<(Visibility, String, bool), Span> = BTreeMap::new();
     for &stmt_id in stmts {
         let spanned = ast.stmt(stmt_id);
@@ -300,19 +306,21 @@ fn check_imports_in_block(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_stmt(
     ctx: &mut LintContext<'_>,
-    hir: &Program,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
+    env: HirEnv<'_>,
     stmt_id: StmtId,
     is_executable: bool,
     inside_private_sub: bool,
     referenced_defs: &BTreeSet<DefinitionId>,
     outer_live: &mut BTreeMap<String, Span>,
 ) {
+    let HirEnv {
+        hir,
+        file_id,
+        ast,
+        src,
+    } = env;
     let spanned = ast.stmt(stmt_id);
     let stmt = &spanned.value;
 
@@ -418,29 +426,9 @@ fn walk_stmt(
                     }
                 }
                 for &h in &fun.helpers {
-                    walk_stmt(
-                        ctx,
-                        hir,
-                        file_id,
-                        ast,
-                        src,
-                        h,
-                        false,
-                        false,
-                        referenced_defs,
-                        &mut fn_live,
-                    );
+                    walk_stmt(ctx, env, h, false, false, referenced_defs, &mut fn_live);
                 }
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    body_id,
-                    referenced_defs,
-                    &fn_live,
-                );
+                walk_expr(ctx, env, body_id, referenced_defs, &fn_live);
             }
         }
         StmtKind::Type(decl) => {
@@ -499,10 +487,7 @@ fn walk_stmt(
             for &item in items {
                 walk_stmt(
                     ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
+                    env,
                     item,
                     false,
                     sub_is_private,
@@ -532,19 +517,10 @@ fn walk_stmt(
                 ..
             } = binding.as_ref();
             if let Some(v) = value {
-                walk_expr(ctx, hir, file_id, ast, src, *v, referenced_defs, outer_live);
+                walk_expr(ctx, env, *v, referenced_defs, outer_live);
             }
             if let Some(fb) = fallback {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    *fb,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, *fb, referenced_defs, outer_live);
             }
             // Check unused local bindings (plain `let` / `let ref` only; `var`/`mut`/`^mut` are E0527)
             // and `shadowed_live_binding` when inner block shadows an outer live binding.
@@ -554,9 +530,7 @@ fn walk_stmt(
                 storage.variable || matches!(storage.mode, Mode::Mut | Mode::Shared | Mode::Ref);
             check_pattern_binders(
                 ctx,
-                hir,
-                file_id,
-                ast,
+                env,
                 *pattern,
                 is_plain_or_ref,
                 is_live,
@@ -565,75 +539,39 @@ fn walk_stmt(
             );
         }
         StmtKind::Defer(e) => {
-            walk_expr(ctx, hir, file_id, ast, src, *e, referenced_defs, outer_live);
+            walk_expr(ctx, env, *e, referenced_defs, outer_live);
         }
         StmtKind::With(h) => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                h.value,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, h.value, referenced_defs, outer_live);
         }
         StmtKind::WithExpr { expr, .. } => match &ast.expr(*expr).value {
             Expr::Call { callee, args } => {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    *callee,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, *callee, referenced_defs, outer_live);
                 for arg in args {
-                    walk_expr(
-                        ctx,
-                        hir,
-                        file_id,
-                        ast,
-                        src,
-                        arg.value,
-                        referenced_defs,
-                        outer_live,
-                    );
+                    walk_expr(ctx, env, arg.value, referenced_defs, outer_live);
                 }
             }
-            _ => walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *expr,
-                referenced_defs,
-                outer_live,
-            ),
+            _ => walk_expr(ctx, env, *expr, referenced_defs, outer_live),
         },
         StmtKind::Expr(e) => {
-            walk_expr(ctx, hir, file_id, ast, src, *e, referenced_defs, outer_live);
+            walk_expr(ctx, env, *e, referenced_defs, outer_live);
         }
         StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_pattern_binders(
     ctx: &mut LintContext<'_>,
-    hir: &Program,
-    file_id: FileId,
-    ast: &Ast,
+    env: HirEnv<'_>,
     pat_id: PatternId,
     check_unused: bool,
     outer_is_live: bool,
     referenced_defs: &BTreeSet<DefinitionId>,
     outer_live: &mut BTreeMap<String, Span>,
 ) {
+    let HirEnv {
+        hir, file_id, ast, ..
+    } = env;
     match &ast.pattern(pat_id).value {
         Pattern::Binding(st, name) => {
             let live = outer_is_live
@@ -686,9 +624,7 @@ fn check_pattern_binders(
             for &p in ps {
                 check_pattern_binders(
                     ctx,
-                    hir,
-                    file_id,
-                    ast,
+                    env,
                     p,
                     check_unused,
                     outer_is_live,
@@ -701,9 +637,7 @@ fn check_pattern_binders(
             for &p in elements {
                 check_pattern_binders(
                     ctx,
-                    hir,
-                    file_id,
-                    ast,
+                    env,
                     p,
                     check_unused,
                     outer_is_live,
@@ -716,9 +650,7 @@ fn check_pattern_binders(
             for &p in ps {
                 check_pattern_binders(
                     ctx,
-                    hir,
-                    file_id,
-                    ast,
+                    env,
                     p,
                     check_unused,
                     outer_is_live,
@@ -732,9 +664,7 @@ fn check_pattern_binders(
                 if let Some(p) = f.pattern {
                     check_pattern_binders(
                         ctx,
-                        hir,
-                        file_id,
-                        ast,
+                        env,
                         p,
                         check_unused,
                         outer_is_live,
@@ -785,9 +715,7 @@ fn check_pattern_binders(
         } => {
             check_pattern_binders(
                 ctx,
-                hir,
-                file_id,
-                ast,
+                env,
                 *binding,
                 check_unused,
                 outer_is_live,
@@ -799,17 +727,14 @@ fn check_pattern_binders(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_expr(
     ctx: &mut LintContext<'_>,
-    hir: &Program,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
+    env: HirEnv<'_>,
     expr_id: ExprId,
     referenced_defs: &BTreeSet<DefinitionId>,
     outer_live: &BTreeMap<String, Span>,
 ) {
+    let HirEnv { file_id, ast, .. } = env;
     match &ast.expr(expr_id).value {
         Expr::Block {
             statements,
@@ -818,32 +743,10 @@ fn walk_expr(
             check_redundant_with_shadow(ctx, file_id, ast, statements);
             let mut local_live = outer_live.clone();
             for &s in statements {
-                walk_stmt(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    s,
-                    false,
-                    false,
-                    referenced_defs,
-                    &mut local_live,
-                );
+                walk_stmt(ctx, env, s, false, false, referenced_defs, &mut local_live);
             }
             for &h in helpers {
-                walk_stmt(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    h,
-                    false,
-                    false,
-                    referenced_defs,
-                    &mut local_live,
-                );
+                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut local_live);
             }
         }
         Expr::With {
@@ -852,46 +755,15 @@ fn walk_expr(
             helpers,
         } => {
             for h in handlers {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    h.value,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, h.value, referenced_defs, outer_live);
             }
             check_redundant_with_shadow(ctx, file_id, ast, statements);
             let mut local_live = outer_live.clone();
             for &s in statements {
-                walk_stmt(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    s,
-                    false,
-                    false,
-                    referenced_defs,
-                    &mut local_live,
-                );
+                walk_stmt(ctx, env, s, false, false, referenced_defs, &mut local_live);
             }
             for &h in helpers {
-                walk_stmt(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    h,
-                    false,
-                    false,
-                    referenced_defs,
-                    &mut local_live,
-                );
+                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut local_live);
             }
         }
         Expr::If {
@@ -901,7 +773,7 @@ fn walk_expr(
             for item in &condition.items {
                 match item {
                     lang_syntax::syntax::ConditionItem::Expr(c) => {
-                        walk_expr(ctx, hir, file_id, ast, src, *c, referenced_defs, &yes_live);
+                        walk_expr(ctx, env, *c, referenced_defs, &yes_live);
                     }
                     lang_syntax::syntax::ConditionItem::Let {
                         mode,
@@ -909,22 +781,11 @@ fn walk_expr(
                         value,
                         ..
                     } => {
-                        walk_expr(
-                            ctx,
-                            hir,
-                            file_id,
-                            ast,
-                            src,
-                            *value,
-                            referenced_defs,
-                            &yes_live,
-                        );
+                        walk_expr(ctx, env, *value, referenced_defs, &yes_live);
                         let is_live = matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
                         check_pattern_binders(
                             ctx,
-                            hir,
-                            file_id,
-                            ast,
+                            env,
                             *pattern,
                             !is_live,
                             is_live,
@@ -934,18 +795,9 @@ fn walk_expr(
                     }
                 }
             }
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *yes,
-                referenced_defs,
-                &yes_live,
-            );
+            walk_expr(ctx, env, *yes, referenced_defs, &yes_live);
             if let Some(n) = no {
-                walk_expr(ctx, hir, file_id, ast, src, *n, referenced_defs, outer_live);
+                walk_expr(ctx, env, *n, referenced_defs, outer_live);
             }
         }
         Expr::RecurLoop {
@@ -955,24 +807,13 @@ fn walk_expr(
             exit,
         } => {
             for init in inits {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    init.value,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, init.value, referenced_defs, outer_live);
             }
             let mut body_live = outer_live.clone();
             for init in inits {
                 check_pattern_binders(
                     ctx,
-                    hir,
-                    file_id,
-                    ast,
+                    env,
                     init.pattern,
                     true,
                     false,
@@ -981,74 +822,25 @@ fn walk_expr(
                 );
             }
             for &h in &spec.helpers {
-                walk_stmt(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    h,
-                    false,
-                    false,
-                    referenced_defs,
-                    &mut body_live,
-                );
+                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut body_live);
             }
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *body,
-                referenced_defs,
-                &body_live,
-            );
+            walk_expr(ctx, env, *body, referenced_defs, &body_live);
             if let Some(exit) = exit {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    *exit,
-                    referenced_defs,
-                    &body_live,
-                );
+                walk_expr(ctx, env, *exit, referenced_defs, &body_live);
             }
         }
         Expr::RecurJump { args } => {
             for arg in args {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    arg.value,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, arg.value, referenced_defs, outer_live);
             }
         }
         Expr::Match { value, arms, .. } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *value,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *value, referenced_defs, outer_live);
             for arm in arms {
                 let mut arm_live = outer_live.clone();
                 check_pattern_binders(
                     ctx,
-                    hir,
-                    file_id,
-                    ast,
+                    env,
                     arm.pattern,
                     true,
                     false,
@@ -1059,16 +851,7 @@ fn walk_expr(
                     for item in &g.items {
                         match item {
                             lang_syntax::syntax::ConditionItem::Expr(c) => {
-                                walk_expr(
-                                    ctx,
-                                    hir,
-                                    file_id,
-                                    ast,
-                                    src,
-                                    *c,
-                                    referenced_defs,
-                                    &arm_live,
-                                );
+                                walk_expr(ctx, env, *c, referenced_defs, &arm_live);
                             }
                             lang_syntax::syntax::ConditionItem::Let {
                                 mode,
@@ -1076,22 +859,11 @@ fn walk_expr(
                                 value,
                                 ..
                             } => {
-                                walk_expr(
-                                    ctx,
-                                    hir,
-                                    file_id,
-                                    ast,
-                                    src,
-                                    *value,
-                                    referenced_defs,
-                                    &arm_live,
-                                );
+                                walk_expr(ctx, env, *value, referenced_defs, &arm_live);
                                 let is_live = matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
                                 check_pattern_binders(
                                     ctx,
-                                    hir,
-                                    file_id,
-                                    ast,
+                                    env,
                                     *pattern,
                                     !is_live,
                                     is_live,
@@ -1102,33 +874,13 @@ fn walk_expr(
                         }
                     }
                 }
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    arm.body,
-                    referenced_defs,
-                    &arm_live,
-                );
+                walk_expr(ctx, env, arm.body, referenced_defs, &arm_live);
             }
         }
         Expr::GuardMatch { arms, helpers, .. } => {
             let mut local_live = outer_live.clone();
             for &h in helpers {
-                walk_stmt(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    h,
-                    false,
-                    false,
-                    referenced_defs,
-                    &mut local_live,
-                );
+                walk_stmt(ctx, env, h, false, false, referenced_defs, &mut local_live);
             }
             for arm in arms {
                 match arm {
@@ -1137,16 +889,7 @@ fn walk_expr(
                         for item in &condition.items {
                             match item {
                                 lang_syntax::syntax::ConditionItem::Expr(c) => {
-                                    walk_expr(
-                                        ctx,
-                                        hir,
-                                        file_id,
-                                        ast,
-                                        src,
-                                        *c,
-                                        referenced_defs,
-                                        &arm_live,
-                                    );
+                                    walk_expr(ctx, env, *c, referenced_defs, &arm_live);
                                 }
                                 lang_syntax::syntax::ConditionItem::Let {
                                     mode,
@@ -1154,23 +897,12 @@ fn walk_expr(
                                     value,
                                     ..
                                 } => {
-                                    walk_expr(
-                                        ctx,
-                                        hir,
-                                        file_id,
-                                        ast,
-                                        src,
-                                        *value,
-                                        referenced_defs,
-                                        &arm_live,
-                                    );
+                                    walk_expr(ctx, env, *value, referenced_defs, &arm_live);
                                     let is_live =
                                         matches!(mode, Mode::Mut | Mode::Shared | Mode::Ref);
                                     check_pattern_binders(
                                         ctx,
-                                        hir,
-                                        file_id,
-                                        ast,
+                                        env,
                                         *pattern,
                                         !is_live,
                                         is_live,
@@ -1180,28 +912,10 @@ fn walk_expr(
                                 }
                             }
                         }
-                        walk_expr(
-                            ctx,
-                            hir,
-                            file_id,
-                            ast,
-                            src,
-                            *body,
-                            referenced_defs,
-                            &arm_live,
-                        );
+                        walk_expr(ctx, env, *body, referenced_defs, &arm_live);
                     }
                     lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                        walk_expr(
-                            ctx,
-                            hir,
-                            file_id,
-                            ast,
-                            src,
-                            *body,
-                            referenced_defs,
-                            &local_live,
-                        );
+                        walk_expr(ctx, env, *body, referenced_defs, &local_live);
                     }
                 }
             }
@@ -1227,9 +941,7 @@ fn walk_expr(
                 } else if let Some(pat) = p.pattern {
                     check_pattern_binders(
                         ctx,
-                        hir,
-                        file_id,
-                        ast,
+                        env,
                         pat,
                         false,
                         matches!(p.mode, Mode::Mut | Mode::Shared | Mode::Ref),
@@ -1238,106 +950,34 @@ fn walk_expr(
                     );
                 }
             }
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *body,
-                referenced_defs,
-                &body_live,
-            );
+            walk_expr(ctx, env, *body, referenced_defs, &body_live);
         }
         Expr::Call { callee, args } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *callee,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *callee, referenced_defs, outer_live);
             for a in args {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    a.value,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, a.value, referenced_defs, outer_live);
             }
         }
         Expr::Binary { left, right, .. } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *left,
-                referenced_defs,
-                outer_live,
-            );
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *right,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *left, referenced_defs, outer_live);
+            walk_expr(ctx, env, *right, referenced_defs, outer_live);
         }
         Expr::In { value, target, .. } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *value,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *value, referenced_defs, outer_live);
             match target {
                 lang_syntax::syntax::InTarget::Range { start, end, .. } => {
                     for &b in start.iter().chain(end) {
-                        walk_expr(ctx, hir, file_id, ast, src, b, referenced_defs, outer_live);
+                        walk_expr(ctx, env, b, referenced_defs, outer_live);
                     }
                 }
                 lang_syntax::syntax::InTarget::Expr(t) => {
-                    walk_expr(ctx, hir, file_id, ast, src, *t, referenced_defs, outer_live);
+                    walk_expr(ctx, env, *t, referenced_defs, outer_live);
                 }
             }
         }
         Expr::Pipeline { value, target, .. } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *value,
-                referenced_defs,
-                outer_live,
-            );
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *target,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *value, referenced_defs, outer_live);
+            walk_expr(ctx, env, *target, referenced_defs, outer_live);
         }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
@@ -1347,69 +987,33 @@ fn walk_expr(
         | Expr::Transfer {
             value: Some(value), ..
         } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *value,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *value, referenced_defs, outer_live);
         }
         Expr::Index { base, index, .. } => {
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *base,
-                referenced_defs,
-                outer_live,
-            );
-            walk_expr(
-                ctx,
-                hir,
-                file_id,
-                ast,
-                src,
-                *index,
-                referenced_defs,
-                outer_live,
-            );
+            walk_expr(ctx, env, *base, referenced_defs, outer_live);
+            walk_expr(ctx, env, *index, referenced_defs, outer_live);
         }
         Expr::Array(items) | Expr::Tuple(items) => {
             for &e in items {
-                walk_expr(ctx, hir, file_id, ast, src, e, referenced_defs, outer_live);
+                walk_expr(ctx, env, e, referenced_defs, outer_live);
             }
         }
         Expr::Map(entries) => {
             for &(k, v) in entries {
-                walk_expr(ctx, hir, file_id, ast, src, k, referenced_defs, outer_live);
-                walk_expr(ctx, hir, file_id, ast, src, v, referenced_defs, outer_live);
+                walk_expr(ctx, env, k, referenced_defs, outer_live);
+                walk_expr(ctx, env, v, referenced_defs, outer_live);
             }
         }
         Expr::Record { fields, .. } => {
             for f in fields {
                 if let Some(v) = f.value {
-                    walk_expr(ctx, hir, file_id, ast, src, v, referenced_defs, outer_live);
+                    walk_expr(ctx, env, v, referenced_defs, outer_live);
                 }
             }
         }
         Expr::Wrap { args, .. } => {
             for a in args {
-                walk_expr(
-                    ctx,
-                    hir,
-                    file_id,
-                    ast,
-                    src,
-                    a.value,
-                    referenced_defs,
-                    outer_live,
-                );
+                walk_expr(ctx, env, a.value, referenced_defs, outer_live);
             }
         }
         _ => {}
@@ -1471,9 +1075,7 @@ fn check_redundant_with_shadow(
 }
 
 fn find_def_at(hir: &Program, name_span: Span) -> Option<DefinitionId> {
-    hir.definitions()
-        .find(|(_, def)| def.name.span == name_span)
-        .map(|(id, _)| id)
+    hir.def_by_name_span(name_span)
 }
 
 fn any_variant_referenced(
@@ -1528,16 +1130,4 @@ fn default_module_alias(imp: &Import) -> Option<String> {
         }
     }
     (!pascal.is_empty()).then_some(pascal)
-}
-
-fn line_removal_span(src: &str, span: Span) -> Span {
-    let start = src
-        .get(..span.start)
-        .and_then(|p| p.rfind('\n'))
-        .map_or(0, |i| i + 1);
-    let end = src
-        .get(span.end..)
-        .and_then(|s| s.find('\n'))
-        .map_or(src.len(), |i| span.end + i + 1);
-    Span::new(span.file, start, end)
 }

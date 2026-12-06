@@ -12,7 +12,7 @@ use lang_syntax::syntax::{
     Ast, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type, Visibility,
 };
 
-use crate::{LintContext, registry};
+use crate::{LintContext, passes::util::TypedEnv, registry};
 
 pub fn run(ctx: &mut LintContext<'_>) {
     let Some(typed) = ctx.typed else {
@@ -33,34 +33,32 @@ pub fn run(ctx: &mut LintContext<'_>) {
             }
         }
 
+        let env = TypedEnv {
+            typed,
+            file_id,
+            ast: &ast,
+            src,
+        };
         for &stmt_id in &ast.items {
-            walk_stmt(
-                ctx,
-                typed,
-                file_id,
-                &ast,
-                src,
-                stmt_id,
-                false,
-                false,
-                &ctl_handlers,
-            );
+            walk_stmt(ctx, env, stmt_id, false, false, &ctl_handlers);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_stmt(
     ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
+    env: TypedEnv<'_>,
     stmt_id: StmtId,
     in_effect: bool,
     inherited_tag: bool,
     ctl_handlers: &HashMap<DefinitionId, Vec<ExprId>>,
 ) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
     let spanned = ast.stmt(stmt_id);
     if ctx.is_in_pruned_meta_branch(spanned.span) {
         return;
@@ -70,10 +68,7 @@ fn walk_stmt(
             if !in_effect {
                 check_function_effects(
                     ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
+                    env,
                     spanned.value.visibility,
                     &spanned.value.attrs,
                     fun,
@@ -81,29 +76,10 @@ fn walk_stmt(
                 );
             }
             for &h in &fun.helpers {
-                walk_stmt(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    h,
-                    false,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_stmt(ctx, env, h, false, inherited_tag, ctl_handlers);
             }
             if let Some(body) = fun.body {
-                walk_expr_for_nested_decls(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    body,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_expr_for_nested_decls(ctx, env, body, inherited_tag, ctl_handlers);
             }
         }
         StmtKind::Effect { operations, .. } => {
@@ -113,11 +89,7 @@ fn walk_stmt(
                 for &op_stmt in operations {
                     if let StmtKind::Function(op_fn) = &ast.stmt(op_stmt).value.kind
                         && op_fn.signature.is_ctl
-                        && let Some(op_id) = typed
-                            .hir
-                            .definitions()
-                            .find(|(_, d)| d.name.span == op_fn.name.span)
-                            .map(|(id, _)| id)
+                        && let Some(op_id) = typed.hir.def_by_name_span(op_fn.name.span)
                         && !typed.hir.is_abort_only_ctl_operation(op_id)
                         && let Some(arms) = ctl_handlers.get(&op_id)
                         && !arms.is_empty()
@@ -167,51 +139,28 @@ fn walk_stmt(
                 }
             }
             for &op in operations {
-                walk_stmt(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    op,
-                    true,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_stmt(ctx, env, op, true, inherited_tag, ctl_handlers);
             }
         }
         StmtKind::Sub { items, .. } => {
             let sub_tagged =
                 inherited_tag || attrs_have_testing_tag(typed, ast, &spanned.value.attrs);
             for &item in items {
-                walk_stmt(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    item,
-                    false,
-                    sub_tagged,
-                    ctl_handlers,
-                );
+                walk_stmt(ctx, env, item, false, sub_tagged, ctl_handlers);
             }
         }
         _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_expr_for_nested_decls(
     ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
+    env: TypedEnv<'_>,
     expr_id: ExprId,
     inherited_tag: bool,
     ctl_handlers: &HashMap<DefinitionId, Vec<ExprId>>,
 ) {
+    let TypedEnv { ast, .. } = env;
     match &ast.expr(expr_id).value {
         Expr::Block {
             statements,
@@ -225,211 +174,81 @@ fn walk_expr_for_nested_decls(
             for &s in statements.iter().chain(helpers) {
                 match &ast.stmt(s).value.kind {
                     StmtKind::Function(_) | StmtKind::Effect { .. } | StmtKind::Sub { .. } => {
-                        walk_stmt(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            s,
-                            false,
-                            inherited_tag,
-                            ctl_handlers,
-                        );
+                        walk_stmt(ctx, env, s, false, inherited_tag, ctl_handlers);
                     }
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {
-                        walk_expr_for_nested_decls(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *e,
-                            inherited_tag,
-                            ctl_handlers,
-                        );
+                        walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);
                     }
                     StmtKind::Binding(binding) => {
                         let value = &binding.value;
                         let fallback = &binding.fallback;
                         if let Some(v) = value {
-                            walk_expr_for_nested_decls(
-                                ctx,
-                                typed,
-                                file_id,
-                                ast,
-                                src,
-                                *v,
-                                inherited_tag,
-                                ctl_handlers,
-                            );
+                            walk_expr_for_nested_decls(ctx, env, *v, inherited_tag, ctl_handlers);
                         }
                         if let Some(f) = fallback {
-                            walk_expr_for_nested_decls(
-                                ctx,
-                                typed,
-                                file_id,
-                                ast,
-                                src,
-                                *f,
-                                inherited_tag,
-                                ctl_handlers,
-                            );
+                            walk_expr_for_nested_decls(ctx, env, *f, inherited_tag, ctl_handlers);
                         }
                     }
                     StmtKind::With(h) => {
-                        walk_expr_for_nested_decls(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            h.value,
-                            inherited_tag,
-                            ctl_handlers,
-                        );
+                        walk_expr_for_nested_decls(ctx, env, h.value, inherited_tag, ctl_handlers);
                     }
                     StmtKind::WithExpr { expr, .. } => {
-                        walk_expr_for_nested_decls(
-                            ctx,
-                            typed,
-                            file_id,
-                            ast,
-                            src,
-                            *expr,
-                            inherited_tag,
-                            ctl_handlers,
-                        );
+                        walk_expr_for_nested_decls(ctx, env, *expr, inherited_tag, ctl_handlers);
                     }
                     _ => {}
                 }
             }
         }
         Expr::If { yes, no, .. } => {
-            walk_expr_for_nested_decls(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *yes,
-                inherited_tag,
-                ctl_handlers,
-            );
+            walk_expr_for_nested_decls(ctx, env, *yes, inherited_tag, ctl_handlers);
             if let Some(n) = no {
-                walk_expr_for_nested_decls(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    *n,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_expr_for_nested_decls(ctx, env, *n, inherited_tag, ctl_handlers);
             }
         }
         Expr::Match { arms, .. } => {
             for arm in arms {
-                walk_expr_for_nested_decls(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    arm.body,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_expr_for_nested_decls(ctx, env, arm.body, inherited_tag, ctl_handlers);
             }
         }
         Expr::GuardMatch { arms, helpers, .. } => {
             for &h in helpers {
-                walk_stmt(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    h,
-                    false,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_stmt(ctx, env, h, false, inherited_tag, ctl_handlers);
             }
             for arm in arms {
                 let body = match arm {
                     GuardArm::Wildcard(b) | GuardArm::Cond { body: b, .. } => *b,
                 };
-                walk_expr_for_nested_decls(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    body,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_expr_for_nested_decls(ctx, env, body, inherited_tag, ctl_handlers);
             }
         }
         Expr::RecurLoop { body, exit, .. } => {
-            walk_expr_for_nested_decls(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *body,
-                inherited_tag,
-                ctl_handlers,
-            );
+            walk_expr_for_nested_decls(ctx, env, *body, inherited_tag, ctl_handlers);
             if let Some(e) = exit {
-                walk_expr_for_nested_decls(
-                    ctx,
-                    typed,
-                    file_id,
-                    ast,
-                    src,
-                    *e,
-                    inherited_tag,
-                    ctl_handlers,
-                );
+                walk_expr_for_nested_decls(ctx, env, *e, inherited_tag, ctl_handlers);
             }
         }
         Expr::Closure { body, .. } => {
-            walk_expr_for_nested_decls(
-                ctx,
-                typed,
-                file_id,
-                ast,
-                src,
-                *body,
-                inherited_tag,
-                ctl_handlers,
-            );
+            walk_expr_for_nested_decls(ctx, env, *body, inherited_tag, ctl_handlers);
         }
         _ => {}
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn check_function_effects(
     ctx: &mut LintContext<'_>,
-    typed: &TypedProgram,
-    file_id: FileId,
-    ast: &Ast,
-    src: &str,
+    env: TypedEnv<'_>,
     visibility: Visibility,
     attrs: &[ExprId],
     fun: &Function,
     inherited_tag: bool,
 ) {
-    let fn_def = typed
-        .hir
-        .definitions()
-        .find(|(_, d)| d.name.span == fun.name.span)
-        .map(|(id, _)| id);
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    let fn_def = typed.hir.def_by_name_span(fun.name.span);
     let fn_callable = fn_def.and_then(|id| typed.callables.get(&id));
     let effects: &[String] = fn_callable.map_or(&[], |c| c.effects.as_slice());
 
