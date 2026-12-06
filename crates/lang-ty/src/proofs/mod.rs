@@ -3,6 +3,8 @@ mod export;
 mod lower;
 mod refinements;
 
+pub(crate) use calls::ProofReport;
+
 use lang_hir::DefinitionId;
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::ExprId;

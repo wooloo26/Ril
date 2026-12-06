@@ -7,7 +7,10 @@ use lang_hir::{DefinitionId, ScopeId};
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax;
 
-use super::{GenericValue, Ty, narrowing::Refinements, sct::RecurFrame, staging::StaticGate};
+use super::{
+    GenericValue, Ty, dbm::Dbm, narrowing::Refinements, proofs::CallReturnProof, sct::RecurFrame,
+    staging::StaticGate,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Phase {
@@ -186,7 +189,34 @@ pub(super) struct Env {
     pub(super) flow: FlowState,
 }
 
+/// Disjoint read-only view of `Env` usable alongside `&mut Dbm` without `std::mem::take`.
+#[derive(Clone, Copy)]
+pub(crate) struct DbmCtx<'a> {
+    pub(crate) file: FileId,
+    pub(crate) generics: &'a GenericEnv,
+    pub(crate) call_proofs: &'a HashMap<syntax::ExprId, Vec<CallReturnProof>>,
+}
+
 impl Env {
+    pub(crate) fn split_dbm(&mut self) -> (DbmCtx<'_>, &mut Dbm) {
+        (
+            DbmCtx {
+                file: self.ctx.file,
+                generics: &self.generics,
+                call_proofs: &self.flow.refinements.call_proofs,
+            },
+            &mut self.flow.refinements.dbm,
+        )
+    }
+
+    pub(crate) fn dbm_ctx(&self) -> DbmCtx<'_> {
+        DbmCtx {
+            file: self.ctx.file,
+            generics: &self.generics,
+            call_proofs: &self.flow.refinements.call_proofs,
+        }
+    }
+
     pub(super) fn new(file: FileId, scope: ScopeId) -> Self {
         Self {
             ctx: EvalCtx::new(file, scope),

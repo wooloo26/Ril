@@ -21,16 +21,16 @@ impl Checker<'_> {
         env.flow.refinements.dbm = self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body);
     }
 
-    pub(super) fn collect_call_mutations(
+    pub(super) fn collect_call_mutations_in(
         &self,
-        env: &Env,
+        file: lang_source::span::FileId,
         callee: ExprId,
         args: impl Iterator<Item = (Mode, ExprId)>,
         mutated_vars: &mut HashSet<DefinitionId>,
         resized_colls: &mut HashSet<DefinitionId>,
         has_open: &mut bool,
     ) {
-        let ast = self.ast(env.ctx.file);
+        let ast = self.ast(file);
         let args: Vec<(Mode, ExprId)> = args.collect();
         let length_preserving = match &ast.expr(callee).value {
             Expr::Path(path) => self
@@ -41,7 +41,7 @@ impl Checker<'_> {
         if !length_preserving {
             for &(mode, value) in &args {
                 if matches!(mode, Mode::Mut | Mode::Shared) {
-                    if let Some(id) = self.resolve_local(env, value) {
+                    if let Some(id) = self.resolve_local_in(file, value) {
                         resized_colls.insert(id);
                         if self.locals.shared_live.contains(&id) {
                             *has_open = true;
@@ -78,9 +78,9 @@ impl Checker<'_> {
         if !is_known_safe && !length_preserving {
             *has_open = true;
         }
-        self.collect_loop_mutations(env, callee, mutated_vars, resized_colls, has_open);
+        self.collect_loop_mutations_in(file, callee, mutated_vars, resized_colls, has_open);
         for &(_, value) in &args {
-            self.collect_loop_mutations(env, value, mutated_vars, resized_colls, has_open);
+            self.collect_loop_mutations_in(file, value, mutated_vars, resized_colls, has_open);
         }
     }
 
@@ -92,11 +92,22 @@ impl Checker<'_> {
         resized_colls: &mut HashSet<DefinitionId>,
         has_open: &mut bool,
     ) {
+        self.collect_loop_mutations_in(env.ctx.file, expr, mutated_vars, resized_colls, has_open);
+    }
+
+    pub(crate) fn collect_loop_mutations_in(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+        mutated_vars: &mut HashSet<DefinitionId>,
+        resized_colls: &mut HashSet<DefinitionId>,
+        has_open: &mut bool,
+    ) {
         use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
 
         struct LoopMutationCollector<'a> {
             checker: &'a Checker<'a>,
-            env: &'a Env,
+            file: lang_source::span::FileId,
             mutated_vars: &'a mut HashSet<DefinitionId>,
             resized_colls: &'a mut HashSet<DefinitionId>,
             has_open: &'a mut bool,
@@ -145,20 +156,20 @@ impl Checker<'_> {
                         ) {
                             if op.value == "="
                                 && let Some((base, _)) =
-                                    self.checker.is_map_indexed_write(self.env, *left)
+                                    self.checker.is_map_indexed_write_in(self.file, *left)
                             {
-                                if let Some(p) = self.checker.resolve_place(self.env, base) {
+                                if let Some(p) = self.checker.resolve_place_in(self.file, base) {
                                     self.mutated_vars.insert(p.root);
                                     self.resized_colls.insert(p.root);
                                 } else {
                                     *self.has_open = true;
                                 }
-                            } else if let Some(p) = self.checker.place(self.env, *left) {
+                            } else if let Some(p) = self.checker.place_in(self.file, *left) {
                                 self.mutated_vars.insert(p.root);
-                                if !self.checker.is_indexed_subplace(self.env, *left) {
+                                if !self.checker.is_indexed_subplace_in(self.file, *left) {
                                     self.resized_colls.insert(p.root);
                                 }
-                            } else if !self.checker.is_indexed_subplace(self.env, *left) {
+                            } else if !self.checker.is_indexed_subplace_in(self.file, *left) {
                                 *self.has_open = true;
                             }
                         }
@@ -166,8 +177,8 @@ impl Checker<'_> {
                         self.visit_expr(ast, *right);
                     }
                     Expr::Call { callee, args } => {
-                        self.checker.collect_call_mutations(
-                            self.env,
+                        self.checker.collect_call_mutations_in(
+                            self.file,
                             *callee,
                             args.iter().map(|a| (a.mode, a.value)),
                             self.mutated_vars,
@@ -184,8 +195,8 @@ impl Checker<'_> {
                         Expr::Call { callee, args } => {
                             let extra = std::iter::once((*mode, *value))
                                 .chain(args.iter().map(|a| (a.mode, a.value)));
-                            self.checker.collect_call_mutations(
-                                self.env,
+                            self.checker.collect_call_mutations_in(
+                                self.file,
                                 *callee,
                                 extra,
                                 self.mutated_vars,
@@ -194,8 +205,8 @@ impl Checker<'_> {
                             );
                         }
                         _ => {
-                            self.checker.collect_call_mutations(
-                                self.env,
+                            self.checker.collect_call_mutations_in(
+                                self.file,
                                 *target,
                                 std::iter::once((*mode, *value)),
                                 self.mutated_vars,
@@ -212,12 +223,12 @@ impl Checker<'_> {
 
         let mut collector = LoopMutationCollector {
             checker: self,
-            env,
+            file,
             mutated_vars,
             resized_colls,
             has_open,
         };
-        collector.visit_expr(self.ast(env.ctx.file), expr);
+        collector.visit_expr(self.ast(file), expr);
     }
 
     pub(crate) fn note_array_push(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
@@ -291,16 +302,16 @@ impl Checker<'_> {
     ) {
         self.invalidate_option_writes(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+            let seed_key = !self.container_key_contains_f64(env, coll_expr);
+            let (dctx, dbm) = env.split_dbm();
             let container = Atom::Val(coll.clone());
-            let key_atom = key_expr.and_then(|k| self.key_expr_to_atom(env, &mut dbm, k));
+            let key_atom = key_expr.and_then(|k| self.key_expr_to_atom(dctx, dbm, k));
             let already_in = key_atom
                 .as_ref()
                 .is_some_and(|k| dbm.entails_contains(&container, k));
             let already_out = key_atom
                 .as_ref()
                 .is_some_and(|k| dbm.entails_not_contains(&container, k));
-            let seed_key = !self.container_key_contains_f64(env, coll_expr);
             dbm.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
                     p.root == coll.root
@@ -309,7 +320,7 @@ impl Checker<'_> {
                 }
                 _ => false,
             });
-            let len_atom = Atom::Len(coll);
+            let len_atom = Atom::Len(coll.clone());
             if !already_in {
                 dbm.assign_via_temp(len_atom.clone(), |d, t| {
                     d.add_le(Atom::Zero, t.clone(), -1);
@@ -322,10 +333,7 @@ impl Checker<'_> {
                 });
             }
             dbm.invalidate_container_insert(&container, key_atom.as_ref(), seed_key);
-            env.flow.refinements.dbm = dbm;
-            if let Some(coll) = self.resolve_place(env, coll_expr) {
-                self.invalidate_shared_aliases(env, &coll, false);
-            }
+            self.invalidate_shared_aliases(env, &coll, false);
         } else {
             self.writes_place(env, coll_expr, cause_span);
         }
@@ -340,16 +348,16 @@ impl Checker<'_> {
     ) {
         self.invalidate_option_writes(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+            let seed_absent = !self.container_key_contains_f64(env, coll_expr);
+            let (dctx, dbm) = env.split_dbm();
             let container = Atom::Val(coll.clone());
-            let key_atom = key_expr.and_then(|k| self.key_expr_to_atom(env, &mut dbm, k));
+            let key_atom = key_expr.and_then(|k| self.key_expr_to_atom(dctx, dbm, k));
             let already_in = key_atom
                 .as_ref()
                 .is_some_and(|k| dbm.entails_contains(&container, k));
             let already_out = key_atom
                 .as_ref()
                 .is_some_and(|k| dbm.entails_not_contains(&container, k));
-            let seed_absent = !self.container_key_contains_f64(env, coll_expr);
             dbm.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
                     p.root == coll.root
@@ -358,7 +366,7 @@ impl Checker<'_> {
                 }
                 _ => false,
             });
-            let len_atom = Atom::Len(coll);
+            let len_atom = Atom::Len(coll.clone());
             if !already_out {
                 dbm.assign_via_temp(len_atom.clone(), |d, t| {
                     d.add_le(Atom::Zero, t.clone(), 0);
@@ -371,10 +379,7 @@ impl Checker<'_> {
                 });
             }
             dbm.invalidate_container_remove(&container, key_atom.as_ref(), seed_absent);
-            env.flow.refinements.dbm = dbm;
-            if let Some(coll) = self.resolve_place(env, coll_expr) {
-                self.invalidate_shared_aliases(env, &coll, false);
-            }
+            self.invalidate_shared_aliases(env, &coll, false);
         } else {
             self.writes_place(env, coll_expr, cause_span);
         }
@@ -388,7 +393,8 @@ impl Checker<'_> {
     ) {
         self.invalidate_option_writes(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+            let refs = &mut env.flow.refinements;
+            let dbm = &mut refs.dbm;
             let container = Atom::Val(coll.clone());
             dbm.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
@@ -403,10 +409,7 @@ impl Checker<'_> {
             if !ge1 {
                 let (_, pre) = dbm.fresh_pop_pre_len();
                 dbm.add_eq(pre.clone(), len_atom.clone(), 0);
-                env.flow
-                    .refinements
-                    .pop_pre_lens
-                    .insert(cause_span, (coll, pre));
+                refs.pop_pre_lens.insert(cause_span, (coll.clone(), pre));
             }
             dbm.assign_via_temp(len_atom.clone(), |d, t| {
                 d.add_le(Atom::Zero, t.clone(), 0);
@@ -417,10 +420,7 @@ impl Checker<'_> {
                 }
             });
             dbm.invalidate_container_remove(&container, None, false);
-            env.flow.refinements.dbm = dbm;
-            if let Some(coll) = self.resolve_place(env, coll_expr) {
-                self.invalidate_shared_aliases(env, &coll, false);
-            }
+            self.invalidate_shared_aliases(env, &coll, false);
         } else {
             self.writes_place(env, coll_expr, cause_span);
         }
@@ -468,9 +468,8 @@ impl Checker<'_> {
         // 1. Invalidate option narrowings as before.
         self.invalidate_option_writes(env, left, cause_span);
         // 2. Atomic DBM update via `assign_via_temp` (preserving parent `Len` on indexed writes!).
-        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-        self.step_assign_in_dbm(env, &mut dbm, op, left, right);
-        env.flow.refinements.dbm = dbm;
+        let (dctx, dbm) = env.split_dbm();
+        self.step_assign_in_dbm(dctx, dbm, op, left, right);
         // 3. Re-seed composite lengths, call return proofs & type invariants on `=` assignments!
         if op == "="
             && let Some(place) = self.place(env, left)
@@ -499,8 +498,12 @@ impl Checker<'_> {
         self.writes_place_inner(env, expr, cause_span, true);
     }
 
-    pub(super) fn is_indexed_subplace(&self, env: &Env, mut expr: ExprId) -> bool {
-        let ast = self.ast(env.ctx.file);
+    pub(super) fn is_indexed_subplace_in(
+        &self,
+        file: lang_source::span::FileId,
+        mut expr: ExprId,
+    ) -> bool {
+        let ast = self.ast(file);
         loop {
             match &ast.expr(expr).value {
                 Expr::Index { .. } => return true,
@@ -510,20 +513,32 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn indexed_root_place(&self, env: &Env, mut expr: ExprId) -> Option<Place> {
-        let ast = self.ast(env.ctx.file);
+    pub(super) fn is_indexed_subplace(&self, env: &Env, expr: ExprId) -> bool {
+        self.is_indexed_subplace_in(env.ctx.file, expr)
+    }
+
+    pub(super) fn indexed_root_place_in(
+        &self,
+        file: lang_source::span::FileId,
+        mut expr: ExprId,
+    ) -> Option<Place> {
+        let ast = self.ast(file);
         loop {
             match &ast.expr(expr).value {
                 Expr::Index { base, .. } => {
-                    if let Some(p) = self.place(env, *base) {
+                    if let Some(p) = self.place_in(file, *base) {
                         return Some(p);
                     }
                     expr = *base;
                 }
                 Expr::Member { base, .. } => expr = *base,
-                _ => return self.place(env, expr),
+                _ => return self.place_in(file, expr),
             }
         }
+    }
+
+    pub(super) fn indexed_root_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
+        self.indexed_root_place_in(env.ctx.file, expr)
     }
 
     pub(super) fn invalidate_place_proofs(&self, env: &mut Env, target: &Place) {

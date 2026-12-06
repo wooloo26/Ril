@@ -586,17 +586,20 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_match(
         &mut self,
         env: &mut Env,
         is_meta: bool,
         arms: &[MatchArm],
         (value, input): (ExprId, &Ty),
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
+        ctx: crate::expr::ExprCheckCtx<'_>,
     ) -> Ty {
+        let crate::expr::ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ..
+        } = ctx;
         let normalized_input = self.normalize(input);
         if is_meta {
             let mut concrete = env.clone();

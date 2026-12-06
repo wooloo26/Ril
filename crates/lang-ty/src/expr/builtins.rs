@@ -214,7 +214,7 @@ impl Checker<'_> {
             {
                 let mut dbm = cb_env.flow.refinements.dbm.clone();
                 let target = crate::dbm::Atom::Len(crate::dbm::Place::local(draft_id));
-                self.constrain_len_expr(env, &mut dbm, &target, base_arg.value);
+                self.constrain_len_expr(env.dbm_ctx(), &mut dbm, &target, base_arg.value);
                 cb_env.flow.refinements.dbm = dbm;
                 self.seed_type_invariants(&mut cb_env, &crate::dbm::Place::local(draft_id), &base);
             }

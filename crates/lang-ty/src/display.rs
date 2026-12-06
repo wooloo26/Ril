@@ -1,0 +1,325 @@
+use std::fmt;
+
+use lang_hir::Program;
+use lang_syntax::syntax::Mode;
+
+use crate::{
+    BoundExpr, FloatBound, GenericValue, MemberMode, Ty, TypeRefinement, Value, ValueUnionMember,
+    render, render_preview,
+};
+
+pub struct Display<'a> {
+    pub(crate) ty: &'a Ty,
+    pub(crate) hir: &'a Program,
+    pub(crate) qualified: bool,
+}
+
+impl fmt::Display for Display<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let show = |t| Display {
+            ty: t,
+            hir: self.hir,
+            qualified: self.qualified,
+        };
+        match self.ty {
+            Ty::Unit => f.write_str("()"),
+            Ty::Bool => f.write_str("bool"),
+            Ty::Int => f.write_str("int"),
+            Ty::F64 => f.write_str("f64"),
+            Ty::Str => f.write_str("str"),
+            Ty::Bytes => f.write_str("bytes"),
+            Ty::Never => f.write_str("never"),
+            Ty::Infer(_) | Ty::Unknown => f.write_str("_"),
+            Ty::Param(id) => f.write_str(&self.hir.definition(*id).name.value),
+            Ty::Projection(base, key) => write!(
+                f,
+                "{}.({})",
+                show(base),
+                self.hir.definition(*key).name.value
+            ),
+            Ty::Adt(adt) => {
+                if let Some(inner) = self.ty.as_option(self.hir) {
+                    return write!(f, "?{}", show(inner));
+                }
+                if let Some((ok, err)) = self.ty.as_result(self.hir) {
+                    return write!(f, "!<{}, {}>", show(ok), show(err));
+                }
+                if self.qualified {
+                    f.write_str(&self.hir.export_name(adt.definition))?;
+                } else {
+                    f.write_str(&self.hir.definition(adt.definition).name.value)?;
+                }
+                if !adt.arguments.is_empty() {
+                    f.write_str("<")?;
+                    for (index, arg) in adt.arguments.iter().enumerate() {
+                        comma(f, index)?;
+                        match arg {
+                            GenericValue::Type(ty) => write!(f, "{}", show(ty))?,
+                            GenericValue::Data(value) => f.write_str(&render_preview(value))?,
+                            GenericValue::Effects(row) => {
+                                let mut parts = Vec::new();
+                                for eff in &row.concrete {
+                                    parts.push(format!("@{eff}"));
+                                }
+                                for var in &row.vars {
+                                    parts
+                                        .push(format!("@{}", self.hir.definition(*var).name.value));
+                                }
+                                if row.open {
+                                    parts.push("@".into());
+                                } else if row.direct_open {
+                                    parts.push("@fn".into());
+                                }
+                                if parts.is_empty() {
+                                    f.write_str("@()")?;
+                                } else {
+                                    f.write_str(&parts.join(" "))?;
+                                }
+                            }
+                        }
+                    }
+                    f.write_str(">")?;
+                }
+                Ok(())
+            }
+            Ty::Tuple(items) => {
+                f.write_str("(")?;
+                for (index, member) in items.iter().enumerate() {
+                    comma(f, index)?;
+                    member_mode(f, member.mode)?;
+                    write!(f, "{}", show(&member.ty))?;
+                }
+                f.write_str(")")
+            }
+            Ty::Record(items, open) => {
+                f.write_str(".{ ")?;
+                for (index, (name, member)) in items.iter().enumerate() {
+                    comma(f, index)?;
+                    member_mode(f, member.mode)?;
+                    write!(f, "{name}: {}", show(&member.ty))?;
+                }
+                if *open {
+                    comma(f, items.len())?;
+                    f.write_str("..")?;
+                }
+                f.write_str(" }")
+            }
+            Ty::Array(member) => {
+                write!(f, "[{}]{}", mode_name(member.mode), show(&member.ty))
+            }
+            Ty::Map(key, member) => {
+                write!(f, "[{}: ", show(key))?;
+                member_mode(f, member.mode)?;
+                write!(f, "{}]", show(&member.ty))
+            }
+            Ty::Callable(call) => {
+                f.write_str(if call.is_ctl { "ctl(" } else { "fn(" })?;
+                for (index, p) in call.parameters.iter().enumerate() {
+                    comma(f, index)?;
+                    member_mode(
+                        f,
+                        MemberMode {
+                            mode: p.mode,
+                            variable: false,
+                        },
+                    )?;
+                    if let Some(label) = &p.label {
+                        write!(f, "{label}: ")?;
+                    }
+                    write!(f, "{}", show(&p.ty))?;
+                }
+                f.write_str(")")?;
+                for effect in &call.effects {
+                    write!(f, " @{effect}")?;
+                }
+                for &var in &call.effect_vars {
+                    write!(f, " @{}", self.hir.definition(var).name.value)?;
+                }
+                if call.direct_open_effects {
+                    f.write_str(" @fn")?;
+                }
+                if call.open_effects {
+                    f.write_str(" @")?;
+                }
+                if call.open_state {
+                    f.write_str(" &")?;
+                }
+                for state in &call.state {
+                    write!(f, " &{state}")?;
+                }
+                f.write_str(" -> ")?;
+                member_mode(
+                    f,
+                    MemberMode {
+                        mode: call.result_mode,
+                        variable: false,
+                    },
+                )?;
+                write!(f, "{}", show(&call.result))
+            }
+            Ty::TypeFn { params, result } => {
+                f.write_str("type(")?;
+                for (index, p) in params.iter().enumerate() {
+                    comma(f, index)?;
+                    write!(f, "{}", show(p))?;
+                }
+                write!(f, ") -> {}", show(result))
+            }
+            Ty::TypeValue(Some(ty)) => write!(f, "Type<{}>", show(ty)),
+            Ty::TypeValue(None) => f.write_str("Type"),
+            Ty::Domain(members) => {
+                for (index, member) in members.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(" | ")?;
+                    }
+                    write!(f, "{}", show(member))?;
+                }
+                Ok(())
+            }
+            Ty::Draft(ty) => write!(f, "Derived<{}>", show(ty)),
+            Ty::Literal(v) => write!(f, "{}", render_preview(v)),
+            Ty::Refined(base, refs) => {
+                let fmt_bound = |b: &BoundExpr| -> String {
+                    match b {
+                        BoundExpr::Const(c) => c.to_string(),
+                        BoundExpr::Place(p, off) => {
+                            let s = p.format_with(&self.hir.definition(p.root).name.value);
+                            if *off > 0 {
+                                format!("{s} + {off}")
+                            } else if *off < 0 {
+                                format!("{s} - {}", off.unsigned_abs())
+                            } else {
+                                s
+                            }
+                        }
+                        BoundExpr::Len(p, off) => {
+                            let name = &self.hir.definition(p.root).name.value;
+                            if *off > 0 {
+                                format!("Len<{name}> + {off}")
+                            } else if *off < 0 {
+                                format!("Len<{name}> - {}", off.unsigned_abs())
+                            } else {
+                                format!("Len<{name}>")
+                            }
+                        }
+                        BoundExpr::EntryVal(p, _) => {
+                            format!("Pre<{}>", self.hir.definition(p.root).name.value)
+                        }
+                        BoundExpr::EntryLen(p, _) => {
+                            format!("Len<Pre<{}>>", self.hir.definition(p.root).name.value)
+                        }
+                        BoundExpr::Expr(..) => "...".to_owned(),
+                    }
+                };
+                if let [TypeRefinement::IntRange { lo, hi, inclusive }] = refs.as_slice() {
+                    if let Some(l) = lo {
+                        write!(f, "{}", fmt_bound(l))?;
+                    }
+                    f.write_str(if *inclusive { "..=" } else { ".." })?;
+                    if let Some(h) = hi {
+                        write!(f, "{}", fmt_bound(h))?;
+                    }
+                    return Ok(());
+                }
+                if let [TypeRefinement::FloatRange { lo, hi, inclusive }] = refs.as_slice() {
+                    let fmt_fb = |b: &FloatBound| -> String {
+                        match b {
+                            FloatBound::Const(bits) => render(&Value::F64(*bits)),
+                            FloatBound::Place(p) => {
+                                p.format_with(&self.hir.definition(p.root).name.value)
+                            }
+                            FloatBound::Expr(..) => "...".to_owned(),
+                        }
+                    };
+                    if let Some(l) = lo {
+                        write!(f, "{}", fmt_fb(l))?;
+                    }
+                    f.write_str(if *inclusive { "..=" } else { ".." })?;
+                    if let Some(h) = hi {
+                        write!(f, "{}", fmt_fb(h))?;
+                    }
+                    return Ok(());
+                }
+                if let [TypeRefinement::ValueUnion(members)] = refs.as_slice() {
+                    for (idx, m) in members.iter().enumerate() {
+                        if idx > 0 {
+                            f.write_str(" | ")?;
+                        }
+                        match m {
+                            ValueUnionMember::Literal(v) => write!(f, "{}", render_preview(v))?,
+                            ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                if let Some(l) = lo {
+                                    write!(f, "{}", fmt_bound(l))?;
+                                }
+                                f.write_str(if *inclusive { "..=" } else { ".." })?;
+                                if let Some(h) = hi {
+                                    write!(f, "{}", fmt_bound(h))?;
+                                }
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                if let [TypeRefinement::ArrayLen { lo, hi, inclusive }] = refs.as_slice()
+                    && let Ty::Array(member) = base.as_ref()
+                {
+                    f.write_str("[")?;
+                    let mode_s = mode_name(member.mode);
+                    if !mode_s.is_empty() {
+                        write!(f, "{mode_s}; ")?;
+                    }
+                    if lo == hi
+                        && *inclusive
+                        && let Some(exact) = lo
+                    {
+                        write!(f, "{}", fmt_bound(exact))?;
+                    } else {
+                        if let Some(l) = lo {
+                            write!(f, "{}", fmt_bound(l))?;
+                        }
+                        f.write_str(if *inclusive { "..=" } else { ".." })?;
+                        if let Some(h) = hi {
+                            write!(f, "{}", fmt_bound(h))?;
+                        }
+                    }
+                    return write!(f, "]{}", show(&member.ty));
+                }
+                if let [TypeRefinement::SingletonExpr(b)] = refs.as_slice() {
+                    return write!(f, "{}", fmt_bound(b));
+                }
+                write!(f, "{}", show(base))
+            }
+        }
+    }
+}
+
+fn comma(f: &mut fmt::Formatter<'_>, index: usize) -> fmt::Result {
+    if index != 0 {
+        f.write_str(", ")?;
+    }
+    Ok(())
+}
+
+fn member_mode(f: &mut fmt::Formatter<'_>, mode: MemberMode) -> fmt::Result {
+    let name = mode_name(mode);
+    if !name.is_empty() {
+        write!(f, "{name} ")?;
+    }
+    Ok(())
+}
+
+pub(crate) fn mode_name(mode: MemberMode) -> &'static str {
+    match (mode.variable, mode.mode) {
+        (false, Mode::Plain) => "",
+        (false, Mode::Ref) => "ref",
+        (false, Mode::Mut) => "mut",
+        (false, Mode::Shared) => "^mut",
+        (false, Mode::New) => "new",
+        (false, Mode::Via) => "via",
+        (false, Mode::Infer) => "infer",
+        (true, Mode::Ref) => "var ref",
+        (true, Mode::Mut) => "var mut",
+        (true, Mode::Shared) => "var ^mut",
+        (true, _) => "var",
+    }
+}

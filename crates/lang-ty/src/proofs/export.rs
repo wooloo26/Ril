@@ -294,10 +294,12 @@ impl Checker<'_> {
                 &mut scratch,
                 tf_id,
                 &arg_vals,
-                report_span,
-                guard_span,
-                "constructor payload does not satisfy type invariant",
-                Code::E0323,
+                super::ProofReport {
+                    report_span,
+                    guard_span,
+                    msg_prefix: "constructor payload does not satisfy type invariant",
+                    failure_code: Code::E0323,
+                },
             );
             if !ok {
                 all_ok = false;
@@ -794,7 +796,7 @@ impl Checker<'_> {
         }
         let mut scratch = env.flow.refinements.dbm.clone();
         let ret_t = scratch.fresh_temp();
-        self.constrain_expr(env, &mut scratch, &ret_t, body_expr);
+        self.constrain_expr(env.dbm_ctx(), &mut scratch, &ret_t, body_expr);
         let mut conjuncts = Vec::new();
         let ret_atom = ProofAtom::Val(ProofPlace {
             param_idx: 0,
@@ -903,7 +905,8 @@ impl Checker<'_> {
                 }
                 syntax::RefinementPred::Expr(expr) => {
                     let mut scratch = dbm.clone();
-                    if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, *expr) {
+                    if let Some(pred) = self.lower_expr_to_pred(env.dbm_ctx(), &mut scratch, *expr)
+                    {
                         scratch.assume(&pred);
                         scratch.forget_temps();
                         *dbm = scratch;

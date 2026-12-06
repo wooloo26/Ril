@@ -4,10 +4,15 @@ mod composites;
 mod recur;
 mod sums;
 
+pub(crate) use composites::MappedSpec;
+
 use std::{collections::HashSet, sync::Arc};
 
 use lang_hir::{DefinitionId, DefinitionKind, Resolution};
-use lang_source::{diag::Code, span::Span};
+use lang_source::{
+    diag::Code,
+    span::{FileId, Span},
+};
 use lang_syntax::syntax::{self, Argument, Condition, Expr, ExprId, Mode, StmtKind, Transfer};
 use num_traits::{Signed, Zero};
 
@@ -16,6 +21,14 @@ use super::{
     check::{Checker, Env, Phase, substitute, unknown_callable},
     literal,
 };
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExprCheckCtx<'a> {
+    pub(crate) expected: Option<&'a Ty>,
+    pub(crate) span: Span,
+    pub(crate) check_tail: bool,
+    pub(crate) tail_checked_inside: bool,
+}
 
 impl Checker<'_> {
     pub(super) fn expect(&mut self, env: &mut Env, expr: ExprId, expected: &Ty) -> Ty {
@@ -31,11 +44,16 @@ impl Checker<'_> {
 
     pub(super) fn expr(&mut self, env: &mut Env, id: ExprId, expected: Option<&Ty>) -> Ty {
         let check_tail = std::mem::replace(&mut env.flags.checking_fn_tail, false);
-        let mut tail_checked_inside = false;
         let node = self.ast(env.ctx.file).expr(id);
         let known = expected.map(|ty| self.normalize(ty));
         let expected = known.as_ref();
         let span = node.span;
+        let mut ctx = ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            tail_checked_inside: false,
+        };
         if let Some((base, steps)) = self.ast(env.ctx.file).navigation_chain(id) {
             let ty = self.navigation(env, base, &steps);
             self.types.insert(span, ty.clone());
@@ -70,29 +88,12 @@ impl Checker<'_> {
             Expr::Block {
                 statements,
                 helpers,
-            } => self.check_block(
-                env,
-                statements,
-                helpers,
-                expected,
-                span,
-                check_tail,
-                &mut tail_checked_inside,
-            ),
+            } => self.check_block(env, statements, helpers, &mut ctx),
             Expr::With {
                 handlers,
                 statements,
                 helpers,
-            } => self.check_with(
-                env,
-                handlers,
-                statements,
-                helpers,
-                expected,
-                span,
-                check_tail,
-                &mut tail_checked_inside,
-            ),
+            } => self.check_with(env, handlers, statements, helpers, &mut ctx),
             Expr::Unary { op, value } => self.unary(env, op, *value),
             Expr::Binary { op, left, right } => self.binary(env, op, *left, *right, expected, span),
             Expr::Cast { value, target } => {
@@ -243,9 +244,11 @@ impl Checker<'_> {
                 env,
                 name.as_ref(),
                 storage,
-                *pattern,
-                *iterable,
-                *value,
+                composites::MappedSpec {
+                    pattern: *pattern,
+                    iterable: *iterable,
+                    value: *value,
+                },
                 expected,
                 span,
             ),
@@ -366,36 +369,16 @@ impl Checker<'_> {
                 condition,
                 yes,
                 no,
-            } => self.check_if(
-                env,
-                *is_meta,
-                condition,
-                *yes,
-                *no,
-                expected,
-                span,
-                check_tail,
-                &mut tail_checked_inside,
-            ),
+            } => self.check_if(env, *is_meta, condition, *yes, *no, &mut ctx),
             Expr::RecurLoop {
                 inits,
                 spec,
                 body,
                 exit,
-            } => self.check_recur_loop(
-                env,
-                inits,
-                spec,
-                *body,
-                *exit,
-                expected,
-                span,
-                check_tail,
-                &mut tail_checked_inside,
-            ),
+            } => self.check_recur_loop(env, inits, spec, *body, *exit, &mut ctx),
             Expr::RecurJump { args } => {
                 if check_tail {
-                    tail_checked_inside = true;
+                    ctx.tail_checked_inside = true;
                 }
                 self.check_recur_jump(env, args, span)
             }
@@ -417,17 +400,9 @@ impl Checker<'_> {
                     self.expr(env, *value, None)
                 };
                 if check_tail {
-                    tail_checked_inside = true;
+                    ctx.tail_checked_inside = true;
                 }
-                self.check_match(
-                    env,
-                    *is_meta,
-                    arms,
-                    (*value, &input),
-                    expected,
-                    span,
-                    check_tail,
-                )
+                self.check_match(env, *is_meta, arms, (*value, &input), ctx)
             }
             Expr::GuardMatch {
                 is_meta,
@@ -435,9 +410,9 @@ impl Checker<'_> {
                 helpers,
             } => {
                 if check_tail {
-                    tail_checked_inside = true;
+                    ctx.tail_checked_inside = true;
                 }
-                self.check_guard_match(env, *is_meta, arms, helpers, expected, span, check_tail)
+                self.check_guard_match(env, *is_meta, arms, helpers, ctx)
             }
             Expr::Closure {
                 params,
@@ -503,7 +478,7 @@ impl Checker<'_> {
         };
         let ty = self.apply_refinement(env, id, ty);
         self.types.insert(span, ty.clone());
-        if check_tail && !tail_checked_inside {
+        if ctx.check_tail && !ctx.tail_checked_inside {
             self.verify_fn_return_proofs(env, Some(id), span);
         }
         ty
@@ -1288,8 +1263,12 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn is_none_in(&self, file: FileId, id: ExprId) -> bool {
+        matches!(&self.ast(file).expr(id).value, Expr::Path(path) if path.segments.last().is_some_and(|part| part.name.value == "None"))
+    }
+
     pub(super) fn is_none(&self, env: &Env, id: ExprId) -> bool {
-        matches!(&self.ast(env.ctx.file).expr(id).value, Expr::Path(path) if path.segments.last().is_some_and(|part| part.name.value == "None"))
+        self.is_none_in(env.ctx.file, id)
     }
 
     fn equatable(&mut self, env: &Env, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
@@ -1324,18 +1303,26 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn literal_integer(&self, env: &Env, id: ExprId) -> Option<num_bigint::BigInt> {
-        let ast = self.ast(env.ctx.file);
+    pub(crate) fn literal_integer_in(
+        &self,
+        file: FileId,
+        id: ExprId,
+    ) -> Option<num_bigint::BigInt> {
+        let ast = self.ast(file);
         match &ast.expr(id).value {
             Expr::Literal(number) => match literal(number).ok()? {
                 Value::Int(number) => Some(number),
                 _ => None,
             },
             Expr::Unary { op, value } if op.value == "-" => {
-                self.literal_integer(env, *value).map(|i| -i)
+                self.literal_integer_in(file, *value).map(|i| -i)
             }
             _ => None,
         }
+    }
+
+    pub(super) fn literal_integer(&self, env: &Env, id: ExprId) -> Option<num_bigint::BigInt> {
+        self.literal_integer_in(env.ctx.file, id)
     }
 
     fn require_domain(&mut self, env: &Env, actual: &Ty, valid: &[Ty], span: Span) {
@@ -1687,17 +1674,19 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn check_block(
         &mut self,
         env: &mut Env,
         statements: &[syntax::StmtId],
         helpers: &[syntax::StmtId],
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
-        tail_checked_inside: &mut bool,
+        ctx: &mut ExprCheckCtx<'_>,
     ) -> Ty {
+        let ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+        } = *ctx;
         let saved_defers = env.frame.active_defers.len();
         for &helper in helpers {
             if !matches!(
@@ -1881,18 +1870,20 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn check_with(
         &mut self,
         env: &mut Env,
         handlers: &[syntax::Handler],
         statements: &[syntax::StmtId],
         helpers: &[syntax::StmtId],
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
-        tail_checked_inside: &mut bool,
+        ctx: &mut ExprCheckCtx<'_>,
     ) -> Ty {
+        let ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+        } = *ctx;
         let has_ctl = handlers.iter().any(|h| h.is_ctl);
         let answer_ty = if has_ctl {
             Some(expected.cloned().unwrap_or_else(|| self.fresh()))
@@ -2094,7 +2085,6 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn check_if(
         &mut self,
         env: &mut Env,
@@ -2102,23 +2092,17 @@ impl Checker<'_> {
         condition: &Condition,
         yes: ExprId,
         no: Option<ExprId>,
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
-        tail_checked_inside: &mut bool,
+        ctx: &mut ExprCheckCtx<'_>,
     ) -> Ty {
         if is_meta {
-            return self.check_meta_if(
-                env,
-                condition,
-                yes,
-                no,
-                expected,
-                span,
-                check_tail,
-                tail_checked_inside,
-            );
+            return self.check_meta_if(env, condition, yes, no, ctx);
         }
+        let ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+        } = *ctx;
         let mut yes_env = Box::new(env.clone());
         let mut no_env = Box::new(self.check_condition_chain(env, &mut yes_env, condition, false));
         if !env.flags.shadow
@@ -2176,18 +2160,20 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn check_meta_if(
         &mut self,
         env: &mut Env,
         condition: &Condition,
         yes: ExprId,
         no: Option<ExprId>,
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
-        tail_checked_inside: &mut bool,
+        ctx: &mut ExprCheckCtx<'_>,
     ) -> Ty {
+        let ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+        } = *ctx;
         let mut cond_env = Box::new(env.clone());
         cond_env.ctx.phase = if env.ctx.phase == Phase::Runtime {
             Phase::MetaValue
@@ -2324,17 +2310,20 @@ impl Checker<'_> {
         self.join(env, span, yes, no)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn check_guard_match(
         &mut self,
         env: &mut Env,
         is_meta: bool,
         arms: &[syntax::GuardArm],
         helpers: &[syntax::StmtId],
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
+        ctx: ExprCheckCtx<'_>,
     ) -> Ty {
+        let ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ..
+        } = ctx;
         let mut inner = env.clone();
         for &helper in helpers {
             self.statement(&mut inner, helper, false);
@@ -2487,7 +2476,7 @@ impl Checker<'_> {
                         {
                             let atom = super::dbm::Atom::Val(super::dbm::Place::local(def_id));
                             let mut d = next_remaining.flow.refinements.dbm.clone();
-                            self.constrain_expr(&next_remaining, &mut d, &atom, val_expr);
+                            self.constrain_expr(next_remaining.dbm_ctx(), &mut d, &atom, val_expr);
                             next_remaining.flow.refinements.dbm = d;
                         }
                     }

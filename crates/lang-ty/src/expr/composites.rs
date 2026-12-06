@@ -9,6 +9,20 @@ use crate::{
     staging::{MappedKind, StaticMapped},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct MappedSpec {
+    pub(crate) pattern: syntax::PatternId,
+    pub(crate) iterable: ExprId,
+    pub(crate) value: ExprId,
+}
+
+pub(super) struct RecordSchema<'a> {
+    pub(super) required: BTreeMap<String, Member>,
+    pub(super) open: bool,
+    pub(super) named_schema: bool,
+    pub(super) nominal_adt: Option<&'a Ty>,
+}
+
 impl Checker<'_> {
     pub(super) fn navigation(&mut self, env: &mut Env, base: ExprId, steps: &[ExprId]) -> Ty {
         let mut ty = self.expr(env, base, None);
@@ -235,10 +249,12 @@ impl Checker<'_> {
             self.record_literal_against_schema(
                 env,
                 fields,
-                required,
-                open,
-                name.is_some(),
-                None,
+                RecordSchema {
+                    required,
+                    open,
+                    named_schema: name.is_some(),
+                    nominal_adt: None,
+                },
                 span,
             )
         } else if name.is_some() && !matches!(data, Some(Ty::Unknown)) {
@@ -269,17 +285,19 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn record_literal_against_schema(
         &mut self,
         env: &mut Env,
         fields: &[ValueField],
-        mut required: BTreeMap<String, Member>,
-        open: bool,
-        named_schema: bool,
-        nominal_adt: Option<&Ty>,
+        schema: RecordSchema<'_>,
         span: Span,
     ) -> Ty {
+        let RecordSchema {
+            mut required,
+            open,
+            named_schema,
+            nominal_adt,
+        } = schema;
         let mut provided = BTreeMap::new();
         for field in fields {
             let found = required.get_mut(&field.name.value);
@@ -438,18 +456,20 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn mapped_record_expr(
         &mut self,
         env: &mut Env,
         name: Option<&syntax::Path>,
         storage: &syntax::Storage,
-        pattern: syntax::PatternId,
-        iterable: ExprId,
-        value: ExprId,
+        spec: MappedSpec,
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
+        let MappedSpec {
+            pattern,
+            iterable,
+            value,
+        } = spec;
         let data = if let Some(path) = name {
             Some(self.constructor_type(env, path, expected))
         } else {

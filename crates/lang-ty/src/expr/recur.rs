@@ -10,7 +10,6 @@ use crate::{
 };
 
 impl Checker<'_> {
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_recur_loop(
         &mut self,
         env: &mut Env,
@@ -18,11 +17,14 @@ impl Checker<'_> {
         spec: &syntax::LoopSpec,
         body: ExprId,
         exit: Option<ExprId>,
-        expected: Option<&Ty>,
-        span: Span,
-        check_tail: bool,
-        tail_checked_inside: &mut bool,
+        ctx: &mut super::ExprCheckCtx<'_>,
     ) -> Ty {
+        let super::ExprCheckCtx {
+            expected,
+            span,
+            check_tail,
+            ref mut tail_checked_inside,
+        } = *ctx;
         use crate::check::{RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack};
         use crate::dbm::{Atom, Place};
 
@@ -101,8 +103,8 @@ impl Checker<'_> {
                     Ty::Int
                 };
                 let mut d = loop_env.flow.refinements.dbm.clone();
-                let a_0 = self.expr_to_atom(env, &mut d, s);
-                let b_0 = self.expr_to_atom(env, &mut d, e);
+                let a_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, s);
+                let b_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, e);
                 let (lo_id, lo_snap) = d.fresh_loop_bound();
                 loop_bound_ids.insert(lo_id);
                 d.add_le(lo_snap.clone(), a_0.clone(), 0);
@@ -156,8 +158,8 @@ impl Checker<'_> {
                             self.expect(env, s, &Ty::Int);
                             self.expect(env, e, &Ty::Int);
                             let mut d = loop_env.flow.refinements.dbm.clone();
-                            let a_0 = self.expr_to_atom(env, &mut d, s);
-                            let b_0 = self.expr_to_atom(env, &mut d, e);
+                            let a_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, s);
+                            let b_0 = self.expr_to_atom(env.dbm_ctx(), &mut d, e);
                             let (lo_id, lo_snap) = d.fresh_loop_bound();
                             loop_bound_ids.insert(lo_id);
                             d.add_le(lo_snap.clone(), a_0.clone(), 0);
@@ -344,7 +346,7 @@ impl Checker<'_> {
             let mut d = entry_env.flow.refinements.dbm.clone();
             for &(def_id, init_expr) in &init_constraints {
                 let p_atom = Atom::Val(Place::local(def_id));
-                self.constrain_expr(env, &mut d, &p_atom, init_expr);
+                self.constrain_expr(env.dbm_ctx(), &mut d, &p_atom, init_expr);
             }
             for (lo_def, hi_def, init_lo, init_hi) in &range_init_constraints {
                 if let Some(ld) = lo_def {
@@ -461,7 +463,7 @@ impl Checker<'_> {
                 && {
                     let mut entry_d = env.flow.refinements.dbm.clone();
                     let a = Atom::Val(Place::local(def_id));
-                    self.constrain_expr(env, &mut entry_d, &a, init_expr);
+                    self.constrain_expr(env.dbm_ctx(), &mut entry_d, &a, init_expr);
                     entry_d.is_nonneg(&a)
                 }
                 && self.recur_slot_only_nonneg_steps(
@@ -880,7 +882,7 @@ impl Checker<'_> {
                                 && let Some(ld) = rs.lo_def
                             {
                                 let cur_atom = Atom::Val(Place::local(ld));
-                                let next_atom = self.expr_to_atom(env, &mut arg_dbm, arg);
+                                let next_atom = self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, arg);
                                 if !arg_dbm.entails_le(&cur_atom, &next_atom, 0) {
                                     self.error(
                                         Code::E0323,
@@ -935,7 +937,8 @@ impl Checker<'_> {
                                 if let Some(ld) = rs.lo_def {
                                     let lo_atom = Atom::Val(Place::local(ld));
                                     if let Some((s, s_span)) = lo {
-                                        let s_atom = self.expr_to_atom(env, &mut arg_dbm, s);
+                                        let s_atom =
+                                            self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, s);
                                         if !arg_dbm.entails_le(&lo_atom, &s_atom, 0) {
                                             non_expanding = false;
                                             self.error(
@@ -954,7 +957,8 @@ impl Checker<'_> {
                                 if let Some(hd) = rs.hi_def {
                                     let hi_atom = Atom::Val(Place::local(hd));
                                     if let Some((e, e_span)) = hi {
-                                        let e_atom = self.expr_to_atom(env, &mut arg_dbm, e);
+                                        let e_atom =
+                                            self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, e);
                                         if !arg_dbm.entails_le(&e_atom, &hi_atom, 0) {
                                             non_expanding = false;
                                             self.error(
@@ -1041,7 +1045,7 @@ impl Checker<'_> {
                         if let Some(def_id) = slot.simple_def {
                             if !arg_dbm.unsat && slot.ty.erased_base() == Ty::Int {
                                 let cur_atom = Atom::Val(Place::local(def_id));
-                                let next_atom = self.expr_to_atom(env, &mut arg_dbm, arg);
+                                let next_atom = self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, arg);
                                 for (src_idx, src_slot) in frame.slots.iter().enumerate() {
                                     if src_slot.is_range.is_none()
                                         && src_slot.ty.erased_base() == Ty::Int
@@ -1137,7 +1141,7 @@ impl Checker<'_> {
             let mut next_val_temps = Vec::with_capacity(inv_val_updates.len());
             for (def_id, expr_opt) in inv_val_updates {
                 let next_atom = match expr_opt {
-                    Some(arg) => self.expr_to_atom(&post_env, &mut next_dbm, arg),
+                    Some(arg) => self.expr_to_atom(post_env.dbm_ctx(), &mut next_dbm, arg),
                     None => Atom::Val(Place::local(def_id)),
                 };
                 let tmp = next_dbm.fresh_temp();

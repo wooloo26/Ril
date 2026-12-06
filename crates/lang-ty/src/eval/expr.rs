@@ -500,12 +500,32 @@ impl Checker<'_> {
                 iterable,
                 value,
                 ..
-            } => self.eval_mapped_record(env, slots, *pattern, *iterable, *value, span, fuel),
+            } => self.eval_mapped_record(
+                env,
+                slots,
+                crate::expr::MappedSpec {
+                    pattern: *pattern,
+                    iterable: *iterable,
+                    value: *value,
+                },
+                span,
+                fuel,
+            ),
             Expr::MappedTuple {
                 pattern,
                 iterable,
                 value,
-            } => self.eval_mapped_tuple(env, slots, *pattern, *iterable, *value, span, fuel),
+            } => self.eval_mapped_tuple(
+                env,
+                slots,
+                crate::expr::MappedSpec {
+                    pattern: *pattern,
+                    iterable: *iterable,
+                    value: *value,
+                },
+                span,
+                fuel,
+            ),
             Expr::Pipeline {
                 value,
                 pipe_span,
@@ -1478,17 +1498,19 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn eval_mapped_record(
         &mut self,
         env: &Env,
         slots: &mut Frame,
-        pattern: lang_syntax::syntax::PatternId,
-        iterable: ExprId,
-        value: ExprId,
+        spec: crate::expr::MappedSpec,
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
+        let crate::expr::MappedSpec {
+            pattern,
+            iterable,
+            value,
+        } = spec;
         let items = self.eval_static_iterable_raw(env, iterable, span)?;
         let mut record = BTreeMap::new();
         for item in items {
@@ -1521,17 +1543,19 @@ impl Checker<'_> {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn eval_mapped_tuple(
         &mut self,
         env: &Env,
         slots: &mut Frame,
-        pattern: lang_syntax::syntax::PatternId,
-        iterable: ExprId,
-        value: ExprId,
+        spec: crate::expr::MappedSpec,
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
+        let crate::expr::MappedSpec {
+            pattern,
+            iterable,
+            value,
+        } = spec;
         let items = self.eval_static_iterable_raw(env, iterable, span)?;
         if items.len() == 1 {
             return Err(Signal::Error(

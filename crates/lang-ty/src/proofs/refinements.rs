@@ -12,12 +12,20 @@ use crate::{
     GenericValue, ProofAstArg, Ty, Value,
     check::{Checker, Env, Phase},
     dbm::{Atom, Dbm, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
+    env::DbmCtx,
 };
 
 use super::{
     CallReturnProof, CallerArgRef, ExportProof, LinExpr, LowerError, ProofArgVal, ReturnAtom,
     TfLocal, ast_arg_to_proof_val,
 };
+
+pub(super) struct TfLowerCtx<'a> {
+    pub(super) file: FileId,
+    pub(super) locals: &'a mut HashMap<DefinitionId, TfLocal>,
+    pub(super) type_bindings: &'a HashMap<DefinitionId, Ty>,
+    pub(super) stack: &'a mut HashSet<DefinitionId>,
+}
 
 impl Checker<'_> {
     // -------------------------------------------------------------------------
@@ -88,7 +96,7 @@ impl Checker<'_> {
 
     pub(crate) fn float_bound_to_atom(
         &self,
-        env: &Env,
+        dctx: DbmCtx<'_>,
         dbm: &mut Dbm,
         bound: &crate::FloatBound,
     ) -> Option<Atom> {
@@ -103,8 +111,8 @@ impl Checker<'_> {
                 if let Some(v) = self.eval_const_f64_bound(*file, *expr) {
                     return Some(Atom::KeyConst(KeyConst::F64(v.to_bits())));
                 }
-                if *file == env.ctx.file
-                    && let Some(place) = self.resolve_place(env, *expr)
+                if *file == dctx.file
+                    && let Some(place) = self.resolve_place_in(dctx.file, *expr)
                 {
                     let a = Atom::Val(place);
                     dbm.ensure_atom(a.clone());
@@ -115,24 +123,26 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_tf_pattern(
         &mut self,
-        file: FileId,
+        ctx: &mut TfLowerCtx<'_>,
         pat: &Pattern,
         rhs: ExprId,
-        locals: &mut HashMap<DefinitionId, TfLocal>,
-        type_bindings: &HashMap<DefinitionId, Ty>,
-        stack: &mut HashSet<DefinitionId>,
         span: Span,
     ) -> Result<(), LowerError> {
+        let file = ctx.file;
         match pat {
             Pattern::Wildcard => Ok(()),
             Pattern::Binding(_, name) => {
                 if let Some(id) = self.resolve(name.span) {
-                    let val =
-                        self.lower_tf_arg_with_types(file, rhs, locals, type_bindings, stack)?;
-                    locals.insert(id, val);
+                    let val = self.lower_tf_arg_with_types(
+                        file,
+                        rhs,
+                        ctx.locals,
+                        ctx.type_bindings,
+                        ctx.stack,
+                    )?;
+                    ctx.locals.insert(id, val);
                 }
                 Ok(())
             }
@@ -142,19 +152,17 @@ impl Checker<'_> {
                 {
                     for (sub_pat_id, sub_expr) in elems.iter().zip(exprs) {
                         let sub_pat = self.ast(file).pattern(*sub_pat_id).value.clone();
-                        self.bind_tf_pattern(
-                            file,
-                            &sub_pat,
-                            sub_expr,
-                            locals,
-                            type_bindings,
-                            stack,
-                            span,
-                        )?;
+                        self.bind_tf_pattern(ctx, &sub_pat, sub_expr, span)?;
                     }
                     return Ok(());
                 }
-                let val = self.lower_tf_arg_with_types(file, rhs, locals, type_bindings, stack)?;
+                let val = self.lower_tf_arg_with_types(
+                    file,
+                    rhs,
+                    ctx.locals,
+                    ctx.type_bindings,
+                    ctx.stack,
+                )?;
                 let TfLocal::Place(base_place) = val else {
                     return Err(LowerError {
                         span,
@@ -164,7 +172,7 @@ impl Checker<'_> {
                 for (i, sub_pat_id) in elems.iter().enumerate() {
                     let mut elem_place = base_place.clone();
                     elem_place.path.push(PathStep::Tuple(i));
-                    self.bind_tf_place_pattern(file, *sub_pat_id, elem_place, locals, span)?;
+                    self.bind_tf_place_pattern(file, *sub_pat_id, elem_place, ctx.locals, span)?;
                 }
                 Ok(())
             }
@@ -179,30 +187,28 @@ impl Checker<'_> {
                         {
                             if let Some(sub_pat_id) = f.pattern {
                                 let sub_pat = self.ast(file).pattern(sub_pat_id).value.clone();
-                                self.bind_tf_pattern(
-                                    file,
-                                    &sub_pat,
-                                    val_expr,
-                                    locals,
-                                    type_bindings,
-                                    stack,
-                                    span,
-                                )?;
+                                self.bind_tf_pattern(ctx, &sub_pat, val_expr, span)?;
                             } else if let Some(id) = self.resolve(f.name.span) {
                                 let val = self.lower_tf_arg_with_types(
                                     file,
                                     val_expr,
-                                    locals,
-                                    type_bindings,
-                                    stack,
+                                    ctx.locals,
+                                    ctx.type_bindings,
+                                    ctx.stack,
                                 )?;
-                                locals.insert(id, val);
+                                ctx.locals.insert(id, val);
                             }
                         }
                     }
                     return Ok(());
                 }
-                let val = self.lower_tf_arg_with_types(file, rhs, locals, type_bindings, stack)?;
+                let val = self.lower_tf_arg_with_types(
+                    file,
+                    rhs,
+                    ctx.locals,
+                    ctx.type_bindings,
+                    ctx.stack,
+                )?;
                 let TfLocal::Place(base_place) = val else {
                     return Err(LowerError {
                         span,
@@ -213,9 +219,15 @@ impl Checker<'_> {
                     let mut field_place = base_place.clone();
                     field_place.path.push(PathStep::Field(f.name.value.clone()));
                     if let Some(sub_pat_id) = f.pattern {
-                        self.bind_tf_place_pattern(file, sub_pat_id, field_place, locals, span)?;
+                        self.bind_tf_place_pattern(
+                            file,
+                            sub_pat_id,
+                            field_place,
+                            ctx.locals,
+                            span,
+                        )?;
                     } else if let Some(id) = self.resolve(f.name.span) {
-                        locals.insert(id, TfLocal::Place(field_place));
+                        ctx.locals.insert(id, TfLocal::Place(field_place));
                     }
                 }
                 Ok(())
@@ -487,7 +499,7 @@ impl Checker<'_> {
 
     pub(crate) fn bound_expr_to_lin(
         &self,
-        env: &Env,
+        dctx: DbmCtx<'_>,
         dbm: &mut Dbm,
         bound: &crate::BoundExpr,
     ) -> Option<LinExpr<Atom>> {
@@ -525,8 +537,8 @@ impl Checker<'_> {
                     offset: *off,
                 })
             }
-            crate::BoundExpr::Expr(file, expr) if *file == env.ctx.file => {
-                self.lower_proof_expr_to_lin(env, dbm, *expr)
+            crate::BoundExpr::Expr(file, expr) if *file == dctx.file => {
+                self.lower_proof_expr_to_lin(dctx, dbm, *expr)
             }
             crate::BoundExpr::Expr(..) => None,
         }
@@ -576,41 +588,38 @@ impl Checker<'_> {
                 for r in refs {
                     match r {
                         crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let (dctx, dbm) = env.split_dbm();
                             let subj = LinExpr::Pos {
                                 atom: Atom::Val(place.clone()),
                                 offset: 0,
                             };
-                            scratch.ensure_atom(Atom::Val(place.clone()));
+                            dbm.ensure_atom(Atom::Val(place.clone()));
                             if let Some(lo_b) = lo
-                                && let Some(lo_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(lo_lin) = self.bound_expr_to_lin(dctx, dbm, lo_b)
                                 && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
                             {
-                                scratch.assume(&pred);
+                                dbm.assume(&pred);
                             }
                             if let Some(hi_b) = hi
-                                && let Some(hi_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(hi_lin) = self.bound_expr_to_lin(dctx, dbm, hi_b)
                                 && let Some(pred) = LinExpr::compare(
                                     if *inclusive { "<=" } else { "<" },
                                     subj,
                                     hi_lin,
                                 )
                             {
-                                scratch.assume(&pred);
+                                dbm.assume(&pred);
                             }
-                            scratch.forget_temps();
-                            env.flow.refinements.dbm = scratch;
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::FloatRange { lo, hi, inclusive } => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let (dctx, dbm) = env.split_dbm();
                             let subj = Atom::Val(place.clone());
-                            scratch.ensure_atom(subj.clone());
+                            dbm.ensure_atom(subj.clone());
                             if let Some(lo_b) = lo
-                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, lo_b)
+                                && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, lo_b)
                             {
-                                scratch.assume(&ProofPred::FloatBound {
+                                dbm.assume(&ProofPred::FloatBound {
                                     atom: subj.clone(),
                                     constraint: crate::dbm::FloatConstraint::Ge,
                                     rhs: Some(rhs),
@@ -618,9 +627,9 @@ impl Checker<'_> {
                                 });
                             }
                             if let Some(hi_b) = hi
-                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, hi_b)
+                                && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, hi_b)
                             {
-                                scratch.assume(&ProofPred::FloatBound {
+                                dbm.assume(&ProofPred::FloatBound {
                                     atom: subj,
                                     constraint: if *inclusive {
                                         crate::dbm::FloatConstraint::Le
@@ -631,56 +640,51 @@ impl Checker<'_> {
                                     negated: false,
                                 });
                             }
-                            scratch.forget_temps();
-                            env.flow.refinements.dbm = scratch;
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let (dctx, dbm) = env.split_dbm();
                             let len_atom = Atom::Len(place.clone());
-                            scratch.ensure_atom(len_atom.clone());
-                            scratch.add_le(Atom::Zero, len_atom.clone(), 0);
+                            dbm.ensure_atom(len_atom.clone());
+                            dbm.add_le(Atom::Zero, len_atom.clone(), 0);
                             let subj = LinExpr::Pos {
                                 atom: len_atom,
                                 offset: 0,
                             };
                             if let Some(lo_b) = lo
-                                && let Some(lo_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(lo_lin) = self.bound_expr_to_lin(dctx, dbm, lo_b)
                                 && let Some(pred) = LinExpr::compare("<=", lo_lin, subj.clone())
                             {
-                                scratch.assume(&pred);
+                                dbm.assume(&pred);
                             }
                             if let Some(hi_b) = hi
-                                && let Some(hi_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(hi_lin) = self.bound_expr_to_lin(dctx, dbm, hi_b)
                                 && let Some(pred) = LinExpr::compare(
                                     if *inclusive { "<=" } else { "<" },
                                     subj,
                                     hi_lin,
                                 )
                             {
-                                scratch.assume(&pred);
+                                dbm.assume(&pred);
                             }
-                            scratch.forget_temps();
-                            env.flow.refinements.dbm = scratch;
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::SingletonExpr(bound) => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let (dctx, dbm) = env.split_dbm();
                             let subj = LinExpr::Pos {
                                 atom: Atom::Val(place.clone()),
                                 offset: 0,
                             };
-                            scratch.ensure_atom(Atom::Val(place.clone()));
-                            if let Some(rhs) = self.bound_expr_to_lin(env, &mut scratch, bound)
+                            dbm.ensure_atom(Atom::Val(place.clone()));
+                            if let Some(rhs) = self.bound_expr_to_lin(dctx, dbm, bound)
                                 && let Some(pred) = LinExpr::compare("==", subj, rhs)
                             {
-                                scratch.assume(&pred);
+                                dbm.assume(&pred);
                             }
-                            scratch.forget_temps();
-                            env.flow.refinements.dbm = scratch;
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::ValueUnion(members) => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let (dctx, dbm) = env.split_dbm();
                             let subj = LinExpr::Pos {
                                 atom: Atom::Val(place.clone()),
                                 offset: 0,
@@ -703,7 +707,7 @@ impl Checker<'_> {
                                         let mut parts = Vec::new();
                                         if let Some(lo_b) = lo
                                             && let Some(lo_lin) =
-                                                self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                                self.bound_expr_to_lin(dctx, dbm, lo_b)
                                             && let Some(p) =
                                                 LinExpr::compare("<=", lo_lin, subj.clone())
                                         {
@@ -711,7 +715,7 @@ impl Checker<'_> {
                                         }
                                         if let Some(hi_b) = hi
                                             && let Some(hi_lin) =
-                                                self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                                self.bound_expr_to_lin(dctx, dbm, hi_b)
                                             && let Some(p) = LinExpr::compare(
                                                 if *inclusive { "<=" } else { "<" },
                                                 subj.clone(),
@@ -728,10 +732,9 @@ impl Checker<'_> {
                                 }
                             }
                             if !disj.is_empty() && disj.len() == members.len() {
-                                scratch.assume(&ProofPred::or(disj));
-                                scratch.forget_temps();
-                                env.flow.refinements.dbm = scratch;
+                                dbm.assume(&ProofPred::or(disj));
                             }
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::BoolSingleton { file, pred } => {
                             let mut scratch = env.flow.refinements.dbm.clone();
@@ -740,8 +743,11 @@ impl Checker<'_> {
                                     let prev_file = env.ctx.file;
                                     let mut eval_env = env.clone();
                                     eval_env.ctx.file = *file;
-                                    let key_atom =
-                                        self.key_expr_to_atom(&eval_env, &mut scratch, *key);
+                                    let key_atom = self.key_expr_to_atom(
+                                        eval_env.dbm_ctx(),
+                                        &mut scratch,
+                                        *key,
+                                    );
                                     let _ = prev_file;
                                     key_atom.map(|ka| ProofPred::Contains {
                                         container: Atom::Val(container.clone()),
@@ -752,7 +758,11 @@ impl Checker<'_> {
                                 crate::BoolSingletonPred::Expr(expr_id) => {
                                     let mut eval_env = env.clone();
                                     eval_env.ctx.file = *file;
-                                    self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
+                                    self.lower_expr_to_pred(
+                                        eval_env.dbm_ctx(),
+                                        &mut scratch,
+                                        *expr_id,
+                                    )
                                 }
                                 crate::BoolSingletonPred::Named { tf_id, value_args } => {
                                     let mut arg_vals = Vec::with_capacity(value_args.len());
@@ -871,7 +881,7 @@ impl Checker<'_> {
             return;
         }
         let mut scratch = env.flow.refinements.dbm.clone();
-        if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr)
+        if let Some(pred) = self.lower_expr_to_pred(env.dbm_ctx(), &mut scratch, pred_expr)
             && !scratch.entails(&pred)
         {
             let mut diag = Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
@@ -952,7 +962,7 @@ impl Checker<'_> {
                     && let Some(c) = n.to_i128()
                 {
                     let mut scratch = env.flow.refinements.dbm.clone();
-                    let a = self.expr_to_atom(env, &mut scratch, expr);
+                    let a = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
                     let goal = ProofPred::diff_eq(Some(a), None, c);
                     if !scratch.entails(&goal) {
                         let mut diag = Diagnostic::error(
@@ -992,7 +1002,7 @@ impl Checker<'_> {
                     match r {
                         crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
                             let mut scratch = env.flow.refinements.dbm.clone();
-                            let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                            let val_atom = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
                             let subj = LinExpr::Pos {
                                 atom: val_atom,
                                 offset: 0,
@@ -1000,14 +1010,14 @@ impl Checker<'_> {
                             let mut goals = Vec::new();
                             if let Some(lo_b) = lo
                                 && let Some(lo_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                    self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, lo_b)
                                 && let Some(p) = LinExpr::compare("<=", lo_lin, subj.clone())
                             {
                                 goals.push(p);
                             }
                             if let Some(hi_b) = hi
                                 && let Some(hi_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                    self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, hi_b)
                                 && let Some(p) = LinExpr::compare(
                                     if *inclusive { "<=" } else { "<" },
                                     subj,
@@ -1031,10 +1041,11 @@ impl Checker<'_> {
                         }
                         crate::TypeRefinement::FloatRange { lo, hi, inclusive } => {
                             let mut scratch = env.flow.refinements.dbm.clone();
-                            let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                            let val_atom = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
                             let mut goals = Vec::new();
                             if let Some(lo_b) = lo
-                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, lo_b)
+                                && let Some(rhs) =
+                                    self.float_bound_to_atom(env.dbm_ctx(), &mut scratch, lo_b)
                             {
                                 goals.push(ProofPred::FloatBound {
                                     atom: val_atom.clone(),
@@ -1044,7 +1055,8 @@ impl Checker<'_> {
                                 });
                             }
                             if let Some(hi_b) = hi
-                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, hi_b)
+                                && let Some(rhs) =
+                                    self.float_bound_to_atom(env.dbm_ctx(), &mut scratch, hi_b)
                             {
                                 goals.push(ProofPred::FloatBound {
                                     atom: val_atom,
@@ -1073,7 +1085,7 @@ impl Checker<'_> {
                         crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             let mut scratch = env.flow.refinements.dbm.clone();
                             let len_atom = scratch.fresh_temp();
-                            self.constrain_len_expr(env, &mut scratch, &len_atom, expr);
+                            self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &len_atom, expr);
                             let subj = LinExpr::Pos {
                                 atom: len_atom,
                                 offset: 0,
@@ -1081,14 +1093,14 @@ impl Checker<'_> {
                             let mut goals = Vec::new();
                             if let Some(lo_b) = lo
                                 && let Some(lo_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                    self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, lo_b)
                                 && let Some(p) = LinExpr::compare("<=", lo_lin, subj.clone())
                             {
                                 goals.push(p);
                             }
                             if let Some(hi_b) = hi
                                 && let Some(hi_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                    self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, hi_b)
                                 && let Some(p) = LinExpr::compare(
                                     if *inclusive { "<=" } else { "<" },
                                     subj,
@@ -1176,7 +1188,7 @@ impl Checker<'_> {
                             // Integer range/literal union via DBM.
                             if **base == Ty::Int {
                                 let mut scratch = env.flow.refinements.dbm.clone();
-                                let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                                let val_atom = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
                                 let subj = LinExpr::Pos {
                                     atom: val_atom,
                                     offset: 0,
@@ -1198,16 +1210,22 @@ impl Checker<'_> {
                                         crate::ValueUnionMember::IntRange { lo, hi, inclusive } => {
                                             let mut parts = Vec::new();
                                             if let Some(lo_b) = lo
-                                                && let Some(lo_lin) =
-                                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                                && let Some(lo_lin) = self.bound_expr_to_lin(
+                                                    env.dbm_ctx(),
+                                                    &mut scratch,
+                                                    lo_b,
+                                                )
                                                 && let Some(p) =
                                                     LinExpr::compare("<=", lo_lin, subj.clone())
                                             {
                                                 parts.push(p);
                                             }
                                             if let Some(hi_b) = hi
-                                                && let Some(hi_lin) =
-                                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                                && let Some(hi_lin) = self.bound_expr_to_lin(
+                                                    env.dbm_ctx(),
+                                                    &mut scratch,
+                                                    hi_b,
+                                                )
                                                 && let Some(p) = LinExpr::compare(
                                                     if *inclusive { "<=" } else { "<" },
                                                     subj.clone(),
@@ -1248,12 +1266,13 @@ impl Checker<'_> {
                         }
                         crate::TypeRefinement::SingletonExpr(bound) => {
                             let mut scratch = env.flow.refinements.dbm.clone();
-                            let val_atom = self.expr_to_atom(env, &mut scratch, expr);
+                            let val_atom = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
                             let subj = LinExpr::Pos {
                                 atom: val_atom,
                                 offset: 0,
                             };
-                            if let Some(rhs) = self.bound_expr_to_lin(env, &mut scratch, bound)
+                            if let Some(rhs) =
+                                self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, bound)
                                 && let Some(goal) = LinExpr::compare("==", subj, rhs)
                                 && !scratch.entails(&goal)
                             {
@@ -1275,7 +1294,7 @@ impl Checker<'_> {
                                 crate::BoolSingletonPred::Has { container, key } => {
                                     let mut eval_env = env.clone();
                                     eval_env.ctx.file = *file;
-                                    self.key_expr_to_atom(&eval_env, &mut scratch, *key)
+                                    self.key_expr_to_atom(eval_env.dbm_ctx(), &mut scratch, *key)
                                         .map(|ka| ProofPred::Contains {
                                             container: Atom::Val(container.clone()),
                                             key: ka,
@@ -1285,7 +1304,11 @@ impl Checker<'_> {
                                 crate::BoolSingletonPred::Expr(expr_id) => {
                                     let mut eval_env = env.clone();
                                     eval_env.ctx.file = *file;
-                                    self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
+                                    self.lower_expr_to_pred(
+                                        eval_env.dbm_ctx(),
+                                        &mut scratch,
+                                        *expr_id,
+                                    )
                                 }
                                 crate::BoolSingletonPred::Named { tf_id, value_args } => {
                                     let mut arg_vals = Vec::with_capacity(value_args.len());
@@ -1314,7 +1337,7 @@ impl Checker<'_> {
                             };
                             if let Some(p) = expected_pred
                                 && let Some(actual_pred) =
-                                    self.lower_expr_to_pred(env, &mut scratch, expr)
+                                    self.lower_expr_to_pred(env.dbm_ctx(), &mut scratch, expr)
                             {
                                 let not_p = p.negate();
                                 let not_actual = actual_pred.negate();
@@ -1358,10 +1381,12 @@ impl Checker<'_> {
                                     &mut scratch,
                                     *tf_id,
                                     &arg_vals,
-                                    report_span,
-                                    *span,
-                                    msg_prefix,
-                                    failure_code,
+                                    super::ProofReport {
+                                        report_span,
+                                        guard_span: *span,
+                                        msg_prefix,
+                                        failure_code,
+                                    },
                                 );
                             }
                         }
@@ -1478,7 +1503,7 @@ impl Checker<'_> {
     }
 
     pub(crate) fn caller_expr_to_bound(&self, env: &Env, expr: ExprId) -> Option<crate::BoundExpr> {
-        if let Some(c) = self.const_int_in_dbm(env, &env.flow.refinements.dbm, expr) {
+        if let Some(c) = self.const_int_in_dbm(env.dbm_ctx(), &env.flow.refinements.dbm, expr) {
             return Some(crate::BoundExpr::Const(c));
         }
         if let Some(p) = self.resolve_place(env, expr) {
@@ -1705,7 +1730,7 @@ impl Checker<'_> {
         dbm: &mut Dbm,
         bound: &crate::BoundExpr,
     ) -> Option<LinExpr<ReturnAtom>> {
-        let lin = self.bound_expr_to_lin(env, dbm, bound)?;
+        let lin = self.bound_expr_to_lin(env.dbm_ctx(), dbm, bound)?;
         Some(match lin {
             LinExpr::Const(c) => LinExpr::Const(c),
             LinExpr::Pos { atom, offset } => LinExpr::Pos {
@@ -1843,7 +1868,7 @@ impl Checker<'_> {
                     && let Some(&caller_e) = formal_to_caller.get(&arg_id)
                 {
                     let len_atom = dbm.fresh_temp();
-                    self.constrain_len_expr(env, dbm, &len_atom, caller_e);
+                    self.constrain_len_expr(env.dbm_ctx(), dbm, &len_atom, caller_e);
                     return Some(LinExpr::Pos {
                         atom: len_atom,
                         offset: 0,
@@ -1851,10 +1876,10 @@ impl Checker<'_> {
                 }
                 let id = self.resolve(path.span)?;
                 if let Some(b) = bound_subst.get(&id) {
-                    return self.bound_expr_to_lin(env, dbm, b);
+                    return self.bound_expr_to_lin(env.dbm_ctx(), dbm, b);
                 }
                 if let Some(&caller_e) = formal_to_caller.get(&id) {
-                    let a = self.expr_to_atom(env, dbm, caller_e);
+                    let a = self.expr_to_atom(env.dbm_ctx(), dbm, caller_e);
                     return Some(LinExpr::Pos { atom: a, offset: 0 });
                 }
                 None

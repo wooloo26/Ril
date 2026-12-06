@@ -14,6 +14,7 @@ use crate::{
     dbm::{
         Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred,
     },
+    env::DbmCtx,
     forms::partition_type_fn_params,
 };
 
@@ -22,6 +23,14 @@ use super::{
     ReturnPredExt, TfLocal, ast_arg_to_proof_val, export_proofs_entail,
     instantiate_call_return_pred, instantiate_return_proof_pred,
 };
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProofReport<'a> {
+    pub(crate) report_span: Span,
+    pub(crate) guard_span: Span,
+    pub(crate) msg_prefix: &'a str,
+    pub(crate) failure_code: Code,
+}
 
 impl Checker<'_> {
     // -------------------------------------------------------------------------
@@ -546,7 +555,7 @@ impl Checker<'_> {
                     } else {
                         let mut cp_scratch = exit_env.flow.refinements.dbm.clone();
                         if let Some(inst_ret) =
-                            self.lower_expr_to_pred(&exit_env, &mut cp_scratch, ret_expr)
+                            self.lower_expr_to_pred(exit_env.dbm_ctx(), &mut cp_scratch, ret_expr)
                             && let Some(inst_true) = self.instantiate_proof_pred(
                                 &exit_env,
                                 &mut cp_scratch,
@@ -590,7 +599,7 @@ impl Checker<'_> {
                     } else {
                         let mut cp_scratch = exit_env.flow.refinements.dbm.clone();
                         if let Some(inst_ret) =
-                            self.lower_expr_to_pred(&exit_env, &mut cp_scratch, ret_expr)
+                            self.lower_expr_to_pred(exit_env.dbm_ctx(), &mut cp_scratch, ret_expr)
                             && let Some(inst_false) = self.instantiate_proof_pred(
                                 &exit_env,
                                 &mut cp_scratch,
@@ -861,10 +870,12 @@ impl Checker<'_> {
                     &mut scratch,
                     tf_id,
                     &arg_vals,
-                    arg_span,
-                    guard_span,
-                    "argument does not satisfy static proof",
-                    failure_code,
+                    ProofReport {
+                        report_span: arg_span,
+                        guard_span,
+                        msg_prefix: "argument does not satisfy static proof",
+                        failure_code,
+                    },
                 );
                 if !ok {
                     all_ok = false;
@@ -908,10 +919,12 @@ impl Checker<'_> {
                 &mut scratch,
                 tf_id,
                 &arg_vals,
-                call_span,
-                guard_span,
-                "call does not satisfy static proof",
-                failure_code,
+                ProofReport {
+                    report_span: call_span,
+                    guard_span,
+                    msg_prefix: "call does not satisfy static proof",
+                    failure_code,
+                },
             );
             if !ok {
                 all_ok = false;
@@ -1346,58 +1359,43 @@ impl Checker<'_> {
             &mut scratch,
             tf_id,
             arg_vals,
-            report_span,
-            guard_span,
-            msg_prefix,
+            ProofReport {
+                report_span,
+                guard_span,
+                msg_prefix,
+                failure_code: Code::E0323,
+            },
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn verify_proof_obligation_with_scratch(
         &mut self,
         env: &mut Env,
         scratch: &mut Dbm,
         tf_id: DefinitionId,
         arg_vals: &[ProofArgVal],
-        report_span: Span,
-        guard_span: Span,
-        msg_prefix: &str,
+        report: ProofReport<'_>,
     ) -> bool {
-        self.verify_proof_obligation_with_scratch_code(
-            env,
-            scratch,
-            tf_id,
-            arg_vals,
-            report_span,
-            guard_span,
-            msg_prefix,
-            Code::E0323,
-        )
+        self.verify_proof_obligation_with_scratch_code(env, scratch, tf_id, arg_vals, report)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn verify_proof_obligation_with_scratch_code(
         &mut self,
         env: &mut Env,
         scratch: &mut Dbm,
         tf_id: DefinitionId,
         arg_vals: &[ProofArgVal],
-        report_span: Span,
-        guard_span: Span,
-        msg_prefix: &str,
-        failure_code: Code,
+        report: ProofReport<'_>,
     ) -> bool {
+        let ProofReport {
+            report_span,
+            guard_span,
+            msg_prefix,
+            failure_code,
+        } = report;
         // Mode A: If all arguments resolve to compile-time constants, evaluate via static evaluator!
         if let Some(const_values) = self.try_const_proof_args(env, scratch, arg_vals) {
-            return self.eval_type_fn_const(
-                env,
-                tf_id,
-                const_values,
-                report_span,
-                guard_span,
-                msg_prefix,
-                failure_code,
-            );
+            return self.eval_type_fn_const(env, tf_id, const_values, report);
         }
         // Mode B: Symbolic DBM verification.
         let goal = match self.lower_and_instantiate_proof(env, scratch, tf_id, arg_vals) {
@@ -1513,7 +1511,7 @@ impl Checker<'_> {
                             hi: hi_v,
                             inclusive,
                         });
-                    } else if let Some(c) = self.const_int_in_dbm(env, dbm, *e) {
+                    } else if let Some(c) = self.const_int_in_dbm(env.dbm_ctx(), dbm, *e) {
                         out.push(Value::Int(c.into()));
                     } else if let Some(val) = self
                         .staging
@@ -1532,7 +1530,7 @@ impl Checker<'_> {
                 ProofArgVal::TupleExprs(exprs) => {
                     let mut elems = Vec::with_capacity(exprs.len());
                     for &e in exprs {
-                        if let Some(c) = self.const_int_in_dbm(env, dbm, e) {
+                        if let Some(c) = self.const_int_in_dbm(env.dbm_ctx(), dbm, e) {
                             elems.push(Value::Int(c.into()));
                         } else if let Some(val) = self
                             .staging
@@ -1555,17 +1553,19 @@ impl Checker<'_> {
         Some(out)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn eval_type_fn_const(
         &mut self,
         env: &Env,
         tf_id: DefinitionId,
         const_values: Vec<Value>,
-        report_span: Span,
-        guard_span: Span,
-        msg_prefix: &str,
-        failure_code: Code,
+        report: ProofReport<'_>,
     ) -> bool {
+        let ProofReport {
+            report_span,
+            guard_span,
+            msg_prefix,
+            failure_code,
+        } = report;
         let def = self.hir.definition(tf_id);
         let Some(stmt) = def.stmt else { return true };
         let def_file = def.name.span.file;
@@ -1935,7 +1935,7 @@ impl Checker<'_> {
                     }
                     ProofArgVal::Expr(e) => {
                         if pp.path.is_empty() {
-                            return self.lower_expr_to_pred(env, dbm, *e);
+                            return self.lower_expr_to_pred(env.dbm_ctx(), dbm, *e);
                         }
                         if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
                             return Some(ProofPred::Bool {
@@ -1944,7 +1944,7 @@ impl Checker<'_> {
                             });
                         }
                         let projected = self.project_expr_path(env, *e, &pp.path)?;
-                        self.lower_expr_to_pred(env, dbm, projected)
+                        self.lower_expr_to_pred(env.dbm_ctx(), dbm, projected)
                     }
                     ProofArgVal::TupleExprs(items) => {
                         let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
@@ -1952,7 +1952,7 @@ impl Checker<'_> {
                         };
                         let item = *items.get(*idx)?;
                         if rest.is_empty() {
-                            return self.lower_expr_to_pred(env, dbm, item);
+                            return self.lower_expr_to_pred(env.dbm_ctx(), dbm, item);
                         }
                         if let Some(p) = self.project_expr_to_place(env, item, rest) {
                             return Some(ProofPred::Bool {
@@ -1961,7 +1961,7 @@ impl Checker<'_> {
                             });
                         }
                         let projected = self.project_expr_path(env, item, rest)?;
-                        self.lower_expr_to_pred(env, dbm, projected)
+                        self.lower_expr_to_pred(env.dbm_ctx(), dbm, projected)
                     }
                     _ => None,
                 }
@@ -1972,11 +1972,11 @@ impl Checker<'_> {
 
     pub(super) fn lower_expr_to_pred(
         &self,
-        env: &Env,
+        dctx: DbmCtx<'_>,
         dbm: &mut Dbm,
         expr: ExprId,
     ) -> Option<ProofPred<Atom>> {
-        let ast = self.ast(env.ctx.file);
+        let ast = self.ast(dctx.file);
         match &ast.expr(expr).value {
             Expr::Literal(lit) => match crate::literal(lit).ok()? {
                 Value::Bool(true) => Some(ProofPred::True),
@@ -1984,28 +1984,28 @@ impl Checker<'_> {
                 _ => None,
             },
             Expr::Unary { op, value } if op.value == "!" => {
-                Some(self.lower_expr_to_pred(env, dbm, *value)?.negate())
+                Some(self.lower_expr_to_pred(dctx, dbm, *value)?.negate())
             }
             Expr::Binary { op, left, right } => match op.value.as_str() {
                 "&&" => Some(ProofPred::and(vec![
-                    self.lower_expr_to_pred(env, dbm, *left)?,
-                    self.lower_expr_to_pred(env, dbm, *right)?,
+                    self.lower_expr_to_pred(dctx, dbm, *left)?,
+                    self.lower_expr_to_pred(dctx, dbm, *right)?,
                 ])),
                 "||" => Some(ProofPred::or(vec![
-                    self.lower_expr_to_pred(env, dbm, *left)?,
-                    self.lower_expr_to_pred(env, dbm, *right)?,
+                    self.lower_expr_to_pred(dctx, dbm, *left)?,
+                    self.lower_expr_to_pred(dctx, dbm, *right)?,
                 ])),
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     if let (Some(l), Some(r)) = (
-                        self.lower_proof_expr_to_lin(env, dbm, *left),
-                        self.lower_proof_expr_to_lin(env, dbm, *right),
+                        self.lower_proof_expr_to_lin(dctx, dbm, *left),
+                        self.lower_proof_expr_to_lin(dctx, dbm, *right),
                     ) {
                         return LinExpr::compare(&op.value, l, r);
                     }
                     if matches!(op.value.as_str(), "==" | "!=") {
                         let is_f64_zero = |e: ExprId, dbm: &mut Dbm| -> bool {
                             matches!(
-                                self.key_expr_to_atom(env, dbm, e),
+                                self.key_expr_to_atom(dctx, dbm, e),
                                 Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
                             )
                         };
@@ -2016,8 +2016,10 @@ impl Checker<'_> {
                                 right: sr,
                             } = &ast.expr(e).value
                                 && sub_op.value == "-"
-                                && let (Some(lp), Some(rp)) =
-                                    (self.resolve_place(env, *sl), self.resolve_place(env, *sr))
+                                && let (Some(lp), Some(rp)) = (
+                                    self.resolve_place_in(dctx.file, *sl),
+                                    self.resolve_place_in(dctx.file, *sr),
+                                )
                                 && lp == rp
                             {
                                 return Some(lp);
@@ -2040,8 +2042,8 @@ impl Checker<'_> {
                             });
                         }
                         if let (Some(lp), Some(rp)) = (
-                            self.resolve_place(env, *left),
-                            self.resolve_place(env, *right),
+                            self.resolve_place_in(dctx.file, *left),
+                            self.resolve_place_in(dctx.file, *right),
                         ) && lp == rp
                             && self
                                 .types
@@ -2058,8 +2060,8 @@ impl Checker<'_> {
                     }
                     if matches!(op.value.as_str(), "==" | "!=")
                         && let (Some(l), Some(r)) = (
-                            self.lower_expr_to_pred(env, dbm, *left),
-                            self.lower_expr_to_pred(env, dbm, *right),
+                            self.lower_expr_to_pred(dctx, dbm, *left),
+                            self.lower_expr_to_pred(dctx, dbm, *right),
                         )
                     {
                         return Some(if op.value == "==" {
@@ -2085,24 +2087,24 @@ impl Checker<'_> {
                     inclusive,
                     ..
                 } => {
-                    if let Some(v_lin) = self.lower_proof_expr_to_lin(env, dbm, *value) {
+                    if let Some(v_lin) = self.lower_proof_expr_to_lin(dctx, dbm, *value) {
                         let mut parts = Vec::new();
                         if let Some(lo) = start {
-                            let lo_lin = self.lower_proof_expr_to_lin(env, dbm, *lo)?;
+                            let lo_lin = self.lower_proof_expr_to_lin(dctx, dbm, *lo)?;
                             parts.push(LinExpr::compare(">=", v_lin.clone(), lo_lin)?);
                         }
                         if let Some(hi) = end {
-                            let hi_lin = self.lower_proof_expr_to_lin(env, dbm, *hi)?;
+                            let hi_lin = self.lower_proof_expr_to_lin(dctx, dbm, *hi)?;
                             let op = if *inclusive { "<=" } else { "<" };
                             parts.push(LinExpr::compare(op, v_lin, hi_lin)?);
                         }
                         return Some(ProofPred::and(parts));
                     }
-                    if let Some(v_place) = self.resolve_place(env, *value) {
+                    if let Some(v_place) = self.resolve_place_in(dctx.file, *value) {
                         let atom = Atom::Val(v_place);
                         let mut parts = Vec::new();
                         if let Some(lo) = start {
-                            let lo_atom = self.key_expr_to_atom(env, dbm, *lo)?;
+                            let lo_atom = self.key_expr_to_atom(dctx, dbm, *lo)?;
                             parts.push(ProofPred::FloatBound {
                                 atom: atom.clone(),
                                 constraint: FloatConstraint::Ge,
@@ -2111,7 +2113,7 @@ impl Checker<'_> {
                             });
                         }
                         if let Some(hi) = end {
-                            let hi_atom = self.key_expr_to_atom(env, dbm, *hi)?;
+                            let hi_atom = self.key_expr_to_atom(dctx, dbm, *hi)?;
                             parts.push(ProofPred::FloatBound {
                                 atom,
                                 constraint: if *inclusive {
@@ -2130,8 +2132,8 @@ impl Checker<'_> {
                     None
                 }
                 syntax::InTarget::Expr(target_expr) => {
-                    let c_place = self.resolve_place(env, *target_expr)?;
-                    let k_atom = self.key_expr_to_atom(env, dbm, *value)?;
+                    let c_place = self.resolve_place_in(dctx.file, *target_expr)?;
+                    let k_atom = self.key_expr_to_atom(dctx, dbm, *value)?;
                     Some(ProofPred::Contains {
                         container: Atom::Val(c_place),
                         key: k_atom,
@@ -2140,7 +2142,7 @@ impl Checker<'_> {
                 }
             },
             Expr::Call { callee, args } => {
-                if let Some(proofs) = env.flow.refinements.call_proofs.get(&expr) {
+                if let Some(proofs) = dctx.call_proofs.get(&expr) {
                     for cp in proofs {
                         if cp.is_payload || !cp.pred.mentions_subject_as_bool() {
                             continue;
@@ -2162,8 +2164,8 @@ impl Checker<'_> {
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
                     && let [k_arg, c_arg] = args.as_slice()
-                    && let Some(c_place) = self.resolve_place(env, c_arg.value)
-                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, k_arg.value)
+                    && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
+                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
                 {
                     return Some(ProofPred::Contains {
                         container: Atom::Val(c_place),
@@ -2174,11 +2176,11 @@ impl Checker<'_> {
                 None
             }
             Expr::Path(path) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.ctx.file, expr)
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr)
                     && intr == Intrinsic::KeyIn
                     && let [k_arg, c_arg] = val_args.as_slice()
-                    && let Some(c_place) = self.resolve_place(env, *c_arg)
-                    && let Some(k_atom) = self.key_expr_to_atom(env, dbm, *k_arg)
+                    && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
+                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
                 {
                     return Some(ProofPred::Contains {
                         container: Atom::Val(c_place),
@@ -2195,16 +2197,18 @@ impl Checker<'_> {
                         ProofPred::False
                     });
                 }
-                self.resolve_place(env, expr).map(|p| ProofPred::Bool {
-                    atom: Atom::Val(p),
-                    negated: false,
-                })
+                self.resolve_place_in(dctx.file, expr)
+                    .map(|p| ProofPred::Bool {
+                        atom: Atom::Val(p),
+                        negated: false,
+                    })
             }
             Expr::Member { safe: false, .. } => {
-                self.resolve_place(env, expr).map(|p| ProofPred::Bool {
-                    atom: Atom::Val(p),
-                    negated: false,
-                })
+                self.resolve_place_in(dctx.file, expr)
+                    .map(|p| ProofPred::Bool {
+                        atom: Atom::Val(p),
+                        negated: false,
+                    })
             }
             _ => None,
         }
@@ -2212,11 +2216,11 @@ impl Checker<'_> {
 
     pub(super) fn lower_proof_expr_to_lin(
         &self,
-        env: &Env,
+        dctx: DbmCtx<'_>,
         dbm: &mut Dbm,
         expr: ExprId,
     ) -> Option<LinExpr<Atom>> {
-        let ast = self.ast(env.ctx.file);
+        let ast = self.ast(dctx.file);
         let span = ast.expr(expr).span;
         if let Some(Value::Int(n)) = self.staging.static_values.get(&span)
             && let Some(c) = n.to_i128()
@@ -2229,8 +2233,8 @@ impl Checker<'_> {
                 _ => None,
             },
             Expr::Path(path) => {
-                if let Some(inner_arg) = self.erased_pre_in_len_call(env.ctx.file, expr)
-                    && let Some(p) = self.resolve_place(env, inner_arg)
+                if let Some(inner_arg) = self.erased_pre_in_len_call(dctx.file, expr)
+                    && let Some(p) = self.resolve_place_in(dctx.file, inner_arg)
                 {
                     dbm.ensure_atom(Atom::EntryLen(p.clone()));
                     return Some(LinExpr::Pos {
@@ -2238,10 +2242,10 @@ impl Checker<'_> {
                         offset: 0,
                     });
                 }
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.ctx.file, expr) {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr) {
                     if intr == Intrinsic::Pre
                         && let [arg] = val_args.as_slice()
-                        && let Some(p) = self.resolve_place(env, *arg)
+                        && let Some(p) = self.resolve_place_in(dctx.file, *arg)
                     {
                         dbm.ensure_atom(Atom::EntryVal(p.clone()));
                         return Some(LinExpr::Pos {
@@ -2253,9 +2257,9 @@ impl Checker<'_> {
                         && let [arg] = val_args.as_slice()
                     {
                         if let Some((_, Intrinsic::Pre, inner_args)) =
-                            self.erased_type_fn_call(env.ctx.file, *arg)
+                            self.erased_type_fn_call(dctx.file, *arg)
                             && let [inner_arg] = inner_args.as_slice()
-                            && let Some(p) = self.resolve_place(env, *inner_arg)
+                            && let Some(p) = self.resolve_place_in(dctx.file, *inner_arg)
                         {
                             dbm.ensure_atom(Atom::EntryLen(p.clone()));
                             return Some(LinExpr::Pos {
@@ -2263,7 +2267,7 @@ impl Checker<'_> {
                                 offset: 0,
                             });
                         }
-                        if let Some(p) = self.resolve_place(env, *arg) {
+                        if let Some(p) = self.resolve_place_in(dctx.file, *arg) {
                             dbm.ensure_atom(Atom::Len(p.clone()));
                             return Some(LinExpr::Pos {
                                 atom: Atom::Len(p),
@@ -2271,7 +2275,7 @@ impl Checker<'_> {
                             });
                         }
                         let t = dbm.fresh_temp();
-                        self.constrain_len_expr(env, dbm, &t, *arg);
+                        self.constrain_len_expr(dctx, dbm, &t, *arg);
                         return Some(LinExpr::Pos { atom: t, offset: 0 });
                     }
                 }
@@ -2281,10 +2285,10 @@ impl Checker<'_> {
                 {
                     return Some(LinExpr::Const(c));
                 }
-                if !self.is_int_expr(env, expr) {
+                if !self.is_int_expr_in(dctx.file, expr) {
                     return None;
                 }
-                let p = self.resolve_place(env, expr)?;
+                let p = self.resolve_place_in(dctx.file, expr)?;
                 dbm.ensure_atom(Atom::Val(p.clone()));
                 Some(LinExpr::Pos {
                     atom: Atom::Val(p),
@@ -2292,10 +2296,10 @@ impl Checker<'_> {
                 })
             }
             Expr::Member { safe: false, .. } => {
-                if !self.is_int_expr(env, expr) {
+                if !self.is_int_expr_in(dctx.file, expr) {
                     return None;
                 }
-                let p = self.resolve_place(env, expr)?;
+                let p = self.resolve_place_in(dctx.file, expr)?;
                 dbm.ensure_atom(Atom::Val(p.clone()));
                 Some(LinExpr::Pos {
                     atom: Atom::Val(p),
@@ -2314,7 +2318,7 @@ impl Checker<'_> {
                 {
                     if self.hir.intrinsic(id) == Some(Intrinsic::Pre)
                         && let [arg] = args.as_slice()
-                        && let Some(p) = self.resolve_place(env, arg.value)
+                        && let Some(p) = self.resolve_place_in(dctx.file, arg.value)
                     {
                         dbm.ensure_atom(Atom::EntryVal(p.clone()));
                         return Some(LinExpr::Pos {
@@ -2335,7 +2339,7 @@ impl Checker<'_> {
                             && let Some(inner_id) = self.resolve(inner_path.span)
                             && self.hir.intrinsic(inner_id) == Some(Intrinsic::Pre)
                             && let [inner_arg] = inner_args.as_slice()
-                            && let Some(p) = self.resolve_place(env, inner_arg.value)
+                            && let Some(p) = self.resolve_place_in(dctx.file, inner_arg.value)
                         {
                             dbm.ensure_atom(Atom::EntryLen(p.clone()));
                             return Some(LinExpr::Pos {
@@ -2343,7 +2347,7 @@ impl Checker<'_> {
                                 offset: 0,
                             });
                         }
-                        if let Some(p) = self.resolve_place(env, arg.value) {
+                        if let Some(p) = self.resolve_place_in(dctx.file, arg.value) {
                             dbm.ensure_atom(Atom::Len(p.clone()));
                             return Some(LinExpr::Pos {
                                 atom: Atom::Len(p),
@@ -2351,15 +2355,15 @@ impl Checker<'_> {
                             });
                         }
                         let t = dbm.fresh_temp();
-                        self.constrain_len_expr(env, dbm, &t, arg.value);
+                        self.constrain_len_expr(dctx, dbm, &t, arg.value);
                         return Some(LinExpr::Pos { atom: t, offset: 0 });
                     }
                 }
                 None
             }
             Expr::Raw(_) => {
-                if self.is_int_expr(env, expr)
-                    && let Some(p) = self.resolve_place(env, expr)
+                if self.is_int_expr_in(dctx.file, expr)
+                    && let Some(p) = self.resolve_place_in(dctx.file, expr)
                 {
                     dbm.ensure_atom(Atom::Val(p.clone()));
                     return Some(LinExpr::Pos {
@@ -2370,11 +2374,11 @@ impl Checker<'_> {
                 None
             }
             Expr::Unary { op, value } if op.value == "-" => {
-                self.lower_proof_expr_to_lin(env, dbm, *value)?.neg()
+                self.lower_proof_expr_to_lin(dctx, dbm, *value)?.neg()
             }
             Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
-                let l = self.lower_proof_expr_to_lin(env, dbm, *left)?;
-                let r = self.lower_proof_expr_to_lin(env, dbm, *right)?;
+                let l = self.lower_proof_expr_to_lin(dctx, dbm, *left)?;
+                let r = self.lower_proof_expr_to_lin(dctx, dbm, *right)?;
                 if op.value == "+" { l.add(r) } else { l.sub(r) }
             }
             _ => None,
@@ -2429,7 +2433,7 @@ impl Checker<'_> {
                             return Some(Atom::Val(p));
                         }
                         let projected = self.project_expr_path(env, *e, &pp.path)?;
-                        self.key_expr_to_atom(env, dbm, projected)
+                        self.key_expr_to_atom(env.dbm_ctx(), dbm, projected)
                     }
                     ProofArgVal::TupleExprs(items) => {
                         let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
@@ -2440,7 +2444,7 @@ impl Checker<'_> {
                             return Some(Atom::Val(p));
                         }
                         let projected = self.project_expr_path(env, item, rest)?;
-                        self.key_expr_to_atom(env, dbm, projected)
+                        self.key_expr_to_atom(env.dbm_ctx(), dbm, projected)
                     }
                     _ => None,
                 }
@@ -2518,7 +2522,7 @@ impl Checker<'_> {
                     return Some(atom);
                 }
                 let t = dbm.fresh_temp();
-                self.constrain_expr(env, dbm, &t, projected);
+                self.constrain_expr(env.dbm_ctx(), dbm, &t, projected);
                 Some(t)
             }
             ProofArgVal::TupleExprs(items) => {
@@ -2536,7 +2540,7 @@ impl Checker<'_> {
                     return Some(Atom::Val(p));
                 }
                 let t = dbm.fresh_temp();
-                self.constrain_expr(env, dbm, &t, projected);
+                self.constrain_expr(env.dbm_ctx(), dbm, &t, projected);
                 Some(t)
             }
             _ => None,
@@ -2621,7 +2625,7 @@ impl Checker<'_> {
                     return Some(Atom::Len(p));
                 }
                 let t = dbm.fresh_temp();
-                self.constrain_len_expr(env, dbm, &t, projected);
+                self.constrain_len_expr(env.dbm_ctx(), dbm, &t, projected);
                 Some(t)
             }
             ProofArgVal::TupleExprs(items) => {
@@ -2639,7 +2643,7 @@ impl Checker<'_> {
                     return Some(Atom::Len(p));
                 }
                 let t = dbm.fresh_temp();
-                self.constrain_len_expr(env, dbm, &t, projected);
+                self.constrain_len_expr(env.dbm_ctx(), dbm, &t, projected);
                 Some(t)
             }
             _ => None,
@@ -3109,10 +3113,12 @@ impl Checker<'_> {
                 &mut scratch,
                 tf_id,
                 &arg_vals,
-                report_span,
-                guard_span,
-                message,
-                Code::E0323,
+                ProofReport {
+                    report_span,
+                    guard_span,
+                    msg_prefix: message,
+                    failure_code: Code::E0323,
+                },
             );
         }
         for (tf_id, args, guard_span) in exit_where_proofs {
@@ -3145,10 +3151,12 @@ impl Checker<'_> {
                 &mut scratch,
                 tf_id,
                 &arg_vals,
-                report_span,
-                guard_span,
-                message,
-                Code::E0323,
+                ProofReport {
+                    report_span,
+                    guard_span,
+                    msg_prefix: message,
+                    failure_code: Code::E0323,
+                },
             );
         }
     }
@@ -3285,15 +3293,13 @@ impl Checker<'_> {
                         return Some(CallerArgRef::Const(c));
                     }
                     if self.is_int_expr(env, caller_expr) {
-                        let t = env.flow.refinements.dbm.fresh_temp();
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                        self.constrain_expr(env, &mut dbm, &t, caller_expr);
-                        env.flow.refinements.dbm = dbm;
+                        let (dctx, dbm) = env.split_dbm();
+                        let t = dbm.fresh_temp();
+                        self.constrain_expr(dctx, dbm, &t, caller_expr);
                         return Some(CallerArgRef::Atom(t));
                     }
-                    let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                    let key_atom = self.key_expr_to_atom(env, &mut dbm, caller_expr);
-                    env.flow.refinements.dbm = dbm;
+                    let (dctx, dbm) = env.split_dbm();
+                    let key_atom = self.key_expr_to_atom(dctx, dbm, caller_expr);
                     if let Some(a) = key_atom {
                         return Some(CallerArgRef::Atom(a));
                     }

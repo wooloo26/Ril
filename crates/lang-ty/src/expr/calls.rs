@@ -27,6 +27,13 @@ struct BoundCallArgs {
     metadata: BTreeMap<usize, crate::staging::StaticInput>,
 }
 
+struct CallEffectSite<'a> {
+    call: &'a Callable,
+    generics: &'a HashMap<DefinitionId, crate::GenericValue>,
+    def_id: Option<DefinitionId>,
+    result: &'a Ty,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CallMutationKind {
     ArrayPushOrInsert,
@@ -716,12 +723,14 @@ impl Checker<'_> {
         // 4. Effects, direct-only effect bounds, and built-in callee constraints.
         self.record_call_effects_and_constraints(
             env,
-            &call,
-            &generics,
-            def_id,
+            CallEffectSite {
+                call: &call,
+                generics: &generics,
+                def_id,
+                result: &result,
+            },
             args,
             &bound.arg_by_formal,
-            &result,
             span,
         );
 
@@ -1405,10 +1414,12 @@ impl Checker<'_> {
                             &mut scratch,
                             tf_id,
                             &arg_vals,
-                            arg_span,
-                            guard_span,
-                            "callback argument does not satisfy static proof",
-                            Code::E0323,
+                            crate::proofs::ProofReport {
+                                report_span: arg_span,
+                                guard_span,
+                                msg_prefix: "callback argument does not satisfy static proof",
+                                failure_code: Code::E0323,
+                            },
                         );
                     }
                 }
@@ -1531,18 +1542,20 @@ impl Checker<'_> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn record_call_effects_and_constraints(
         &mut self,
         env: &mut Env,
-        call: &Callable,
-        generics: &HashMap<DefinitionId, crate::GenericValue>,
-        def_id: Option<DefinitionId>,
+        site: CallEffectSite<'_>,
         args: &[Argument],
         arg_by_formal: &[Option<ExprId>],
-        result: &Ty,
         span: Span,
     ) {
+        let CallEffectSite {
+            call,
+            generics,
+            def_id,
+            result,
+        } = site;
         let ast = self.ast(env.ctx.file);
         let (effects, effect_vars) = if (!call.effects.is_empty() || !call.effect_vars.is_empty())
             && let Some(id) = def_id
@@ -2116,10 +2129,12 @@ impl Checker<'_> {
                 let inner_ty = self.record_literal_against_schema(
                     env,
                     fields,
-                    required,
-                    open,
-                    true,
-                    Some(&ty),
+                    super::composites::RecordSchema {
+                        required,
+                        open,
+                        named_schema: true,
+                        nominal_adt: Some(&ty),
+                    },
                     arg_node.span,
                 );
                 self.types.insert(arg_node.span, inner_ty);

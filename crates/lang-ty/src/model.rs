@@ -1,0 +1,755 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use lang_hir::{DefinitionId, Program, ScopeId};
+use lang_source::span::Span;
+use lang_syntax::syntax::{Mode, Visibility};
+
+use crate::{Display, Value, check, dbm, proofs};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BoundExpr {
+    Const(i128),
+    Place(dbm::Place, i128),
+    Len(dbm::Place, i128),
+    EntryVal(dbm::Place, i128),
+    EntryLen(dbm::Place, i128),
+    Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ValueUnionMember {
+    Literal(Value),
+    IntRange {
+        lo: Option<BoundExpr>,
+        hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProofAstArg {
+    Expr(lang_syntax::syntax::ExprId),
+    TypeFnRef(DefinitionId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BoolSingletonPred {
+    Has {
+        container: dbm::Place,
+        key: lang_syntax::syntax::ExprId,
+    },
+    Named {
+        tf_id: DefinitionId,
+        value_args: Vec<Option<ProofAstArg>>,
+    },
+    Expr(lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FloatBound {
+    Const(u64),
+    Place(dbm::Place),
+    Expr(lang_source::span::FileId, lang_syntax::syntax::ExprId),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TypeRefinement {
+    IntRange {
+        lo: Option<BoundExpr>,
+        hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+    FloatRange {
+        lo: Option<FloatBound>,
+        hi: Option<FloatBound>,
+        inclusive: bool,
+    },
+    ArrayLen {
+        lo: Option<BoundExpr>,
+        hi: Option<BoundExpr>,
+        inclusive: bool,
+    },
+    ValueUnion(Vec<ValueUnionMember>),
+    SingletonExpr(BoundExpr),
+    BoolSingleton {
+        file: lang_source::span::FileId,
+        pred: BoolSingletonPred,
+    },
+    NamedGuard {
+        tf_id: DefinitionId,
+        file: lang_source::span::FileId,
+        value_args: Vec<Option<ProofAstArg>>,
+        span: Span,
+    },
+    ExprGuard {
+        file: lang_source::span::FileId,
+        expr: lang_syntax::syntax::ExprId,
+        span: Span,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Ty {
+    Unit,
+    Bool,
+    Int,
+    F64,
+    Str,
+    Bytes,
+    Never,
+    Infer(u32),
+    Unknown,
+    Param(DefinitionId),
+    Projection(Box<Ty>, DefinitionId),
+    Adt(Arc<Adt>),
+    Tuple(Vec<Member>),
+    Record(BTreeMap<String, Member>, bool),
+    Array(Box<Member>),
+    Map(Box<Ty>, Box<Member>),
+    Callable(Arc<Callable>),
+    TypeFn { params: Vec<Ty>, result: Box<Ty> },
+    TypeValue(Option<Box<Ty>>),
+    Domain(Vec<Ty>),
+    Draft(Box<Ty>),
+    Literal(Value),
+    Refined(Box<Ty>, Vec<TypeRefinement>),
+}
+
+impl Ty {
+    pub fn literal_base(value: &Value) -> Self {
+        match value {
+            Value::Bool(_) => Self::Bool,
+            Value::Int(_) => Self::Int,
+            Value::Str(_) => Self::Str,
+            Value::Bytes(_) => Self::Bytes,
+            Value::F64(_) => Self::F64,
+            Value::Unit => Self::Unit,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn base_ty(&self) -> &Self {
+        match self {
+            Self::Refined(base, _) => base.base_ty(),
+            _ => self,
+        }
+    }
+
+    pub fn refinements(&self) -> &[TypeRefinement] {
+        match self {
+            Self::Refined(_, refs) => refs.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn with_refinement(base: Self, pred: TypeRefinement) -> Self {
+        match base {
+            Self::Refined(inner, mut refs) => {
+                refs.push(pred);
+                Self::Refined(inner, refs)
+            }
+            other => Self::Refined(Box::new(other), vec![pred]),
+        }
+    }
+
+    pub fn with_refinements(base: Self, extra: Vec<TypeRefinement>) -> Self {
+        if extra.is_empty() {
+            return base;
+        }
+        match base {
+            Self::Refined(inner, mut refs) => {
+                refs.extend(extra);
+                Self::Refined(inner, refs)
+            }
+            other => Self::Refined(Box::new(other), extra),
+        }
+    }
+
+    /// Recursively strips all first-class refinements, ranges, sized lengths, and value singletons,
+    /// producing the runtime/ABI-erased base type used for MIR, codegen, and `.rili` `Export.shape`.
+    pub fn erased_base(&self) -> Self {
+        match self {
+            Self::Literal(v) => Self::literal_base(v),
+            Self::Refined(base, _) => base.erased_base(),
+            Self::Array(m) => Self::Array(Box::new(Member {
+                ty: m.ty.erased_base(),
+                mode: m.mode,
+            })),
+            Self::Map(k, v) => Self::Map(
+                Box::new(k.erased_base()),
+                Box::new(Member {
+                    ty: v.ty.erased_base(),
+                    mode: v.mode,
+                }),
+            ),
+            Self::Tuple(items) => Self::Tuple(
+                items
+                    .iter()
+                    .map(|m| Member {
+                        ty: m.ty.erased_base(),
+                        mode: m.mode,
+                    })
+                    .collect(),
+            ),
+            Self::Record(fields, open) => Self::Record(
+                fields
+                    .iter()
+                    .map(|(k, m)| {
+                        (
+                            k.clone(),
+                            Member {
+                                ty: m.ty.erased_base(),
+                                mode: m.mode,
+                            },
+                        )
+                    })
+                    .collect(),
+                *open,
+            ),
+            Self::Adt(adt) => Self::Adt(Arc::new(Adt {
+                arguments: adt
+                    .arguments
+                    .iter()
+                    .map(|arg| match arg {
+                        GenericValue::Type(t) => GenericValue::Type(t.erased_base()),
+                        other => other.clone(),
+                    })
+                    .collect(),
+                ..(**adt).clone()
+            })),
+            Self::Callable(sig) => {
+                let mut erased = (**sig).clone();
+                for p in &mut erased.parameters {
+                    p.ty = p.ty.erased_base();
+                }
+                erased.result = erased.result.erased_base();
+                Self::Callable(Arc::new(erased))
+            }
+            Self::Draft(inner) => Self::Draft(Box::new(inner.erased_base())),
+            Self::TypeFn { params, result } => Self::TypeFn {
+                params: params.iter().map(Self::erased_base).collect(),
+                result: Box::new(result.erased_base()),
+            },
+            Self::TypeValue(inner) => {
+                Self::TypeValue(inner.as_ref().map(|t| Box::new(t.erased_base())))
+            }
+            Self::Domain(items) => Self::Domain(items.iter().map(Self::erased_base).collect()),
+            Self::Projection(inner, id) => Self::Projection(Box::new(inner.erased_base()), *id),
+            other => other.clone(),
+        }
+    }
+
+    pub fn erased_base_display(&self, hir: &Program) -> String {
+        self.erased_base().qualified_display(hir).to_string()
+    }
+
+    pub(crate) fn make_domain(hir: &Program, members: Vec<Ty>) -> Self {
+        let mut flat = Vec::new();
+        fn push_flat(out: &mut Vec<Ty>, ty: Ty) {
+            match ty {
+                Ty::Domain(inner) => {
+                    for m in inner {
+                        push_flat(out, m);
+                    }
+                }
+                Ty::Never => {}
+                other => out.push(other),
+            }
+        }
+        for m in members {
+            push_flat(&mut flat, m);
+        }
+        let mut keyed: Vec<(String, Ty)> = flat
+            .into_iter()
+            .map(|ty| (ty.qualified_display(hir).to_string(), ty))
+            .collect();
+        keyed.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut unique: Vec<Ty> = Vec::with_capacity(keyed.len());
+        for (_, ty) in keyed {
+            if !unique.contains(&ty) {
+                unique.push(ty);
+            }
+        }
+        match unique.len() {
+            0 => Self::Never,
+            1 => unique.pop().unwrap_or(Self::Never),
+            _ => Self::Domain(unique),
+        }
+    }
+    pub fn has_via_members(&self) -> bool {
+        let has_via = |item: &Member| item.mode.mode == Mode::Via || item.ty.has_via_members();
+        match self {
+            Self::Refined(base, _) => base.has_via_members(),
+            Self::Array(member) | Self::Map(_, member) => has_via(member),
+            Self::Tuple(members) => members.iter().any(has_via),
+            Self::Record(fields, _) => fields.values().any(has_via),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn contains_live_member_schema(&self) -> bool {
+        let is_live = |item: &Member| {
+            item.mode.variable
+                || item.mode.mode != Mode::Plain
+                || item.ty.contains_live_member_schema()
+        };
+        match self {
+            Self::Refined(base, _) => base.contains_live_member_schema(),
+            Self::Array(member) | Self::Map(_, member) => is_live(member),
+            Self::Tuple(members) => members.iter().any(is_live),
+            Self::Record(fields, _) => fields.values().any(is_live),
+            Self::Draft(_) => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn contains_shared_member_schema(&self) -> bool {
+        let is_s = |item: &Member| {
+            matches!(item.mode.mode, Mode::Shared | Mode::Via)
+                || item.ty.contains_shared_member_schema()
+        };
+        match self {
+            Self::Refined(base, _) => base.contains_shared_member_schema(),
+            Self::Array(member) | Self::Map(_, member) => is_s(member),
+            Self::Tuple(members) => members.iter().any(is_s),
+            Self::Record(fields, _) => fields.values().any(is_s),
+            _ => false,
+        }
+    }
+
+    pub fn contains_type_value(&self) -> bool {
+        match self {
+            Self::TypeValue(_) => true,
+            Self::Refined(base, _) => base.contains_type_value(),
+            Self::Array(item) => item.ty.contains_type_value(),
+            Self::Map(key, item) => key.contains_type_value() || item.ty.contains_type_value(),
+            Self::Tuple(items) => items.iter().any(|m| m.ty.contains_type_value()),
+            Self::Record(items, _) => items.values().any(|m| m.ty.contains_type_value()),
+            Self::Projection(inner, _) | Self::Draft(inner) => inner.contains_type_value(),
+            Self::Adt(adt) => adt
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, GenericValue::Type(ty) if ty.contains_type_value())),
+            Self::Callable(sig) => {
+                sig.result.contains_type_value()
+                    || sig.parameters.iter().any(|p| p.ty.contains_type_value())
+            }
+            Self::TypeFn { params, result } => {
+                result.contains_type_value() || params.iter().any(Self::contains_type_value)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn contains_type_fn(&self) -> bool {
+        match self {
+            Self::TypeFn { .. } => true,
+            Self::Refined(base, _) => base.contains_type_fn(),
+            Self::Array(item) => item.ty.contains_type_fn(),
+            Self::Map(key, item) => key.contains_type_fn() || item.ty.contains_type_fn(),
+            Self::Tuple(items) => items.iter().any(|m| m.ty.contains_type_fn()),
+            Self::Record(items, _) => items.values().any(|m| m.ty.contains_type_fn()),
+            Self::Projection(inner, _) | Self::Draft(inner) => inner.contains_type_fn(),
+            Self::TypeValue(Some(inner)) => inner.contains_type_fn(),
+            Self::Domain(items) => items.iter().any(Self::contains_type_fn),
+            Self::Adt(adt) => adt
+                .arguments
+                .iter()
+                .any(|arg| matches!(arg, GenericValue::Type(ty) if ty.contains_type_fn())),
+            Self::Callable(sig) => {
+                sig.result.contains_type_fn()
+                    || sig.parameters.iter().any(|p| p.ty.contains_type_fn())
+            }
+            _ => false,
+        }
+    }
+
+    pub fn is_primitive_value(&self) -> bool {
+        match self {
+            Self::Refined(base, _) => base.is_primitive_value(),
+            Self::Literal(_) => true,
+            Self::Unit
+            | Self::Bool
+            | Self::Int
+            | Self::F64
+            | Self::Str
+            | Self::Bytes
+            | Self::Never => true,
+            _ => false,
+        }
+    }
+
+    pub fn as_option(&self, hir: &Program) -> Option<&Ty> {
+        if let Self::Refined(base, _) = self {
+            return base.as_option(hir);
+        }
+        if let Self::Adt(adt) = self
+            && hir.std_type(adt.definition) == Some(lang_hir::StdType::Option)
+            && let [GenericValue::Type(inner)] = adt.arguments.as_slice()
+        {
+            Some(inner)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_option(&self, hir: &Program) -> bool {
+        self.as_option(hir).is_some()
+    }
+
+    pub fn as_result(&self, hir: &Program) -> Option<(&Ty, &Ty)> {
+        if let Self::Refined(base, _) = self {
+            return base.as_result(hir);
+        }
+        if let Self::Adt(adt) = self
+            && hir.std_type(adt.definition) == Some(lang_hir::StdType::Result)
+            && let [GenericValue::Type(ok), GenericValue::Type(err)] = adt.arguments.as_slice()
+        {
+            Some((ok, err))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_result(&self, hir: &Program) -> bool {
+        self.as_result(hir).is_some()
+    }
+
+    pub fn as_set(&self, hir: &Program) -> Option<&Ty> {
+        if let Self::Refined(base, _) = self {
+            return base.as_set(hir);
+        }
+        if let Self::Adt(adt) = self
+            && hir.std_type(adt.definition) == Some(lang_hir::StdType::Set)
+            && let [GenericValue::Type(elem)] = adt.arguments.as_slice()
+        {
+            Some(elem)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_set(&self, hir: &Program) -> bool {
+        self.as_set(hir).is_some()
+    }
+
+    pub(crate) fn has_unresolved_static_type(&self) -> bool {
+        let mut unresolved = false;
+        check::transform(self, &mut |ty| {
+            if matches!(ty, Self::Param(_) | Self::Projection(..) | Self::Infer(_)) {
+                unresolved = true;
+            }
+            None
+        });
+        unresolved
+    }
+
+    pub fn specialize(&self, arguments: &BTreeMap<DefinitionId, Ty>) -> Self {
+        if arguments.is_empty() {
+            return self.clone();
+        }
+        check::transform(self, &mut |ty| match ty {
+            Self::Param(id) => arguments.get(id).cloned(),
+            _ => None,
+        })
+    }
+
+    pub fn contains_writable_member_schema(&self) -> bool {
+        let mut found = false;
+        check::transform(self, &mut |ty| {
+            match ty {
+                Ty::Array(m) | Ty::Map(_, m) => {
+                    if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                        found = true;
+                    }
+                }
+                Ty::Tuple(ms) => {
+                    if ms
+                        .iter()
+                        .any(|m| m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared))
+                    {
+                        found = true;
+                    }
+                }
+                Ty::Record(fields, _)
+                    if fields.values().any(|m| {
+                        m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared)
+                    }) =>
+                {
+                    found = true;
+                }
+                _ => {}
+            }
+            None
+        });
+        found
+    }
+
+    pub fn display<'a>(&'a self, hir: &'a Program) -> Display<'a> {
+        Display {
+            ty: self,
+            hir,
+            qualified: false,
+        }
+    }
+
+    pub fn qualified_display<'a>(&'a self, hir: &'a Program) -> Display<'a> {
+        Display {
+            ty: self,
+            hir,
+            qualified: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Adt {
+    pub definition: DefinitionId,
+    pub kind: AdtKind,
+    pub pkg_opaque: bool,
+    pub is_linear: bool,
+    pub defining_scope: ScopeId,
+    pub visibility: Visibility,
+    pub arguments: Vec<GenericValue>,
+}
+
+impl Adt {
+    pub fn is_opaque(&self) -> bool {
+        matches!(self.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
+    }
+
+    pub fn is_transparent_in(&self, hir: &Program, scope: ScopeId) -> bool {
+        if !self.is_opaque() {
+            return true;
+        }
+        self.defining_scope == scope
+            || (self.pkg_opaque && hir.same_package(self.defining_scope, scope))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AdtKind {
+    Nominal,
+    Opaque,
+    Sum,
+    OpaqueSum,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct EffectRow {
+    pub concrete: Vec<String>,
+    pub vars: Vec<DefinitionId>,
+    pub infers: Vec<usize>,
+    pub open: bool,
+    pub direct_open: bool,
+}
+
+impl EffectRow {
+    pub fn infer(id: usize) -> Self {
+        Self {
+            infers: vec![id],
+            ..Self::default()
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.concrete.is_empty()
+            && self.vars.is_empty()
+            && self.infers.is_empty()
+            && !self.open
+            && !self.direct_open
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        for eff in &other.concrete {
+            if !self.concrete.contains(eff) {
+                self.concrete.push(eff.clone());
+            }
+        }
+        for &v in &other.vars {
+            if !self.vars.contains(&v) {
+                self.vars.push(v);
+            }
+        }
+        for &i in &other.infers {
+            if !self.infers.contains(&i) {
+                self.infers.push(i);
+            }
+        }
+        self.open |= other.open;
+        self.direct_open |= other.direct_open;
+        self.concrete.sort();
+        self.vars.sort();
+        self.infers.sort();
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GenericValue {
+    Type(Ty),
+    Data(Value),
+    Effects(EffectRow),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Member {
+    pub mode: MemberMode,
+    pub ty: Ty,
+}
+
+impl Member {
+    pub const fn plain(ty: Ty) -> Self {
+        Self {
+            mode: MemberMode::PLAIN,
+            ty,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct MemberMode {
+    pub variable: bool,
+    pub mode: Mode,
+}
+
+impl MemberMode {
+    pub const PLAIN: Self = Self {
+        variable: false,
+        mode: Mode::Plain,
+    };
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Parameter {
+    pub label: Option<String>,
+    pub mode: Mode,
+    pub ty: Ty,
+    pub optional: bool,
+    pub is_meta: bool,
+}
+
+pub fn nested_type_argument(outer: &Adt, inner: &Adt) -> bool {
+    // A finite type argument may use the same constructor. Following
+    // that argument is distinct from expanding a recursive definition.
+    outer.arguments.iter().any(|argument| {
+        let GenericValue::Type(ty) = argument else {
+            return false;
+        };
+        let mut nested = false;
+        check::transform(ty, &mut |part| {
+            nested |= matches!(part, Ty::Adt(application) if application.as_ref() == inner);
+            None
+        });
+        nested
+    })
+}
+
+impl Parameter {
+    pub(crate) fn callable_mode_with(&self, is_value: bool) -> Mode {
+        if self.mode == Mode::Via && is_value {
+            Mode::Plain
+        } else {
+            self.mode
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Callable {
+    pub is_ctl: bool,
+    pub parameters: Vec<Parameter>,
+    pub result: Ty,
+    pub result_mode: Mode,
+    pub effects: Vec<String>,
+    pub effect_vars: Vec<DefinitionId>,
+    pub effect_infers: Vec<usize>,
+    pub open_effects: bool,
+    pub direct_open_effects: bool,
+    pub state: Vec<String>,
+    pub open_state: bool,
+    pub preconditions: Vec<proofs::ExportProof>,
+    pub postconditions: Vec<proofs::ExportProof>,
+}
+
+impl Callable {
+    pub(crate) fn has_via_inputs(&self) -> bool {
+        self.parameters
+            .iter()
+            .any(|param| param.mode == Mode::Via || param.ty.has_via_members())
+    }
+
+    pub fn has_open_effect_param(&self) -> bool {
+        self.parameters
+            .iter()
+            .any(|param| param.ty.contains_any_open_effect_callable())
+    }
+
+    pub fn has_unrestricted_open_effect_param(&self) -> bool {
+        self.parameters
+            .iter()
+            .any(|param| param.ty.contains_open_effect_callable())
+    }
+
+    pub fn has_direct_open_effect_param(&self) -> bool {
+        self.parameters
+            .iter()
+            .any(|param| param.ty.contains_direct_open_effect_callable())
+    }
+
+    pub fn has_live_up(&self) -> bool {
+        self.state
+            .iter()
+            .any(|clause| clause == "up" || clause.starts_with("up("))
+    }
+
+    pub fn effect_heads(&self) -> impl Iterator<Item = &str> {
+        self.effects
+            .iter()
+            .map(|eff| eff.split('<').next().unwrap_or(eff.as_str()))
+    }
+
+    pub fn has_open_effect_or_state_param(&self) -> bool {
+        self.parameters
+            .iter()
+            .any(|param| param.ty.contains_open_effect_or_state_callable())
+    }
+}
+
+impl Ty {
+    pub fn contains_open_effect_callable(&self) -> bool {
+        self.any_nested_callable(&|c| c.open_effects)
+    }
+
+    pub fn contains_direct_open_effect_callable(&self) -> bool {
+        self.any_nested_callable(&|c| c.direct_open_effects)
+    }
+
+    pub fn contains_any_open_effect_callable(&self) -> bool {
+        self.any_nested_callable(&|c| c.open_effects || c.direct_open_effects)
+    }
+
+    pub fn contains_open_effect_or_state_callable(&self) -> bool {
+        self.any_nested_callable(&|c| c.open_effects || c.direct_open_effects || c.open_state)
+    }
+
+    fn any_nested_callable(&self, pred: &impl Fn(&Callable) -> bool) -> bool {
+        match self {
+            Ty::Callable(c) => {
+                pred(c)
+                    || c.parameters.iter().any(|p| p.ty.any_nested_callable(pred))
+                    || c.result.any_nested_callable(pred)
+            }
+            Ty::Tuple(items) => items.iter().any(|m| m.ty.any_nested_callable(pred)),
+            Ty::Record(fields, _) => fields.values().any(|m| m.ty.any_nested_callable(pred)),
+            Ty::Array(m) => m.ty.any_nested_callable(pred),
+            Ty::Map(k, v) => k.any_nested_callable(pred) || v.ty.any_nested_callable(pred),
+            Ty::Refined(base, _) => base.any_nested_callable(pred),
+            Ty::Draft(inner) => inner.any_nested_callable(pred),
+            Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+                GenericValue::Type(t) => t.any_nested_callable(pred),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+}

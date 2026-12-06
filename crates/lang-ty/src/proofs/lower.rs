@@ -784,15 +784,13 @@ impl Checker<'_> {
                                 && let Some(rhs) = binding.value =>
                         {
                             let pat = self.ast(file).pattern(binding.pattern).value.clone();
-                            self.bind_tf_pattern(
+                            let mut tf_ctx = super::refinements::TfLowerCtx {
                                 file,
-                                &pat,
-                                rhs,
-                                &mut local_env,
+                                locals: &mut local_env,
                                 type_bindings,
                                 stack,
-                                stmt.span,
-                            )?;
+                            };
+                            self.bind_tf_pattern(&mut tf_ctx, &pat, rhs, stmt.span)?;
                         }
                         StmtKind::Expr(e) if is_last => {
                             tail_pred = Some(self.lower_tf_body_with_types(

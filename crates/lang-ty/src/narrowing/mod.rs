@@ -5,7 +5,10 @@ mod transfer;
 use std::collections::{HashMap, HashSet};
 
 use lang_hir::DefinitionId;
-use lang_source::{diag::Code, span::Span};
+use lang_source::{
+    diag::Code,
+    span::{FileId, Span},
+};
 use lang_syntax::syntax::{Condition, Expr, ExprId, Member, Pattern, PatternId};
 use num_traits::ToPrimitive;
 
@@ -34,8 +37,8 @@ pub(super) struct Refinements {
 }
 
 impl Checker<'_> {
-    pub(super) fn place(&self, env: &Env, expr: ExprId) -> Option<Place> {
-        let ast = self.ast(env.ctx.file);
+    pub(crate) fn place_in(&self, file: FileId, expr: ExprId) -> Option<Place> {
+        let ast = self.ast(file);
         let node = ast.expr(expr);
         match &node.value {
             Expr::Path(path) => {
@@ -53,7 +56,7 @@ impl Checker<'_> {
                 member,
                 safe: false,
             } => {
-                let mut place = self.place(env, *base)?;
+                let mut place = self.place_in(file, *base)?;
                 let step = match member {
                     Member::Name(name) => PathStep::Field(name.value.clone()),
                     Member::Index(name) => PathStep::Tuple(name.value.parse::<usize>().ok()?),
@@ -73,7 +76,7 @@ impl Checker<'_> {
                 index,
                 safe: false,
             } => {
-                let mut place = self.place(env, *base)?;
+                let mut place = self.place_in(file, *base)?;
                 let Expr::Literal(value) = &ast.expr(*index).value else {
                     return None;
                 };
@@ -86,7 +89,7 @@ impl Checker<'_> {
                 Some(place)
             }
             Expr::Raw(base) => {
-                let mut place = self.resolve_place(env, *base)?;
+                let mut place = self.resolve_place_in(file, *base)?;
                 place.path.push(PathStep::Inner);
                 Some(place)
             }
@@ -94,20 +97,28 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn resolve_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
-        match &self.ast(env.ctx.file).expr(expr).value {
+    pub(super) fn place(&self, env: &Env, expr: ExprId) -> Option<Place> {
+        self.place_in(env.ctx.file, expr)
+    }
+
+    pub(crate) fn resolve_place_in(&self, file: FileId, expr: ExprId) -> Option<Place> {
+        match &self.ast(file).expr(expr).value {
             Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
-                self.resolve_place(env, *value)
+                self.resolve_place_in(file, *value)
             }
-            _ => self.place(env, expr),
+            _ => self.place_in(file, expr),
         }
     }
 
-    pub(super) fn resolve_local(&self, env: &Env, expr: ExprId) -> Option<DefinitionId> {
-        match &self.ast(env.ctx.file).expr(expr).value {
+    pub(super) fn resolve_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
+        self.resolve_place_in(env.ctx.file, expr)
+    }
+
+    pub(crate) fn resolve_local_in(&self, file: FileId, expr: ExprId) -> Option<DefinitionId> {
+        match &self.ast(file).expr(expr).value {
             Expr::Path(path) => self.resolve(path.span),
             Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
-                self.resolve_local(env, *value)
+                self.resolve_local_in(file, *value)
             }
             _ => None,
         }

@@ -8,6 +8,8 @@ use crate::{
     Ty, Value,
     check::{Checker, Env},
     dbm::{Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place},
+    env::DbmCtx,
+    narrowing::transfer::RangeBounds,
     proofs::LinExpr,
 };
 
@@ -56,10 +58,9 @@ impl Checker<'_> {
                     env.flow.refinements.dbm.ensure_atom(a.clone());
                     a
                 } else {
-                    let mut dbm = env.flow.refinements.dbm.clone();
+                    let (dctx, dbm) = env.split_dbm();
                     let t = dbm.fresh_temp();
-                    self.constrain_len_expr(env, &mut dbm, &t, value_expr);
-                    env.flow.refinements.dbm = dbm;
+                    self.constrain_len_expr(dctx, dbm, &t, value_expr);
                     t
                 };
                 if has_rest {
@@ -108,9 +109,18 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                self.relate_range_in_dbm(env, &mut dbm, value_expr, *start, *end, *inclusive, true);
-                env.flow.refinements.dbm = dbm;
+                let (dctx, dbm) = env.split_dbm();
+                self.relate_range_in_dbm(
+                    dctx,
+                    dbm,
+                    value_expr,
+                    RangeBounds {
+                        start: *start,
+                        end: *end,
+                        inclusive: *inclusive,
+                    },
+                    true,
+                );
             }
             Pattern::Constructor(path, items_opt) => {
                 if items_opt.is_none() && self.subset_tags.contains_key(&ast.pattern(pattern).span)
@@ -122,11 +132,10 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                        if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
+                        let (dctx, dbm) = env.split_dbm();
+                        if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index) {
                             dbm.add_not_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
                             .flow
@@ -141,11 +150,10 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                        if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
+                        let (dctx, dbm) = env.split_dbm();
+                        if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index) {
                             dbm.add_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
                             .flow
@@ -178,19 +186,20 @@ impl Checker<'_> {
                             inclusive,
                         } = ast.expr(*index).value
                     {
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+                        let (dctx, dbm) = env.split_dbm();
                         self.constrain_slice_len(
-                            env,
-                            &mut dbm,
+                            dctx,
+                            dbm,
                             &Atom::Len(target.clone()),
                             *base,
-                            start,
-                            end,
-                            inclusive,
+                            RangeBounds {
+                                start,
+                                end,
+                                inclusive,
+                            },
                             true,
                         );
                         dbm.forget_temps();
-                        env.flow.refinements.dbm = dbm;
                     }
                     if let Expr::Call { callee, args } = &ast.expr(value_expr).value
                         && let Expr::Path(cp) = &ast.expr(*callee).value
@@ -210,11 +219,10 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                        if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
+                        let (dctx, dbm) = env.split_dbm();
+                        if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index) {
                             dbm.add_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
                             .flow
@@ -245,19 +253,20 @@ impl Checker<'_> {
                             inclusive,
                         } = ast.expr(*index).value
                     {
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+                        let (dctx, dbm) = env.split_dbm();
                         self.constrain_slice_len(
-                            env,
-                            &mut dbm,
+                            dctx,
+                            dbm,
                             &Atom::Len(target.clone()),
                             *base,
-                            start,
-                            end,
-                            inclusive,
+                            RangeBounds {
+                                start,
+                                end,
+                                inclusive,
+                            },
                             true,
                         );
                         dbm.forget_temps();
-                        env.flow.refinements.dbm = dbm;
                     }
                     // Also handle direct `Some(v)` / `Ok(v)` literal expressions.
                     if let Expr::Call { callee, args } = &ast.expr(value_expr).value
@@ -480,11 +489,10 @@ impl Checker<'_> {
                         if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                             && let Some(c_place) = self.resolve_place(env, base)
                         {
-                            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                            if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
+                            let (dctx, dbm) = env.split_dbm();
+                            if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index) {
                                 dbm.add_contains(Atom::Val(c_place), k_atom);
                             }
-                            env.flow.refinements.dbm = dbm;
                         } else if let Some(opt_place) = self.place(env, value_expr)
                             && env
                                 .flow
@@ -499,11 +507,10 @@ impl Checker<'_> {
                         if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                             && let Some(c_place) = self.resolve_place(env, base)
                         {
-                            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                            if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
+                            let (dctx, dbm) = env.split_dbm();
+                            if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index) {
                                 dbm.add_not_contains(Atom::Val(c_place), k_atom);
                             }
-                            env.flow.refinements.dbm = dbm;
                         } else if let Some(opt_place) = self.place(env, value_expr)
                             && env
                                 .flow
@@ -529,11 +536,10 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-                        if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
+                        let (dctx, dbm) = env.split_dbm();
+                        if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index) {
                             dbm.add_not_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
                             .flow
@@ -551,11 +557,18 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+                let (dctx, dbm) = env.split_dbm();
                 self.relate_range_in_dbm(
-                    env, &mut dbm, value_expr, *start, *end, *inclusive, false,
+                    dctx,
+                    dbm,
+                    value_expr,
+                    RangeBounds {
+                        start: *start,
+                        end: *end,
+                        inclusive: *inclusive,
+                    },
+                    false,
                 );
-                env.flow.refinements.dbm = dbm;
             }
             Pattern::Slice { elements, .. } => {
                 let fixed = elements
@@ -646,23 +659,21 @@ impl Checker<'_> {
                 {
                     match r {
                         crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
-                            let val_atom = self.expr_to_atom(env, &mut scratch, value_expr);
+                            let (dctx, dbm) = env.split_dbm();
+                            let val_atom = self.expr_to_atom(dctx, dbm, value_expr);
                             let subj = LinExpr::Pos {
                                 atom: val_atom,
                                 offset: 0,
                             };
                             let mut disj = Vec::new();
                             if let Some(lo_b) = lo
-                                && let Some(lo_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                && let Some(lo_lin) = self.bound_expr_to_lin(dctx, dbm, lo_b)
                                 && let Some(p) = LinExpr::compare("<", subj.clone(), lo_lin)
                             {
                                 disj.push(p);
                             }
                             if let Some(hi_b) = hi
-                                && let Some(hi_lin) =
-                                    self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                && let Some(hi_lin) = self.bound_expr_to_lin(dctx, dbm, hi_b)
                                 && let Some(p) = LinExpr::compare(
                                     if *inclusive { ">" } else { ">=" },
                                     subj,
@@ -672,17 +683,16 @@ impl Checker<'_> {
                                 disj.push(p);
                             }
                             if !disj.is_empty() {
-                                scratch.assume(&crate::dbm::ProofPred::or(disj));
-                                scratch.forget_temps();
-                                env.flow.refinements.dbm = scratch;
+                                dbm.assume(&crate::dbm::ProofPred::or(disj));
                             }
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::FloatRange { lo, hi, inclusive } => {
-                            let mut scratch = env.flow.refinements.dbm.clone();
-                            let val_atom = self.expr_to_atom(env, &mut scratch, value_expr);
+                            let (dctx, dbm) = env.split_dbm();
+                            let val_atom = self.expr_to_atom(dctx, dbm, value_expr);
                             let mut disj = Vec::new();
                             if let Some(lo_b) = lo
-                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, lo_b)
+                                && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, lo_b)
                             {
                                 disj.push(crate::dbm::ProofPred::FloatBound {
                                     atom: val_atom.clone(),
@@ -692,7 +702,7 @@ impl Checker<'_> {
                                 });
                             }
                             if let Some(hi_b) = hi
-                                && let Some(rhs) = self.float_bound_to_atom(env, &mut scratch, hi_b)
+                                && let Some(rhs) = self.float_bound_to_atom(dctx, dbm, hi_b)
                             {
                                 disj.push(crate::dbm::ProofPred::FloatBound {
                                     atom: val_atom,
@@ -706,29 +716,26 @@ impl Checker<'_> {
                                 });
                             }
                             if !disj.is_empty() {
-                                scratch.assume(&crate::dbm::ProofPred::or(disj));
-                                scratch.forget_temps();
-                                env.flow.refinements.dbm = scratch;
+                                dbm.assume(&crate::dbm::ProofPred::or(disj));
                             }
+                            dbm.forget_temps();
                         }
                         crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             if let Some(p) = self.resolve_place(env, value_expr) {
-                                let mut scratch = env.flow.refinements.dbm.clone();
+                                let (dctx, dbm) = env.split_dbm();
                                 let subj = LinExpr::Pos {
                                     atom: Atom::Len(p),
                                     offset: 0,
                                 };
                                 let mut disj = Vec::new();
                                 if let Some(lo_b) = lo
-                                    && let Some(lo_lin) =
-                                        self.bound_expr_to_lin(env, &mut scratch, lo_b)
+                                    && let Some(lo_lin) = self.bound_expr_to_lin(dctx, dbm, lo_b)
                                     && let Some(pred) = LinExpr::compare("<", subj.clone(), lo_lin)
                                 {
                                     disj.push(pred);
                                 }
                                 if let Some(hi_b) = hi
-                                    && let Some(hi_lin) =
-                                        self.bound_expr_to_lin(env, &mut scratch, hi_b)
+                                    && let Some(hi_lin) = self.bound_expr_to_lin(dctx, dbm, hi_b)
                                     && let Some(pred) = LinExpr::compare(
                                         if *inclusive { ">" } else { ">=" },
                                         subj,
@@ -738,10 +745,9 @@ impl Checker<'_> {
                                     disj.push(pred);
                                 }
                                 if !disj.is_empty() {
-                                    scratch.assume(&crate::dbm::ProofPred::or(disj));
-                                    scratch.forget_temps();
-                                    env.flow.refinements.dbm = scratch;
+                                    dbm.assume(&crate::dbm::ProofPred::or(disj));
                                 }
+                                dbm.forget_temps();
                             }
                         }
                         crate::TypeRefinement::NamedGuard {
@@ -802,23 +808,22 @@ impl Checker<'_> {
         // 4. Scalar `int` value seeding (only when `expr` is integer-typed).
         if self.is_int_expr(env, expr) {
             let val_atom = Atom::Val(target.clone());
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+            let (dctx, dbm) = env.split_dbm();
             let t = dbm.fresh_temp();
-            self.constrain_expr(env, &mut dbm, &t, expr);
+            self.constrain_expr(dctx, dbm, &t, expr);
             if let Some((f1, f2)) = dbm.find_prod_eq(&t) {
                 dbm.add_prod_eq(val_atom.clone(), f1, f2);
             }
             dbm.add_eq(val_atom, t.clone(), 0);
             dbm.project_out(|a| *a == t);
-            env.flow.refinements.dbm = dbm;
         } else {
             // 5. Isolated `f64` literal / copy seeding.
             let val_atom = Atom::Val(target.clone());
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
-            if let Some(src_place) = self.resolve_place(env, expr) {
+            let (dctx, dbm) = env.split_dbm();
+            if let Some(src_place) = self.resolve_place_in(dctx.file, expr) {
                 dbm.copy_float_facts(&val_atom, &Atom::Val(src_place));
             } else if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
-                self.key_expr_to_atom(env, &mut dbm, expr)
+                self.key_expr_to_atom(dctx, dbm, expr)
             {
                 let v = f64::from_bits(bits);
                 let c_atom = Atom::KeyConst(KeyConst::F64(bits));
@@ -845,7 +850,6 @@ impl Checker<'_> {
                     dbm.add_float_bound(val_atom, FloatConstraint::Le, Some(&c_atom), false);
                 }
             }
-            env.flow.refinements.dbm = dbm;
         }
     }
 
@@ -866,28 +870,27 @@ impl Checker<'_> {
             ),
         };
         if maybe_len_target {
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+            let (dctx, dbm) = env.split_dbm();
             let direct_slice = matches!(&ast.expr(expr).value, Expr::Index { safe: false, .. });
             if direct_slice {
                 // Constrain `Atom::Len(prefix)` directly so 3-variable `diff_eq` survives temp projection!
                 let target_len = Atom::Len(prefix.clone());
-                self.constrain_len_expr(env, &mut dbm, &target_len, expr);
+                self.constrain_len_expr(dctx, dbm, &target_len, expr);
                 dbm.forget_temps();
             } else {
                 let t = dbm.fresh_temp();
-                self.constrain_len_expr(env, &mut dbm, &t, expr);
+                self.constrain_len_expr(dctx, dbm, &t, expr);
                 // Only attach `Len(prefix)` if we learned something beyond `>= 0`.
                 if dbm.lb(&t).is_some_and(|l| l > 0)
                     || dbm.ub(&t).is_some()
-                    || self.resolve_place(env, expr).is_some()
+                    || self.resolve_place_in(dctx.file, expr).is_some()
                     || matches!(&ast.expr(expr).value, Expr::Array(_) | Expr::Literal(_))
-                    || env.flow.refinements.call_proofs.contains_key(&expr)
+                    || dctx.call_proofs.contains_key(&expr)
                 {
                     dbm.add_eq(Atom::Len(prefix.clone()), t.clone(), 0);
                 }
                 dbm.project_out(|a| *a == t);
             }
-            env.flow.refinements.dbm = dbm;
         }
         // Copy membership facts across aliasing/cloning (`let m2 = m`, `let m2 = clone(m)`).
         if let Some(src_place) = self.resolve_place(env, expr) {
@@ -916,7 +919,7 @@ impl Checker<'_> {
         }
         // Map literal membership & length seeding (`let m = ["a": 1, "b": 2]`).
         if let Expr::Map(entries) = &ast.expr(expr).value {
-            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
+            let (dctx, dbm) = env.split_dbm();
             let len_atom = Atom::Len(prefix.clone());
             if entries.is_empty() {
                 dbm.add_eq(len_atom.clone(), Atom::Zero, 0);
@@ -924,11 +927,11 @@ impl Checker<'_> {
                 dbm.add_le(Atom::Zero, len_atom.clone(), -1);
                 dbm.add_le(len_atom.clone(), Atom::Zero, entries.len() as i128);
             }
-            let allow_seed = !self.container_key_contains_f64(env, expr);
+            let allow_seed = !self.container_key_contains_f64_in(dctx, expr);
             let mut distinct_consts = HashSet::new();
             let mut all_distinct_consts = true;
             for &(k_expr, _) in entries {
-                if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, k_expr) {
+                if let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_expr) {
                     if let Atom::KeyConst(ref kc) = k_atom {
                         if !distinct_consts.insert(kc.clone()) {
                             all_distinct_consts = false;
@@ -946,7 +949,6 @@ impl Checker<'_> {
             if all_distinct_consts && !entries.is_empty() {
                 dbm.add_eq(len_atom, Atom::Zero, distinct_consts.len() as i128);
             }
-            env.flow.refinements.dbm = dbm;
         }
         match &ast.expr(expr).value {
             Expr::Tuple(items) => {
@@ -1273,25 +1275,25 @@ impl Checker<'_> {
 
     pub(super) fn step_assign_in_dbm(
         &self,
-        env: &Env,
+        dctx: DbmCtx<'_>,
         dbm: &mut Dbm,
         op: &str,
         left: ExprId,
         right: ExprId,
     ) {
         if op == "="
-            && let Some((base, index)) = self.is_map_indexed_write(env, left)
+            && let Some((base, index)) = self.is_map_indexed_write_in(dctx.file, left)
         {
-            if let Some(map_place) = self.resolve_place(env, base) {
+            if let Some(map_place) = self.resolve_place_in(dctx.file, base) {
                 let container = Atom::Val(map_place.clone());
-                let key_atom = self.key_expr_to_atom(env, dbm, index);
+                let key_atom = self.key_expr_to_atom(dctx, dbm, index);
                 let already_in = key_atom
                     .as_ref()
                     .is_some_and(|k| dbm.entails_contains(&container, k));
                 let already_out = key_atom
                     .as_ref()
                     .is_some_and(|k| dbm.entails_not_contains(&container, k));
-                let seed_key = !self.container_key_contains_f64(env, base);
+                let seed_key = !self.container_key_contains_f64_in(dctx, base);
                 // Forget sub-places `m.*` (value at old key may change).
                 dbm.forget_matching(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => {
@@ -1322,13 +1324,13 @@ impl Checker<'_> {
             }
             return;
         }
-        let is_elem = self.is_indexed_subplace(env, left);
-        if let Some(place) = self.place(env, left) {
+        let is_elem = self.is_indexed_subplace_in(dctx.file, left);
+        if let Some(place) = self.place_in(dctx.file, left) {
             let target = Atom::Val(place.clone());
             match op {
                 "=" => {
                     dbm.assign_via_temp(target, |d, t| {
-                        self.constrain_expr(env, d, t, right);
+                        self.constrain_expr(dctx, d, t, right);
                     });
                     // Invalidate sub-places `place.*` and `Len(place.*)` (preserving parent `xs` if `place` is `xs.0`!).
                     dbm.forget_matching(|a| match a {
@@ -1340,9 +1342,9 @@ impl Checker<'_> {
                 "+=" | "-=" => {
                     let sign_add = op == "+=";
                     let r_atom = self
-                        .resolve_place(env, right)
+                        .resolve_place_in(dctx.file, right)
                         .map(Atom::Val)
-                        .unwrap_or_else(|| self.expr_to_atom(env, dbm, right));
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, right));
                     dbm.assign_via_temp(target.clone(), |d, t| {
                         if let Some(c) = d.exact(&r_atom) {
                             let delta = if sign_add { c } else { c.saturating_neg() };
@@ -1377,7 +1379,7 @@ impl Checker<'_> {
             }
         } else if is_elem {
             // Dynamic indexed write `xs[i] = v`: preserves `Len(xs)`, forgets any sub-places `xs.*`.
-            if let Some(root) = self.indexed_root_place(env, left) {
+            if let Some(root) = self.indexed_root_place_in(dctx.file, left) {
                 dbm.forget_matching(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => {
                         p.root == root.root
