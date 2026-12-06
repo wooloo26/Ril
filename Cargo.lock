@@ -552,6 +552,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-dbm"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "lang-driver"
 version = "0.1.0"
 dependencies = [
@@ -628,6 +635,7 @@ dependencies = [
 name = "lang-sema"
 version = "0.1.0"
 dependencies = [
+ "lang-dbm",
  "lang-hir",
  "lang-source",
  "lang-syntax",

@@ -11,7 +11,6 @@ mod narrowing;
 mod pattern;
 pub(crate) mod proofs;
 pub(crate) mod reception;
-mod simplex;
 mod staging;
 mod value;
 

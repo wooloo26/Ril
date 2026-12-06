@@ -8,20 +8,20 @@
 const MAX_SIMPLEX_PIVOTS: usize = 512;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct SmallRat {
+struct SmallRat {
     num: i128,
     den: i128,
 }
 
 impl SmallRat {
-    pub(super) const ZERO: Self = Self { num: 0, den: 1 };
-    pub(super) const ONE: Self = Self { num: 1, den: 1 };
+    const ZERO: Self = Self { num: 0, den: 1 };
+    const ONE: Self = Self { num: 1, den: 1 };
 
-    pub(super) fn from_int(n: i128) -> Self {
+    fn from_int(n: i128) -> Self {
         Self { num: n, den: 1 }
     }
 
-    pub(super) fn new(mut num: i128, mut den: i128) -> Option<Self> {
+    fn new(mut num: i128, mut den: i128) -> Option<Self> {
         if den == 0 {
             return None;
         }
@@ -39,19 +39,19 @@ impl SmallRat {
         })
     }
 
-    pub(super) fn is_zero(self) -> bool {
+    fn is_zero(self) -> bool {
         self.num == 0
     }
 
-    pub(super) fn is_pos(self) -> bool {
+    fn is_pos(self) -> bool {
         self.num > 0
     }
 
-    pub(super) fn is_neg(self) -> bool {
+    fn is_neg(self) -> bool {
         self.num < 0
     }
 
-    pub(super) fn add(self, other: Self) -> Option<Self> {
+    fn add(self, other: Self) -> Option<Self> {
         if self.is_zero() {
             return Some(other);
         }
@@ -66,14 +66,14 @@ impl SmallRat {
         Self::new(num, den)
     }
 
-    pub(super) fn sub(self, other: Self) -> Option<Self> {
+    fn sub(self, other: Self) -> Option<Self> {
         self.add(Self {
             num: other.num.checked_neg()?,
             den: other.den,
         })
     }
 
-    pub(super) fn mul(self, other: Self) -> Option<Self> {
+    fn mul(self, other: Self) -> Option<Self> {
         if self.is_zero() || other.is_zero() {
             return Some(Self::ZERO);
         }
@@ -84,27 +84,27 @@ impl SmallRat {
         Self::new(num, den)
     }
 
-    pub(super) fn div(self, other: Self) -> Option<Self> {
+    fn div(self, other: Self) -> Option<Self> {
         if other.is_zero() {
             return None;
         }
         self.mul(Self::new(other.den, other.num)?)
     }
 
-    pub(super) fn neg(self) -> Option<Self> {
+    fn neg(self) -> Option<Self> {
         Some(Self {
             num: self.num.checked_neg()?,
             den: self.den,
         })
     }
 
-    pub(super) fn cmp_rat(self, other: Self) -> Option<std::cmp::Ordering> {
+    fn cmp_rat(self, other: Self) -> Option<std::cmp::Ordering> {
         let diff = self.sub(other)?;
         Some(diff.num.cmp(&0))
     }
 }
 
-pub(crate) fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+pub fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let r = a % b;
         a = b;
@@ -115,7 +115,7 @@ pub(crate) fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
 
 /// Canonicalize a linear inequality `Σ c_i * x_i <= rhs` over integers:
 /// merge duplicate atoms, drop zeros, divide by `g = gcd(|c_i|)`, and tighten `rhs = floor(rhs / g)`.
-pub(crate) fn canonicalize_lin_le<A: Clone + Ord>(
+pub fn canonicalize_lin_le<A: Clone + Ord>(
     mut terms: Vec<(A, i128)>,
     rhs: i128,
 ) -> (Vec<(A, i128)>, i128) {
@@ -159,14 +159,14 @@ pub(crate) fn canonicalize_lin_le<A: Clone + Ord>(
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum SatResult {
+pub enum SatResult {
     Sat,
     Unsat,
     Unknown,
 }
 
 /// Dutertre-de Moura Dual Simplex tableau for linear feasibility.
-pub(super) struct DualSimplex {
+pub struct DualSimplex {
     /// Total variables (original variables `0..orig_vars`, slack variables `orig_vars..num_vars`).
     num_vars: usize,
     /// For each row `r`, `basic_var[r]` is the basic variable of row `r`, and
@@ -184,7 +184,7 @@ pub(super) struct DualSimplex {
 }
 
 impl DualSimplex {
-    pub(super) fn new(num_orig_vars: usize) -> Self {
+    pub fn new(num_orig_vars: usize) -> Self {
         Self {
             num_vars: num_orig_vars,
             basic_var: Vec::new(),
@@ -197,7 +197,7 @@ impl DualSimplex {
         }
     }
 
-    pub(super) fn set_lower(&mut self, var: usize, bound: i128) {
+    pub fn set_lower(&mut self, var: usize, bound: i128) {
         if self.unsat || var >= self.num_vars {
             return;
         }
@@ -223,7 +223,7 @@ impl DualSimplex {
         }
     }
 
-    pub(super) fn set_upper(&mut self, var: usize, bound: i128) {
+    pub fn set_upper(&mut self, var: usize, bound: i128) {
         if self.unsat || var >= self.num_vars {
             return;
         }
@@ -251,7 +251,7 @@ impl DualSimplex {
 
     /// Adds linear constraint `Σ c_i * x_i <= rhs` by introducing a slack variable `s = Σ c_i * x_i`
     /// with `s <= rhs`.
-    pub(super) fn add_le(&mut self, terms: &[(usize, i128)], rhs: i128) {
+    pub fn add_le(&mut self, terms: &[(usize, i128)], rhs: i128) {
         if self.unsat {
             return;
         }
@@ -432,7 +432,7 @@ impl DualSimplex {
         true
     }
 
-    pub(super) fn check_sat(&mut self) -> SatResult {
+    pub fn check_sat(&mut self) -> SatResult {
         if self.unsat {
             return SatResult::Unsat;
         }

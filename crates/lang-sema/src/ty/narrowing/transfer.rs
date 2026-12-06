@@ -8,7 +8,7 @@ use crate::ty::{
     Ty, Value,
     check::{Checker, Env},
     dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place},
-    proofs::{LinExpr, ReturnAtom},
+    proofs::{LinExpr, ReturnAtom, ReturnPredExt},
 };
 
 impl Checker<'_> {

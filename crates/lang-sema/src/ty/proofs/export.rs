@@ -13,7 +13,10 @@ use crate::ty::{
     dbm::{Atom, Dbm, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
 };
 
-use super::{CallReturnProof, ExportProof, ProofArgVal, ReturnAtom, TfLocal, ast_arg_to_proof_val};
+use super::{
+    CallReturnProof, ExportProof, ProofArgVal, ReturnAtom, ReturnPredExt, TfLocal,
+    ast_arg_to_proof_val,
+};
 
 impl Checker<'_> {
     /// Collects canonical `.rili` exported parameter and return static proofs for a function.

@@ -18,9 +18,9 @@ use crate::ty::{
 };
 
 use super::{
-    CallReturnProof, CallerArgRef, FalliblePayload, LinExpr, ProofArgVal, ReturnAtom, TfLocal,
-    ast_arg_to_proof_val, export_proofs_entail, instantiate_call_return_pred,
-    instantiate_return_proof_pred,
+    CallReturnProof, CallerArgRef, FalliblePayload, LinExpr, ProofArgVal, ReturnAtom,
+    ReturnPredExt, TfLocal, ast_arg_to_proof_val, export_proofs_entail,
+    instantiate_call_return_pred, instantiate_return_proof_pred,
 };
 
 impl Checker<'_> {
