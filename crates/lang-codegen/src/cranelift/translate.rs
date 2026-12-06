@@ -22,6 +22,24 @@ use super::{
     liveness::{RootLayout, reachable, store_root},
 };
 
+// Fixed `#[repr(C)]` layout constants verified by `const _` assertions in `lang-rt`.
+const RT_HAS_DRAFTS_OFF: i32 = 16;
+const HDR_KIND_OFF: i32 = 8;
+const HDR_AUX_OFF: i32 = 12;
+const F64_BITS_OFF: i32 = 16;
+const TAG_PAYLOAD_OFF: i32 = 16;
+const REC_LEN_OFF: i32 = 16;
+const REC_FIELDS_OFF: i32 = 24;
+const ARR_PTR_OFF: i32 = 16;
+const ARR_LEN_OFF: i32 = 24;
+
+const KIND_TAG1: i64 = 1;
+const KIND_TAG2: i64 = 2;
+const KIND_F64: i64 = 3;
+const KIND_RECORD: i64 = 4;
+const KIND_ARRAY: i64 = 5;
+const KIND_FLOAT_ARRAY: i64 = 6;
+
 impl<M: Module> MirToClifTranslator<'_, M> {
     pub(super) fn translate(
         &mut self,
@@ -198,15 +216,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     }
                     Instruction::UnboxF64(value) => {
                         let v = reg(&registers, *value)?;
-                        let raw = self
-                            .native_typed(
-                                &mut builder,
-                                "lrt_f64_unbox",
-                                &[types::I64, types::I64],
-                                &[rt, v],
-                                Some(types::F64),
-                            )?
-                            .ok_or_else(|| diagnostic("lrt_f64_unbox must return f64"))?;
+                        let raw = self.emit_unbox_f64(&mut builder, rt, v)?;
                         registers.insert(*result, raw);
                     }
                     Instruction::BitcastF64ToU64(value) => {
@@ -303,6 +313,20 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                         .iter()
                         .map(|arg| reg(&registers, *arg))
                         .collect::<Result<Vec<_>>>()?;
+                    if !*cleanup
+                        && let Target::Runtime(name) = target
+                        && self.try_emit_inline_runtime(
+                            &mut builder,
+                            rt,
+                            name,
+                            &args,
+                            labels(*normal)?,
+                            labels(*unwind)?,
+                            *keep_result,
+                        )?
+                    {
+                        continue;
+                    }
                     if *cleanup {
                         self.native(&mut builder, "lrt_cleanup_enter", &[rt], None)?;
                     }
@@ -727,6 +751,570 @@ impl<M: Module> MirToClifTranslator<'_, M> {
             .first()
             .copied()
             .ok_or_else(|| diagnostic("missing merge param for IntUnaryOp"))
+    }
+
+    fn emit_ptr_guard(builder: &mut FunctionBuilder<'_>, val: Value, slow_block: ir::Block) {
+        let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, val, 0);
+        let low = builder.ins().band_imm_s(val, 7);
+        let aligned = builder.ins().icmp_imm_s(IntCC::Equal, low, 0);
+        let is_ptr = builder.ins().band(non_zero, aligned);
+        let ok_block = builder.create_block();
+        builder.ins().brif(is_ptr, ok_block, &[], slow_block, &[]);
+        builder.switch_to_block(ok_block);
+    }
+
+    fn emit_unbox_f64(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        val: Value,
+    ) -> Result<Value> {
+        let slow_block = builder.create_block();
+        let merge_block = builder.create_block();
+        builder.append_block_param(merge_block, types::F64);
+        builder.set_cold_block(slow_block);
+
+        Self::emit_ptr_guard(builder, val, slow_block);
+        let kind = builder
+            .ins()
+            .load(types::I8, ir::MemFlagsData::trusted(), val, HDR_KIND_OFF);
+        let is_f64 = builder.ins().icmp_imm_s(IntCC::Equal, kind, KIND_F64);
+        let fast_block = builder.create_block();
+        builder.ins().brif(is_f64, fast_block, &[], slow_block, &[]);
+
+        builder.switch_to_block(fast_block);
+        let loaded = builder
+            .ins()
+            .load(types::F64, ir::MemFlagsData::trusted(), val, F64_BITS_OFF);
+        builder.ins().jump(merge_block, &[BlockArg::Value(loaded)]);
+
+        builder.switch_to_block(slow_block);
+        let fallback = self
+            .native_typed(
+                builder,
+                "lrt_f64_unbox",
+                &[types::I64, types::I64],
+                &[rt, val],
+                Some(types::F64),
+            )?
+            .ok_or_else(|| diagnostic("lrt_f64_unbox must return f64"))?;
+        builder
+            .ins()
+            .jump(merge_block, &[BlockArg::Value(fallback)]);
+
+        builder.switch_to_block(merge_block);
+        builder
+            .block_params(merge_block)
+            .first()
+            .copied()
+            .ok_or_else(|| diagnostic("missing merge param for UnboxF64"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_emit_inline_runtime(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        name: &str,
+        args: &[Value],
+        normal_block: ir::Block,
+        unwind_block: ir::Block,
+        keep_result: bool,
+    ) -> Result<bool> {
+        let emit_normal = |builder: &mut FunctionBuilder<'_>, val: Value| {
+            let jump_args = if keep_result {
+                vec![BlockArg::Value(val)]
+            } else {
+                Vec::new()
+            };
+            builder.ins().jump(normal_block, &jump_args);
+        };
+        let emit_slow_finish = |builder: &mut FunctionBuilder<'_>, out: Value| {
+            let flag = builder
+                .ins()
+                .load(types::I8, ir::MemFlagsData::trusted(), rt, 0);
+            let jump_args = if keep_result {
+                vec![BlockArg::Value(out)]
+            } else {
+                Vec::new()
+            };
+            builder.set_cold_block(unwind_block);
+            builder
+                .ins()
+                .brif(flag, unwind_block, &[], normal_block, &jump_args);
+        };
+        let guard_no_drafts = |builder: &mut FunctionBuilder<'_>, slow_block: ir::Block| {
+            let has_drafts = builder.ins().load(
+                types::I8,
+                ir::MemFlagsData::trusted(),
+                rt,
+                RT_HAS_DRAFTS_OFF,
+            );
+            let ok = builder.create_block();
+            builder.ins().brif(has_drafts, slow_block, &[], ok, &[]);
+            builder.switch_to_block(ok);
+        };
+        let guard_kind = |builder: &mut FunctionBuilder<'_>,
+                          obj: Value,
+                          expected: i64,
+                          slow_block: ir::Block| {
+            let kind =
+                builder
+                    .ins()
+                    .load(types::I8, ir::MemFlagsData::trusted(), obj, HDR_KIND_OFF);
+            let is_kind = builder.ins().icmp_imm_s(IntCC::Equal, kind, expected);
+            let ok = builder.create_block();
+            builder.ins().brif(is_kind, ok, &[], slow_block, &[]);
+            builder.switch_to_block(ok);
+        };
+
+        match (name, args) {
+            ("lrt_record_get_f64", &[target, idx]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                Self::emit_ptr_guard(builder, target, slow_block);
+                guard_kind(builder, target, KIND_RECORD, slow_block);
+                let len = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    target,
+                    REC_LEN_OFF,
+                );
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let addr = builder.ins().iadd(target, byte_off);
+                let loaded = builder.ins().load(
+                    types::F64,
+                    ir::MemFlagsData::trusted(),
+                    addr,
+                    REC_FIELDS_OFF,
+                );
+                emit_normal(builder, loaded);
+
+                builder.switch_to_block(slow_block);
+                let out = self
+                    .native_typed(
+                        builder,
+                        name,
+                        &[types::I64, types::I64, types::I64],
+                        &[rt, target, idx],
+                        Some(types::F64),
+                    )?
+                    .ok_or_else(|| diagnostic("lrt_record_get_f64 missing return"))?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_record_set_f64", &[target, idx, val]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                Self::emit_ptr_guard(builder, target, slow_block);
+                guard_kind(builder, target, KIND_RECORD, slow_block);
+                let len = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    target,
+                    REC_LEN_OFF,
+                );
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let addr = builder.ins().iadd(target, byte_off);
+                builder
+                    .ins()
+                    .store(ir::MemFlagsData::trusted(), val, addr, REC_FIELDS_OFF);
+                let unit = builder.ins().iconst(types::I64, TAG_UNIT);
+                emit_normal(builder, unit);
+
+                builder.switch_to_block(slow_block);
+                let out = self
+                    .native_typed(
+                        builder,
+                        name,
+                        &[types::I64, types::I64, types::I64, types::F64],
+                        &[rt, target, idx, val],
+                        Some(types::I64),
+                    )?
+                    .ok_or_else(|| diagnostic("lrt_record_set_f64 missing return"))?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_record_get", &[target, idx]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                Self::emit_ptr_guard(builder, target, slow_block);
+                guard_kind(builder, target, KIND_RECORD, slow_block);
+                let len = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    target,
+                    REC_LEN_OFF,
+                );
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let addr = builder.ins().iadd(target, byte_off);
+                let loaded = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    addr,
+                    REC_FIELDS_OFF,
+                );
+                emit_normal(builder, loaded);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, target, idx])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_record_set", &[target, idx, val]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                Self::emit_ptr_guard(builder, target, slow_block);
+                guard_kind(builder, target, KIND_RECORD, slow_block);
+                let len = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    target,
+                    REC_LEN_OFF,
+                );
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let addr = builder.ins().iadd(target, byte_off);
+                builder
+                    .ins()
+                    .store(ir::MemFlagsData::trusted(), val, addr, REC_FIELDS_OFF);
+                let unit = builder.ins().iconst(types::I64, TAG_UNIT);
+                emit_normal(builder, unit);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, target, idx, val])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_f64_array_get", &[arr, key]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                let is_small = builder.ins().band_imm_s(key, 1);
+                let check_arr = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_small, check_arr, &[], slow_block, &[]);
+                builder.switch_to_block(check_arr);
+                Self::emit_ptr_guard(builder, arr, slow_block);
+                guard_kind(builder, arr, KIND_FLOAT_ARRAY, slow_block);
+                let idx = builder.ins().sshr_imm_s(key, 1);
+                let len =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_LEN_OFF);
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let ptr =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let elem_addr = builder.ins().iadd(ptr, byte_off);
+                let loaded =
+                    builder
+                        .ins()
+                        .load(types::F64, ir::MemFlagsData::trusted(), elem_addr, 0);
+                emit_normal(builder, loaded);
+
+                builder.switch_to_block(slow_block);
+                let out = self
+                    .native_typed(
+                        builder,
+                        name,
+                        &[types::I64, types::I64, types::I64],
+                        &[rt, arr, key],
+                        Some(types::F64),
+                    )?
+                    .ok_or_else(|| diagnostic("lrt_f64_array_get missing return"))?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_f64_array_set", &[arr, key, val]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                let is_small = builder.ins().band_imm_s(key, 1);
+                let check_arr = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_small, check_arr, &[], slow_block, &[]);
+                builder.switch_to_block(check_arr);
+                Self::emit_ptr_guard(builder, arr, slow_block);
+                guard_kind(builder, arr, KIND_FLOAT_ARRAY, slow_block);
+                let idx = builder.ins().sshr_imm_s(key, 1);
+                let len =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_LEN_OFF);
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let ptr =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let elem_addr = builder.ins().iadd(ptr, byte_off);
+                builder
+                    .ins()
+                    .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
+                let unit = builder.ins().iconst(types::I64, TAG_UNIT);
+                emit_normal(builder, unit);
+
+                builder.switch_to_block(slow_block);
+                let out = self
+                    .native_typed(
+                        builder,
+                        name,
+                        &[types::I64, types::I64, types::I64, types::F64],
+                        &[rt, arr, key, val],
+                        Some(types::I64),
+                    )?
+                    .ok_or_else(|| diagnostic("lrt_f64_array_set missing return"))?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_array_get", &[arr, key]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                let is_small = builder.ins().band_imm_s(key, 1);
+                let check_arr = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_small, check_arr, &[], slow_block, &[]);
+                builder.switch_to_block(check_arr);
+                Self::emit_ptr_guard(builder, arr, slow_block);
+                guard_kind(builder, arr, KIND_ARRAY, slow_block);
+                let idx = builder.ins().sshr_imm_s(key, 1);
+                let len =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_LEN_OFF);
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let ptr =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let elem_addr = builder.ins().iadd(ptr, byte_off);
+                let loaded =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), elem_addr, 0);
+                emit_normal(builder, loaded);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, arr, key])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_array_set", &[arr, key, val]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                let is_small = builder.ins().band_imm_s(key, 1);
+                let check_arr = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_small, check_arr, &[], slow_block, &[]);
+                builder.switch_to_block(check_arr);
+                Self::emit_ptr_guard(builder, arr, slow_block);
+                guard_kind(builder, arr, KIND_ARRAY, slow_block);
+                let idx = builder.ins().sshr_imm_s(key, 1);
+                let len =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_LEN_OFF);
+                let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx, len);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(in_bounds, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let ptr =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), arr, ARR_PTR_OFF);
+                let byte_off = builder.ins().ishl_imm_s(idx, 3);
+                let elem_addr = builder.ins().iadd(ptr, byte_off);
+                builder
+                    .ins()
+                    .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
+                let unit = builder.ins().iconst(types::I64, TAG_UNIT);
+                emit_normal(builder, unit);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, arr, key, val])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_is_tag_id", &[obj, expected]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                Self::emit_ptr_guard(builder, obj, slow_block);
+                let kind =
+                    builder
+                        .ins()
+                        .load(types::I8, ir::MemFlagsData::trusted(), obj, HDR_KIND_OFF);
+                let is_fast_tag =
+                    builder
+                        .ins()
+                        .icmp_imm_s(IntCC::UnsignedLessThanOrEqual, kind, KIND_TAG2);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_fast_tag, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let tag32 =
+                    builder
+                        .ins()
+                        .load(types::I32, ir::MemFlagsData::trusted(), obj, HDR_AUX_OFF);
+                let tag64 = builder.ins().uextend(types::I64, tag32);
+                let eq = builder.ins().icmp(IntCC::Equal, tag64, expected);
+                let t = builder.ins().iconst(types::I64, TAG_TRUE);
+                let f = builder.ins().iconst(types::I64, TAG_FALSE);
+                let res = builder.ins().select(eq, t, f);
+                emit_normal(builder, res);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, obj, expected])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_len", &[obj]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                Self::emit_ptr_guard(builder, obj, slow_block);
+                let kind =
+                    builder
+                        .ins()
+                        .load(types::I8, ir::MemFlagsData::trusted(), obj, HDR_KIND_OFF);
+                let is_arr = builder.ins().icmp_imm_s(IntCC::Equal, kind, KIND_ARRAY);
+                let is_farr = builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, kind, KIND_FLOAT_ARRAY);
+                let ok_kind = builder.ins().bor(is_arr, is_farr);
+                let fast_block = builder.create_block();
+                builder
+                    .ins()
+                    .brif(ok_kind, fast_block, &[], slow_block, &[]);
+                builder.switch_to_block(fast_block);
+                let len =
+                    builder
+                        .ins()
+                        .load(types::I64, ir::MemFlagsData::trusted(), obj, ARR_LEN_OFF);
+                let sh = builder.ins().ishl_imm_s(len, 1);
+                let tagged = builder.ins().bor_imm_s(sh, 1);
+                emit_normal(builder, tagged);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, obj])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            ("lrt_load", &[obj, key]) => {
+                let slow_block = builder.create_block();
+                builder.set_cold_block(slow_block);
+                guard_no_drafts(builder, slow_block);
+                let is_small = builder.ins().band_imm_s(key, 1);
+                let check_obj = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_small, check_obj, &[], slow_block, &[]);
+                builder.switch_to_block(check_obj);
+                Self::emit_ptr_guard(builder, obj, slow_block);
+                let kind =
+                    builder
+                        .ins()
+                        .load(types::I8, ir::MemFlagsData::trusted(), obj, HDR_KIND_OFF);
+                let is_tag2 = builder.ins().icmp_imm_s(IntCC::Equal, kind, KIND_TAG2);
+                let tag2_block = builder.create_block();
+                let check_tag1 = builder.create_block();
+                builder
+                    .ins()
+                    .brif(is_tag2, tag2_block, &[], check_tag1, &[]);
+
+                builder.switch_to_block(tag2_block);
+                let idx = builder.ins().sshr_imm_s(key, 1);
+                let lt2 = builder.ins().icmp_imm_s(IntCC::UnsignedLessThan, idx, 2);
+                let load_tag2 = builder.create_block();
+                builder.ins().brif(lt2, load_tag2, &[], slow_block, &[]);
+                builder.switch_to_block(load_tag2);
+                let off = builder.ins().ishl_imm_s(idx, 3);
+                let addr = builder.ins().iadd(obj, off);
+                let val = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    addr,
+                    TAG_PAYLOAD_OFF,
+                );
+                emit_normal(builder, val);
+
+                builder.switch_to_block(check_tag1);
+                let is_tag1 = builder.ins().icmp_imm_s(IntCC::Equal, kind, KIND_TAG1);
+                let idx0 = builder.ins().icmp_imm_s(IntCC::Equal, key, 1); // SmallInt(0) == 1
+                let ok_tag1 = builder.ins().band(is_tag1, idx0);
+                let load_tag1 = builder.create_block();
+                builder.ins().brif(ok_tag1, load_tag1, &[], slow_block, &[]);
+                builder.switch_to_block(load_tag1);
+                let val = builder.ins().load(
+                    types::I64,
+                    ir::MemFlagsData::trusted(),
+                    obj,
+                    TAG_PAYLOAD_OFF,
+                );
+                emit_normal(builder, val);
+
+                builder.switch_to_block(slow_block);
+                let out = self.handle(builder, name, &[rt, obj, key])?;
+                emit_slow_finish(builder, out);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     fn emit_int_to_f64(
