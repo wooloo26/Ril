@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 
 use num_traits::ToPrimitive as _;
 
-use crate::{GcRuntime, Object, Value};
+use crate::{GcRuntime, ObjRef, Value};
 
 pub(crate) fn inspect_string(text: &str) -> String {
     let mut out = String::from("\"");
@@ -47,7 +47,7 @@ pub(crate) fn inspect_bytes(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn str_at(gc: &GcRuntime, text: Value, index: Value) -> Option<u32> {
-    let Object::Str(text) = gc.object(text)? else {
+    let ObjRef::Str(text) = gc.object(text)? else {
         return None;
     };
     let index = gc.integer(index)?.to_usize()?;
@@ -55,7 +55,7 @@ pub(crate) fn str_at(gc: &GcRuntime, text: Value, index: Value) -> Option<u32> {
 }
 
 pub(crate) fn scalars(gc: &GcRuntime, values: Value) -> Option<String> {
-    let Object::Array(values) = gc.object(values)? else {
+    let ObjRef::Array(values) = gc.object(values)? else {
         return None;
     };
     values
@@ -65,7 +65,7 @@ pub(crate) fn scalars(gc: &GcRuntime, values: Value) -> Option<String> {
 }
 
 pub(crate) fn bytes(gc: &GcRuntime, values: Value) -> Option<Vec<u8>> {
-    let Object::Array(values) = gc.object(values)? else {
+    let ObjRef::Array(values) = gc.object(values)? else {
         return None;
     };
     values
@@ -76,10 +76,7 @@ pub(crate) fn bytes(gc: &GcRuntime, values: Value) -> Option<Vec<u8>> {
 
 pub(crate) fn option(gc: &mut GcRuntime, value: Option<Value>) -> Value {
     match value {
-        Some(payload) => gc.alloc(Object::Tag1 {
-            tag: crate::gc::TAG_SOME,
-            payload,
-        }),
+        Some(payload) => gc.alloc_tag1(crate::gc::TAG_SOME, payload),
         None => Value::NONE,
     }
 }

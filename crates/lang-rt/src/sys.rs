@@ -13,7 +13,7 @@ use std::{
 
 use num_traits::ToPrimitive as _;
 
-use crate::{Object, RtMap, RtStr, Runtime, Value, text};
+use crate::{ObjRef, Object, RtMap, RtStr, Runtime, Value, gc::ObjMut, text};
 
 static TEMP_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -59,20 +59,20 @@ fn err_str(rt: &mut Runtime, message: String) -> Value {
 
 fn read_str(rt: &Runtime, value: Value) -> Result<String, &'static str> {
     match rt.gc.object(value) {
-        Some(Object::Str(s)) => Ok(s.as_str().to_owned()),
+        Some(ObjRef::Str(s)) => Ok(s.as_str().to_owned()),
         _ => Err("expected str"),
     }
 }
 
 fn read_bytes(rt: &Runtime, value: Value) -> Result<Vec<u8>, &'static str> {
     match rt.gc.object(value) {
-        Some(Object::Bytes(b)) => Ok(b.as_ref().to_vec()),
+        Some(ObjRef::Bytes(b)) => Ok(b.to_vec()),
         _ => Err("expected bytes"),
     }
 }
 
 fn read_str_array(rt: &Runtime, value: Value) -> Result<Vec<String>, &'static str> {
-    let Some(Object::Array(items)) = rt.gc.object(value) else {
+    let Some(ObjRef::Array(items)) = rt.gc.object(value) else {
         return Err("expected []str");
     };
     let mut out = Vec::with_capacity(items.len());
@@ -87,10 +87,10 @@ fn read_opt_str(rt: &Runtime, value: Value) -> Result<Option<String>, &'static s
         return Ok(None);
     }
     match rt.gc.object(value) {
-        Some(Object::Tag1 {
+        Some(ObjRef::Tag1 {
             tag: crate::gc::TAG_SOME,
             payload,
-        }) => Ok(Some(read_str(rt, *payload)?)),
+        }) => Ok(Some(read_str(rt, payload)?)),
         _ => Err("expected ?str"),
     }
 }
@@ -100,13 +100,13 @@ fn read_opt_u64(rt: &Runtime, value: Value) -> Result<Option<u64>, &'static str>
         return Ok(None);
     }
     match rt.gc.object(value) {
-        Some(Object::Tag1 {
+        Some(ObjRef::Tag1 {
             tag: crate::gc::TAG_SOME,
             payload,
         }) => {
             let n = rt
                 .gc
-                .integer(*payload)
+                .integer(payload)
                 .and_then(|v| v.to_u64())
                 .ok_or("expected non-negative int")?;
             Ok(Some(n))
@@ -116,7 +116,7 @@ fn read_opt_u64(rt: &Runtime, value: Value) -> Result<Option<u64>, &'static str>
 }
 
 fn read_str_map(rt: &Runtime, value: Value) -> Result<Vec<(String, String)>, &'static str> {
-    let Some(Object::Map(map)) = rt.gc.object(value) else {
+    let Some(ObjRef::Map(map)) = rt.gc.object(value) else {
         return Err("expected [str: str]");
     };
     let mut out = Vec::with_capacity(map.len());
@@ -169,7 +169,7 @@ pub(crate) fn env_args(rt: &mut Runtime) -> Value {
     rt.gc.pin(arr);
     for arg in std::env::args() {
         let s = rt.gc.alloc(Object::Str(RtStr::new(arg)));
-        if let Some(Object::Array(items)) = rt.gc.object_mut(arr) {
+        if let Some(ObjMut::Array(items)) = rt.gc.object_mut(arr) {
             items.push(s);
         }
     }
@@ -202,7 +202,7 @@ pub(crate) fn env_vars(rt: &mut Runtime) -> Value {
         rt.gc.pin(kv);
         let vv = rt.gc.alloc(Object::Str(RtStr::new(v)));
         let hash = rt.gc.bisim_hash(kv);
-        if let Some(Object::Map(map)) = rt.gc.object_mut(map_val) {
+        if let Some(ObjMut::Map(map)) = rt.gc.object_mut(map_val) {
             map.push_new(hash, kv, vv);
         }
         rt.gc.unpin(kv);
@@ -296,7 +296,7 @@ pub(crate) fn fs_read_dir(rt: &mut Runtime, path: Value) -> Value {
                 let tup = rt.gc.alloc(Object::Tuple(vec![nv, kv]));
                 rt.gc.unpin(kv);
                 rt.gc.unpin(nv);
-                if let Some(Object::Array(items)) = rt.gc.object_mut(arr) {
+                if let Some(ObjMut::Array(items)) = rt.gc.object_mut(arr) {
                     items.push(tup);
                 }
             }

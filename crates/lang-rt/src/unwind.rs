@@ -1,4 +1,4 @@
-use crate::{GcRuntime, Object, Value, gc::RootFrameHeader};
+use crate::{GcRuntime, ObjRef, Value, gc::RootFrameHeader};
 
 pub(crate) const UNWIND_NONE: u8 = 0;
 pub(crate) const UNWIND_PANIC: u8 = 1;
@@ -40,6 +40,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Runtime, unwinding) == 0);
     assert!(std::mem::offset_of!(Runtime, gc) == 8);
     assert!(std::mem::offset_of!(GcRuntime, top_frame) == 0);
+    assert!(std::mem::offset_of!(GcRuntime, has_drafts) == 8);
     assert!(std::mem::offset_of!(RootFrameHeader, prev) == 0);
     assert!(std::mem::offset_of!(RootFrameHeader, count) == 8);
     assert!(std::mem::size_of::<RootFrameHeader>() == 16);
@@ -211,24 +212,24 @@ impl Runtime {
             return FinishOutcome::Exit(code);
         }
         match self.gc.object(value) {
-            Some(Object::Tag1 {
+            Some(ObjRef::Tag1 {
                 tag: crate::gc::TAG_ERR,
                 payload,
             }) => {
-                let message = match self.gc.object(*payload) {
-                    Some(Object::Str(msg)) => msg.as_str().to_owned(),
+                let message = match self.gc.object(payload) {
+                    Some(ObjRef::Str(msg)) => msg.as_str().to_owned(),
                     _ => "invalid error result".to_owned(),
                 };
                 FinishOutcome::Err(message)
             }
-            Some(Object::TagN {
+            Some(ObjRef::TagN {
                 tag: crate::gc::TAG_ERR,
                 values,
             }) => {
                 let message = values
                     .first()
                     .and_then(|&v| match self.gc.object(v) {
-                        Some(Object::Str(msg)) => Some(msg.as_str().to_owned()),
+                        Some(ObjRef::Str(msg)) => Some(msg.as_str().to_owned()),
                         _ => None,
                     })
                     .unwrap_or_else(|| "invalid error result".to_owned());

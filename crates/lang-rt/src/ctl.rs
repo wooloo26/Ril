@@ -9,7 +9,7 @@ use std::{cell::Cell, collections::BTreeMap};
 #[cfg(not(miri))]
 use corosensei::{Coroutine, CoroutineResult, Yielder, stack::DefaultStack};
 
-use crate::{Object, Runtime, Value};
+use crate::{ObjRef, Runtime, Value};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum HandlerArmKind {
@@ -182,7 +182,7 @@ pub(crate) fn leave_fn_handler(rt: &mut Runtime) {
 }
 
 fn decode_arms(rt: &Runtime, entries: Value) -> Option<Vec<HandlerEntry>> {
-    let Some(Object::Array(items)) = rt.gc.object(entries) else {
+    let Some(ObjRef::Array(items)) = rt.gc.object(entries) else {
         return None;
     };
     if items.len() % 3 != 0 {
@@ -249,7 +249,7 @@ pub(crate) fn abort_ctl(rt: &mut Runtime, _k: Value) -> Value {
 )]
 mod native {
     use super::*;
-    use crate::unwind::UnwindState;
+    use crate::{Object, unwind::UnwindState};
 
     type Raw = *mut Runtime;
 
@@ -267,14 +267,14 @@ mod native {
 
     fn closure_parts(rt: &Runtime, value: Value) -> Option<ClosureParts> {
         match rt.gc.object(value) {
-            Some(Object::Closure {
+            Some(ObjRef::Closure {
                 function,
                 arity,
                 environment,
             }) => Some(ClosureParts {
-                function: *function,
-                arity: *arity,
-                env: *environment,
+                function,
+                arity,
+                env: environment,
             }),
             _ => None,
         }
@@ -706,7 +706,7 @@ mod native {
         let cont = {
             // SAFETY: raw is live and unique.
             let rt = unsafe { ctx(raw) };
-            let Some(&Object::Continuation(coro_id)) = rt.gc.object(k) else {
+            let Some(ObjRef::Continuation(coro_id)) = rt.gc.object(k) else {
                 rt.raise("expected ctl continuation");
                 return Value::UNIT;
             };
@@ -725,7 +725,7 @@ mod native {
         let cont = {
             // SAFETY: raw is live and unique.
             let rt = unsafe { ctx(raw) };
-            let Some(&Object::Continuation(coro_id)) = rt.gc.object(k) else {
+            let Some(ObjRef::Continuation(coro_id)) = rt.gc.object(k) else {
                 rt.raise("expected ctl continuation in unwind");
                 return Value::UNIT;
             };

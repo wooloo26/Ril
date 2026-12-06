@@ -1,4 +1,4 @@
-use crate::{GcRuntime, Object, Runtime, Value};
+use crate::{GcRuntime, ObjRef, Object, Runtime, Value, gc::ObjMut};
 use num_bigint::BigInt;
 
 #[test]
@@ -19,7 +19,7 @@ fn small_int_arithmetic_promotes_and_demotes_without_allocating_in_range() {
 
     let promoted = gc.binary("+", maximum, one).unwrap();
     assert!(
-        matches!(gc.object(promoted), Some(Object::Int(number)) if *number == BigInt::from(1_i64 << 62))
+        matches!(gc.object(promoted), Some(ObjRef::Int(number)) if *number == BigInt::from(1_i64 << 62))
     );
     assert_eq!(gc.binary("-", promoted, one).unwrap(), maximum);
     let demoted = gc.binary(">>", promoted, one).unwrap();
@@ -34,7 +34,7 @@ fn rooted_cycle_survives_allocations_and_reclaims_after_unpin() {
     let first = gc.alloc(Object::Array(Vec::new()));
     gc.pin(first);
     let second = gc.alloc(Object::Array(vec![first]));
-    if let Some(Object::Array(values)) = gc.object_mut(first) {
+    if let Some(ObjMut::Array(values)) = gc.object_mut(first) {
         values.push(second);
     } else {
         panic!("cycle root was collected while rooted");
@@ -45,14 +45,14 @@ fn rooted_cycle_survives_allocations_and_reclaims_after_unpin() {
     gc.pin(copy);
     assert_ne!(copy, first);
     assert!(gc.equal(copy, first).unwrap());
-    let Some(Object::Array(parts)) = gc.object(copy) else {
+    let Some(ObjRef::Array(parts)) = gc.object(copy) else {
         panic!("no copy after cloning")
     };
-    let [other] = parts.as_slice() else {
+    let [other] = parts else {
         panic!("invalid clone shape")
     };
     assert_ne!(*other, second);
-    let Some(Object::Array(children)) = gc.object(*other) else {
+    let Some(ObjRef::Array(children)) = gc.object(*other) else {
         panic!("no interior copy")
     };
     assert_eq!(children, &[copy]);
@@ -92,8 +92,8 @@ fn cloned_data_keeps_a_callable_and_its_environment_alive() {
     let copy = gc.clone_graph(original).unwrap();
     gc.pin(copy);
     gc.safepoint();
-    assert!(gc.object(original).is_none());
-    assert!(matches!(gc.object(copy), Some(Object::Array(values)) if values == &[closure]));
+    assert_eq!(gc.live_objects(), 3);
+    assert!(matches!(gc.object(copy), Some(ObjRef::Array(values)) if values == [closure]));
     assert!(gc.object(captured).is_some());
     gc.unpin(copy);
     gc.safepoint();
@@ -108,7 +108,7 @@ fn drafts_update_an_isolated_graph() {
     let draft = gc.draft_begin(base).unwrap();
     gc.pin(draft);
     let copy = gc.draft_read(draft).unwrap();
-    let Some(Object::Array(items)) = gc.object_mut(copy) else {
+    let Some(ObjMut::Array(items)) = gc.object_mut(copy) else {
         panic!("draft is not a copy of the array")
     };
     items.push(Value::FALSE);
@@ -130,7 +130,7 @@ fn draft_copy_through_a_cycle_keeps_the_original_suffix() {
     let mut gc = GcRuntime::new(true);
     let base = gc.alloc(Object::Tuple(vec![Value::UNIT, Value::FALSE]));
     gc.pin(base);
-    let Some(Object::Tuple(slots)) = gc.object_mut(base) else {
+    let Some(ObjMut::Tuple(slots)) = gc.object_mut(base) else {
         panic!("base is not a tuple");
     };
     slots[0] = base;
@@ -145,7 +145,7 @@ fn draft_copy_through_a_cycle_keeps_the_original_suffix() {
         gc.draft_child(root, DraftSlot::Element(0), nested),
         Some(nested)
     );
-    let Some(Object::Tuple(slots)) = gc.object_mut(nested) else {
+    let Some(ObjMut::Tuple(slots)) = gc.object_mut(nested) else {
         panic!("updated occurrence is not a tuple");
     };
     slots[1] = Value::TRUE;
@@ -153,14 +153,12 @@ fn draft_copy_through_a_cycle_keeps_the_original_suffix() {
     let published = gc.draft_commit(draft).unwrap();
     gc.pin(published);
     gc.safepoint();
+    assert!(matches!(gc.object(base), Some(ObjRef::Tuple(slots)) if slots == [base, Value::FALSE]));
     assert!(
-        matches!(gc.object(base), Some(Object::Tuple(slots)) if slots == &[base, Value::FALSE])
+        matches!(gc.object(nested), Some(ObjRef::Tuple(slots)) if slots == [base, Value::TRUE])
     );
     assert!(
-        matches!(gc.object(nested), Some(Object::Tuple(slots)) if slots == &[base, Value::TRUE])
-    );
-    assert!(
-        matches!(gc.object(published), Some(Object::Tuple(slots)) if slots == &[nested, Value::FALSE])
+        matches!(gc.object(published), Some(ObjRef::Tuple(slots)) if slots == [nested, Value::FALSE])
     );
     assert!(gc.draft_nodes.is_empty());
     gc.unpin(base);
@@ -224,10 +222,10 @@ fn intrusive_stack_root_frame_preserves_heap_objects_and_low_bit_tags() {
     gc.top_frame = (&raw mut frame).cast::<crate::RootFrameHeader>();
     let _garbage = gc.alloc(Object::Str("ephemeral".into()));
     gc.collect(Vec::new());
-    assert!(matches!(gc.object(keep), Some(Object::Str(s)) if s.as_str() == "kept"));
+    assert!(matches!(gc.object(keep), Some(ObjRef::Str(s)) if s.as_str() == "kept"));
     gc.top_frame = std::ptr::null_mut();
     gc.collect(Vec::new());
-    assert!(gc.object(keep).is_none());
+    assert_eq!(gc.live_objects(), 0);
 }
 
 #[test]
@@ -237,17 +235,17 @@ fn bisimulation_invariant_map_hash_and_slab_recycling() {
     // 1-node cycle `a = [a]` and 2-node cycle `b1 = [b2], b2 = [b1]` are coinductively equal.
     let a = gc.alloc(Object::Array(Vec::new()));
     gc.pin(a);
-    if let Some(Object::Array(items)) = gc.object_mut(a) {
+    if let Some(ObjMut::Array(items)) = gc.object_mut(a) {
         items.push(a);
     }
     let b1 = gc.alloc(Object::Array(Vec::new()));
     gc.pin(b1);
     let b2 = gc.alloc(Object::Array(Vec::new()));
     gc.pin(b2);
-    if let Some(Object::Array(items)) = gc.object_mut(b1) {
+    if let Some(ObjMut::Array(items)) = gc.object_mut(b1) {
         items.push(b2);
     }
-    if let Some(Object::Array(items)) = gc.object_mut(b2) {
+    if let Some(ObjMut::Array(items)) = gc.object_mut(b2) {
         items.push(b1);
     }
 

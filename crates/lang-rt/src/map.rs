@@ -1,6 +1,6 @@
 use std::{borrow::Cow, ops::Deref};
 
-use crate::{GcRuntime, Object, Value};
+use crate::{GcRuntime, ObjRef, Value};
 
 /// Immutable Ril string with cached UTF-8 scalar length and ASCII fast-path flag.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -405,7 +405,7 @@ impl GcRuntime {
             _ => {}
         }
         match self.object(value) {
-            Some(Object::Int(big)) => {
+            Some(ObjRef::Int(big)) => {
                 let tag: u64 = match big.sign() {
                     num_bigint::Sign::Minus => 0x1011,
                     num_bigint::Sign::NoSign => 0x1012,
@@ -417,17 +417,17 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(Object::F64(bits)) => hash_f64_bits(*bits),
-            Some(Object::Str(s)) => hash_bytes(0x1030, s.as_bytes()),
-            Some(Object::Bytes(b)) => hash_bytes(0x1040, b),
-            Some(Object::Array(items)) => {
+            Some(ObjRef::F64(bits)) => hash_f64_bits(bits),
+            Some(ObjRef::Str(s)) => hash_bytes(0x1030, s.as_bytes()),
+            Some(ObjRef::Bytes(b)) => hash_bytes(0x1040, b),
+            Some(ObjRef::Array(items)) => {
                 let mut h = mix64(0x2001_u64 ^ (items.len() as u64));
                 for &item in items {
                     h = mix64(h.wrapping_add(self.bisim_hash_depth(item, depth - 1)));
                 }
                 h
             }
-            Some(Object::FloatArray(items)) => {
+            Some(ObjRef::FloatArray(items)) => {
                 let mut h = mix64(0x2001_u64 ^ (items.len() as u64));
                 for &item in items {
                     let elem_h = if depth <= 1 {
@@ -439,34 +439,33 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(Object::Tuple(items)) => {
+            Some(ObjRef::Tuple(items)) => {
                 let mut h = mix64(0x2002_u64 ^ (items.len() as u64));
                 for &item in items {
                     h = mix64(h.wrapping_add(self.bisim_hash_depth(item, depth - 1)));
                 }
                 h
             }
-            Some(Object::Tag1 { tag, payload }) => {
-                let h = mix64(0x2003_u64 ^ u64::from(*tag) ^ 1);
-                mix64(h.wrapping_add(self.bisim_hash_depth(*payload, depth - 1)))
+            Some(ObjRef::Tag1 { tag, payload }) => {
+                let h = mix64(0x2003_u64 ^ u64::from(tag) ^ 1);
+                mix64(h.wrapping_add(self.bisim_hash_depth(payload, depth - 1)))
             }
-            Some(Object::Tag2 { tag, a, b }) => {
-                let mut h = mix64(0x2003_u64 ^ u64::from(*tag) ^ 2);
-                h = mix64(h.wrapping_add(self.bisim_hash_depth(*a, depth - 1)));
-                mix64(h.wrapping_add(self.bisim_hash_depth(*b, depth - 1)))
+            Some(ObjRef::Tag2 { tag, a, b }) => {
+                let mut h = mix64(0x2003_u64 ^ u64::from(tag) ^ 2);
+                h = mix64(h.wrapping_add(self.bisim_hash_depth(a, depth - 1)));
+                mix64(h.wrapping_add(self.bisim_hash_depth(b, depth - 1)))
             }
-            Some(Object::TagN { tag, values }) => {
-                let mut h = mix64(0x2003_u64 ^ u64::from(*tag) ^ (values.len() as u64));
+            Some(ObjRef::TagN { tag, values }) => {
+                let mut h = mix64(0x2003_u64 ^ u64::from(tag) ^ (values.len() as u64));
                 for &item in values {
                     h = mix64(h.wrapping_add(self.bisim_hash_depth(item, depth - 1)));
                 }
                 h
             }
-            Some(Object::Record { shape, fields }) => {
+            Some(ObjRef::Record { shape, fields }) => {
                 let mut h = mix64(0x2004_u64 ^ (fields.len() as u64));
                 for (idx, &val) in fields.iter().enumerate() {
-                    let fh = if self.record_field_kind(*shape, idx) == crate::gc::FieldKind::RawF64
-                    {
+                    let fh = if self.record_field_kind(shape, idx) == crate::gc::FieldKind::RawF64 {
                         if depth <= 1 {
                             DEPTH_SENTINEL
                         } else {
@@ -479,7 +478,7 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(Object::Map(map)) => {
+            Some(ObjRef::Map(map)) => {
                 // Commutative combination over entries so map equality implies equal hash.
                 let mut acc = 0_u64;
                 for &(_, k, v) in map.entries() {

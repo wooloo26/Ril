@@ -3,7 +3,7 @@ use std::{borrow::Cow, cmp::Ordering};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-use crate::{GcRuntime, Object, Value};
+use crate::{GcRuntime, ObjRef, Value, gc::BoxedObj};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(transparent)]
@@ -48,12 +48,12 @@ pub(crate) enum Integer<'a> {
 }
 
 impl<'a> Integer<'a> {
-    fn from_value(value: Value, object: Option<&'a Object>) -> Option<Self> {
+    fn from_value(value: Value, object: Option<ObjRef<'a>>) -> Option<Self> {
         if let Some(number) = value.small_int() {
             return Some(Self::Small(number));
         }
         match object {
-            Some(Object::Int(number)) => Some(Self::Large(number)),
+            Some(ObjRef::Int(number)) => Some(Self::Large(number)),
             _ => None,
         }
     }
@@ -105,7 +105,10 @@ impl ToPrimitive for Integer<'_> {
 
 impl GcRuntime {
     pub fn int(&mut self, int: BigInt) -> RtInt {
-        RtInt(self.alloc(Object::Int(int)).0)
+        if let Some(value) = int.to_i64().and_then(Value::from_small_int) {
+            return RtInt(value.0);
+        }
+        RtInt(self.alloc_boxed(BoxedObj::Int(int)).0)
     }
 
     pub(crate) fn int_i64(&mut self, number: i64) -> Value {
@@ -124,8 +127,8 @@ impl GcRuntime {
         }
         let objects = (self.object(a), self.object(b));
         let integers = (
-            Integer::from_value(a, objects.0),
-            Integer::from_value(b, objects.1),
+            Integer::from_value(a, objects.0.as_ref().and_then(|_| self.object(a))),
+            Integer::from_value(b, objects.1.as_ref().and_then(|_| self.object(b))),
         );
         match op {
             "<" | "<=" | ">" | ">=" => {
@@ -133,13 +136,13 @@ impl GcRuntime {
                     Some(a.compare(b))
                 } else {
                     match objects {
-                        (Some(Object::F64(a)), Some(Object::F64(b))) => {
-                            f64::from_bits(*a).partial_cmp(&f64::from_bits(*b))
+                        (Some(ObjRef::F64(a)), Some(ObjRef::F64(b))) => {
+                            f64::from_bits(a).partial_cmp(&f64::from_bits(b))
                         }
-                        (Some(Object::Str(a)), Some(Object::Str(b))) => {
+                        (Some(ObjRef::Str(a)), Some(ObjRef::Str(b))) => {
                             Some(a.as_str().cmp(b.as_str()))
                         }
-                        (Some(Object::Bytes(a)), Some(Object::Bytes(b))) => Some(a.cmp(b)),
+                        (Some(ObjRef::Bytes(a)), Some(ObjRef::Bytes(b))) => Some(a.cmp(b)),
                         _ => return Err("invalid comparison operands"),
                     }
                 };
@@ -161,21 +164,21 @@ impl GcRuntime {
             let result = big_arithmetic(op, &a.into_big(), &b.into_big())?;
             return Ok(self.int(result).into());
         }
-        let object = match objects {
-            (Some(Object::F64(a)), Some(Object::F64(b))) => {
-                let (a, b) = (f64::from_bits(*a), f64::from_bits(*b));
-                Object::F64(match op {
+        let bits = match objects {
+            (Some(ObjRef::F64(a)), Some(ObjRef::F64(b))) => {
+                let (a, b) = (f64::from_bits(a), f64::from_bits(b));
+                match op {
                     "+" => (a + b).to_bits(),
                     "-" => (a - b).to_bits(),
                     "*" => (a * b).to_bits(),
                     "/" => (a / b).to_bits(),
                     "%" => (a % b).to_bits(),
                     _ => return Err("invalid floating-point operator"),
-                })
+                }
             }
             _ => return Err("invalid arithmetic operands"),
         };
-        Ok(self.alloc(object))
+        Ok(self.alloc_f64(bits))
     }
 
     pub(crate) fn unary(&mut self, op: &str, value: Value) -> Result<Value, &'static str> {
@@ -186,18 +189,18 @@ impl GcRuntime {
                 .ok_or("logical negation requires bool");
         }
         let object = self.object(value);
-        match (op, Integer::from_value(value, object)) {
+        match (op, Integer::from_value(value, self.object(value))) {
             ("-", Some(Integer::Small(number))) => return Ok(self.int_i64(-number)),
             ("~", Some(Integer::Small(number))) => return Ok(self.int_i64(!number)),
             ("-", Some(Integer::Large(number))) => return Ok(self.int(-number).into()),
             ("~", Some(Integer::Large(number))) => return Ok(self.int(!number).into()),
             _ => {}
         }
-        let object = match (op, object) {
-            ("-", Some(Object::F64(bits))) => Object::F64((-f64::from_bits(*bits)).to_bits()),
+        let bits = match (op, object) {
+            ("-", Some(ObjRef::F64(bits))) => (-f64::from_bits(bits)).to_bits(),
             _ => return Err("invalid unary operand"),
         };
-        Ok(self.alloc(object))
+        Ok(self.alloc_f64(bits))
     }
 }
 

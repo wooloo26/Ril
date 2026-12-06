@@ -2,7 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use num_traits::ToPrimitive;
 
-use crate::{GcRuntime, Object, Value, gc::FieldKind, text};
+use crate::{
+    GcRuntime, ObjRef, Value,
+    gc::{BoxedObj, FieldKind, ObjMut},
+    text,
+};
 
 impl GcRuntime {
     pub fn equal(&self, a: Value, b: Value) -> Result<bool, &'static str> {
@@ -11,18 +15,18 @@ impl GcRuntime {
         }
         // Fast path for non-recursive leaf objects (avoids BTreeSet + Vec allocation).
         match (self.object(a), self.object(b)) {
-            (Some(Object::Str(x)), Some(Object::Str(y))) => return Ok(a == b || x == y),
-            (Some(Object::Bytes(x)), Some(Object::Bytes(y))) => return Ok(a == b || x == y),
-            (Some(Object::F64(x)), Some(Object::F64(y))) => {
-                return Ok(f64::from_bits(*x) == f64::from_bits(*y));
+            (Some(ObjRef::Str(x)), Some(ObjRef::Str(y))) => return Ok(a == b || x == y),
+            (Some(ObjRef::Bytes(x)), Some(ObjRef::Bytes(y))) => return Ok(a == b || x == y),
+            (Some(ObjRef::F64(x)), Some(ObjRef::F64(y))) => {
+                return Ok(f64::from_bits(x) == f64::from_bits(y));
             }
-            (Some(Object::Int(x)), Some(Object::Int(y))) => return Ok(a == b || x == y),
+            (Some(ObjRef::Int(x)), Some(ObjRef::Int(y))) => return Ok(a == b || x == y),
             (
-                Some(Object::Tag1 {
+                Some(ObjRef::Tag1 {
                     tag: tx,
                     payload: px,
                 }),
-                Some(Object::Tag1 {
+                Some(ObjRef::Tag1 {
                     tag: ty,
                     payload: py,
                 }),
@@ -34,30 +38,30 @@ impl GcRuntime {
                     return Ok(px == py);
                 }
             }
-            (Some(Object::FloatArray(x)), Some(Object::FloatArray(y))) => {
+            (Some(ObjRef::FloatArray(x)), Some(ObjRef::FloatArray(y))) => {
                 return Ok(x == y);
             }
-            (Some(Object::FloatArray(x)), Some(Object::Array(y)))
-            | (Some(Object::Array(y)), Some(Object::FloatArray(x))) => {
+            (Some(ObjRef::FloatArray(x)), Some(ObjRef::Array(y)))
+            | (Some(ObjRef::Array(y)), Some(ObjRef::FloatArray(x))) => {
                 if x.len() != y.len() {
                     return Ok(false);
                 }
                 for (&fx, &vy) in x.iter().zip(y.iter()) {
-                    let Some(Object::F64(bits)) = self.object(vy) else {
+                    let Some(ObjRef::F64(bits)) = self.object(vy) else {
                         return Ok(false);
                     };
-                    if fx != f64::from_bits(*bits) {
+                    if fx != f64::from_bits(bits) {
                         return Ok(false);
                     }
                 }
                 return Ok(true);
             }
-            (Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. }), _)
-            | (_, Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. })) => {
+            (Some(ObjRef::Closure { .. } | ObjRef::Continuation(_) | ObjRef::Draft { .. }), _)
+            | (_, Some(ObjRef::Closure { .. } | ObjRef::Continuation(_) | ObjRef::Draft { .. })) => {
                 return Err("object does not support equality");
             }
             (Some(obj_a), Some(obj_b))
-                if std::mem::discriminant(obj_a) != std::mem::discriminant(obj_b) =>
+                if std::mem::discriminant(&obj_a) != std::mem::discriminant(&obj_b) =>
             {
                 return Ok(false);
             }
@@ -84,64 +88,64 @@ impl GcRuntime {
                 continue;
             }
             match (self.object(a), self.object(b)) {
-                (Some(Object::Int(a)), Some(Object::Int(b))) if a == b => {}
-                (Some(Object::F64(a)), Some(Object::F64(b)))
-                    if f64::from_bits(*a) == f64::from_bits(*b) => {}
-                (Some(Object::Str(a)), Some(Object::Str(b))) if a == b => {}
-                (Some(Object::Bytes(a)), Some(Object::Bytes(b))) if a == b => {}
-                (Some(Object::FloatArray(a)), Some(Object::FloatArray(b))) if a == b => {}
-                (Some(Object::FloatArray(x)), Some(Object::Array(y)))
-                | (Some(Object::Array(y)), Some(Object::FloatArray(x)))
+                (Some(ObjRef::Int(a)), Some(ObjRef::Int(b))) if a == b => {}
+                (Some(ObjRef::F64(a)), Some(ObjRef::F64(b)))
+                    if f64::from_bits(a) == f64::from_bits(b) => {}
+                (Some(ObjRef::Str(a)), Some(ObjRef::Str(b))) if a == b => {}
+                (Some(ObjRef::Bytes(a)), Some(ObjRef::Bytes(b))) if a == b => {}
+                (Some(ObjRef::FloatArray(a)), Some(ObjRef::FloatArray(b))) if a == b => {}
+                (Some(ObjRef::FloatArray(x)), Some(ObjRef::Array(y)))
+                | (Some(ObjRef::Array(y)), Some(ObjRef::FloatArray(x)))
                     if x.len() == y.len() =>
                 {
                     for (&fx, &vy) in x.iter().zip(y.iter()) {
-                        let Some(Object::F64(bits)) = self.object(vy) else {
+                        let Some(ObjRef::F64(bits)) = self.object(vy) else {
                             return Ok(false);
                         };
-                        if fx != f64::from_bits(*bits) {
+                        if fx != f64::from_bits(bits) {
                             return Ok(false);
                         }
                     }
                 }
-                (Some(Object::Array(a)), Some(Object::Array(b)))
-                | (Some(Object::Tuple(a)), Some(Object::Tuple(b)))
+                (Some(ObjRef::Array(a)), Some(ObjRef::Array(b)))
+                | (Some(ObjRef::Tuple(a)), Some(ObjRef::Tuple(b)))
                     if a.len() == b.len() =>
                 {
                     pending.extend(a.iter().copied().zip(b.iter().copied()));
                 }
                 (
-                    Some(Object::Tag1 {
+                    Some(ObjRef::Tag1 {
                         tag: ta,
                         payload: pa,
                     }),
-                    Some(Object::Tag1 {
+                    Some(ObjRef::Tag1 {
                         tag: tb,
                         payload: pb,
                     }),
                 ) if ta == tb => {
-                    pending.push((*pa, *pb));
+                    pending.push((pa, pb));
                 }
                 (
-                    Some(Object::Tag2 {
+                    Some(ObjRef::Tag2 {
                         tag: ta,
                         a: a0,
                         b: a1,
                     }),
-                    Some(Object::Tag2 {
+                    Some(ObjRef::Tag2 {
                         tag: tb,
                         a: b0,
                         b: b1,
                     }),
                 ) if ta == tb => {
-                    pending.push((*a0, *b0));
-                    pending.push((*a1, *b1));
+                    pending.push((a0, b0));
+                    pending.push((a1, b1));
                 }
                 (
-                    Some(Object::TagN {
+                    Some(ObjRef::TagN {
                         tag: ta,
                         values: aa,
                     }),
-                    Some(Object::TagN {
+                    Some(ObjRef::TagN {
                         tag: tb,
                         values: bb,
                     }),
@@ -149,22 +153,21 @@ impl GcRuntime {
                     pending.extend(aa.iter().copied().zip(bb.iter().copied()));
                 }
                 (
-                    Some(Object::Record {
+                    Some(ObjRef::Record {
                         shape: sa,
                         fields: fa,
                     }),
-                    Some(Object::Record {
+                    Some(ObjRef::Record {
                         shape: sb,
                         fields: fb,
                     }),
                 ) if fa.len() == fb.len()
-                    && (*sa == *sb
-                        || self.record_shape_names(*sa) == self.record_shape_names(*sb)) =>
+                    && (sa == sb || self.record_shape_names(sa) == self.record_shape_names(sb)) =>
                 {
                     for (idx, (&va, &vb)) in fa.iter().zip(fb.iter()).enumerate() {
                         match (
-                            self.record_field_kind(*sa, idx),
-                            self.record_field_kind(*sb, idx),
+                            self.record_field_kind(sa, idx),
+                            self.record_field_kind(sb, idx),
                         ) {
                             (FieldKind::RawF64, FieldKind::RawF64) => {
                                 if f64::from_bits(va.0) != f64::from_bits(vb.0) {
@@ -172,18 +175,18 @@ impl GcRuntime {
                                 }
                             }
                             (FieldKind::RawF64, FieldKind::GcValue) => {
-                                let Some(Object::F64(bits)) = self.object(vb) else {
+                                let Some(ObjRef::F64(bits)) = self.object(vb) else {
                                     return Ok(false);
                                 };
-                                if f64::from_bits(va.0) != f64::from_bits(*bits) {
+                                if f64::from_bits(va.0) != f64::from_bits(bits) {
                                     return Ok(false);
                                 }
                             }
                             (FieldKind::GcValue, FieldKind::RawF64) => {
-                                let Some(Object::F64(bits)) = self.object(va) else {
+                                let Some(ObjRef::F64(bits)) = self.object(va) else {
                                     return Ok(false);
                                 };
-                                if f64::from_bits(*bits) != f64::from_bits(vb.0) {
+                                if f64::from_bits(bits) != f64::from_bits(vb.0) {
                                     return Ok(false);
                                 }
                             }
@@ -193,7 +196,7 @@ impl GcRuntime {
                         }
                     }
                 }
-                (Some(Object::Map(a)), Some(Object::Map(b))) if a.len() == b.len() => {
+                (Some(ObjRef::Map(a)), Some(ObjRef::Map(b))) if a.len() == b.len() => {
                     for &(hash, key, value) in a.entries() {
                         let mut found = false;
                         for cand_idx in b.indices_with_hash(hash) {
@@ -215,12 +218,12 @@ impl GcRuntime {
                     }
                 }
                 (
-                    Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. }),
+                    Some(ObjRef::Closure { .. } | ObjRef::Continuation(_) | ObjRef::Draft { .. }),
                     _,
                 )
                 | (
                     _,
-                    Some(Object::Closure { .. } | Object::Continuation(_) | Object::Draft { .. }),
+                    Some(ObjRef::Closure { .. } | ObjRef::Continuation(_) | ObjRef::Draft { .. }),
                 ) => {
                     return Err("object does not support equality");
                 }
@@ -233,7 +236,7 @@ impl GcRuntime {
     pub fn clone_graph(&mut self, root: Value) -> Result<Value, &'static str> {
         if matches!(
             self.object(root),
-            Some(Object::Closure { .. } | Object::Continuation(_))
+            Some(ObjRef::Closure { .. } | ObjRef::Continuation(_))
         ) {
             return Err("object cannot be cloned");
         }
@@ -255,33 +258,68 @@ impl GcRuntime {
         let mut pending = Vec::new();
         let root = self.queue_copy(root, copied, &mut pending)?;
         while let Some((source, target)) = pending.pop() {
-            let original = self
-                .object(source)
-                .cloned()
-                .ok_or("invalid object identity")?;
-            let mut copy = |value| self.queue_copy(value, copied, &mut pending);
-            let result = match original {
-                Object::Array(values) => {
-                    Object::Array(values.into_iter().map(copy).collect::<Result<_, _>>()?)
+            enum PendingKind {
+                Array(Vec<Value>),
+                Tuple(Vec<Value>),
+                Tag1(Value),
+                Tag2(Value, Value),
+                TagN(Vec<Value>),
+                Record(u32, Vec<Value>),
+                Map(Vec<(u64, Value, Value)>),
+            }
+            let kind = match self.object(source).ok_or("invalid object identity")? {
+                ObjRef::Array(v) => PendingKind::Array(v.to_vec()),
+                ObjRef::Tuple(v) => PendingKind::Tuple(v.to_vec()),
+                ObjRef::Tag1 { payload, .. } => PendingKind::Tag1(payload),
+                ObjRef::Tag2 { a, b, .. } => PendingKind::Tag2(a, b),
+                ObjRef::TagN { values, .. } => PendingKind::TagN(values.to_vec()),
+                ObjRef::Record { shape, fields } => PendingKind::Record(shape, fields.to_vec()),
+                ObjRef::Map(map) => PendingKind::Map(map.entries().to_vec()),
+                _ => return Err("object cannot be cloned"),
+            };
+            match kind {
+                PendingKind::Array(values) => {
+                    let cloned: Vec<Value> = values
+                        .into_iter()
+                        .map(|v| self.queue_copy(v, copied, &mut pending))
+                        .collect::<Result<_, _>>()?;
+                    if let Some(ObjMut::Array(arr)) = self.object_mut(target) {
+                        arr.as_mut_slice().copy_from_slice(&cloned);
+                    }
                 }
-                Object::FloatArray(values) => Object::FloatArray(values),
-                Object::Tuple(values) => {
-                    Object::Tuple(values.into_iter().map(copy).collect::<Result<_, _>>()?)
+                PendingKind::Tuple(values) => {
+                    let cloned: Vec<Value> = values
+                        .into_iter()
+                        .map(|v| self.queue_copy(v, copied, &mut pending))
+                        .collect::<Result<_, _>>()?;
+                    if let Some(ObjMut::Tuple(dst)) = self.object_mut(target) {
+                        *dst = cloned;
+                    }
                 }
-                Object::Tag1 { tag, payload } => Object::Tag1 {
-                    tag,
-                    payload: copy(payload)?,
-                },
-                Object::Tag2 { tag, a, b } => Object::Tag2 {
-                    tag,
-                    a: copy(a)?,
-                    b: copy(b)?,
-                },
-                Object::TagN { tag, values } => Object::TagN {
-                    tag,
-                    values: values.into_iter().map(copy).collect::<Result<_, _>>()?,
-                },
-                Object::Record { shape, fields } => {
+                PendingKind::Tag1(payload) => {
+                    let p = self.queue_copy(payload, copied, &mut pending)?;
+                    if let Some(ObjMut::Tag1 { payload: dst }) = self.object_mut(target) {
+                        *dst = p;
+                    }
+                }
+                PendingKind::Tag2(a, b) => {
+                    let ca = self.queue_copy(a, copied, &mut pending)?;
+                    let cb = self.queue_copy(b, copied, &mut pending)?;
+                    if let Some(ObjMut::Tag2 { a: da, b: db }) = self.object_mut(target) {
+                        *da = ca;
+                        *db = cb;
+                    }
+                }
+                PendingKind::TagN(values) => {
+                    let cloned: Vec<Value> = values
+                        .into_iter()
+                        .map(|v| self.queue_copy(v, copied, &mut pending))
+                        .collect::<Result<_, _>>()?;
+                    if let Some(ObjMut::TagN { values: dst }) = self.object_mut(target) {
+                        *dst = cloned;
+                    }
+                }
+                PendingKind::Record(shape, fields) => {
                     let mut cloned = Vec::with_capacity(fields.len());
                     for (idx, value) in fields.into_iter().enumerate() {
                         if self.record_field_kind(shape, idx) == FieldKind::RawF64 {
@@ -290,23 +328,22 @@ impl GcRuntime {
                             cloned.push(self.queue_copy(value, copied, &mut pending)?);
                         }
                     }
-                    Object::Record {
-                        shape,
-                        fields: cloned.into_boxed_slice(),
+                    if let Some(ObjMut::Record { fields: dst }) = self.object_mut(target) {
+                        dst.copy_from_slice(&cloned);
                     }
                 }
-                Object::Map(map) => {
+                PendingKind::Map(entries) => {
                     let mut cloned = crate::RtMap::new();
-                    for &(hash, key, value) in map.entries() {
-                        let k = copy(key)?;
-                        let v = copy(value)?;
+                    for (hash, key, value) in entries {
+                        let k = self.queue_copy(key, copied, &mut pending)?;
+                        let v = self.queue_copy(value, copied, &mut pending)?;
                         cloned.push_new(hash, k, v);
                     }
-                    Object::Map(cloned)
+                    if let Some(ObjMut::Map(dst)) = self.object_mut(target) {
+                        *dst = cloned;
+                    }
                 }
-                _ => return Err("object cannot be cloned"),
-            };
-            *self.object_mut(target).ok_or("missing pinned graph copy")? = result;
+            }
         }
         Ok(root)
     }
@@ -323,29 +360,54 @@ impl GcRuntime {
         if let Some(&copy) = copied.get(&value) {
             return Ok(copy);
         }
-        match self.object(value).ok_or("invalid object identity")? {
-            Object::Int(_) | Object::F64(_) | Object::Str(_) | Object::Bytes(_) => Ok(value),
-            // A contained callable is a value with its original immutable
-            // environment and lexical dispatch evidence. Sema checks that
-            // it retains no live capture or stateful handler.
-            Object::Closure { .. } => Ok(value),
-            Object::Array(_)
-            | Object::FloatArray(_)
-            | Object::Tuple(_)
-            | Object::Tag1 { .. }
-            | Object::Tag2 { .. }
-            | Object::TagN { .. }
-            | Object::Record { .. }
-            | Object::Map(_) => {
-                // Pin unfinished copies until every incoming edge has been rebuilt.
-                let copy = self.alloc(Object::Array(Vec::new()));
+        enum Shell {
+            Reuse,
+            FloatArray(Vec<f64>),
+            Array(usize),
+            Tuple(usize),
+            Tag1(u32),
+            Tag2(u32),
+            TagN(u32, usize),
+            Record(u32, usize),
+            Map,
+        }
+        let shell = match self.object(value).ok_or("invalid object identity")? {
+            ObjRef::Int(_) | ObjRef::F64(_) | ObjRef::Str(_) | ObjRef::Bytes(_) => Shell::Reuse,
+            // A contained callable is a value with its original immutable environment.
+            ObjRef::Closure { .. } => Shell::Reuse,
+            ObjRef::FloatArray(items) => Shell::FloatArray(items.to_vec()),
+            ObjRef::Array(items) => Shell::Array(items.len()),
+            ObjRef::Tuple(items) => Shell::Tuple(items.len()),
+            ObjRef::Tag1 { tag, .. } => Shell::Tag1(tag),
+            ObjRef::Tag2 { tag, .. } => Shell::Tag2(tag),
+            ObjRef::TagN { tag, values } => Shell::TagN(tag, values.len()),
+            ObjRef::Record { shape, fields } => Shell::Record(shape, fields.len()),
+            ObjRef::Map(_) => Shell::Map,
+            _ => return Err("object cannot be cloned"),
+        };
+        let copy = match shell {
+            Shell::Reuse => return Ok(value),
+            Shell::FloatArray(items) => {
+                let copy = self.alloc_float_array(items);
                 self.pin(copy);
                 copied.insert(value, copy);
-                pending.push((value, copy));
-                Ok(copy)
+                return Ok(copy);
             }
-            _ => Err("object cannot be cloned"),
-        }
+            Shell::Array(len) => self.alloc_array(vec![Value::UNIT; len]),
+            Shell::Tuple(len) => self.alloc_boxed(BoxedObj::Tuple(Vec::with_capacity(len))),
+            Shell::Tag1(tag) => self.alloc_tag1(tag, Value::UNIT),
+            Shell::Tag2(tag) => self.alloc_tag2(tag, Value::UNIT, Value::UNIT),
+            Shell::TagN(tag, len) => self.alloc_boxed(BoxedObj::TagN {
+                tag,
+                values: Vec::with_capacity(len),
+            }),
+            Shell::Record(shape, len) => self.alloc_record_zeroed(shape, len),
+            Shell::Map => self.alloc_boxed(BoxedObj::Map(crate::RtMap::new())),
+        };
+        self.pin(copy);
+        copied.insert(value, copy);
+        pending.push((value, copy));
+        Ok(copy)
     }
 
     pub fn inspect(&self, value: Value) -> String {
@@ -353,7 +415,7 @@ impl GcRuntime {
     }
 
     pub(crate) fn inspect_typed(&self, value: Value, plan: Value) -> String {
-        let Some(Object::Array(nodes)) = self.object(plan) else {
+        let Some(ObjRef::Array(nodes)) = self.object(plan) else {
             return self.inspect(value);
         };
         let root = nodes.get(1).copied().unwrap_or(Value::UNIT);
@@ -370,7 +432,7 @@ impl GcRuntime {
     ) -> String {
         let descriptor_handle = descriptor;
         let descriptor = self.object(descriptor_handle);
-        if let Some(Object::Str(text)) = descriptor {
+        if let Some(ObjRef::Str(text)) = descriptor {
             return text.as_str().to_owned();
         }
         if depth > 96 {
@@ -391,12 +453,12 @@ impl GcRuntime {
             self.inspect_from(value, nodes, next, active, depth + 1)
         };
         let index_at = |index| match descriptor {
-            Some(Object::Tuple(ids)) => ids.get(index).copied(),
+            Some(ObjRef::Tuple(ids)) => ids.get(index).copied(),
             _ => None,
         };
         let field = |name: &str| match descriptor {
-            Some(Object::Record { shape, fields }) => self
-                .record_field_index(*shape, name)
+            Some(ObjRef::Record { shape, fields }) => self
+                .record_field_index(shape, name)
                 .and_then(|idx| fields.get(idx).copied()),
             _ => None,
         };
@@ -406,14 +468,14 @@ impl GcRuntime {
             Value::FALSE => "false".into(),
             _ if let Some(tag_id) = value.unit_tag_id() => self.tag_name(tag_id).to_owned(),
             _ => match self.object(value) {
-                Some(Object::Int(i)) => i.to_string(),
-                Some(Object::F64(f)) => format!("{:?}", f64::from_bits(*f)),
-                Some(Object::Str(value)) => text::inspect_string(value),
-                Some(Object::Closure { .. }) => "<fn>".into(),
-                Some(Object::Continuation(_)) => "<ctl>".into(),
-                Some(Object::Draft { .. }) => "<Derived>".into(),
-                Some(Object::Bytes(bytes)) => text::inspect_bytes(bytes),
-                Some(Object::FloatArray(items)) => format!(
+                Some(ObjRef::Int(i)) => i.to_string(),
+                Some(ObjRef::F64(f)) => format!("{:?}", f64::from_bits(f)),
+                Some(ObjRef::Str(value)) => text::inspect_string(value),
+                Some(ObjRef::Closure { .. }) => "<fn>".into(),
+                Some(ObjRef::Continuation(_)) => "<ctl>".into(),
+                Some(ObjRef::Draft { .. }) => "<Derived>".into(),
+                Some(ObjRef::Bytes(bytes)) => text::inspect_bytes(bytes),
+                Some(ObjRef::FloatArray(items)) => format!(
                     "[{}]",
                     items
                         .iter()
@@ -421,7 +483,7 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(Object::Array(items)) => {
+                Some(ObjRef::Array(items)) => {
                     let index = self.integer(descriptor_handle).map(|_| descriptor_handle);
                     format!(
                         "[{}]",
@@ -432,7 +494,7 @@ impl GcRuntime {
                             .join(", ")
                     )
                 }
-                Some(Object::Tuple(items)) => format!(
+                Some(ObjRef::Tuple(items)) => format!(
                     "({})",
                     items
                         .iter()
@@ -441,15 +503,15 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(Object::Record { shape, fields }) => format!(
+                Some(ObjRef::Record { shape, fields }) => format!(
                     ".{{ {} }}",
-                    self.record_shape_names(*shape)
+                    self.record_shape_names(shape)
                         .iter()
                         .zip(fields.iter())
                         .enumerate()
                         .map(|(idx, (name, &value))| {
                             let rendered =
-                                if self.record_field_kind(*shape, idx) == FieldKind::RawF64 {
+                                if self.record_field_kind(shape, idx) == FieldKind::RawF64 {
                                     format!("{:?}", f64::from_bits(value.0))
                                 } else {
                                     render(value, field(name))
@@ -459,13 +521,13 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(Object::Map(map))
-                    if let Some(Object::Tag1 {
+                Some(ObjRef::Map(map))
+                    if let Some(ObjRef::Tag1 {
                         tag: crate::gc::TAG_SET,
                         payload,
                     }) = descriptor =>
                 {
-                    let elem_desc = Some(*payload);
+                    let elem_desc = Some(payload);
                     format!(
                         "Set([{}])",
                         map.entries()
@@ -475,7 +537,7 @@ impl GcRuntime {
                             .join(", ")
                     )
                 }
-                Some(Object::Map(map)) => format!(
+                Some(ObjRef::Map(map)) => format!(
                     "[{}]",
                     map.entries()
                         .iter()
@@ -487,33 +549,31 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(Object::Tag1 { tag, payload }) => {
-                    let name = self.tag_name(*tag);
+                Some(ObjRef::Tag1 { tag, payload }) => {
+                    let name = self.tag_name(tag);
                     let ids = match field(name).and_then(|child| self.object(child)) {
-                        Some(Object::Tuple(ids)) => ids.as_slice(),
+                        Some(ObjRef::Tuple(ids)) => ids,
                         _ => &[],
                     };
-                    format!("{name}({})", render(*payload, ids.first().copied()))
+                    format!("{name}({})", render(payload, ids.first().copied()))
                 }
-                Some(Object::Tag2 { tag, a, b }) => {
-                    let name = self.tag_name(*tag);
+                Some(ObjRef::Tag2 { tag, a, b }) => {
+                    let name = self.tag_name(tag);
                     let ids = match field(name).and_then(|child| self.object(child)) {
-                        Some(Object::Tuple(ids)) => ids.as_slice(),
+                        Some(ObjRef::Tuple(ids)) => ids,
                         _ => &[],
                     };
                     format!(
                         "{name}({}, {})",
-                        render(*a, ids.first().copied()),
-                        render(*b, ids.get(1).copied())
+                        render(a, ids.first().copied()),
+                        render(b, ids.get(1).copied())
                     )
                 }
-                Some(Object::TagN { tag, values }) if values.is_empty() => {
-                    self.tag_name(*tag).to_owned()
-                }
-                Some(Object::TagN { tag, values }) => {
-                    let name = self.tag_name(*tag);
+                Some(ObjRef::TagN { tag, values: [] }) => self.tag_name(tag).to_owned(),
+                Some(ObjRef::TagN { tag, values }) => {
+                    let name = self.tag_name(tag);
                     let ids = match field(name).and_then(|child| self.object(child)) {
-                        Some(Object::Tuple(ids)) => ids.as_slice(),
+                        Some(ObjRef::Tuple(ids)) => ids,
                         _ => &[],
                     };
                     format!(

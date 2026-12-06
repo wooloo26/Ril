@@ -7,7 +7,12 @@ use std::io::Write as _;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive as _, ToPrimitive as _};
 
-use crate::{Object, RtMap, RtStr, Runtime, Value, draft::DraftSlot, gc::FieldKind, text};
+use crate::{
+    ObjRef, Object, RtMap, RtStr, Runtime, Value,
+    draft::DraftSlot,
+    gc::{FieldKind, ObjMut},
+    text,
+};
 
 macro_rules! runtime_functions {
     ($(fn $name:ident($ctx:ident $(, $arg:ident: $ty:ty)*) $(-> $ret:ty)? $body:block)*) => {
@@ -44,7 +49,7 @@ unsafe fn raw_bytes<'a>(data: *const u8, length: usize) -> &'a [u8] {
 
 fn borrow_str(rt: &Runtime, value: Value) -> Option<&str> {
     match rt.gc.object(value) {
-        Some(Object::Str(s)) => Some(s.as_str()),
+        Some(ObjRef::Str(s)) => Some(s.as_str()),
         _ => None,
     }
 }
@@ -67,10 +72,10 @@ runtime_functions! {
         if let Some(num) = BigInt::parse_bytes(data, 10) { rt.gc.int(num).into() }
         else { rt.raise("invalid native integer literal"); Value::UNIT }
     }
-    fn lrt_f64_literal(rt, bits: u64) -> Value { rt.gc.alloc(Object::F64(bits)) }
+    fn lrt_f64_literal(rt, bits: u64) -> Value { rt.gc.alloc_f64(bits) }
     fn lrt_f64_unbox(rt, value: Value) -> f64 {
         match rt.gc.object(value) {
-            Some(Object::F64(bits)) => f64::from_bits(*bits),
+            Some(ObjRef::F64(bits)) => f64::from_bits(bits),
             _ => {
                 rt.raise("expected f64");
                 0.0
@@ -185,7 +190,7 @@ runtime_functions! {
                     f64::INFINITY
                 }
             });
-            rt.gc.alloc(Object::F64(f.to_bits()))
+            rt.gc.alloc_f64(f.to_bits())
         } else {
             rt.raise("expected int");
             Value::UNIT
@@ -194,7 +199,7 @@ runtime_functions! {
     fn lrt_trunc(rt, value: Value) -> Value { float_to_int(rt, value) }
     fn lrt_parse_f64(rt, value: Value) -> Value {
         let parsed = match rt.gc.object(value) {
-            Some(Object::Str(text)) => {
+            Some(ObjRef::Str(text)) => {
                 let s = text.as_str();
                 (!s.is_empty() && !s.as_bytes().iter().any(u8::is_ascii_whitespace))
                     .then(|| s.parse::<f64>().ok().filter(|v| v.is_finite()))
@@ -202,7 +207,7 @@ runtime_functions! {
             }
             _ => return rt.checked(Err("Numeric::parse_f64 requires str")),
         };
-        let item = parsed.map(|v| rt.gc.alloc(Object::F64(v.to_bits())));
+        let item = parsed.map(|v| rt.gc.alloc_f64(v.to_bits()));
         text::option(&mut rt.gc, item)
     }
     fn lrt_math_floor(rt, value: Value) -> Value { math_unary(rt, value, f64::floor) }
@@ -228,13 +233,17 @@ runtime_functions! {
         rt.gc.alloc(Object::Str(RtStr::new(message)))
     }
     fn lrt_len(rt, value: Value) -> Value {
-        let value = rt.gc.draft_read(value).unwrap_or(value);
+        let value = if rt.gc.has_drafts == 0 {
+            value
+        } else {
+            rt.gc.draft_read(value).unwrap_or(value)
+        };
         let len = match rt.gc.object(value) {
-            Some(Object::Str(s)) => s.scalar_len(),
-            Some(Object::Bytes(bytes)) => bytes.len(),
-            Some(Object::Array(items) | Object::Tuple(items)) => items.len(),
-            Some(Object::FloatArray(items)) => items.len(),
-            Some(Object::Map(map)) => map.len(),
+            Some(ObjRef::Str(s)) => s.scalar_len(),
+            Some(ObjRef::Bytes(bytes)) => bytes.len(),
+            Some(ObjRef::Array(items) | ObjRef::Tuple(items)) => items.len(),
+            Some(ObjRef::FloatArray(items)) => items.len(),
+            Some(ObjRef::Map(map)) => map.len(),
             _ => { rt.raise("len requires a collection, bytes, or str"); return Value::UNIT; }
         };
         match i64::try_from(len) {
@@ -251,7 +260,7 @@ runtime_functions! {
         rt.gc.alloc(Object::Str(RtStr::new(text)))
     }
     fn lrt_text(rt, value: Value) -> Value {
-        if matches!(rt.gc.object(value), Some(Object::Str(_))) { value }
+        if matches!(rt.gc.object(value), Some(ObjRef::Str(_))) { value }
         else { let text = rt.gc.inspect(value); rt.gc.alloc(Object::Str(RtStr::new(text))) }
     }
     fn lrt_concat(rt, left: Value, right: Value) -> Value {
@@ -270,14 +279,14 @@ runtime_functions! {
         }
     }
     fn lrt_concat_many(rt, parts: Value) -> Value {
-        let Some(Object::Array(items)) = rt.gc.object(parts) else {
+        let Some(ObjRef::Array(items)) = rt.gc.object(parts) else {
             rt.raise("lrt_concat_many requires an array");
             return Value::UNIT;
         };
         let mut total_len = 0usize;
         for &item in items {
             match rt.gc.object(item) {
-                Some(Object::Str(s)) => total_len = total_len.saturating_add(s.len()),
+                Some(ObjRef::Str(s)) => total_len = total_len.saturating_add(s.len()),
                 _ => {
                     rt.raise("expected str");
                     return Value::UNIT;
@@ -286,7 +295,7 @@ runtime_functions! {
         }
         let mut out = String::with_capacity(total_len);
         for &item in items {
-            if let Some(Object::Str(s)) = rt.gc.object(item) {
+            if let Some(ObjRef::Str(s)) = rt.gc.object(item) {
                 out.push_str(s);
             }
         }
@@ -315,7 +324,7 @@ runtime_functions! {
     }
     fn lrt_str_scalars(rt, value: Value) -> Value {
         let codes: Vec<i64> = match rt.gc.object(value) {
-            Some(Object::Str(text)) => text
+            Some(ObjRef::Str(text)) => text
                 .as_str()
                 .chars()
                 .map(|scalar| i64::from(u32::from(scalar)))
@@ -323,7 +332,7 @@ runtime_functions! {
             _ => return rt.checked(Err("String::scalars requires str")),
         };
         let items: Vec<Value> = codes.into_iter().map(|code| rt.gc.int_i64(code)).collect();
-        rt.gc.alloc(Object::Array(items))
+        rt.gc.alloc_array(items)
     }
     fn lrt_str_from_scalars(rt, values: Value) -> Value {
         let result = text::scalars(&rt.gc, values).map(|text| rt.gc.alloc(Object::Str(RtStr::new(text))));
@@ -336,7 +345,7 @@ runtime_functions! {
     }
     fn lrt_encode_utf8(rt, value: Value) -> Value {
         match rt.gc.object(value) {
-            Some(Object::Str(text)) => {
+            Some(ObjRef::Str(text)) => {
                 rt.gc
                     .alloc(Object::Bytes(std::borrow::Cow::Owned(text.as_bytes().to_vec())))
             }
@@ -345,7 +354,7 @@ runtime_functions! {
     }
     fn lrt_decode_utf8(rt, value: Value) -> Value {
         let result = match rt.gc.object(value) {
-            Some(Object::Bytes(bytes)) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+            Some(ObjRef::Bytes(bytes)) => std::str::from_utf8(bytes).ok().map(str::to_owned),
             _ => return rt.checked(Err("String::decode_utf8 requires bytes")),
         };
         let item = result.map(|text| rt.gc.alloc(Object::Str(RtStr::new(text))));
@@ -372,9 +381,9 @@ runtime_functions! {
             rt.gc.register_record_shape(shape_id, names, kinds);
         }
     }
-    fn lrt_array(rt) -> Value { rt.gc.alloc(Object::Array(Vec::new())) }
+    fn lrt_array(rt) -> Value { rt.gc.alloc_array(Vec::new()) }
     fn lrt_array_get(rt, target: Value, key: Value) -> Value {
-        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
             rt.gc.draft_read(target).unwrap_or(target)
         } else {
@@ -389,7 +398,7 @@ runtime_functions! {
             return Value::UNIT;
         };
         let value = match rt.gc.object(target) {
-            Some(Object::Array(values)) => match values.get(idx) {
+            Some(ObjRef::Array(values)) => match values.get(idx) {
                 Some(&v) => v,
                 None => {
                     rt.raise("index out of bounds");
@@ -408,7 +417,7 @@ runtime_functions! {
         rt.checked(child.ok_or("index out of bounds"))
     }
     fn lrt_array_set(rt, target: Value, key: Value, value: Value) -> Value {
-        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
             rt.gc.draft_read(target).unwrap_or(target)
         } else {
@@ -431,8 +440,8 @@ runtime_functions! {
             return Value::UNIT;
         };
         match rt.gc.object_mut(target) {
-            Some(Object::Array(values)) => {
-                if let Some(slot) = values.get_mut(idx) {
+            Some(ObjMut::Array(values)) => {
+                if let Some(slot) = values.as_mut_slice().get_mut(idx) {
                     *slot = value;
                 } else {
                     rt.raise("index out of bounds");
@@ -442,18 +451,18 @@ runtime_functions! {
         }
         Value::UNIT
     }
-    fn lrt_f64_array(rt) -> Value { rt.gc.alloc(Object::FloatArray(Vec::new())) }
+    fn lrt_f64_array(rt) -> Value { rt.gc.alloc_float_array(Vec::new()) }
     fn lrt_f64_array_push(rt, target: Value, val: f64) -> Value {
-        let target = if rt.gc.draft_nodes.is_empty() {
+        let target = if rt.gc.has_drafts == 0 {
             target
         } else {
             rt.gc.draft_read(target).unwrap_or(target)
         };
         match rt.gc.object_mut(target) {
-            Some(Object::FloatArray(values)) => values.push(val),
-            Some(Object::Array(_)) => {
-                let boxed = rt.gc.alloc(Object::F64(val.to_bits()));
-                if let Some(Object::Array(values)) = rt.gc.object_mut(target) {
+            Some(ObjMut::FloatArray(values)) => values.push(val),
+            Some(ObjMut::Array(_)) => {
+                let boxed = rt.gc.alloc_f64(val.to_bits());
+                if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
                     values.push(boxed);
                 }
             }
@@ -462,7 +471,7 @@ runtime_functions! {
         Value::UNIT
     }
     fn lrt_f64_array_get(rt, target: Value, key: Value) -> f64 {
-        let target = if rt.gc.draft_nodes.is_empty() {
+        let target = if rt.gc.has_drafts == 0 {
             target
         } else {
             rt.gc.draft_read(target).unwrap_or(target)
@@ -476,18 +485,18 @@ runtime_functions! {
             return 0.0;
         };
         match rt.gc.object(target) {
-            Some(Object::FloatArray(values)) => {
+            Some(ObjRef::FloatArray(values)) => {
                 if let Some(&val) = values.get(idx) {
                     return val;
                 }
                 rt.raise("index out of bounds");
                 0.0
             }
-            Some(Object::Array(values)) => {
+            Some(ObjRef::Array(values)) => {
                 if let Some(&val) = values.get(idx)
-                    && let Some(Object::F64(bits)) = rt.gc.object(val)
+                    && let Some(ObjRef::F64(bits)) = rt.gc.object(val)
                 {
-                    return f64::from_bits(*bits);
+                    return f64::from_bits(bits);
                 }
                 rt.raise("index out of bounds");
                 0.0
@@ -499,7 +508,7 @@ runtime_functions! {
         }
     }
     fn lrt_f64_array_set(rt, target: Value, key: Value, val: f64) -> Value {
-        let target = if rt.gc.draft_nodes.is_empty() {
+        let target = if rt.gc.has_drafts == 0 {
             target
         } else {
             rt.gc.draft_read(target).unwrap_or(target)
@@ -513,17 +522,17 @@ runtime_functions! {
             return Value::UNIT;
         };
         match rt.gc.object_mut(target) {
-            Some(Object::FloatArray(values)) => {
-                if let Some(slot) = values.get_mut(idx) {
+            Some(ObjMut::FloatArray(values)) => {
+                if let Some(slot) = values.as_mut_slice().get_mut(idx) {
                     *slot = val;
                 } else {
                     rt.raise("index out of bounds");
                 }
             }
-            Some(Object::Array(_)) => {
-                let boxed = rt.gc.alloc(Object::F64(val.to_bits()));
-                if let Some(Object::Array(values)) = rt.gc.object_mut(target) {
-                    if let Some(slot) = values.get_mut(idx) {
+            Some(ObjMut::Array(_)) => {
+                let boxed = rt.gc.alloc_f64(val.to_bits());
+                if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
+                    if let Some(slot) = values.as_mut_slice().get_mut(idx) {
                         *slot = boxed;
                     } else {
                         rt.raise("index out of bounds");
@@ -536,12 +545,12 @@ runtime_functions! {
     }
     fn lrt_record_get_f64(rt, target: Value, idx: u64) -> f64 {
         let idx = usize::try_from(idx).unwrap_or(usize::MAX);
-        let target = if rt.gc.draft_nodes.is_empty() {
+        let target = if rt.gc.has_drafts == 0 {
             target
         } else {
             rt.gc.draft_read(target).unwrap_or(target)
         };
-        let Some(Object::Record { shape, fields }) = rt.gc.object(target) else {
+        let Some(ObjRef::Record { shape, fields }) = rt.gc.object(target) else {
             rt.raise("expected record");
             return 0.0;
         };
@@ -549,10 +558,10 @@ runtime_functions! {
             rt.raise("record field index out of bounds");
             return 0.0;
         };
-        if rt.gc.record_field_kind(*shape, idx) == FieldKind::RawF64 {
+        if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
             f64::from_bits(value.0)
-        } else if let Some(Object::F64(bits)) = rt.gc.object(value) {
-            f64::from_bits(*bits)
+        } else if let Some(ObjRef::F64(bits)) = rt.gc.object(value) {
+            f64::from_bits(bits)
         } else {
             rt.raise("expected f64 record field");
             0.0
@@ -560,22 +569,22 @@ runtime_functions! {
     }
     fn lrt_record_set_f64(rt, target: Value, idx: u64, val: f64) -> Value {
         let idx = usize::try_from(idx).unwrap_or(usize::MAX);
-        let target = if rt.gc.draft_nodes.is_empty() {
+        let target = if rt.gc.has_drafts == 0 {
             target
         } else {
             rt.gc.draft_read(target).unwrap_or(target)
         };
-        let Some(Object::Record { shape, .. }) = rt.gc.object(target) else {
+        let Some(ObjRef::Record { shape, .. }) = rt.gc.object(target) else {
             rt.raise("expected record");
             return Value::UNIT;
         };
-        let is_raw = rt.gc.record_field_kind(*shape, idx) == FieldKind::RawF64;
+        let is_raw = rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64;
         let stored = if is_raw {
             Value(val.to_bits())
         } else {
-            rt.gc.alloc(Object::F64(val.to_bits()))
+            rt.gc.alloc_f64(val.to_bits())
         };
-        if let Some(Object::Record { fields, .. }) = rt.gc.object_mut(target) {
+        if let Some(ObjMut::Record { fields }) = rt.gc.object_mut(target) {
             if let Some(slot) = fields.get_mut(idx) {
                 *slot = stored;
             } else {
@@ -587,48 +596,47 @@ runtime_functions! {
     fn lrt_tuple(rt) -> Value { rt.gc.alloc(Object::Tuple(Vec::new())) }
     fn lrt_record0(rt, shape: u64) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
-        rt.gc.alloc(Object::Record { shape, fields: Box::new([]) })
+        rt.gc.alloc_record(shape, &[])
     }
     fn lrt_record1(rt, shape: u64, f0: Value) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
-        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0]) })
+        rt.gc.alloc_record(shape, &[f0])
     }
     fn lrt_record2(rt, shape: u64, f0: Value, f1: Value) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
-        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0, f1]) })
+        rt.gc.alloc_record(shape, &[f0, f1])
     }
     fn lrt_record3(rt, shape: u64, f0: Value, f1: Value, f2: Value) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
-        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0, f1, f2]) })
+        rt.gc.alloc_record(shape, &[f0, f1, f2])
     }
     fn lrt_record4(rt, shape: u64, f0: Value, f1: Value, f2: Value, f3: Value) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
-        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0, f1, f2, f3]) })
+        rt.gc.alloc_record(shape, &[f0, f1, f2, f3])
     }
     fn lrt_record_new(rt, shape: u64, len: u64) -> Value {
         let shape = u32::try_from(shape).unwrap_or(0);
         let len = usize::try_from(len).unwrap_or(0);
-        rt.gc.alloc(Object::Record { shape, fields: vec![Value::UNIT; len].into_boxed_slice() })
+        rt.gc.alloc_record_zeroed(shape, len)
     }
     fn lrt_record_get(rt, target: Value, idx: u64) -> Value {
         let idx = usize::try_from(idx).unwrap_or(usize::MAX);
-        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
             rt.gc.draft_read(target).unwrap_or(target)
         } else {
             target
         };
-        let Some(Object::Record { shape, fields }) = rt.gc.object(target) else {
+        let Some(ObjRef::Record { shape, fields }) = rt.gc.object(target) else {
             rt.raise("expected record");
             return Value::UNIT;
         };
-        let shape = *shape;
         let Some(&value) = fields.get(idx) else {
             rt.raise("record field index out of bounds");
             return Value::UNIT;
         };
         if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
-            return rt.gc.alloc(Object::F64(value.0));
+            return rt.gc.alloc_f64(value.0);
         }
         if !has_drafts {
             return value;
@@ -638,7 +646,7 @@ runtime_functions! {
     }
     fn lrt_record_set(rt, target: Value, idx: u64, value: Value) -> Value {
         let idx = usize::try_from(idx).unwrap_or(usize::MAX);
-        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
             rt.gc.draft_read(target).unwrap_or(target)
         } else {
@@ -652,22 +660,21 @@ runtime_functions! {
         } else {
             value
         };
-        let Some(Object::Record { shape, .. }) = rt.gc.object(target) else {
+        let Some(ObjRef::Record { shape, .. }) = rt.gc.object(target) else {
             rt.raise("expected record");
             return Value::UNIT;
         };
-        let shape = *shape;
         let stored = if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
-            let Some(Object::F64(bits)) = rt.gc.object(value) else {
+            let Some(ObjRef::F64(bits)) = rt.gc.object(value) else {
                 rt.raise("expected f64");
                 return Value::UNIT;
             };
-            Value(*bits)
+            Value(bits)
         } else {
             value
         };
         match rt.gc.object_mut(target) {
-            Some(Object::Record { fields, .. }) => {
+            Some(ObjMut::Record { fields }) => {
                 if let Some(slot) = fields.get_mut(idx) {
                     *slot = stored;
                 } else {
@@ -682,10 +689,10 @@ runtime_functions! {
     fn lrt_array_pop(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let item = match rt.gc.object_mut(target) {
-            Some(Object::Array(values)) => values.pop(),
-            Some(Object::FloatArray(values)) => {
+            Some(ObjMut::Array(values)) => values.pop(),
+            Some(ObjMut::FloatArray(values)) => {
                 let popped = values.pop();
-                popped.map(|f| rt.gc.alloc(Object::F64(f.to_bits())))
+                popped.map(|f| rt.gc.alloc_f64(f.to_bits()))
             }
             _ => return rt.checked(Err("Array::pop requires an array")),
         };
@@ -701,13 +708,13 @@ runtime_functions! {
             return Value::UNIT;
         };
         match rt.gc.object_mut(target) {
-            Some(Object::Array(values)) if i < values.len() && j < values.len() => {
+            Some(ObjMut::Array(values)) if i < values.len() && j < values.len() => {
                 values.swap(i, j);
             }
-            Some(Object::FloatArray(values)) if i < values.len() && j < values.len() => {
+            Some(ObjMut::FloatArray(values)) if i < values.len() && j < values.len() => {
                 values.swap(i, j);
             }
-            Some(Object::Array(_) | Object::FloatArray(_)) => rt.raise("index out of bounds"),
+            Some(ObjMut::Array(_) | ObjMut::FloatArray(_)) => rt.raise("index out of bounds"),
             _ => rt.raise("Array::swap requires an array"),
         }
         Value::UNIT
@@ -719,12 +726,12 @@ runtime_functions! {
             return Value::UNIT;
         };
         match rt.gc.object_mut(target) {
-            Some(Object::Array(values)) if index < values.len() => values.remove(index),
-            Some(Object::FloatArray(values)) if index < values.len() => {
+            Some(ObjMut::Array(values)) if index < values.len() => values.remove(index),
+            Some(ObjMut::FloatArray(values)) if index < values.len() => {
                 let f = values.remove(index);
-                rt.gc.alloc(Object::F64(f.to_bits()))
+                rt.gc.alloc_f64(f.to_bits())
             }
-            Some(Object::Array(_) | Object::FloatArray(_)) => {
+            Some(ObjMut::Array(_) | ObjMut::FloatArray(_)) => {
                 rt.raise("index out of bounds");
                 Value::UNIT
             }
@@ -735,14 +742,14 @@ runtime_functions! {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let hash = rt.gc.bisim_hash(key);
         let existing = match rt.gc.object(target) {
-            Some(Object::Map(map)) => {
+            Some(ObjRef::Map(map)) => {
                 map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false))
             }
             _ => return rt.checked(Err("Map::replace requires a map")),
         };
         let previous = match existing {
             Some(index) => {
-                if let Some(Object::Map(map)) = rt.gc.object_mut(target) {
+                if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                     map.value_mut(index).map(|slot| std::mem::replace(slot, value))
                 } else {
                     None
@@ -753,7 +760,7 @@ runtime_functions! {
                     Ok(v) => v,
                     Err(message) => return rt.checked(Err(message)),
                 };
-                if let Some(Object::Map(map)) = rt.gc.object_mut(target) {
+                if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                     map.push_new(hash, key, inserted);
                 }
                 None
@@ -765,13 +772,13 @@ runtime_functions! {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let hash = rt.gc.bisim_hash(key);
         let existing = match rt.gc.object(target) {
-            Some(Object::Map(map)) => {
+            Some(ObjRef::Map(map)) => {
                 map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false))
             }
             _ => return rt.checked(Err("Map::remove requires a map")),
         };
         let removed = existing.and_then(|index| {
-            if let Some(Object::Map(map)) = rt.gc.object_mut(target) {
+            if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                 map.remove_at(index).map(|(_, v)| v)
             } else {
                 None
@@ -782,8 +789,8 @@ runtime_functions! {
     fn lrt_map_pop_entry(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let removed = match rt.gc.object_mut(target) {
-            Some(Object::Map(map)) if !map.is_empty() => map.remove_at(map.len() - 1),
-            Some(Object::Map(_)) => None,
+            Some(ObjMut::Map(map)) if !map.is_empty() => map.remove_at(map.len() - 1),
+            Some(ObjMut::Map(_)) => None,
             _ => return rt.checked(Err("Map::pop_entry requires a map")),
         };
         let item = removed.map(|(k, v)| rt.gc.alloc(Object::Tuple(vec![k, v])));
@@ -793,7 +800,7 @@ runtime_functions! {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let hash = rt.gc.bisim_hash(key);
         match rt.gc.object(target) {
-            Some(Object::Map(map)) => Value::boolean(
+            Some(ObjRef::Map(map)) => Value::boolean(
                 map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false))
                     .is_some(),
             ),
@@ -803,23 +810,23 @@ runtime_functions! {
     fn lrt_map_keys(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let keys: Vec<Value> = match rt.gc.object(target) {
-            Some(Object::Map(map)) => map.entries().iter().map(|&(_, k, _)| k).collect(),
+            Some(ObjRef::Map(map)) => map.entries().iter().map(|&(_, k, _)| k).collect(),
             _ => return rt.checked(Err("Map::keys requires a map")),
         };
-        rt.gc.alloc(Object::Array(keys))
+        rt.gc.alloc_array(keys)
     }
     fn lrt_map_entries(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
         let pairs: Vec<(Value, Value)> = match rt.gc.object(target) {
-            Some(Object::Map(map)) => map.entries().iter().map(|&(_, k, v)| (k, v)).collect(),
+            Some(ObjRef::Map(map)) => map.entries().iter().map(|&(_, k, v)| (k, v)).collect(),
             _ => return rt.checked(Err("Map::entries requires a map")),
         };
-        let out = rt.gc.alloc(Object::Array(Vec::with_capacity(pairs.len())));
+        let out = rt.gc.alloc_array(Vec::with_capacity(pairs.len()));
         rt.gc.pin(out);
         rt.gc.pin(target);
         for (k, v) in pairs {
             let pair = rt.gc.alloc(Object::Tuple(vec![k, v]));
-            if let Some(Object::Array(items)) = rt.gc.object_mut(out) {
+            if let Some(ObjMut::Array(items)) = rt.gc.object_mut(out) {
                 items.push(pair);
             }
         }
@@ -841,14 +848,14 @@ runtime_functions! {
             rt.raise("invalid tag id");
             return Value::UNIT;
         };
-        rt.gc.alloc(Object::Tag1 { tag, payload: v0 })
+        rt.gc.alloc_tag1(tag, v0)
     }
     fn lrt_tag2(rt, tag_id: u64, v0: Value, v1: Value) -> Value {
         let Ok(tag) = u32::try_from(tag_id) else {
             rt.raise("invalid tag id");
             return Value::UNIT;
         };
-        rt.gc.alloc(Object::Tag2 { tag, a: v0, b: v1 })
+        rt.gc.alloc_tag2(tag, v0, v1)
     }
     fn lrt_tag_n(rt, tag_id: u64) -> Value {
         let Ok(tag) = u32::try_from(tag_id) else {
@@ -861,7 +868,7 @@ runtime_functions! {
         let Ok(expected) = u32::try_from(expected) else {
             return Value::FALSE;
         };
-        let object = if rt.gc.draft_nodes.is_empty() {
+        let object = if rt.gc.has_drafts == 0 {
             object
         } else {
             rt.gc.draft_read(object).unwrap_or(object)
@@ -872,14 +879,14 @@ runtime_functions! {
         Value::boolean(matches!(
             rt.gc.object(object),
             Some(
-                Object::Tag1 { tag, .. }
-                    | Object::Tag2 { tag, .. }
-                    | Object::TagN { tag, .. }
-            ) if *tag == expected
+                ObjRef::Tag1 { tag, .. }
+                    | ObjRef::Tag2 { tag, .. }
+                    | ObjRef::TagN { tag, .. }
+            ) if tag == expected
         ))
     }
     fn lrt_append(rt, target: Value, value: Value) -> Value {
-        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let has_drafts = rt.gc.has_drafts != 0;
         let target = if has_drafts {
             rt.gc.draft_read(target).unwrap_or(target)
         } else {
@@ -893,19 +900,20 @@ runtime_functions! {
         } else {
             value
         };
-        if matches!(rt.gc.object(target), Some(Object::FloatArray(_))) {
-            let Some(Object::F64(bits)) = rt.gc.object(value) else {
+        if matches!(rt.gc.object(target), Some(ObjRef::FloatArray(_))) {
+            let Some(ObjRef::F64(bits)) = rt.gc.object(value) else {
                 rt.raise("expected f64");
                 return Value::UNIT;
             };
-            let f = f64::from_bits(*bits);
-            if let Some(Object::FloatArray(values)) = rt.gc.object_mut(target) {
+            let f = f64::from_bits(bits);
+            if let Some(ObjMut::FloatArray(values)) = rt.gc.object_mut(target) {
                 values.push(f);
             }
             return Value::UNIT;
         }
         match rt.gc.object_mut(target) {
-            Some(Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. }) => values.push(value),
+            Some(ObjMut::Array(values)) => values.push(value),
+            Some(ObjMut::Tuple(values) | ObjMut::TagN { values }) => values.push(value),
             _ => rt.raise("append destination is not a sequence"),
         }
         Value::UNIT
@@ -943,10 +951,10 @@ runtime_functions! {
             return target;
         }
         let payload = match rt.gc.object(target) {
-            Some(Object::Tag1 {
+            Some(ObjRef::Tag1 {
                 tag: crate::gc::TAG_SOME,
                 payload,
-            }) => Some(*payload),
+            }) => Some(payload),
             _ => {
                 rt.raise("safe member requires an Option");
                 return Value::UNIT;
@@ -956,10 +964,7 @@ runtime_functions! {
             && let Some(payload) = rt.gc.draft_child(target, DraftSlot::Element(0), raw)
             && let Some(value) = load(rt, payload, key)
         {
-            rt.gc.alloc(Object::Tag1 {
-                tag: crate::gc::TAG_SOME,
-                payload: value,
-            })
+            rt.gc.alloc_tag1(crate::gc::TAG_SOME, value)
         } else {
             rt.raise("invalid optional member");
             Value::UNIT
@@ -974,11 +979,11 @@ runtime_functions! {
         rt.gc.alloc(Object::Closure { function: address, arity, environment })
     }
     fn lrt_closure_address(rt, closure: Value, expected: u64) -> *const u8 {
-        if let Some(Object::Closure { function, arity, .. }) = rt.gc.object(closure) && *arity == expected { *function }
+        if let Some(ObjRef::Closure { function, arity, .. }) = rt.gc.object(closure) && arity == expected { function }
         else { rt.raise("invalid callable"); std::ptr::null() }
     }
     fn lrt_closure_environment(rt, closure: Value) -> Value {
-        if let Some(Object::Closure { environment, .. }) = rt.gc.object(closure) { *environment }
+        if let Some(ObjRef::Closure { environment, .. }) = rt.gc.object(closure) { environment }
         else { rt.raise("invalid callable"); Value::UNIT }
     }
     fn lrt_handler_push_fn(rt, op: u64, handler: Value) -> Value {
@@ -1048,9 +1053,7 @@ runtime_functions! {
 
 fn math_unary(rt: &mut Runtime, value: Value, op: fn(f64) -> f64) -> Value {
     match rt.gc.object(value) {
-        Some(Object::F64(bits)) => rt
-            .gc
-            .alloc(Object::F64(op(f64::from_bits(*bits)).to_bits())),
+        Some(ObjRef::F64(bits)) => rt.gc.alloc_f64(op(f64::from_bits(bits)).to_bits()),
         _ => {
             rt.raise("expected f64");
             Value::UNIT
@@ -1060,9 +1063,9 @@ fn math_unary(rt: &mut Runtime, value: Value, op: fn(f64) -> f64) -> Value {
 
 fn math_binary(rt: &mut Runtime, a: Value, b: Value, op: fn(f64, f64) -> f64) -> Value {
     match (rt.gc.object(a), rt.gc.object(b)) {
-        (Some(Object::F64(ab)), Some(Object::F64(bb))) => rt.gc.alloc(Object::F64(
-            op(f64::from_bits(*ab), f64::from_bits(*bb)).to_bits(),
-        )),
+        (Some(ObjRef::F64(ab)), Some(ObjRef::F64(bb))) => rt
+            .gc
+            .alloc_f64(op(f64::from_bits(ab), f64::from_bits(bb)).to_bits()),
         _ => {
             rt.raise("expected f64");
             Value::UNIT
@@ -1072,7 +1075,7 @@ fn math_binary(rt: &mut Runtime, a: Value, b: Value, op: fn(f64, f64) -> f64) ->
 
 fn float_to_int(rt: &mut Runtime, value: Value) -> Value {
     let number = match rt.gc.object(value) {
-        Some(Object::F64(bits)) => f64::from_bits(*bits),
+        Some(ObjRef::F64(bits)) => f64::from_bits(bits),
         _ => {
             rt.raise("expected f64");
             return Value::UNIT;
@@ -1097,7 +1100,7 @@ fn unary(rt: &mut Runtime, op: &str, a: Value) -> Value {
 }
 
 fn print(rt: &mut Runtime, value: Value) -> Value {
-    if let Some(Object::Str(text)) = rt.gc.object(value) {
+    if let Some(ObjRef::Str(text)) = rt.gc.object(value) {
         let bytes = text.as_bytes();
         if let Some(buf) = &mut rt.stdout_capture {
             buf.extend_from_slice(bytes);
@@ -1110,7 +1113,7 @@ fn print(rt: &mut Runtime, value: Value) -> Value {
 }
 
 fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
-    let has_drafts = !rt.gc.draft_nodes.is_empty();
+    let has_drafts = rt.gc.has_drafts != 0;
     let target = if has_drafts {
         rt.gc.draft_read(target).unwrap_or(target)
     } else {
@@ -1125,18 +1128,18 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
         value
     };
     match rt.gc.object(target) {
-        Some(Object::FloatArray(_)) => {
+        Some(ObjRef::FloatArray(_)) => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
-            let Some(Object::F64(bits)) = rt.gc.object(value) else {
+            let Some(ObjRef::F64(bits)) = rt.gc.object(value) else {
                 rt.raise("expected f64");
                 return Value::UNIT;
             };
-            let f = f64::from_bits(*bits);
-            if let Some(Object::FloatArray(items)) = rt.gc.object_mut(target) {
-                if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
+            let f = f64::from_bits(bits);
+            if let Some(ObjMut::FloatArray(items)) = rt.gc.object_mut(target) {
+                if let Some(slot) = index.and_then(|i| items.as_mut_slice().get_mut(i)) {
                     *slot = f;
                 } else {
                     rt.raise("index out of bounds");
@@ -1144,43 +1147,46 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
             }
         }
         Some(
-            Object::Array(_)
-            | Object::Tuple(_)
-            | Object::Tag1 { .. }
-            | Object::Tag2 { .. }
-            | Object::TagN { .. },
+            ObjRef::Array(_)
+            | ObjRef::Tuple(_)
+            | ObjRef::Tag1 { .. }
+            | ObjRef::Tag2 { .. }
+            | ObjRef::TagN { .. },
         ) => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key).and_then(|k| k.to_usize()));
             match rt.gc.object_mut(target) {
-                Some(
-                    Object::Array(items)
-                    | Object::Tuple(items)
-                    | Object::TagN { values: items, .. },
-                ) => {
+                Some(ObjMut::Array(items)) => {
+                    if let Some(slot) = index.and_then(|i| items.as_mut_slice().get_mut(i)) {
+                        *slot = value;
+                    } else {
+                        rt.raise("index out of bounds");
+                    }
+                }
+                Some(ObjMut::Tuple(items) | ObjMut::TagN { values: items }) => {
                     if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
                         *slot = value;
                     } else {
                         rt.raise("index out of bounds");
                     }
                 }
-                Some(Object::Tag1 { payload, .. }) if index == Some(0) => *payload = value,
-                Some(Object::Tag2 { a, .. }) if index == Some(0) => *a = value,
-                Some(Object::Tag2 { b, .. }) if index == Some(1) => *b = value,
+                Some(ObjMut::Tag1 { payload }) if index == Some(0) => *payload = value,
+                Some(ObjMut::Tag2 { a, .. }) if index == Some(0) => *a = value,
+                Some(ObjMut::Tag2 { b, .. }) if index == Some(1) => *b = value,
                 _ => rt.raise("index out of bounds"),
             }
         }
-        Some(Object::Record { .. }) => {
+        Some(ObjRef::Record { .. }) => {
             if !rt.gc.set_record_field(target, key, value) {
                 rt.raise("invalid destination for object update");
             }
         }
-        Some(Object::Map(map)) => {
+        Some(ObjRef::Map(map)) => {
             let hash = rt.gc.bisim_hash(key);
             let existing = map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false));
-            if let Some(Object::Map(map)) = rt.gc.object_mut(target) {
+            if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                 if let Some(slot) = existing.and_then(|idx| map.value_mut(idx)) {
                     *slot = value;
                 } else {
@@ -1194,35 +1200,34 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
 }
 
 fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
-    let has_drafts = !rt.gc.draft_nodes.is_empty();
+    let has_drafts = rt.gc.has_drafts != 0;
     let target = if has_drafts {
         rt.gc.draft_read(target).unwrap_or(target)
     } else {
         target
     };
     let (slot, value) = match rt.gc.object(target)? {
-        Object::Record { shape, fields } => {
+        ObjRef::Record { shape, fields } => {
             let key_str = borrow_str(rt, key)?;
-            let shape = *shape;
             let idx = rt.gc.record_field_index(shape, key_str)?;
             let value = fields.get(idx).copied()?;
             if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
-                return Some(rt.gc.alloc(Object::F64(value.0)));
+                return Some(rt.gc.alloc_f64(value.0));
             }
             if !has_drafts {
                 return Some(value);
             }
             (DraftSlot::RecordSlot(idx), value)
         }
-        Object::FloatArray(values) => {
+        ObjRef::FloatArray(values) => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key)?.to_usize())?;
             let f = *values.get(index)?;
-            return Some(rt.gc.alloc(Object::F64(f.to_bits())));
+            return Some(rt.gc.alloc_f64(f.to_bits()));
         }
-        Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. } => {
+        ObjRef::Array(values) | ObjRef::Tuple(values) | ObjRef::TagN { values, .. } => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
@@ -1233,7 +1238,7 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             }
             (DraftSlot::Element(index), value)
         }
-        Object::Tag1 { payload, .. } => {
+        ObjRef::Tag1 { payload, .. } => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
@@ -1241,20 +1246,20 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             if index != 0 {
                 return None;
             }
-            let value = *payload;
+            let value = payload;
             if !has_drafts {
                 return Some(value);
             }
             (DraftSlot::Element(0), value)
         }
-        Object::Tag2 { a, b, .. } => {
+        ObjRef::Tag2 { a, b, .. } => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
                 .or_else(|| rt.gc.integer(key)?.to_usize())?;
             let value = match index {
-                0 => *a,
-                1 => *b,
+                0 => a,
+                1 => b,
                 _ => return None,
             };
             if !has_drafts {
@@ -1262,7 +1267,7 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             }
             (DraftSlot::Element(index), value)
         }
-        Object::Map(map) => {
+        ObjRef::Map(map) => {
             let hash = rt.gc.bisim_hash(key);
             let index = map.find_index(hash, |stored| rt.gc.equal(stored, key).unwrap_or(false))?;
             let (_, value) = map.get_entry(index)?;
@@ -1271,7 +1276,7 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             }
             (DraftSlot::MapValue(index), value)
         }
-        Object::Str(text) => {
+        ObjRef::Str(text) => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
@@ -1279,7 +1284,7 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
             let item = text.scalar_at(index)?.to_string();
             return Some(rt.gc.alloc(Object::Str(RtStr::new(item))));
         }
-        Object::Bytes(bytes) => {
+        ObjRef::Bytes(bytes) => {
             let index = key
                 .small_int()
                 .and_then(|n| usize::try_from(n).ok())
@@ -1294,7 +1299,7 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
 
 fn iter_at(rt: &mut Runtime, target: Value, position: Value) -> Option<Value> {
     let target = rt.gc.draft_read(target).unwrap_or(target);
-    let Some(Object::Map(map)) = rt.gc.object(target) else {
+    let Some(ObjRef::Map(map)) = rt.gc.object(target) else {
         return load(rt, target, position);
     };
     let index = rt.gc.integer(position)?.to_usize()?;
@@ -1314,12 +1319,11 @@ fn slice(
     inclusive: bool,
 ) -> Option<Value> {
     let target = rt.gc.draft_read(target).unwrap_or(target);
-    let object = rt.gc.object(target)?;
-    let length = match object {
-        Object::Str(text) => text.scalar_len(),
-        Object::Bytes(bytes) => bytes.len(),
-        Object::Array(items) => items.len(),
-        Object::FloatArray(items) => items.len(),
+    let length = match rt.gc.object(target)? {
+        ObjRef::Str(text) => text.scalar_len(),
+        ObjRef::Bytes(bytes) => bytes.len(),
+        ObjRef::Array(items) => items.len(),
+        ObjRef::FloatArray(items) => items.len(),
         _ => return None,
     };
     let start = if start == Value::UNIT {
@@ -1338,21 +1342,23 @@ fn slice(
     if start > end || end > length {
         return None;
     }
-    let result = match object {
-        Object::Array(items) => {
+    let result = match rt.gc.object(target)? {
+        ObjRef::Array(items) => {
             let mut values = items.get(start..end)?.to_vec();
             for (index, value) in values.iter_mut().enumerate() {
                 *value = rt
                     .gc
                     .draft_child(target, DraftSlot::Element(start + index), *value)?;
             }
-            Object::Array(values)
+            return Some(rt.gc.alloc_array(values));
         }
-        Object::FloatArray(items) => Object::FloatArray(items.get(start..end)?.to_vec()),
-        Object::Bytes(bytes) => {
+        ObjRef::FloatArray(items) => {
+            return Some(rt.gc.alloc_float_array(items.get(start..end)?.to_vec()));
+        }
+        ObjRef::Bytes(bytes) => {
             Object::Bytes(std::borrow::Cow::Owned(bytes.get(start..end)?.to_vec()))
         }
-        Object::Str(text) => Object::Str(RtStr::new(text.slice_scalars(start, end)?)),
+        ObjRef::Str(text) => Object::Str(RtStr::new(text.slice_scalars(start, end)?)),
         _ => return None,
     };
     Some(rt.gc.alloc(result))

@@ -1,4 +1,7 @@
-use crate::{GcRuntime, Object, Value};
+use crate::{
+    GcRuntime, ObjRef, Value,
+    gc::{BoxedObj, ObjMut},
+};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum DraftSlot {
@@ -8,17 +11,17 @@ pub(crate) enum DraftSlot {
 }
 
 impl DraftSlot {
-    fn value_mut<'a>(&self, object: &'a mut Object) -> Option<&'a mut Value> {
+    fn value_mut<'a>(&self, object: ObjMut<'a>) -> Option<&'a mut Value> {
         match (self, object) {
-            (Self::RecordSlot(index), Object::Record { fields, .. }) => fields.get_mut(*index),
-            (
-                Self::Element(index),
-                Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. },
-            ) => values.get_mut(*index),
-            (Self::Element(0), Object::Tag1 { payload, .. }) => Some(payload),
-            (Self::Element(0), Object::Tag2 { a, .. }) => Some(a),
-            (Self::Element(1), Object::Tag2 { b, .. }) => Some(b),
-            (Self::MapValue(index), Object::Map(map)) => map.value_mut(*index),
+            (Self::RecordSlot(index), ObjMut::Record { fields }) => fields.get_mut(*index),
+            (Self::Element(index), ObjMut::Array(arr)) => arr.as_mut_slice().get_mut(*index),
+            (Self::Element(index), ObjMut::Tuple(values) | ObjMut::TagN { values }) => {
+                values.get_mut(*index)
+            }
+            (Self::Element(0), ObjMut::Tag1 { payload }) => Some(payload),
+            (Self::Element(0), ObjMut::Tag2 { a, .. }) => Some(a),
+            (Self::Element(1), ObjMut::Tag2 { b, .. }) => Some(b),
+            (Self::MapValue(index), ObjMut::Map(map)) => map.value_mut(*index),
             _ => None,
         }
     }
@@ -34,14 +37,14 @@ impl GcRuntime {
         let copy = self
             .copy_draft_node(base)
             .ok_or("draft needs a shared object")?;
-        let draft = self.alloc(Object::Draft { copy });
+        let draft = self.alloc_boxed(BoxedObj::Draft { copy: Some(copy) });
         self.mark_draft_root(draft, copy);
         Ok(draft)
     }
 
     pub fn draft_read(&self, draft: Value) -> Result<Value, &'static str> {
         match self.object(draft) {
-            Some(Object::Draft { copy }) => Ok(*copy),
+            Some(ObjRef::Draft { copy }) => Ok(copy),
             _ => Err("invalid draft"),
         }
     }
@@ -52,10 +55,10 @@ impl GcRuntime {
         let copy = self.copy_draft_node(value);
         self.unpin(draft);
         let copy = copy.ok_or("draft needs a shared object")?;
-        let Some(Object::Draft { copy: root }) = self.object_mut(draft) else {
+        let Some(ObjMut::Draft { copy: root }) = self.object_mut(draft) else {
             return Err("invalid draft");
         };
-        *root = copy;
+        *root = Some(copy);
         self.mark_draft_root(draft, copy);
         Ok(())
     }
@@ -68,9 +71,10 @@ impl GcRuntime {
 
     pub fn draft_abort(&mut self, draft: Value) -> Result<(), &'static str> {
         match self.object_mut(draft) {
-            Some(slot @ Object::Draft { .. }) => {
-                *slot = Object::Array(Vec::new());
+            Some(ObjMut::Draft { copy }) if copy.is_some() => {
+                *copy = None;
                 self.draft_nodes.retain(|_, node| node.draft != draft);
+                self.sync_has_drafts();
                 Ok(())
             }
             _ => Err("invalid draft"),
@@ -113,6 +117,7 @@ impl GcRuntime {
                 incoming: Some((parent, slot)),
             },
         );
+        self.sync_has_drafts();
         Some(copy)
     }
 
@@ -138,22 +143,13 @@ impl GcRuntime {
                 incoming: None,
             },
         );
+        self.sync_has_drafts();
     }
 
     fn copy_draft_node(&mut self, value: Value) -> Option<Value> {
         if value.unit_tag_id().is_some() {
             return Some(value);
         }
-        match self.object(value)? {
-            object @ (Object::Array(_)
-            | Object::FloatArray(_)
-            | Object::Tuple(_)
-            | Object::Record { .. }
-            | Object::Map(_)
-            | Object::Tag1 { .. }
-            | Object::Tag2 { .. }
-            | Object::TagN { .. }) => Some(self.alloc(object.clone())),
-            _ => None,
-        }
+        self.shallow_clone_node(value)
     }
 }
