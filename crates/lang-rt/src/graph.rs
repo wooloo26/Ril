@@ -286,12 +286,18 @@ impl GcRuntime {
                     if let Some(ObjMut::Array(arr)) = self.object_mut(target) {
                         arr.as_mut_slice().copy_from_slice(&cloned);
                     }
+                    for v in cloned {
+                        self.write_barrier(target, v);
+                    }
                 }
                 PendingKind::Tuple(values) => {
                     let cloned: Vec<Value> = values
                         .into_iter()
                         .map(|v| self.queue_copy(v, copied, &mut pending))
                         .collect::<Result<_, _>>()?;
+                    for &v in &cloned {
+                        self.write_barrier(target, v);
+                    }
                     if let Some(ObjMut::Tuple(dst)) = self.object_mut(target) {
                         *dst = cloned;
                     }
@@ -301,6 +307,7 @@ impl GcRuntime {
                     if let Some(ObjMut::Tag1 { payload: dst }) = self.object_mut(target) {
                         *dst = p;
                     }
+                    self.write_barrier(target, p);
                 }
                 PendingKind::Tag2(a, b) => {
                     let ca = self.queue_copy(a, copied, &mut pending)?;
@@ -309,12 +316,17 @@ impl GcRuntime {
                         *da = ca;
                         *db = cb;
                     }
+                    self.write_barrier(target, ca);
+                    self.write_barrier(target, cb);
                 }
                 PendingKind::TagN(values) => {
                     let cloned: Vec<Value> = values
                         .into_iter()
                         .map(|v| self.queue_copy(v, copied, &mut pending))
                         .collect::<Result<_, _>>()?;
+                    for &v in &cloned {
+                        self.write_barrier(target, v);
+                    }
                     if let Some(ObjMut::TagN { values: dst }) = self.object_mut(target) {
                         *dst = cloned;
                     }
@@ -331,12 +343,19 @@ impl GcRuntime {
                     if let Some(ObjMut::Record { fields: dst }) = self.object_mut(target) {
                         dst.copy_from_slice(&cloned);
                     }
+                    for (idx, v) in cloned.into_iter().enumerate() {
+                        if self.record_field_kind(shape, idx) != FieldKind::RawF64 {
+                            self.write_barrier(target, v);
+                        }
+                    }
                 }
                 PendingKind::Map(entries) => {
                     let mut cloned = crate::RtMap::new();
                     for (hash, key, value) in entries {
                         let k = self.queue_copy(key, copied, &mut pending)?;
                         let v = self.queue_copy(value, copied, &mut pending)?;
+                        self.write_barrier(target, k);
+                        self.write_barrier(target, v);
                         cloned.push_new(hash, k, v);
                     }
                     if let Some(ObjMut::Map(dst)) = self.object_mut(target) {

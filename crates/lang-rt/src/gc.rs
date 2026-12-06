@@ -27,10 +27,66 @@ pub const KIND_ARRAY: u8 = 5;
 pub const KIND_FLOAT_ARRAY: u8 = 6;
 pub const KIND_BOXED: u8 = 7;
 
-const FLAG_MARKED: u8 = 1;
+/// Header flag bits (shared with Cranelift inline write barriers).
+/// - Bit 0 (`0x01`): Major GC flip-bit mark parity (matches `GcRuntime.mark_bit` when live).
+/// - Bit 1 (`0x02`): Object lives in the young nursery generation.
+/// - Bit 2 (`0x04`): Object is allocated inside an Immix 64 KiB block (POD, no Drop).
+/// - Bit 3 (`0x08`): Old-Gen object is already queued in `GcRuntime.remembered_set`.
+pub const FLAG_MARK_MASK: u8 = 0x01;
+pub const FLAG_YOUNG: u8 = 0x02;
+pub const FLAG_IMMIX: u8 = 0x04;
+pub const FLAG_REMEMBERED: u8 = 0x08;
 
-/// Initial byte budget before the first non-stress GC cycle (512 KiB).
-const MIN_GC_BYTES: usize = 512 * 1024;
+/// Immix block geometry (64 KiB aligned blocks with 256-byte lines; 4 KiB under Miri).
+#[cfg(not(miri))]
+const BLOCK_SHIFT: usize = 16;
+#[cfg(miri)]
+const BLOCK_SHIFT: usize = 12;
+
+const BLOCK_SIZE: usize = 1 << BLOCK_SHIFT;
+const BLOCK_MASK: usize = BLOCK_SIZE - 1;
+
+#[cfg(not(miri))]
+const LINE_SHIFT: usize = 8;
+#[cfg(miri)]
+const LINE_SHIFT: usize = 7;
+
+const LINE_SIZE: usize = 1 << LINE_SHIFT;
+const LINES_PER_BLOCK: usize = BLOCK_SIZE / LINE_SIZE;
+
+/// Nursery byte budget before triggering a Minor GC (2 MiB; 16 KiB under Miri).
+#[cfg(not(miri))]
+const NURSERY_BUDGET: usize = 2 * 1024 * 1024;
+#[cfg(miri)]
+const NURSERY_BUDGET: usize = 16 * 1024;
+
+/// Initial Old-Gen byte budget before the first Major GC (2 MiB; 64 KiB under Miri).
+#[cfg(not(miri))]
+const MIN_MAJOR_GC_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(miri)]
+const MIN_MAJOR_GC_BYTES: usize = 64 * 1024;
+
+/// Maximum Immix object size (larger records fall back to the Old-Gen malloc list).
+const MAX_IMMIX_OBJ_SIZE: usize = 2048;
+
+/// Maximum number of empty 64 KiB blocks retained in `free_blocks` before returning to OS.
+const MAX_CACHED_FREE_BLOCKS: usize = 64;
+
+#[repr(C, align(8))]
+struct ImmixBlockHeader {
+    line_marks: [u8; LINES_PER_BLOCK],
+    live_lines: u16,
+    is_old: bool,
+    _pad: u8,
+    next: *mut ImmixBlockHeader,
+}
+
+const FIRST_USABLE_LINE: usize = std::mem::size_of::<ImmixBlockHeader>().div_ceil(LINE_SIZE);
+const FIRST_USABLE_OFFSET: usize = FIRST_USABLE_LINE * LINE_SIZE;
+
+fn block_layout() -> Layout {
+    Layout::from_size_align(BLOCK_SIZE, BLOCK_SIZE).unwrap_or_else(|_| std::process::abort())
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
@@ -94,7 +150,7 @@ pub struct RootFrameHeader {
 
 /// Compact 16-byte GC object header shared by every heap-allocated Ril object.
 ///
-/// Layout is `#[repr(C, align(8))]` so Cranelift can inline direct loads/stores at fixed offsets.
+/// Layout is `#[repr(C, align(8))]` so Cranelift can inline direct loads/stores and write barriers.
 #[repr(C, align(8))]
 pub struct GcHeader {
     pub next: *mut GcHeader,
@@ -345,6 +401,7 @@ const _: () = {
     assert!(std::mem::offset_of!(GcFloatArray, ptr) == 16);
     assert!(std::mem::offset_of!(GcFloatArray, len) == 24);
     assert!(std::mem::offset_of!(GcFloatArray, cap) == 32);
+    assert!(FIRST_USABLE_OFFSET < BLOCK_SIZE);
 };
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -463,6 +520,7 @@ fn record_layout(len: usize) -> Layout {
 struct GcStats {
     allocs: u64,
     gc_cycles: u64,
+    minor_cycles: u64,
     total_pause_ns: u64,
     max_pause_ns: u64,
     peak_live: usize,
@@ -473,10 +531,26 @@ struct GcStats {
 pub struct GcRuntime {
     pub top_frame: *mut RootFrameHeader,
     pub has_drafts: u8,
+    /// Current Major GC mark parity bit (`0` or `1`), flipped on each Major GC.
+    mark_bit: u8,
+    /// Active bump-allocation cursor and end inside the current nursery `ImmixBlock`.
+    bump_cursor: *mut u8,
+    bump_limit: *mut u8,
+    /// Intrusive lists of 64 KiB `ImmixBlockHeader` blocks.
+    nursery_blocks: *mut ImmixBlockHeader,
+    old_blocks: *mut ImmixBlockHeader,
+    free_blocks: *mut ImmixBlockHeader,
+    free_block_count: usize,
+    /// Non-Immix Old-Gen objects (`GcArray`, `GcFloatArray`, `GcBoxed`, large `GcRecord`).
     all_objects: *mut GcHeader,
+    /// Old-Gen objects holding pointers to Young objects (populated by write barriers).
+    remembered_set: Vec<*mut GcHeader>,
     live_count: usize,
-    allocated_bytes: usize,
-    next_gc_bytes: usize,
+    nursery_live_allocs: usize,
+    nursery_bytes: usize,
+    old_malloc_bytes: usize,
+    old_immix_bytes: usize,
+    next_major_gc_bytes: usize,
     pub(crate) draft_nodes: BTreeMap<Value, DraftNode>,
     suspended_top_frames: BTreeMap<u64, *mut RootFrameHeader>,
     roots: HashMap<Value, usize>,
@@ -499,7 +573,7 @@ impl Default for GcRuntime {
 
 #[allow(
     unsafe_code,
-    reason = "direct-pointer GC frees every node on its intrusive all_objects list"
+    reason = "generational Immix GC frees every Immix block and Old-Gen malloc node on Drop"
 )]
 impl Drop for GcRuntime {
     fn drop(&mut self) {
@@ -512,22 +586,47 @@ impl Drop for GcRuntime {
             unsafe { Self::dealloc_node(cur) };
             cur = next;
         }
+        for list in [
+            std::mem::replace(&mut self.nursery_blocks, std::ptr::null_mut()),
+            std::mem::replace(&mut self.old_blocks, std::ptr::null_mut()),
+            std::mem::replace(&mut self.free_blocks, std::ptr::null_mut()),
+        ] {
+            let mut blk = list;
+            while !blk.is_null() {
+                // SAFETY: every block was allocated with `block_layout()` and not yet freed.
+                let next = unsafe { std::ptr::read(&raw const (*blk).next) };
+                // SAFETY: `blk` matches `block_layout()`.
+                unsafe { dealloc(blk.cast::<u8>(), block_layout()) };
+                blk = next;
+            }
+        }
     }
 }
 
 #[allow(
     unsafe_code,
-    reason = "direct-pointer GC manages compact repr(C) heap nodes and traverses RootFrameHeader chains"
+    reason = "generational Immix GC manages aligned 64 KiB bump blocks, compact repr(C) nodes, and RootFrameHeader chains"
 )]
 impl GcRuntime {
     pub fn new(stress: bool) -> Self {
         Self {
             top_frame: std::ptr::null_mut(),
             has_drafts: 0,
+            mark_bit: 0,
+            bump_cursor: std::ptr::null_mut(),
+            bump_limit: std::ptr::null_mut(),
+            nursery_blocks: std::ptr::null_mut(),
+            old_blocks: std::ptr::null_mut(),
+            free_blocks: std::ptr::null_mut(),
+            free_block_count: 0,
             all_objects: std::ptr::null_mut(),
+            remembered_set: Vec::new(),
             live_count: 0,
-            allocated_bytes: 0,
-            next_gc_bytes: MIN_GC_BYTES,
+            nursery_live_allocs: 0,
+            nursery_bytes: 0,
+            old_malloc_bytes: 0,
+            old_immix_bytes: 0,
+            next_major_gc_bytes: MIN_MAJOR_GC_BYTES,
             draft_nodes: BTreeMap::new(),
             suspended_top_frames: BTreeMap::new(),
             roots: HashMap::new(),
@@ -649,8 +748,12 @@ impl GcRuntime {
         let pause_ms = (self.stats.total_pause_ns as f64) / 1_000_000.0;
         let max_pause_ms = (self.stats.max_pause_ns as f64) / 1_000_000.0;
         eprintln!(
-            "RIL_GC_STATS {{\"allocs\":{},\"gc_cycles\":{},\"gc_pause_ms\":{pause_ms:.3},\"gc_max_pause_ms\":{max_pause_ms:.3},\"peak_live\":{},\"peak_slots\":{}}}",
-            self.stats.allocs, self.stats.gc_cycles, self.stats.peak_live, self.stats.peak_bytes
+            "RIL_GC_STATS {{\"allocs\":{},\"gc_cycles\":{},\"minor_cycles\":{},\"gc_pause_ms\":{pause_ms:.3},\"gc_max_pause_ms\":{max_pause_ms:.3},\"peak_live\":{},\"peak_slots\":{}}}",
+            self.stats.allocs,
+            self.stats.gc_cycles,
+            self.stats.minor_cycles,
+            self.stats.peak_live,
+            self.stats.peak_bytes
         );
     }
 
@@ -693,109 +796,328 @@ impl GcRuntime {
         }
     }
 
+    /// Generational write barrier: records an Old-Gen parent when storing a Young child pointer.
     #[inline]
-    fn should_collect(&self, bytes: usize) -> bool {
-        self.stress || self.allocated_bytes.saturating_add(bytes) >= self.next_gc_bytes
+    pub(crate) fn write_barrier(&mut self, parent: Value, child: Value) {
+        let (Some(p_hdr), Some(c_hdr)) = (parent.as_ptr(), child.as_ptr()) else {
+            return;
+        };
+        // SAFETY: `parent` and `child` are live GC heap pointers.
+        unsafe {
+            let p_flags = std::ptr::read(&raw const (*p_hdr).flags);
+            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED)) == 0 {
+                let c_flags = std::ptr::read(&raw const (*c_hdr).flags);
+                if (c_flags & FLAG_YOUNG) != 0 {
+                    std::ptr::write(&raw mut (*p_hdr).flags, p_flags | FLAG_REMEMBERED);
+                    self.remembered_set.push(p_hdr);
+                }
+            }
+        }
+    }
+
+    /// Records an Old-Gen parent into `remembered_set` (called from Cranelift inline write barriers).
+    #[inline]
+    pub(crate) fn remember_parent(&mut self, parent: Value) {
+        let Some(p_hdr) = parent.as_ptr() else {
+            return;
+        };
+        // SAFETY: `parent` is a live Old-Gen GC heap pointer.
+        unsafe {
+            let p_flags = std::ptr::read(&raw const (*p_hdr).flags);
+            if (p_flags & (FLAG_YOUNG | FLAG_REMEMBERED)) == 0 {
+                std::ptr::write(&raw mut (*p_hdr).flags, p_flags | FLAG_REMEMBERED);
+                self.remembered_set.push(p_hdr);
+            }
+        }
     }
 
     #[inline]
-    fn record_alloc(&mut self, hdr: *mut GcHeader, bytes: usize) -> Value {
-        self.all_objects = hdr;
+    fn is_young_value(val: Value) -> bool {
+        val.as_ptr().is_some_and(|p| {
+            // SAFETY: `val` is a live GC heap pointer.
+            (unsafe { std::ptr::read(&raw const (*p).flags) } & FLAG_YOUNG) != 0
+        })
+    }
+
+    #[inline]
+    fn remember_if_young_children(&mut self, parent_hdr: *mut GcHeader, has_young: bool) {
+        if has_young {
+            // SAFETY: `parent_hdr` was just allocated in Old Gen.
+            unsafe {
+                let flags = std::ptr::read(&raw const (*parent_hdr).flags);
+                if (flags & FLAG_REMEMBERED) == 0 {
+                    std::ptr::write(&raw mut (*parent_hdr).flags, flags | FLAG_REMEMBERED);
+                    self.remembered_set.push(parent_hdr);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn total_bytes(&self) -> usize {
+        self.nursery_bytes
+            .saturating_add(self.old_malloc_bytes)
+            .saturating_add(self.old_immix_bytes)
+    }
+
+    #[inline]
+    fn should_collect_old(&self, bytes: usize) -> bool {
+        self.stress
+            || self
+                .old_malloc_bytes
+                .saturating_add(self.old_immix_bytes)
+                .saturating_add(bytes)
+                >= self.next_major_gc_bytes
+    }
+
+    /// Fast-path in-bounds bump allocation inside the current nursery block.
+    #[inline]
+    fn try_bump_fast(&mut self, size: usize) -> Option<*mut u8> {
+        if self.stress || self.bump_cursor.is_null() {
+            return None;
+        }
+        // SAFETY: `bump_cursor` and `bump_limit` point into the same active `ImmixBlock`
+        // with `bump_cursor <= bump_limit`.
+        let remaining = unsafe { self.bump_limit.offset_from(self.bump_cursor) };
+        if remaining >= 0 && size <= remaining as usize {
+            let ptr = self.bump_cursor;
+            // SAFETY: `size <= remaining`, so `ptr.add(size) <= bump_limit` stays in bounds.
+            self.bump_cursor = unsafe { ptr.add(size) };
+            self.nursery_bytes = self.nursery_bytes.saturating_add(size);
+            Some(ptr)
+        } else {
+            None
+        }
+    }
+
+    /// Bump-allocates `size` (8-byte aligned, `<= MAX_IMMIX_OBJ_SIZE`) inside the young nursery.
+    #[inline]
+    fn alloc_immix(&mut self, size: usize, additional: &[Value]) -> *mut u8 {
+        debug_assert!(size.is_multiple_of(8) && size <= MAX_IMMIX_OBJ_SIZE);
+        if let Some(ptr) = self.try_bump_fast(size) {
+            return ptr;
+        }
+        if self.stress {
+            self.collect_major(additional);
+        }
+        self.alloc_immix_slow(size, additional)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn alloc_immix_slow(&mut self, size: usize, additional: &[Value]) -> *mut u8 {
+        if !self.stress && self.nursery_bytes.saturating_add(size) >= NURSERY_BUDGET {
+            self.collect_minor(additional);
+        }
+        let block = if !self.free_blocks.is_null() {
+            let blk = self.free_blocks;
+            // SAFETY: `free_blocks` holds valid `ImmixBlockHeader` blocks.
+            let next = unsafe { std::ptr::read(&raw const (*blk).next) };
+            self.free_blocks = next;
+            self.free_block_count = self.free_block_count.saturating_sub(1);
+            blk
+        } else {
+            let layout = block_layout();
+            // SAFETY: `block_layout()` is `BLOCK_SIZE` aligned and non-zero.
+            let raw = unsafe { alloc(layout) };
+            if raw.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            // Expose the full 64 KiB block's provenance once so `block_of(obj_ptr)` is Miri-clean.
+            let _ = raw.expose_provenance();
+            raw.cast::<ImmixBlockHeader>()
+        };
+        // SAFETY: `block` is uniquely owned and `BLOCK_SIZE` bytes wide.
+        unsafe {
+            std::ptr::write(
+                block,
+                ImmixBlockHeader {
+                    line_marks: [0; LINES_PER_BLOCK],
+                    live_lines: 0,
+                    is_old: false,
+                    _pad: 0,
+                    next: self.nursery_blocks,
+                },
+            );
+            self.nursery_blocks = block;
+            let base = block.cast::<u8>();
+            let start = base.add(FIRST_USABLE_OFFSET);
+            self.bump_cursor = start.add(size);
+            self.bump_limit = base.add(BLOCK_SIZE);
+            self.nursery_bytes = self.nursery_bytes.saturating_add(size);
+            start
+        }
+    }
+
+    #[inline]
+    fn record_young_alloc(&mut self, hdr: *mut GcHeader) -> Value {
         self.live_count += 1;
-        self.allocated_bytes = self.allocated_bytes.saturating_add(bytes);
+        self.nursery_live_allocs += 1;
         if self.stats_enabled {
             self.stats.allocs += 1;
             if self.live_count > self.stats.peak_live {
                 self.stats.peak_live = self.live_count;
             }
-            if self.allocated_bytes > self.stats.peak_bytes {
-                self.stats.peak_bytes = self.allocated_bytes;
+            let total = self.total_bytes();
+            if total > self.stats.peak_bytes {
+                self.stats.peak_bytes = total;
             }
         }
         Value::from_ptr(hdr)
     }
 
     #[inline]
-    pub fn alloc_f64(&mut self, bits: u64) -> Value {
-        let bytes = std::mem::size_of::<GcF64>();
-        if self.should_collect(bytes) {
-            self.collect_slice(&[]);
+    fn record_old_alloc(&mut self, hdr: *mut GcHeader, bytes: usize) -> Value {
+        self.all_objects = hdr;
+        self.live_count += 1;
+        self.old_malloc_bytes = self.old_malloc_bytes.saturating_add(bytes);
+        if self.stats_enabled {
+            self.stats.allocs += 1;
+            if self.live_count > self.stats.peak_live {
+                self.stats.peak_live = self.live_count;
+            }
+            let total = self.total_bytes();
+            if total > self.stats.peak_bytes {
+                self.stats.peak_bytes = total;
+            }
         }
-        let node = Box::new(GcF64 {
-            header: GcHeader {
-                next: self.all_objects,
-                kind: KIND_F64,
-                flags: 0,
-                age: 0,
-                _pad: 0,
-                aux: 0,
-            },
-            bits,
-        });
-        let hdr = Box::into_raw(node).cast::<GcHeader>();
-        self.record_alloc(hdr, bytes)
+        Value::from_ptr(hdr)
+    }
+
+    #[inline]
+    fn young_flags(&self) -> u8 {
+        self.mark_bit | FLAG_YOUNG | FLAG_IMMIX
+    }
+
+    #[inline]
+    pub fn alloc_f64(&mut self, bits: u64) -> Value {
+        let raw = self.alloc_immix(std::mem::size_of::<GcF64>(), &[]);
+        let hdr = raw.cast::<GcHeader>();
+        // SAFETY: `raw` is 8-byte aligned and sized for `GcF64`.
+        unsafe {
+            std::ptr::write(
+                raw.cast::<GcF64>(),
+                GcF64 {
+                    header: GcHeader {
+                        next: std::ptr::null_mut(),
+                        kind: KIND_F64,
+                        flags: self.young_flags(),
+                        age: 0,
+                        _pad: 0,
+                        aux: 0,
+                    },
+                    bits,
+                },
+            );
+        }
+        self.record_young_alloc(hdr)
     }
 
     #[inline]
     pub fn alloc_tag1(&mut self, tag: u32, payload: Value) -> Value {
-        let bytes = std::mem::size_of::<GcTag1>();
-        if self.should_collect(bytes) {
-            self.collect_slice(&[payload]);
+        let raw = self.alloc_immix(std::mem::size_of::<GcTag1>(), &[payload]);
+        let hdr = raw.cast::<GcHeader>();
+        // SAFETY: `raw` is 8-byte aligned and sized for `GcTag1`.
+        unsafe {
+            std::ptr::write(
+                raw.cast::<GcTag1>(),
+                GcTag1 {
+                    header: GcHeader {
+                        next: std::ptr::null_mut(),
+                        kind: KIND_TAG1,
+                        flags: self.young_flags(),
+                        age: 0,
+                        _pad: 0,
+                        aux: tag,
+                    },
+                    payload,
+                },
+            );
         }
-        let node = Box::new(GcTag1 {
-            header: GcHeader {
-                next: self.all_objects,
-                kind: KIND_TAG1,
-                flags: 0,
-                age: 0,
-                _pad: 0,
-                aux: tag,
-            },
-            payload,
-        });
-        let hdr = Box::into_raw(node).cast::<GcHeader>();
-        self.record_alloc(hdr, bytes)
+        self.record_young_alloc(hdr)
     }
 
     #[inline]
     pub fn alloc_tag2(&mut self, tag: u32, a: Value, b: Value) -> Value {
-        let bytes = std::mem::size_of::<GcTag2>();
-        if self.should_collect(bytes) {
-            self.collect_slice(&[a, b]);
+        let raw = self.alloc_immix(std::mem::size_of::<GcTag2>(), &[a, b]);
+        let hdr = raw.cast::<GcHeader>();
+        // SAFETY: `raw` is 8-byte aligned and sized for `GcTag2`.
+        unsafe {
+            std::ptr::write(
+                raw.cast::<GcTag2>(),
+                GcTag2 {
+                    header: GcHeader {
+                        next: std::ptr::null_mut(),
+                        kind: KIND_TAG2,
+                        flags: self.young_flags(),
+                        age: 0,
+                        _pad: 0,
+                        aux: tag,
+                    },
+                    a,
+                    b,
+                },
+            );
         }
-        let node = Box::new(GcTag2 {
-            header: GcHeader {
-                next: self.all_objects,
-                kind: KIND_TAG2,
-                flags: 0,
-                age: 0,
-                _pad: 0,
-                aux: tag,
-            },
-            a,
-            b,
-        });
-        let hdr = Box::into_raw(node).cast::<GcHeader>();
-        self.record_alloc(hdr, bytes)
+        self.record_young_alloc(hdr)
     }
 
     pub fn alloc_record(&mut self, shape: u32, fields: &[Value]) -> Value {
         let layout = record_layout(fields.len());
         let bytes = layout.size();
-        if self.should_collect(bytes) {
+        if bytes <= MAX_IMMIX_OBJ_SIZE {
+            let raw = if let Some(ptr) = self.try_bump_fast(bytes) {
+                ptr
+            } else {
+                let mut extra = Vec::new();
+                for (idx, &v) in fields.iter().enumerate() {
+                    if self.record_field_kind(shape, idx) == FieldKind::GcValue && !v.is_immediate()
+                    {
+                        extra.push(v);
+                    }
+                }
+                self.alloc_immix(bytes, &extra)
+            };
+            let rec = raw.cast::<GcRecordHeader>();
+            // SAFETY: `raw` is 8-byte aligned and sized for `GcRecordHeader` + `fields.len()` `Value`s.
+            unsafe {
+                std::ptr::write(
+                    rec,
+                    GcRecordHeader {
+                        header: GcHeader {
+                            next: std::ptr::null_mut(),
+                            kind: KIND_RECORD,
+                            flags: self.young_flags(),
+                            age: 0,
+                            _pad: 0,
+                            aux: shape,
+                        },
+                        len: fields.len(),
+                    },
+                );
+                let data = rec.add(1).cast::<Value>();
+                for (idx, &val) in fields.iter().enumerate() {
+                    std::ptr::write(data.add(idx), val);
+                }
+            }
+            return self.record_young_alloc(raw.cast::<GcHeader>());
+        }
+        // Large record (> 2 KiB): allocate on Old-Gen malloc list.
+        if self.should_collect_old(bytes) {
             let mut extra = Vec::new();
             for (idx, &v) in fields.iter().enumerate() {
                 if self.record_field_kind(shape, idx) == FieldKind::GcValue && !v.is_immediate() {
                     extra.push(v);
                 }
             }
-            self.collect_slice(&extra);
+            self.collect_major(&extra);
         }
         // SAFETY: `record_layout` guarantees non-zero size (`>= 24`) and 8-byte alignment.
         let raw = unsafe { alloc(layout) };
         if raw.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
+        let mut has_young = false;
         let rec = raw.cast::<GcRecordHeader>();
         // SAFETY: `raw` is 8-byte aligned and sized for `GcRecordHeader` + `fields.len()` `Value`s.
         unsafe {
@@ -805,7 +1127,7 @@ impl GcRuntime {
                     header: GcHeader {
                         next: self.all_objects,
                         kind: KIND_RECORD,
-                        flags: 0,
+                        flags: self.mark_bit,
                         age: 0,
                         _pad: 0,
                         aux: shape,
@@ -815,17 +1137,50 @@ impl GcRuntime {
             );
             let data = rec.add(1).cast::<Value>();
             for (idx, &val) in fields.iter().enumerate() {
+                if self.record_field_kind(shape, idx) == FieldKind::GcValue
+                    && Self::is_young_value(val)
+                {
+                    has_young = true;
+                }
                 std::ptr::write(data.add(idx), val);
             }
         }
-        self.record_alloc(raw.cast::<GcHeader>(), bytes)
+        let hdr = raw.cast::<GcHeader>();
+        self.remember_if_young_children(hdr, has_young);
+        self.record_old_alloc(hdr, bytes)
     }
 
     pub fn alloc_record_zeroed(&mut self, shape: u32, len: usize) -> Value {
         let layout = record_layout(len);
         let bytes = layout.size();
-        if self.should_collect(bytes) {
-            self.collect_slice(&[]);
+        if bytes <= MAX_IMMIX_OBJ_SIZE {
+            let raw = self.alloc_immix(bytes, &[]);
+            let rec = raw.cast::<GcRecordHeader>();
+            // SAFETY: `raw` is 8-byte aligned and sized for `GcRecordHeader` + `len` `Value`s.
+            unsafe {
+                std::ptr::write(
+                    rec,
+                    GcRecordHeader {
+                        header: GcHeader {
+                            next: std::ptr::null_mut(),
+                            kind: KIND_RECORD,
+                            flags: self.young_flags(),
+                            age: 0,
+                            _pad: 0,
+                            aux: shape,
+                        },
+                        len,
+                    },
+                );
+                let data = rec.add(1).cast::<Value>();
+                for idx in 0..len {
+                    std::ptr::write(data.add(idx), Value::UNIT);
+                }
+            }
+            return self.record_young_alloc(raw.cast::<GcHeader>());
+        }
+        if self.should_collect_old(bytes) {
+            self.collect_major(&[]);
         }
         // SAFETY: `record_layout` guarantees non-zero size (`>= 24`) and 8-byte alignment.
         let raw = unsafe { alloc(layout) };
@@ -841,7 +1196,7 @@ impl GcRuntime {
                     header: GcHeader {
                         next: self.all_objects,
                         kind: KIND_RECORD,
-                        flags: 0,
+                        flags: self.mark_bit,
                         age: 0,
                         _pad: 0,
                         aux: shape,
@@ -854,20 +1209,21 @@ impl GcRuntime {
                 std::ptr::write(data.add(idx), Value::UNIT);
             }
         }
-        self.record_alloc(raw.cast::<GcHeader>(), bytes)
+        self.record_old_alloc(raw.cast::<GcHeader>(), bytes)
     }
 
     pub fn alloc_array(&mut self, values: Vec<Value>) -> Value {
         let bytes =
             std::mem::size_of::<GcArray>() + values.capacity() * std::mem::size_of::<Value>();
-        if self.should_collect(bytes) {
-            self.collect_slice(&values);
+        if self.should_collect_old(bytes) {
+            self.collect_major(&values);
         }
+        let has_young = values.iter().any(|&v| Self::is_young_value(v));
         let node = Box::new(GcArray::from_vec(
             GcHeader {
                 next: self.all_objects,
                 kind: KIND_ARRAY,
-                flags: 0,
+                flags: self.mark_bit,
                 age: 0,
                 _pad: 0,
                 aux: 0,
@@ -875,20 +1231,21 @@ impl GcRuntime {
             values,
         ));
         let hdr = Box::into_raw(node).cast::<GcHeader>();
-        self.record_alloc(hdr, bytes)
+        self.remember_if_young_children(hdr, has_young);
+        self.record_old_alloc(hdr, bytes)
     }
 
     pub fn alloc_float_array(&mut self, values: Vec<f64>) -> Value {
         let bytes =
             std::mem::size_of::<GcFloatArray>() + values.capacity() * std::mem::size_of::<f64>();
-        if self.should_collect(bytes) {
-            self.collect_slice(&[]);
+        if self.should_collect_old(bytes) {
+            self.collect_major(&[]);
         }
         let node = Box::new(GcFloatArray::from_vec(
             GcHeader {
                 next: self.all_objects,
                 kind: KIND_FLOAT_ARRAY,
-                flags: 0,
+                flags: self.mark_bit,
                 age: 0,
                 _pad: 0,
                 aux: 0,
@@ -896,21 +1253,27 @@ impl GcRuntime {
             values,
         ));
         let hdr = Box::into_raw(node).cast::<GcHeader>();
-        self.record_alloc(hdr, bytes)
+        self.record_old_alloc(hdr, bytes)
     }
 
     pub(crate) fn alloc_boxed(&mut self, payload: BoxedObj) -> Value {
         let bytes = std::mem::size_of::<GcBoxed>() + Self::boxed_extra_bytes(&payload);
-        if self.should_collect(bytes) {
+        if self.should_collect_old(bytes) {
             let mut extra = Vec::new();
             Self::visit_boxed_children(&payload, |child| extra.push(child));
-            self.collect_slice(&extra);
+            self.collect_major(&extra);
         }
+        let mut has_young = false;
+        Self::visit_boxed_children(&payload, |child| {
+            if Self::is_young_value(child) {
+                has_young = true;
+            }
+        });
         let node = Box::new(GcBoxed {
             header: GcHeader {
                 next: self.all_objects,
                 kind: KIND_BOXED,
-                flags: 0,
+                flags: self.mark_bit,
                 age: 0,
                 _pad: 0,
                 aux: 0,
@@ -918,7 +1281,8 @@ impl GcRuntime {
             payload,
         });
         let hdr = Box::into_raw(node).cast::<GcHeader>();
-        self.record_alloc(hdr, bytes)
+        self.remember_if_young_children(hdr, has_young);
+        self.record_old_alloc(hdr, bytes)
     }
 
     pub fn alloc(&mut self, object: Object) -> Value {
@@ -1196,8 +1560,14 @@ impl GcRuntime {
     }
 
     pub fn safepoint(&mut self) {
-        if self.stress || self.allocated_bytes >= self.next_gc_bytes {
-            self.collect_slice(&[]);
+        if self.stress {
+            self.collect_major(&[]);
+        } else if self.nursery_bytes >= NURSERY_BUDGET {
+            self.collect_minor(&[]);
+        } else if self.old_malloc_bytes.saturating_add(self.old_immix_bytes)
+            >= self.next_major_gc_bytes
+        {
+            self.collect_major(&[]);
         }
     }
 
@@ -1223,6 +1593,7 @@ impl GcRuntime {
         }
     }
 
+    #[inline]
     unsafe fn node_size(hdr: *mut GcHeader) -> usize {
         // SAFETY: caller guarantees `hdr` is a live GC node.
         let kind = unsafe { std::ptr::read(&raw const (*hdr).kind) };
@@ -1254,8 +1625,101 @@ impl GcRuntime {
         }
     }
 
+    #[inline]
+    unsafe fn mark_immix_lines(hdr: *mut GcHeader) {
+        let addr = hdr.addr();
+        let block_addr = addr & !BLOCK_MASK;
+        let offset = addr & BLOCK_MASK;
+        // SAFETY: `hdr` has `FLAG_IMMIX`, so `block_addr` is the exposed base of its `ImmixBlockHeader`.
+        let size = unsafe { Self::node_size(hdr) };
+        let first_line = offset >> LINE_SHIFT;
+        let last_line = (offset + size.saturating_sub(1)) >> LINE_SHIFT;
+        let blk = std::ptr::with_exposed_provenance_mut::<ImmixBlockHeader>(block_addr);
+        // SAFETY: `blk` is a live `ImmixBlockHeader` and `first_line..=last_line < LINES_PER_BLOCK`.
+        unsafe {
+            let marks = (&raw mut (*blk).line_marks).cast::<u8>();
+            let mut live_added: u16 = 0;
+            for line in first_line..=last_line {
+                let slot = marks.add(line);
+                if std::ptr::read(slot) == 0 {
+                    std::ptr::write(slot, 1);
+                    live_added += 1;
+                }
+            }
+            if live_added > 0 {
+                let cur = std::ptr::read(&raw const (*blk).live_lines);
+                std::ptr::write(&raw mut (*blk).live_lines, cur + live_added);
+            }
+        }
+    }
+
+    #[inline]
+    unsafe fn push_node_children(
+        hdr: *mut GcHeader,
+        record_shapes: &[RecordShape],
+        pending: &mut Vec<*mut GcHeader>,
+        only_young: bool,
+    ) {
+        let mut push_val = |v: Value| {
+            if let Some(child) = v.as_ptr() {
+                if !only_young {
+                    pending.push(child);
+                } else {
+                    // SAFETY: `child` is a live GC pointer.
+                    let flags = unsafe { std::ptr::read(&raw const (*child).flags) };
+                    if (flags & FLAG_YOUNG) != 0 {
+                        pending.push(child);
+                    }
+                }
+            }
+        };
+        // SAFETY: caller guarantees `hdr` is a live GC node.
+        unsafe {
+            let kind = std::ptr::read(&raw const (*hdr).kind);
+            match kind {
+                KIND_TAG1 => {
+                    let payload = std::ptr::read(&raw const (*hdr.cast::<GcTag1>()).payload);
+                    push_val(payload);
+                }
+                KIND_TAG2 => {
+                    let p = hdr.cast::<GcTag2>();
+                    push_val(std::ptr::read(&raw const (*p).a));
+                    push_val(std::ptr::read(&raw const (*p).b));
+                }
+                KIND_RECORD => {
+                    let p = hdr.cast::<GcRecordHeader>();
+                    let shape = std::ptr::read(&raw const (*p).header.aux);
+                    let len = std::ptr::read(&raw const (*p).len);
+                    let data = p.add(1).cast::<Value>();
+                    let kinds = record_shapes
+                        .get(shape as usize)
+                        .map_or(&[][..], |s| s.kinds.as_slice());
+                    for idx in 0..len {
+                        if kinds.get(idx).copied().unwrap_or(FieldKind::GcValue)
+                            == FieldKind::GcValue
+                        {
+                            push_val(std::ptr::read(data.add(idx)));
+                        }
+                    }
+                }
+                KIND_ARRAY => {
+                    let arr = &*hdr.cast::<GcArray>();
+                    for &val in arr.as_slice() {
+                        push_val(val);
+                    }
+                }
+                KIND_BOXED => {
+                    let boxed = &*hdr.cast::<GcBoxed>();
+                    Self::visit_boxed_children(&boxed.payload, push_val);
+                }
+                KIND_F64 | KIND_FLOAT_ARRAY => {}
+                _ => {}
+            }
+        }
+    }
+
     unsafe fn dealloc_node(hdr: *mut GcHeader) {
-        // SAFETY: caller guarantees `hdr` is uniquely owned and being freed once.
+        // SAFETY: caller guarantees `hdr` is uniquely owned and not inside an Immix block.
         let kind = unsafe { std::ptr::read(&raw const (*hdr).kind) };
         match kind {
             KIND_TAG1 => {
@@ -1295,12 +1759,176 @@ impl GcRuntime {
         }
     }
 
-    pub fn collect(&mut self, additional: Vec<Value>) {
-        self.collect_slice(&additional);
+    fn recycle_or_free_block(&mut self, blk: *mut ImmixBlockHeader) {
+        if self.free_block_count < MAX_CACHED_FREE_BLOCKS {
+            // SAFETY: `blk` is uniquely owned and empty.
+            unsafe {
+                std::ptr::write(&raw mut (*blk).next, self.free_blocks);
+            }
+            self.free_blocks = blk;
+            self.free_block_count += 1;
+        } else {
+            // SAFETY: `blk` was allocated with `block_layout()`.
+            unsafe { dealloc(blk.cast::<u8>(), block_layout()) };
+        }
     }
 
-    fn collect_slice(&mut self, additional: &[Value]) {
+    /// Runs a full Major GC across both nursery and Old-Gen objects.
+    pub fn collect(&mut self, additional: Vec<Value>) {
+        self.collect_major(&additional);
+    }
+
+    /// Generational Minor GC: scans only roots and `remembered_set` for young objects,
+    /// promotes survivors in-place, and recycles empty 64 KiB nursery blocks in O(1).
+    pub fn collect_minor(&mut self, additional: &[Value]) {
+        if !self.draft_nodes.is_empty() {
+            self.collect_major(additional);
+            return;
+        }
+        if self.nursery_blocks.is_null() {
+            return;
+        }
         let start = self.stats_enabled.then(std::time::Instant::now);
+        let mut pending = std::mem::take(&mut self.mark_stack);
+        pending.clear();
+
+        // Push only young roots.
+        for &v in self.roots.keys() {
+            if let Some(p) = v.as_ptr() {
+                // SAFETY: `v` is a live rooted pointer.
+                let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+                if (flags & FLAG_YOUNG) != 0 {
+                    pending.push(p);
+                }
+            }
+        }
+        for &v in additional {
+            if let Some(p) = v.as_ptr() {
+                // SAFETY: `v` is a live incoming root.
+                let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+                if (flags & FLAG_YOUNG) != 0 {
+                    pending.push(p);
+                }
+            }
+        }
+        let frame_start = pending.len();
+        Self::push_stack_frames(self.top_frame, &mut pending);
+        for &suspended in self.suspended_top_frames.values() {
+            Self::push_stack_frames(suspended, &mut pending);
+        }
+        // Filter stack-frame pointers to young objects only.
+        let mut idx = 0usize;
+        pending.retain(|&p| {
+            let keep = if idx < frame_start {
+                true
+            } else {
+                // SAFETY: `p` came from a live `RootFrameHeader` slot.
+                let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
+                (flags & FLAG_YOUNG) != 0
+            };
+            idx += 1;
+            keep
+        });
+
+        // Scan Old-Gen objects in `remembered_set` for young child pointers.
+        let remembered = std::mem::take(&mut self.remembered_set);
+        for old_hdr in remembered {
+            // SAFETY: `old_hdr` is a live Old-Gen object recorded by a write barrier.
+            unsafe {
+                let flags = std::ptr::read(&raw const (*old_hdr).flags);
+                std::ptr::write(&raw mut (*old_hdr).flags, flags & !FLAG_REMEMBERED);
+                Self::push_node_children(old_hdr, &self.record_shapes, &mut pending, true);
+            }
+        }
+
+        // Trace and promote reachable young objects in-place.
+        let mut promoted = 0usize;
+        while let Some(hdr) = pending.pop() {
+            // SAFETY: `hdr` is a live young Immix object.
+            unsafe {
+                let flags = std::ptr::read(&raw const (*hdr).flags);
+                if (flags & FLAG_YOUNG) == 0 {
+                    continue;
+                }
+                std::ptr::write(&raw mut (*hdr).flags, flags & !FLAG_YOUNG);
+                promoted += 1;
+                Self::mark_immix_lines(hdr);
+                Self::push_node_children(hdr, &self.record_shapes, &mut pending, true);
+            }
+        }
+
+        // Sweep `nursery_blocks`: O(1) recycle empty blocks, move blocks with survivors to `old_blocks`.
+        let mut blk = std::mem::replace(&mut self.nursery_blocks, std::ptr::null_mut());
+        while !blk.is_null() {
+            // SAFETY: every block on `nursery_blocks` is uniquely owned by `self`.
+            unsafe {
+                let next = std::ptr::read(&raw const (*blk).next);
+                let live_lines = std::ptr::read(&raw const (*blk).live_lines);
+                if live_lines == 0 {
+                    self.recycle_or_free_block(blk);
+                } else {
+                    std::ptr::write(&raw mut (*blk).is_old, true);
+                    std::ptr::write(&raw mut (*blk).next, self.old_blocks);
+                    self.old_blocks = blk;
+                    self.old_immix_bytes = self
+                        .old_immix_bytes
+                        .saturating_add(usize::from(live_lines) * LINE_SIZE);
+                }
+                blk = next;
+            }
+        }
+        let dead_young = self.nursery_live_allocs.saturating_sub(promoted);
+        self.live_count = self.live_count.saturating_sub(dead_young);
+        self.nursery_live_allocs = 0;
+        self.nursery_bytes = 0;
+        self.bump_cursor = std::ptr::null_mut();
+        self.bump_limit = std::ptr::null_mut();
+        self.mark_stack = pending;
+
+        if let Some(t0) = start {
+            let elapsed = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            self.stats.gc_cycles += 1;
+            self.stats.minor_cycles += 1;
+            self.stats.total_pause_ns = self.stats.total_pause_ns.saturating_add(elapsed);
+            if elapsed > self.stats.max_pause_ns {
+                self.stats.max_pause_ns = elapsed;
+            }
+        }
+
+        if self.old_malloc_bytes.saturating_add(self.old_immix_bytes) >= self.next_major_gc_bytes {
+            self.collect_major(&[]);
+        }
+    }
+
+    fn collect_major(&mut self, additional: &[Value]) {
+        let start = self.stats_enabled.then(std::time::Instant::now);
+
+        // Flip Major GC mark parity bit: every previously-live or newly-allocated object is now unmarked.
+        self.mark_bit ^= 1;
+        let mark_bit = self.mark_bit;
+
+        // Reset line mark bitmaps on all Immix blocks before marking.
+        for head in [self.nursery_blocks, self.old_blocks] {
+            let mut blk = head;
+            while !blk.is_null() {
+                // SAFETY: every block is uniquely owned by `self` during GC.
+                unsafe {
+                    std::ptr::write(&raw mut (*blk).line_marks, [0; LINES_PER_BLOCK]);
+                    std::ptr::write(&raw mut (*blk).live_lines, 0);
+                    blk = std::ptr::read(&raw const (*blk).next);
+                }
+            }
+        }
+
+        // Clear remembered set (all surviving young objects will be promoted to Old Gen).
+        for old_hdr in self.remembered_set.drain(..) {
+            // SAFETY: every entry is a valid Old-Gen header (not yet swept).
+            unsafe {
+                let flags = std::ptr::read(&raw const (*old_hdr).flags);
+                std::ptr::write(&raw mut (*old_hdr).flags, flags & !FLAG_REMEMBERED);
+            }
+        }
+
         let mut pending = std::mem::take(&mut self.mark_stack);
         pending.clear();
         for &v in self.roots.keys() {
@@ -1323,72 +1951,22 @@ impl GcRuntime {
             Self::push_stack_frames(suspended, &mut pending);
         }
 
+        let mut surviving_total = 0usize;
         while let Some(hdr) = pending.pop() {
             // SAFETY: every pointer in `pending` came from a live root or marked heap object.
             unsafe {
                 let flags = std::ptr::read(&raw const (*hdr).flags);
-                if (flags & FLAG_MARKED) != 0 {
+                if (flags & FLAG_MARK_MASK) == mark_bit {
                     continue;
                 }
-                std::ptr::write(&raw mut (*hdr).flags, flags | FLAG_MARKED);
-                let kind = std::ptr::read(&raw const (*hdr).kind);
-                match kind {
-                    KIND_TAG1 => {
-                        let payload = std::ptr::read(&raw const (*hdr.cast::<GcTag1>()).payload);
-                        if let Some(p) = payload.as_ptr() {
-                            pending.push(p);
-                        }
-                    }
-                    KIND_TAG2 => {
-                        let p = hdr.cast::<GcTag2>();
-                        let a = std::ptr::read(&raw const (*p).a);
-                        let b = std::ptr::read(&raw const (*p).b);
-                        if let Some(pa) = a.as_ptr() {
-                            pending.push(pa);
-                        }
-                        if let Some(pb) = b.as_ptr() {
-                            pending.push(pb);
-                        }
-                    }
-                    KIND_RECORD => {
-                        let p = hdr.cast::<GcRecordHeader>();
-                        let shape = std::ptr::read(&raw const (*p).header.aux);
-                        let len = std::ptr::read(&raw const (*p).len);
-                        let data = p.add(1).cast::<Value>();
-                        let kinds = self
-                            .record_shapes
-                            .get(shape as usize)
-                            .map_or(&[][..], |s| s.kinds.as_slice());
-                        for idx in 0..len {
-                            if kinds.get(idx).copied().unwrap_or(FieldKind::GcValue)
-                                == FieldKind::GcValue
-                            {
-                                let val = std::ptr::read(data.add(idx));
-                                if let Some(child) = val.as_ptr() {
-                                    pending.push(child);
-                                }
-                            }
-                        }
-                    }
-                    KIND_ARRAY => {
-                        let arr = &*hdr.cast::<GcArray>();
-                        for &val in arr.as_slice() {
-                            if let Some(child) = val.as_ptr() {
-                                pending.push(child);
-                            }
-                        }
-                    }
-                    KIND_BOXED => {
-                        let boxed = &*hdr.cast::<GcBoxed>();
-                        Self::visit_boxed_children(&boxed.payload, |child| {
-                            if let Some(p) = child.as_ptr() {
-                                pending.push(p);
-                            }
-                        });
-                    }
-                    KIND_F64 | KIND_FLOAT_ARRAY => {}
-                    _ => {}
+                let new_flags =
+                    (flags & !(FLAG_MARK_MASK | FLAG_YOUNG | FLAG_REMEMBERED)) | mark_bit;
+                std::ptr::write(&raw mut (*hdr).flags, new_flags);
+                surviving_total += 1;
+                if (new_flags & FLAG_IMMIX) != 0 {
+                    Self::mark_immix_lines(hdr);
                 }
+                Self::push_node_children(hdr, &self.record_shapes, &mut pending, false);
             }
         }
 
@@ -1396,9 +1974,9 @@ impl GcRuntime {
         if !self.draft_nodes.is_empty() {
             let is_marked = |v: Value| {
                 v.as_ptr().is_some_and(|p| {
-                    // SAFETY: sweep has not freed any nodes on `all_objects` yet.
+                    // SAFETY: sweep has not freed any nodes yet.
                     let flags = unsafe { std::ptr::read(&raw const (*p).flags) };
-                    (flags & FLAG_MARKED) != 0
+                    (flags & FLAG_MARK_MASK) == mark_bit
                 })
             };
             self.draft_nodes
@@ -1406,9 +1984,8 @@ impl GcRuntime {
             self.sync_has_drafts();
         }
 
-        // Intrusive sweep over `all_objects`.
-        let mut surviving = 0usize;
-        let mut surviving_bytes = 0usize;
+        // Sweep non-Immix Old-Gen `all_objects`.
+        let mut surviving_malloc_bytes = 0usize;
         let mut head: *mut GcHeader = std::ptr::null_mut();
         let mut cur = self.all_objects;
         while !cur.is_null() {
@@ -1416,12 +1993,11 @@ impl GcRuntime {
             unsafe {
                 let next = std::ptr::read(&raw const (*cur).next);
                 let flags = std::ptr::read(&raw const (*cur).flags);
-                if (flags & FLAG_MARKED) != 0 {
-                    std::ptr::write(&raw mut (*cur).flags, flags & !FLAG_MARKED);
+                if (flags & FLAG_MARK_MASK) == mark_bit {
                     std::ptr::write(&raw mut (*cur).next, head);
                     head = cur;
-                    surviving += 1;
-                    surviving_bytes = surviving_bytes.saturating_add(Self::node_size(cur));
+                    surviving_malloc_bytes =
+                        surviving_malloc_bytes.saturating_add(Self::node_size(cur));
                 } else {
                     Self::dealloc_node(cur);
                 }
@@ -1429,10 +2005,44 @@ impl GcRuntime {
             }
         }
         self.all_objects = head;
-        self.live_count = surviving;
-        self.allocated_bytes = surviving_bytes;
+
+        // Sweep all Immix blocks (`nursery_blocks` + `old_blocks`).
+        let mut surviving_immix_bytes = 0usize;
+        let mut new_old_blocks: *mut ImmixBlockHeader = std::ptr::null_mut();
+        for list in [
+            std::mem::replace(&mut self.nursery_blocks, std::ptr::null_mut()),
+            std::mem::replace(&mut self.old_blocks, std::ptr::null_mut()),
+        ] {
+            let mut blk = list;
+            while !blk.is_null() {
+                // SAFETY: every block is uniquely owned by `self` during sweep.
+                unsafe {
+                    let next = std::ptr::read(&raw const (*blk).next);
+                    let live_lines = std::ptr::read(&raw const (*blk).live_lines);
+                    if live_lines == 0 {
+                        self.recycle_or_free_block(blk);
+                    } else {
+                        std::ptr::write(&raw mut (*blk).is_old, true);
+                        std::ptr::write(&raw mut (*blk).next, new_old_blocks);
+                        new_old_blocks = blk;
+                        surviving_immix_bytes = surviving_immix_bytes
+                            .saturating_add(usize::from(live_lines) * LINE_SIZE);
+                    }
+                    blk = next;
+                }
+            }
+        }
+        self.old_blocks = new_old_blocks;
+        self.bump_cursor = std::ptr::null_mut();
+        self.bump_limit = std::ptr::null_mut();
+        self.nursery_bytes = 0;
+        self.nursery_live_allocs = 0;
+        self.live_count = surviving_total;
+        self.old_malloc_bytes = surviving_malloc_bytes;
+        self.old_immix_bytes = surviving_immix_bytes;
         self.mark_stack = pending;
-        self.next_gc_bytes = surviving_bytes.saturating_mul(2).max(MIN_GC_BYTES);
+        let total_old = surviving_malloc_bytes.saturating_add(surviving_immix_bytes);
+        self.next_major_gc_bytes = total_old.saturating_mul(2).max(MIN_MAJOR_GC_BYTES);
 
         if let Some(t0) = start {
             let elapsed = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
@@ -1459,7 +2069,8 @@ impl GcRuntime {
         let Some(idx) = self.record_field_index(shape, key_str.as_str()) else {
             return false;
         };
-        let stored = if self.record_field_kind(shape, idx) == FieldKind::RawF64 {
+        let is_raw = self.record_field_kind(shape, idx) == FieldKind::RawF64;
+        let stored = if is_raw {
             let Some(ObjRef::F64(bits)) = self.object(value) else {
                 return false;
             };
@@ -1474,6 +2085,9 @@ impl GcRuntime {
             return false;
         };
         *slot = stored;
+        if !is_raw {
+            self.write_barrier(target, stored);
+        }
         true
     }
 }

@@ -68,6 +68,7 @@ fn target_is_safepoint(target: &Target) -> bool {
                 | "lrt_handler_leave_fn"
                 | "lrt_cleanup_enter"
                 | "lrt_cleanup_leave"
+                | "lrt_write_barrier"
                 | "lrt_array_swap"
                 | "lrt_map_contains"
                 | "lrt_str_starts_with"

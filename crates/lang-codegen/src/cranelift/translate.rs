@@ -25,7 +25,10 @@ use super::{
 // Fixed `#[repr(C)]` layout constants verified by `const _` assertions in `lang-rt`.
 const RT_HAS_DRAFTS_OFF: i32 = 16;
 const HDR_KIND_OFF: i32 = 8;
+const HDR_FLAGS_OFF: i32 = 9;
 const HDR_AUX_OFF: i32 = 12;
+const FLAG_YOUNG: i64 = 0x02;
+const FLAG_REMEMBERED: i64 = 0x08;
 const F64_BITS_OFF: i32 = 16;
 const TAG_PAYLOAD_OFF: i32 = 16;
 const REC_LEN_OFF: i32 = 16;
@@ -763,6 +766,56 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         builder.switch_to_block(ok_block);
     }
 
+    fn emit_write_barrier(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+        rt: Value,
+        parent: Value,
+        child: Value,
+    ) -> Result<()> {
+        let done = builder.create_block();
+        let check_child = builder.create_block();
+        let check_child_young = builder.create_block();
+        let slow_wb = builder.create_block();
+        builder.set_cold_block(slow_wb);
+
+        // Fast skip if parent is already young or already in the remembered set.
+        let p_flags = builder.ins().load(
+            types::I8,
+            ir::MemFlagsData::trusted(),
+            parent,
+            HDR_FLAGS_OFF,
+        );
+        let skip_parent = builder
+            .ins()
+            .band_imm_s(p_flags, FLAG_YOUNG | FLAG_REMEMBERED);
+        builder.ins().brif(skip_parent, done, &[], check_child, &[]);
+
+        builder.switch_to_block(check_child);
+        let non_zero = builder.ins().icmp_imm_s(IntCC::NotEqual, child, 0);
+        let low = builder.ins().band_imm_s(child, 7);
+        let aligned = builder.ins().icmp_imm_s(IntCC::Equal, low, 0);
+        let is_ptr = builder.ins().band(non_zero, aligned);
+        builder
+            .ins()
+            .brif(is_ptr, check_child_young, &[], done, &[]);
+
+        builder.switch_to_block(check_child_young);
+        let c_flags =
+            builder
+                .ins()
+                .load(types::I8, ir::MemFlagsData::trusted(), child, HDR_FLAGS_OFF);
+        let is_young = builder.ins().band_imm_s(c_flags, FLAG_YOUNG);
+        builder.ins().brif(is_young, slow_wb, &[], done, &[]);
+
+        builder.switch_to_block(slow_wb);
+        self.native(builder, "lrt_write_barrier", &[rt, parent], None)?;
+        builder.ins().jump(done, &[]);
+
+        builder.switch_to_block(done);
+        Ok(())
+    }
+
     fn emit_unbox_f64(
         &mut self,
         builder: &mut FunctionBuilder<'_>,
@@ -1005,6 +1058,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 builder
                     .ins()
                     .store(ir::MemFlagsData::trusted(), val, addr, REC_FIELDS_OFF);
+                self.emit_write_barrier(builder, rt, target, val)?;
                 let unit = builder.ins().iconst(types::I64, TAG_UNIT);
                 emit_normal(builder, unit);
 
@@ -1181,6 +1235,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 builder
                     .ins()
                     .store(ir::MemFlagsData::trusted(), val, elem_addr, 0);
+                self.emit_write_barrier(builder, rt, arr, val)?;
                 let unit = builder.ins().iconst(types::I64, TAG_UNIT);
                 emit_normal(builder, unit);
 

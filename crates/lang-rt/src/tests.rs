@@ -378,3 +378,47 @@ fn deterministic_prng_gc_and_bigint_property_check() {
     gc.collect(Vec::new());
     assert_eq!(gc.live_objects(), 0);
 }
+
+#[test]
+fn generational_immix_minor_gc_and_write_barrier() {
+    let mut gc = GcRuntime::new(false);
+    // Old-gen Array holding initially only UNIT.
+    let old_arr = gc.alloc_array(vec![Value::UNIT]);
+    gc.pin(old_arr);
+
+    // Young Tag2 tree allocated inside the Immix nursery.
+    let leaf_a = gc.alloc_f64(1.25_f64.to_bits());
+    let leaf_b = gc.alloc_f64(2.50_f64.to_bits());
+    let young_node = gc.alloc_tag2(10, leaf_a, leaf_b);
+
+    // Store young object into old-gen Array and fire the write barrier.
+    if let Some(ObjMut::Array(items)) = gc.object_mut(old_arr) {
+        items.as_mut_slice()[0] = young_node;
+    } else {
+        panic!("expected array");
+    }
+    gc.write_barrier(old_arr, young_node);
+
+    // Churn enough young nursery allocations to trigger multiple minor GCs and block recycles.
+    let churn = if cfg!(miri) { 600 } else { 120_000 };
+    for i in 0..churn {
+        let f = gc.alloc_f64((i as f64).to_bits());
+        let _ = gc.alloc_tag2(11, f, Value::UNIT);
+    }
+
+    // Verify the remembered young_node and both of its young leaves survived minor GC intact!
+    let Some(ObjRef::Array(items)) = gc.object(old_arr) else {
+        panic!("old_arr disappeared");
+    };
+    assert_eq!(items[0], young_node);
+    let Some(ObjRef::Tag2 { tag: 10, a, b }) = gc.object(young_node) else {
+        panic!("young_node lost during minor GC");
+    };
+    assert!(matches!(gc.object(a), Some(ObjRef::F64(bits)) if f64::from_bits(bits) == 1.25));
+    assert!(matches!(gc.object(b), Some(ObjRef::F64(bits)) if f64::from_bits(bits) == 2.50));
+
+    // Unpin and major-collect: everything including promoted Immix blocks must reclaim cleanly.
+    gc.unpin(old_arr);
+    gc.collect(Vec::new());
+    assert_eq!(gc.live_objects(), 0);
+}

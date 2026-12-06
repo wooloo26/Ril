@@ -12,9 +12,10 @@ mod unwind;
 
 pub use ffi::symbols;
 pub use gc::{
-    GcArray, GcF64, GcFloatArray, GcHeader, GcRecordHeader, GcRuntime, GcTag1, GcTag2, KIND_ARRAY,
-    KIND_BOXED, KIND_F64, KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG1, KIND_TAG2, ObjRef, Object,
-    RESERVED_TAG_NAMES, RootFrameHeader, Value,
+    FLAG_IMMIX, FLAG_MARK_MASK, FLAG_REMEMBERED, FLAG_YOUNG, GcArray, GcF64, GcFloatArray,
+    GcHeader, GcRecordHeader, GcRuntime, GcTag1, GcTag2, KIND_ARRAY, KIND_BOXED, KIND_F64,
+    KIND_FLOAT_ARRAY, KIND_RECORD, KIND_TAG1, KIND_TAG2, ObjRef, Object, RESERVED_TAG_NAMES,
+    RootFrameHeader, Value,
 };
 pub use map::{RtMap, RtStr};
 pub use num::RtInt;

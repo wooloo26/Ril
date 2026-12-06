@@ -63,6 +63,7 @@ fn read_text(rt: &Runtime, value: Value) -> Result<String, &'static str> {
 runtime_functions! {
     fn lrt_cleanup_enter(rt) { rt.enter_cleanup(); }
     fn lrt_cleanup_leave(rt) { rt.leave_cleanup(); }
+    fn lrt_write_barrier(rt, parent: Value) { rt.gc.remember_parent(parent); }
     fn lrt_int_literal(rt, data: *const u8, len: usize) -> Value {
         // SAFETY: generated code passes the address and length of the literal's data symbol.
         let data = unsafe { raw_bytes(data, len) };
@@ -443,6 +444,7 @@ runtime_functions! {
             Some(ObjMut::Array(values)) => {
                 if let Some(slot) = values.as_mut_slice().get_mut(idx) {
                     *slot = value;
+                    rt.gc.write_barrier(target, value);
                 } else {
                     rt.raise("index out of bounds");
                 }
@@ -464,6 +466,7 @@ runtime_functions! {
                 let boxed = rt.gc.alloc_f64(val.to_bits());
                 if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
                     values.push(boxed);
+                    rt.gc.write_barrier(target, boxed);
                 }
             }
             _ => rt.raise("f64 array push requires an array"),
@@ -534,6 +537,7 @@ runtime_functions! {
                 if let Some(ObjMut::Array(values)) = rt.gc.object_mut(target) {
                     if let Some(slot) = values.as_mut_slice().get_mut(idx) {
                         *slot = boxed;
+                        rt.gc.write_barrier(target, boxed);
                     } else {
                         rt.raise("index out of bounds");
                     }
@@ -587,6 +591,9 @@ runtime_functions! {
         if let Some(ObjMut::Record { fields }) = rt.gc.object_mut(target) {
             if let Some(slot) = fields.get_mut(idx) {
                 *slot = stored;
+                if !is_raw {
+                    rt.gc.write_barrier(target, stored);
+                }
             } else {
                 rt.raise("record field index out of bounds");
             }
@@ -664,7 +671,8 @@ runtime_functions! {
             rt.raise("expected record");
             return Value::UNIT;
         };
-        let stored = if rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64 {
+        let is_raw = rt.gc.record_field_kind(shape, idx) == FieldKind::RawF64;
+        let stored = if is_raw {
             let Some(ObjRef::F64(bits)) = rt.gc.object(value) else {
                 rt.raise("expected f64");
                 return Value::UNIT;
@@ -677,6 +685,9 @@ runtime_functions! {
             Some(ObjMut::Record { fields }) => {
                 if let Some(slot) = fields.get_mut(idx) {
                     *slot = stored;
+                    if !is_raw {
+                        rt.gc.write_barrier(target, stored);
+                    }
                 } else {
                     rt.raise("record field index out of bounds");
                 }
@@ -749,11 +760,13 @@ runtime_functions! {
         };
         let previous = match existing {
             Some(index) => {
-                if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
+                let prev = if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                     map.value_mut(index).map(|slot| std::mem::replace(slot, value))
                 } else {
                     None
-                }
+                };
+                rt.gc.write_barrier(target, value);
+                prev
             }
             None => {
                 let inserted = match rt.gc.draft_insertion(target, value) {
@@ -763,6 +776,8 @@ runtime_functions! {
                 if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                     map.push_new(hash, key, inserted);
                 }
+                rt.gc.write_barrier(target, key);
+                rt.gc.write_barrier(target, inserted);
                 None
             }
         };
@@ -912,8 +927,14 @@ runtime_functions! {
             return Value::UNIT;
         }
         match rt.gc.object_mut(target) {
-            Some(ObjMut::Array(values)) => values.push(value),
-            Some(ObjMut::Tuple(values) | ObjMut::TagN { values }) => values.push(value),
+            Some(ObjMut::Array(values)) => {
+                values.push(value);
+                rt.gc.write_barrier(target, value);
+            }
+            Some(ObjMut::Tuple(values) | ObjMut::TagN { values }) => {
+                values.push(value);
+                rt.gc.write_barrier(target, value);
+            }
             _ => rt.raise("append destination is not a sequence"),
         }
         Value::UNIT
@@ -1161,6 +1182,7 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
                 Some(ObjMut::Array(items)) => {
                     if let Some(slot) = index.and_then(|i| items.as_mut_slice().get_mut(i)) {
                         *slot = value;
+                        rt.gc.write_barrier(target, value);
                     } else {
                         rt.raise("index out of bounds");
                     }
@@ -1168,13 +1190,23 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
                 Some(ObjMut::Tuple(items) | ObjMut::TagN { values: items }) => {
                     if let Some(slot) = index.and_then(|i| items.get_mut(i)) {
                         *slot = value;
+                        rt.gc.write_barrier(target, value);
                     } else {
                         rt.raise("index out of bounds");
                     }
                 }
-                Some(ObjMut::Tag1 { payload }) if index == Some(0) => *payload = value,
-                Some(ObjMut::Tag2 { a, .. }) if index == Some(0) => *a = value,
-                Some(ObjMut::Tag2 { b, .. }) if index == Some(1) => *b = value,
+                Some(ObjMut::Tag1 { payload }) if index == Some(0) => {
+                    *payload = value;
+                    rt.gc.write_barrier(target, value);
+                }
+                Some(ObjMut::Tag2 { a, .. }) if index == Some(0) => {
+                    *a = value;
+                    rt.gc.write_barrier(target, value);
+                }
+                Some(ObjMut::Tag2 { b, .. }) if index == Some(1) => {
+                    *b = value;
+                    rt.gc.write_barrier(target, value);
+                }
                 _ => rt.raise("index out of bounds"),
             }
         }
@@ -1189,8 +1221,11 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
             if let Some(ObjMut::Map(map)) = rt.gc.object_mut(target) {
                 if let Some(slot) = existing.and_then(|idx| map.value_mut(idx)) {
                     *slot = value;
+                    rt.gc.write_barrier(target, value);
                 } else {
                     map.push_new(hash, key, value);
+                    rt.gc.write_barrier(target, key);
+                    rt.gc.write_barrier(target, value);
                 }
             }
         }

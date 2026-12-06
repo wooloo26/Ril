@@ -59,6 +59,7 @@ impl GcRuntime {
             return Err("invalid draft");
         };
         *root = Some(copy);
+        self.write_barrier(draft, copy);
         self.mark_draft_root(draft, copy);
         Ok(())
     }
@@ -110,6 +111,7 @@ impl GcRuntime {
             return Some(child);
         };
         *slot.value_mut(self.object_mut(parent)?)? = copy;
+        self.write_barrier(parent, copy);
         self.draft_nodes.insert(
             copy,
             DraftNode {
