@@ -1,0 +1,597 @@
+use super::*;
+
+pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
+    let mut reg_types: Vec<MirTy> = Vec::new();
+    let mut next_reg = |ty: MirTy| -> Register {
+        let r = Register(reg_types.len());
+        reg_types.push(ty);
+        r
+    };
+
+    let mut blocks: Vec<Block> = Vec::new();
+    let new_block = |blocks: &mut Vec<Block>, params: Vec<Register>| -> BlockId {
+        let id = BlockId(blocks.len());
+        blocks.push(Block {
+            params,
+            instructions: Vec::new(),
+            terminator: None,
+        });
+        id
+    };
+
+    let entry_block = new_block(&mut blocks, Vec::new());
+    let unwind_block = new_block(&mut blocks, Vec::new());
+    let default_block = new_block(&mut blocks, Vec::new());
+
+    let unwind_unit = next_reg(MirTy::Unit);
+    if let Some(b) = blocks.get_mut(unwind_block.0) {
+        b.instructions.push((unwind_unit, Instruction::Handle(0)));
+        b.terminator = Some(Terminator::Return(unwind_unit));
+    }
+
+    let default_unit = next_reg(MirTy::Unit);
+    if let Some(b) = blocks.get_mut(default_block.0) {
+        b.instructions.push((default_unit, Instruction::Handle(0)));
+        b.terminator = Some(Terminator::Return(default_unit));
+    }
+
+    if test_fns.is_empty() {
+        if let Some(b) = blocks.get_mut(entry_block.0) {
+            b.terminator = Some(Terminator::Jump(default_block, Vec::new()));
+        }
+    } else {
+        let idx_reg = next_reg(MirTy::Int);
+        let first_check = new_block(&mut blocks, vec![idx_reg]);
+        if let Some(b) = blocks.get_mut(entry_block.0) {
+            b.terminator = Some(Terminator::Invoke {
+                target: Target::Runtime("lrt_test_index"),
+                arguments: Vec::new(),
+                normal: first_check,
+                unwind: unwind_block,
+                cleanup: false,
+                keep_result: true,
+            });
+        }
+
+        let mut cur_check = first_check;
+        for (i, &fn_id) in test_fns.iter().enumerate() {
+            let call_block = new_block(&mut blocks, Vec::new());
+            let res_reg = next_reg(MirTy::Any);
+            let ret_block = new_block(&mut blocks, vec![res_reg]);
+            let next_check = if i + 1 < test_fns.len() {
+                new_block(&mut blocks, Vec::new())
+            } else {
+                default_block
+            };
+
+            let const_i = next_reg(MirTy::SmallInt);
+            let cmp_i = next_reg(MirTy::Bool);
+            let idx_val = i64::try_from(i).unwrap_or(0);
+            if let Some(b) = blocks.get_mut(cur_check.0) {
+                b.instructions
+                    .push((const_i, Instruction::ConstSmallInt(idx_val)));
+                b.instructions.push((
+                    cmp_i,
+                    Instruction::IntBinOp {
+                        op: IntBinOp::Eq,
+                        left: idx_reg,
+                        right: const_i,
+                    },
+                ));
+                b.terminator = Some(Terminator::Branch {
+                    condition: cmp_i,
+                    yes: call_block,
+                    no: next_check,
+                });
+            }
+
+            if let Some(b) = blocks.get_mut(call_block.0) {
+                b.terminator = Some(Terminator::Invoke {
+                    target: Target::Function(fn_id),
+                    arguments: Vec::new(),
+                    normal: ret_block,
+                    unwind: unwind_block,
+                    cleanup: false,
+                    keep_result: true,
+                });
+            }
+            if let Some(b) = blocks.get_mut(ret_block.0) {
+                b.terminator = Some(Terminator::Return(res_reg));
+            }
+            cur_check = next_check;
+        }
+    }
+
+    Function {
+        name: "__test_dispatch".to_owned(),
+        symbol: "__test_dispatch".to_owned(),
+        source_loc: None,
+        arity: 0,
+        registers: reg_types.len(),
+        reg_types,
+        stack_slots: 0,
+        inline_always: false,
+        blocks,
+    }
+}
+
+impl<'a> Lowering<'a> {
+    pub(super) fn intern_rodata(&mut self, bytes: std::sync::Arc<[u8]>) -> usize {
+        use sha2::{Digest as _, Sha256};
+        let digest: [u8; 32] = Sha256::digest(bytes.as_ref()).into();
+        if let Some(&id) = self.rodata_index.get(&digest) {
+            return id;
+        }
+        let id = self.rodata.len();
+        self.rodata.push(crate::ConstBlob {
+            sha256: digest,
+            bytes,
+        });
+        self.rodata_index.insert(digest, id);
+        id
+    }
+
+    pub(super) fn effect_op_id(&mut self, label: &str) -> u64 {
+        if let Some(&id) = self.effect_ops.get(label) {
+            return id;
+        }
+        let id = (self.effect_ops.len() as u64) + 1;
+        self.effect_ops.insert(label.to_owned(), id);
+        id
+    }
+
+    pub(super) fn queue(&mut self, work: Work) -> FunctionId {
+        match &work {
+            Work::Constructor(id, arity) => {
+                if let Some(&func) = self.ctor_index.get(&(*id, *arity)) {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.ctor_index.insert((*id, *arity), function);
+                self.queued.push(work);
+                function
+            }
+            Work::Primitive(id, _, _) => {
+                if let Some(&func) = self.prim_index.get(id) {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.prim_index.insert(*id, function);
+                self.queued.push(work);
+                function
+            }
+            Work::Named(id, _, _, _) => {
+                let id = *id;
+                if let Some(bucket) = self.named_index.get(&id)
+                    && let Some(&func) = bucket
+                        .iter()
+                        .find(|&&f| self.queued.get(f.0) == Some(&work))
+                {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.queued.push(work);
+                self.named_index.entry(id).or_default().push(function);
+                function
+            }
+            Work::Closure { file, syntax, .. } => {
+                let key = (*file, *syntax);
+                if let Some(bucket) = self.closure_index.get(&key)
+                    && let Some(&func) = bucket
+                        .iter()
+                        .find(|&&f| self.queued.get(f.0) == Some(&work))
+                {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.queued.push(work);
+                self.closure_index.entry(key).or_default().push(function);
+                function
+            }
+            Work::DeferThunk { file, syntax, .. } => {
+                let key = (*file, *syntax);
+                if let Some(bucket) = self.defer_index.get(&key)
+                    && let Some(&func) = bucket
+                        .iter()
+                        .find(|&&f| self.queued.get(f.0) == Some(&work))
+                {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.queued.push(work);
+                self.defer_index.entry(key).or_default().push(function);
+                function
+            }
+            Work::StmtThunk { file, span, .. } => {
+                let key = (*file, *span);
+                if let Some(bucket) = self.stmt_thunk_index.get(&key)
+                    && let Some(&func) = bucket
+                        .iter()
+                        .find(|&&f| self.queued.get(f.0) == Some(&work))
+                {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.queued.push(work);
+                self.stmt_thunk_index.entry(key).or_default().push(function);
+                function
+            }
+            Work::CtlArmAdapter {
+                op_arity,
+                abort_k_first,
+                omit_k,
+            } => {
+                let key = (*op_arity, *abort_k_first, *omit_k);
+                if let Some(&func) = self.adapter_index.get(&key) {
+                    return func;
+                }
+                let function = FunctionId(self.queued.len());
+                self.queued.push(work);
+                self.adapter_index.insert(key, function);
+                function
+            }
+        }
+    }
+
+    pub(super) fn resolve(&self, span: Span) -> Option<DefinitionId> {
+        self.typed
+            .hir
+            .resolve(span)
+            .and_then(Resolution::definition)
+    }
+
+    pub(super) fn declaration(&self, id: DefinitionId) -> Option<&'a SyntaxFunction> {
+        let def = self.typed.hir.definition(id);
+        let stmt = def.stmt?;
+        let ast = &self.typed.hir.file(def.name.span.file).ast;
+        match &ast.stmt(stmt).value.kind {
+            StmtKind::Function(func) => Some(func),
+            _ => None,
+        }
+    }
+
+    pub(super) fn mangle_symbol(
+        &mut self,
+        kind: &str,
+        name: &str,
+        arity: usize,
+        types: &BTreeMap<DefinitionId, Ty>,
+        statics: &BTreeMap<DefinitionId, Value>,
+        captures: &[DefinitionId],
+    ) -> String {
+        use std::fmt::Write as _;
+        let mut canonical = String::new();
+        let _ = write!(canonical, "{kind}\0{name}\0arity={arity}");
+        for (def, ty) in types {
+            let _ = write!(
+                canonical,
+                "\0T:{}={}",
+                self.typed.hir.definition(*def).name.value,
+                ty.qualified_display(&self.typed.hir)
+            );
+        }
+        for (def, val) in statics {
+            let _ = write!(
+                canonical,
+                "\0S:{}={val:?}",
+                self.typed.hir.definition(*def).name.value
+            );
+        }
+        for cap in captures {
+            let def = self.typed.hir.definition(*cap);
+            let _ = write!(canonical, "\0C:{}@{}", def.name.value, def.name.span.start);
+        }
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+        for &byte in canonical.as_bytes() {
+            h1 ^= u64::from(byte);
+            h1 = h1.wrapping_mul(0x0100_0000_01b3);
+            h2 = h2.wrapping_mul(0x0100_0000_01b3);
+            h2 ^= u64::from(byte).wrapping_add(0x9e37_79b9);
+        }
+        let mut sanitized = String::new();
+        let mut prev_underscore = false;
+        for ch in name.chars() {
+            if ch.is_ascii_alphanumeric() {
+                sanitized.push(ch);
+                prev_underscore = false;
+            } else if !prev_underscore && !sanitized.is_empty() {
+                sanitized.push('_');
+                prev_underscore = true;
+            }
+            if sanitized.len() >= 48 {
+                break;
+            }
+        }
+        let trimmed = sanitized.trim_matches('_');
+        let stem = if trimmed.is_empty() { "fn" } else { trimmed };
+        let base = format!("fn_{stem}_{h1:08x}{h2:08x}");
+        if self.used_symbols.insert(base.clone()) {
+            return base;
+        }
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("{base}__{suffix}");
+            if self.used_symbols.insert(candidate.clone()) {
+                return candidate;
+            }
+            suffix += 1;
+        }
+    }
+
+    pub(super) fn record_source_loc(&mut self, span: Span) -> Option<u32> {
+        if span.file == FileId::BUILTIN {
+            return None;
+        }
+        let file = self.typed.hir.file(span.file);
+        let loc = file.source().location(span.start)?;
+        let id = u32::try_from(self.source_locs.len() + 1).ok()?;
+        self.source_locs.push(SourceLocEntry {
+            id,
+            file: file.path.display().to_string(),
+            line: u32::try_from(loc.line).unwrap_or(u32::MAX),
+            column: u32::try_from(loc.column).unwrap_or(u32::MAX),
+        });
+        Some(id)
+    }
+
+    pub(super) fn function(&mut self, work: Work) -> Result<Function> {
+        let mut tail_resume_k = None;
+        let (kind_tag, fn_span, file, name, body, params, captures, types, statics) = match work {
+            Work::Constructor(id, arity) => {
+                let def = self.typed.hir.definition(id);
+                (
+                    "ctor",
+                    def.name.span,
+                    def.name.span.file,
+                    self.typed.hir.export_name(id),
+                    NativeBody::Constructor(&def.name.value, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
+            Work::Primitive(id, symbol, arity) => {
+                let def = self.typed.hir.definition(id);
+                (
+                    "prim",
+                    def.name.span,
+                    def.name.span.file,
+                    self.typed.hir.export_name(id),
+                    NativeBody::Primitive(symbol, arity),
+                    &[][..],
+                    Vec::new(),
+                    BTreeMap::new(),
+                    BTreeMap::new(),
+                )
+            }
+            Work::Named(id, types, captures, statics) => {
+                let f = self
+                    .declaration(id)
+                    .ok_or_else(|| Diagnostic::unsupported("missing native function definition"))?;
+                let body = if let Some(body) = f.body {
+                    NativeBody::Expression(body)
+                } else {
+                    return Err(Diagnostic::unsupported(format!(
+                        "native code for {} is required",
+                        self.typed.hir.export_name(id)
+                    )));
+                };
+                (
+                    "fn",
+                    f.name.span,
+                    f.name.span.file,
+                    self.typed.hir.export_name(id),
+                    body,
+                    f.signature.params.as_slice(),
+                    captures,
+                    types,
+                    statics,
+                )
+            }
+            Work::Closure {
+                file,
+                syntax,
+                captures,
+                types,
+                statics,
+                tail_resume_k: tr_k,
+            } => {
+                tail_resume_k = tr_k;
+                let ast = &self.typed.hir.file(file).ast;
+                let node = ast.expr(syntax);
+                let (body, params) = match &node.value {
+                    Expr::Closure { params, body, .. } => {
+                        (NativeBody::Expression(*body), params.as_slice())
+                    }
+                    Expr::Accessor(path) => (NativeBody::Accessor(path), &[][..]),
+                    _ => return Err(Diagnostic::unsupported("invalid closure body")),
+                };
+                let tag = if tr_k.is_some() {
+                    "tail_ctl_closure"
+                } else {
+                    "closure"
+                };
+                (
+                    tag,
+                    node.span,
+                    file,
+                    format!(
+                        "{}:{tag}@{}",
+                        self.typed.hir.file(file).path.display(),
+                        node.span.start
+                    ),
+                    body,
+                    params,
+                    captures,
+                    types,
+                    statics,
+                )
+            }
+            Work::DeferThunk {
+                file,
+                syntax,
+                captures,
+                types,
+                statics,
+            } => {
+                let span = self.typed.hir.file(file).ast.expr(syntax).span;
+                (
+                    "defer",
+                    span,
+                    file,
+                    format!(
+                        "{}:defer@{}",
+                        self.typed.hir.file(file).path.display(),
+                        span.start
+                    ),
+                    NativeBody::Expression(syntax),
+                    &[][..],
+                    captures,
+                    types,
+                    statics,
+                )
+            }
+            Work::StmtThunk {
+                file,
+                statements,
+                span,
+                captures,
+                types,
+                statics,
+            } => (
+                "ctl_body",
+                span,
+                file,
+                format!(
+                    "{}:ctl_body@{}",
+                    self.typed.hir.file(file).path.display(),
+                    span.start
+                ),
+                NativeBody::Statements(statements),
+                &[][..],
+                captures,
+                types,
+                statics,
+            ),
+            Work::CtlArmAdapter {
+                op_arity,
+                abort_k_first,
+                omit_k,
+            } => (
+                "ctl_arm",
+                Span::new(FileId::BUILTIN, 0, 0),
+                self.typed.hir.entry,
+                format!("ctl_arm_adapter_{op_arity}_{abort_k_first}_{omit_k}"),
+                NativeBody::CtlArmAdapter {
+                    op_arity,
+                    abort_k_first,
+                    omit_k,
+                },
+                &[][..],
+                Vec::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+            ),
+        };
+        let params: Vec<_> = params.iter().filter(|param| !param.is_meta).collect();
+        let arity = match body {
+            NativeBody::Accessor(_) => 1,
+            NativeBody::CtlArmAdapter { .. } => 2,
+            NativeBody::Constructor(_, arity) | NativeBody::Primitive(_, arity) => arity,
+            _ => params.len(),
+        };
+        let symbol = self.mangle_symbol(kind_tag, &name, arity, &types, &statics, &captures);
+        let source_loc = self.record_source_loc(fn_span);
+        let inline_always = matches!(kind_tag, "closure" | "ctl_arm");
+        let mut builder = Builder {
+            global: self,
+            file,
+            function: Function {
+                name,
+                symbol,
+                source_loc,
+                arity,
+                registers: 0,
+                reg_types: Vec::new(),
+                stack_slots: 0,
+                inline_always,
+                blocks: Vec::new(),
+            },
+            current: None,
+            locals: BTreeMap::new(),
+            scopes: Vec::new(),
+            pads: HashMap::new(),
+            traps: Vec::new(),
+            recurs: Vec::new(),
+            types,
+            statics,
+            tail_resume_k,
+            overlays: Vec::new(),
+            inline_return: None,
+        };
+        let entry = builder.block(arity);
+        builder.current = Some(entry);
+        let fail = builder.block(0);
+        let fail_value = builder.instruction_at(fail, Instruction::Handle(0));
+        builder.term_at(fail, Terminator::Return(fail_value));
+        builder.traps.push((0, fail));
+        if !captures.is_empty() {
+            let environment = builder.instruction(Instruction::Environment);
+            for (index, id) in captures.into_iter().enumerate() {
+                let index = builder.integer(&index.to_string());
+                let value = builder.runtime("lrt_load", vec![environment, index]);
+                builder.locals.insert(id, value);
+            }
+        }
+        for (param, value) in params.iter().zip(builder.params(entry)) {
+            if let Some(pattern) = param.pattern {
+                builder.bind(pattern, value)?;
+            } else if let Some(name) = &param.name {
+                builder.bind_name(name, value);
+            }
+        }
+        let result = match body {
+            NativeBody::Expression(body) => builder.expr(body)?,
+            NativeBody::Statements(statements) => builder.lower_statements(&statements)?,
+            NativeBody::CtlArmAdapter {
+                op_arity,
+                abort_k_first,
+                omit_k,
+            } => {
+                let entry_params = builder.params(entry);
+                let args_tuple = entry_params
+                    .first()
+                    .copied()
+                    .unwrap_or_else(|| builder.unit());
+                let k = entry_params
+                    .get(1)
+                    .copied()
+                    .unwrap_or_else(|| builder.unit());
+                let env = builder.instruction(Instruction::Environment);
+                let zero = builder.integer("0");
+                let handler = builder.runtime("lrt_load", vec![env, zero]);
+                let mut call_args = Vec::with_capacity(op_arity + usize::from(!omit_k));
+                for index in 0..op_arity {
+                    let idx = builder.integer(&index.to_string());
+                    call_args.push(builder.runtime("lrt_load", vec![args_tuple, idx]));
+                }
+                if !omit_k {
+                    call_args.push(if abort_k_first { builder.unit() } else { k });
+                }
+                builder.invoke_closure(handler, call_args)
+            }
+            NativeBody::Accessor(path) => {
+                let value = builder.result_param(entry);
+                builder.project_path(path, value)?
+            }
+            NativeBody::Constructor(tag, _) => builder.tag(tag, builder.params(entry)),
+            NativeBody::Primitive(symbol, _) => builder.runtime(symbol, builder.params(entry)),
+        };
+        if builder.current.is_some() {
+            builder.return_value(result)?;
+        }
+        Ok(builder.function)
+    }
+}

@@ -1,0 +1,720 @@
+use super::*;
+
+impl<'a> Builder<'_, 'a> {
+    pub(super) fn expr(&mut self, id: ExprId) -> Result<Register> {
+        let span = self.ast().expr(id).span;
+        let depth = self
+            .global
+            .typed
+            .proofs
+            .narrowings
+            .get(&span)
+            .copied()
+            .unwrap_or_default();
+        let mut value = self.expr_impl(id)?;
+        if self
+            .global
+            .typed
+            .types
+            .get(&span)
+            .is_some_and(|ty| self.concrete(ty) == Ty::Never)
+        {
+            self.terminate(Terminator::Unreachable);
+            return Ok(value);
+        }
+        for _ in 0..depth {
+            let zero = self.integer("0");
+            value = self.runtime("lrt_load", vec![value, zero]);
+        }
+        Ok(value)
+    }
+
+    pub(super) fn expr_impl(&mut self, id: ExprId) -> Result<Register> {
+        if self.current.is_none() {
+            return Ok(self.register());
+        }
+        let node = self.ast().expr(id);
+        let span = node.span;
+        if let Some(constant) = self
+            .global
+            .typed
+            .static_value(span, &self.statics, &self.types)?
+            && !matches!(constant, Value::Type(_))
+        {
+            return self.constant(&constant, span);
+        }
+        if let Some((base, steps)) = self.ast().navigation_chain(id) {
+            return self.navigation(base, &steps, span);
+        }
+        match &node.value {
+            Expr::Unit => Ok(self.unit()),
+            Expr::Closure { .. } | Expr::Accessor(_) => self.lift(id, None),
+            Expr::Literal(literal) => self.constant(
+                &ty::literal(literal).map_err(|_| self.unsupported(span, "malformed literal"))?,
+                span,
+            ),
+            Expr::Path(path) => {
+                let def = self
+                    .global
+                    .resolve(path.span)
+                    .ok_or_else(|| self.unsupported(span, "namespace as a value"))?;
+                self.read(def, span)
+            }
+            Expr::Block { statements, .. } => self.lower_statements(statements),
+            Expr::With {
+                handlers,
+                statements,
+                ..
+            } => {
+                if handlers.iter().any(|h| h.is_ctl) {
+                    self.lower_with_ctl(handlers, statements, span)
+                } else {
+                    let entries = self.encode_fn_frame(handlers, span)?;
+                    let scope_depth = self.scopes.len();
+                    let names: Vec<_> = self.locals.keys().copied().collect();
+                    self.runtime("lrt_handler_push_fn_frame", vec![entries]);
+                    self.scopes.push(ScopeAction::PopHandler);
+                    let result = self.lower_statements(statements)?;
+                    self.unwind_scopes_to(scope_depth);
+                    self.locals
+                        .retain(|&name, _| names.binary_search(&name).is_ok());
+                    Ok(result)
+                }
+            }
+            Expr::Unary { op, value } => {
+                let value = self.expr(*value)?;
+                match op.value.as_str() {
+                    "new" | "ref" | "^mut" => Ok(value),
+                    "?" => self.propagate(value),
+                    "!" => Ok(self.instruction(Instruction::BoolNot(value))),
+                    "-" => Ok(self.instruction(Instruction::IntUnaryOp {
+                        op: IntUnaryOp::Neg,
+                        value,
+                    })),
+                    "~" => Ok(self.instruction(Instruction::IntUnaryOp {
+                        op: IntUnaryOp::BitNot,
+                        value,
+                    })),
+                    op => ManagedInt
+                        .unary(op)
+                        .map(|symbol| self.runtime(symbol, vec![value]))
+                        .ok_or_else(|| self.unsupported(span, "unary operator")),
+                }
+            }
+            Expr::Binary { op, left, right } => self.binary(op, *left, *right),
+            Expr::In { value, target, .. } => self.in_expr(*value, target, span),
+            Expr::Call { callee, args } => self.call(*callee, args, span),
+            Expr::Wrap { path, args } => self.wrap(path, args, span),
+            Expr::Pipeline {
+                value,
+                pipe_span,
+                mode,
+                mode_span,
+                target,
+                propagate,
+            } => {
+                let mut arguments = vec![Argument {
+                    value: *value,
+                    mode: *mode,
+                    mode_span: *mode_span,
+                    pipe_span: Some(*pipe_span),
+                    name: None,
+                }];
+                let callee = if let Expr::Call { callee, args } = &self.ast().expr(*target).value {
+                    arguments.extend(args.iter().cloned());
+                    *callee
+                } else {
+                    *target
+                };
+                let value = self.call(callee, &arguments, span)?;
+                if *propagate {
+                    self.propagate(value)
+                } else {
+                    Ok(value)
+                }
+            }
+            Expr::Cast { value, .. } => self.expr(*value),
+            Expr::If {
+                is_meta,
+                condition,
+                yes,
+                no,
+            } => self.conditional(*is_meta, condition, *yes, *no, span),
+            Expr::RecurLoop {
+                inits, body, exit, ..
+            } => self.recur_loop(inits, *body, *exit),
+            Expr::RecurJump { args } => {
+                self.recur_jump(args, span)?;
+                Ok(self.register())
+            }
+            Expr::Match {
+                is_meta,
+                value,
+                arms,
+                ..
+            } => self.match_expr(*is_meta, *value, arms, span),
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => self.guard_match(*is_meta, arms, helpers, span),
+            Expr::Transfer {
+                kind: Transfer::Return,
+                value,
+            } => {
+                let value = if let Some(value) = value {
+                    self.expr(*value)?
+                } else {
+                    self.unit()
+                };
+                self.return_value(value)?;
+                Ok(self.register())
+            }
+            Expr::Record { name, fields } => {
+                let record = self.runtime("lrt_record", Vec::new());
+                let mut provided = BTreeMap::new();
+                for field in fields {
+                    let key = self.string(&field.name.value);
+                    let value = if let Some(value) = field.value {
+                        self.expr(value)?
+                    } else {
+                        let def = self
+                            .global
+                            .resolve(field.name.span)
+                            .ok_or_else(|| self.unsupported(field.name.span, "record shorthand"))?;
+                        self.read(def, field.name.span)?
+                    };
+                    self.runtime("lrt_store", vec![record, key, value]);
+                    provided.insert(field.name.value.clone(), value);
+                }
+                if let Some(name) = name {
+                    self.defaults(name, record, &provided)?;
+                }
+                Ok(record)
+            }
+            Expr::MappedRecord { name, value, .. } => {
+                let items =
+                    self.global
+                        .typed
+                        .eval_mapped_items(span, &self.statics, &self.types)?;
+                let record = self.runtime("lrt_record", Vec::new());
+                let mut provided = BTreeMap::new();
+                for item in items {
+                    let key_str = match &item {
+                        Value::Str(k) => k.clone(),
+                        Value::Record(rec) => match rec.get("key") {
+                            Some(Value::Str(k)) => k.clone(),
+                            _ => {
+                                return Err(self.unsupported(span, "mapped record coordinate"));
+                            }
+                        },
+                        _ => return Err(self.unsupported(span, "mapped record coordinate")),
+                    };
+                    let overlay = self.global.typed.specialize_mapped_iteration(
+                        span,
+                        &item,
+                        &self.statics,
+                        &self.types,
+                    );
+                    let old_statics = self.statics.clone();
+                    self.statics.extend(overlay.bound_statics.clone());
+                    self.overlays.push(overlay);
+                    let lowered = self.expr(*value);
+                    self.overlays.pop();
+                    self.statics = old_statics;
+                    let lowered = lowered?;
+                    let key = self.string(&key_str);
+                    self.runtime("lrt_store", vec![record, key, lowered]);
+                    provided.insert(key_str, lowered);
+                }
+                if let Some(name) = name {
+                    self.defaults(name, record, &provided)?;
+                }
+                Ok(record)
+            }
+            Expr::MappedTuple { value, .. } => {
+                let items =
+                    self.global
+                        .typed
+                        .eval_mapped_items(span, &self.statics, &self.types)?;
+                if items.is_empty() {
+                    return Ok(self.unit());
+                }
+                let tuple = self.runtime("lrt_tuple", Vec::new());
+                for item in items {
+                    let overlay = self.global.typed.specialize_mapped_iteration(
+                        span,
+                        &item,
+                        &self.statics,
+                        &self.types,
+                    );
+                    let old_statics = self.statics.clone();
+                    self.statics.extend(overlay.bound_statics.clone());
+                    self.overlays.push(overlay);
+                    let lowered = self.expr(*value);
+                    self.overlays.pop();
+                    self.statics = old_statics;
+                    let lowered = lowered?;
+                    self.runtime("lrt_append", vec![tuple, lowered]);
+                }
+                Ok(tuple)
+            }
+            Expr::DynamicMember { args, .. } => {
+                if let Some(target_id) = self.lookup_dynamic_target(span) {
+                    if let Some(args) = args {
+                        let callee_reg = self.read(target_id, span)?;
+                        let lowered: Vec<_> = args
+                            .iter()
+                            .map(|a| self.expr(a.value))
+                            .collect::<Result<_>>()?;
+                        return Ok(self.invoke_closure(callee_reg, lowered));
+                    }
+                    return self.read(target_id, span);
+                }
+                let (tag_name, arity) = self.global.typed.eval_dynamic_variant_info(
+                    span,
+                    &self.statics,
+                    &self.types,
+                )?;
+                match args.as_deref() {
+                    None => Ok(self.tag(&tag_name, Vec::new())),
+                    Some([]) => {
+                        let payload = if arity == 1 {
+                            vec![self.unit()]
+                        } else {
+                            Vec::new()
+                        };
+                        Ok(self.tag(&tag_name, payload))
+                    }
+                    Some([single]) => {
+                        let val = self.expr(single.value)?;
+                        if arity == 0 {
+                            Ok(self.tag(&tag_name, Vec::new()))
+                        } else if arity == 1 {
+                            Ok(self.tag(&tag_name, vec![val]))
+                        } else {
+                            let unpacked: Vec<_> = (0..arity)
+                                .map(|i| {
+                                    let idx = self.integer(&i.to_string());
+                                    self.runtime("lrt_load", vec![val, idx])
+                                })
+                                .collect();
+                            Ok(self.tag(&tag_name, unpacked))
+                        }
+                    }
+                    Some(many) => {
+                        let vals: Vec<_> = many
+                            .iter()
+                            .map(|a| self.expr(a.value))
+                            .collect::<Result<_>>()?;
+                        Ok(self.tag(&tag_name, vals))
+                    }
+                }
+            }
+            Expr::Array(items) | Expr::Tuple(items) => {
+                let symbol = if matches!(node.value, Expr::Array(_)) {
+                    "lrt_array"
+                } else {
+                    "lrt_tuple"
+                };
+                let list = self.runtime(symbol, Vec::new());
+                for &item in items {
+                    let value = self.expr(item)?;
+                    self.runtime("lrt_append", vec![list, value]);
+                }
+                Ok(list)
+            }
+            Expr::Map(entries) => {
+                let map = self.runtime("lrt_map", Vec::new());
+                for &(key, value) in entries {
+                    let key = self.expr(key)?;
+                    let value = self.expr(value)?;
+                    self.runtime("lrt_store", vec![map, key, value]);
+                }
+                Ok(map)
+            }
+            Expr::Raw(base) => self.expr(*base),
+            Expr::Member { base, member, .. } => {
+                let base = self.collection(*base)?;
+                let key = self.member_key(member)?;
+                Ok(self.runtime("lrt_load", vec![base, key]))
+            }
+            Expr::Index { base, index, .. } => {
+                let base = self.collection(*base)?;
+                self.index(base, *index, false)
+            }
+            Expr::Interpolated(parts) => {
+                if parts.is_empty() {
+                    return Ok(self.string(""));
+                }
+                let mut rendered = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let value = match part {
+                        StringPart::Text(text) => self.constant(
+                            &ty::literal(&lang_syntax::syntax::Literal {
+                                kind: lang_syntax::syntax::LiteralKind::String,
+                                text: text.clone(),
+                            })
+                            .map_err(|_| self.unsupported(span, "string escape"))?,
+                            span,
+                        )?,
+                        StringPart::Interpolation(expr) => {
+                            let value = self.expr(*expr)?;
+                            self.runtime("lrt_text", vec![value])
+                        }
+                    };
+                    rendered.push(value);
+                }
+                match rendered.as_slice() {
+                    [only] => Ok(*only),
+                    [a, b] => Ok(self.runtime("lrt_concat", vec![*a, *b])),
+                    _ => {
+                        let array = self.runtime("lrt_array", Vec::new());
+                        for part in rendered {
+                            self.runtime("lrt_append", vec![array, part]);
+                        }
+                        Ok(self.runtime("lrt_concat_many", vec![array]))
+                    }
+                }
+            }
+            Expr::Meta(_) | Expr::MetaBlock { .. } => {
+                Err(self.unsupported(span, "unresolved meta expression"))
+            }
+            _ => Err(self.unsupported(span, "this expression form")),
+        }
+    }
+
+    pub(super) fn lower_statements(&mut self, statements: &[StmtId]) -> Result<Register> {
+        let scope_depth = self.scopes.len();
+        let names: Vec<_> = self.locals.keys().copied().collect();
+        let mut result = self.unit();
+        for (index, &stmt_id) in statements.iter().enumerate() {
+            if self.current.is_none() {
+                break;
+            }
+            let stmt_node = self.ast().stmt(stmt_id);
+            if let StmtKind::WithExpr { desugared, .. } = stmt_node.value.kind {
+                result = self.expr(desugared)?;
+                break;
+            }
+            if let StmtKind::With(handler) = &stmt_node.value.kind
+                && handler.is_ctl
+            {
+                let rest = statements.get(index + 1..).unwrap_or_default();
+                result =
+                    self.lower_with_ctl(std::slice::from_ref(handler), rest, stmt_node.span)?;
+                break;
+            }
+            result = self.statement(stmt_id)?;
+        }
+        self.unwind_scopes_to(scope_depth);
+        self.locals
+            .retain(|&name, _| names.binary_search(&name).is_ok());
+        Ok(result)
+    }
+
+    pub(super) fn statement(&mut self, id: StmtId) -> Result<Register> {
+        let node = self.ast().stmt(id);
+        match &node.value.kind {
+            StmtKind::Expr(id) => self.expr(*id),
+            StmtKind::Binding(binding) if binding.value.is_some() => {
+                if binding.is_meta {
+                    return Ok(self.unit());
+                }
+                let expr = binding
+                    .value
+                    .unwrap_or_else(|| lang_source::ice!("checked binding value"));
+                let value = self.expr(expr)?;
+                if let Some(fallback) = binding.fallback {
+                    let good = self.block(0);
+                    let bad = self.block(0);
+                    self.test_pattern(binding.pattern, value, good, bad)?;
+                    let prior = self.locals.clone();
+                    let scopes = self.scopes.clone();
+                    self.current = Some(bad);
+                    self.expr(fallback)?;
+                    self.terminate(Terminator::Unreachable);
+                    self.locals = prior;
+                    self.scopes = scopes;
+                    self.current = Some(good);
+                }
+                self.bind(binding.pattern, value)?;
+                Ok(self.unit())
+            }
+            StmtKind::Defer(defer_expr) => {
+                let defer_span = self.ast().expr(*defer_expr).span;
+                let captures = self.collect_captures_in_spans(std::iter::once(defer_span));
+                let environment = self.environment(&captures);
+                let function = self.global.queue(Work::DeferThunk {
+                    file: self.file,
+                    syntax: *defer_expr,
+                    captures,
+                    types: self.types.clone(),
+                    statics: self.statics.clone(),
+                });
+                self.scopes.push(ScopeAction::Defer {
+                    function,
+                    environment,
+                });
+                Ok(self.unit())
+            }
+            StmtKind::With(handler) => {
+                let operation = self
+                    .global
+                    .resolve(handler.operation.span)
+                    .ok_or_else(|| self.unsupported(node.span, "unresolved handler"))?;
+                let label = self
+                    .global
+                    .typed
+                    .operation_evidence(operation, handler.operation.span, &self.types)
+                    .ok_or_else(|| self.unsupported(node.span, "invalid handler operation"))?;
+                let op_id = self.global.effect_op_id(&label);
+                let key = self.instruction(Instruction::RawU64(op_id));
+                let value = self.expr(handler.value)?;
+                self.runtime("lrt_handler_push_fn", vec![key, value]);
+                self.scopes.push(ScopeAction::PopHandler);
+                Ok(self.unit())
+            }
+            StmtKind::WithExpr { desugared, .. } => self.expr(*desugared),
+            _ => Ok(self.unit()),
+        }
+    }
+
+    pub(super) fn defaults(
+        &mut self,
+        name: &lang_syntax::syntax::Path,
+        record: Register,
+        fields: &BTreeMap<String, Register>,
+    ) -> Result<()> {
+        use lang_syntax::syntax::{Type, TypeDefinition};
+        let Some(mut id) = self.global.resolve(name.span) else {
+            return Ok(());
+        };
+        if self.global.typed.hir.definition(id).kind == DefinitionKind::Generic {
+            if let Some(Ty::Adt(adt)) = self.types.get(&id) {
+                id = adt.definition;
+            } else {
+                return Ok(());
+            }
+        }
+        let definition = self.global.typed.hir.definition(id);
+        let Some(stmt) = definition.stmt else {
+            return Ok(());
+        };
+        let ast = &self.global.typed.hir.file(definition.name.span.file).ast;
+        let StmtKind::Type(declaration) = &ast.stmt(stmt).value.kind else {
+            return Ok(());
+        };
+        let TypeDefinition::Data(repr) = declaration.definition else {
+            return Ok(());
+        };
+        let Type::Record {
+            fields: declared, ..
+        } = &ast.ty(repr).value
+        else {
+            return Ok(());
+        };
+        let old = self.locals.clone();
+        let file = std::mem::replace(&mut self.file, definition.name.span.file);
+        let result = (|| {
+            for field in declared {
+                if let Some(&value) = fields.get(&field.name.value) {
+                    self.bind_name(&field.name, value);
+                } else if let Some(default) = field.default {
+                    let value = self.expr(default)?;
+                    self.bind_name(&field.name, value);
+                    let key = self.string(&field.name.value);
+                    self.runtime("lrt_store", vec![record, key, value]);
+                }
+            }
+            Ok(())
+        })();
+        self.file = file;
+        self.locals = old;
+        result
+    }
+
+    pub(super) fn constant(&mut self, value: &Value, span: Span) -> Result<Register> {
+        Ok(match value {
+            Value::Unit => self.unit(),
+            Value::Bool(value) => self.boolean(*value),
+            Value::Int(value) => self.integer(&value.to_string()),
+            Value::F64(bits) => self.instruction(Instruction::Float(*bits)),
+            Value::Str(text) => self.string(text),
+            Value::Bytes(bytes) => {
+                self.instruction(Instruction::Bytes(bytes.clone().into_boxed_slice()))
+            }
+            Value::Array(items) | Value::Tuple(items) => {
+                let symbol = if matches!(value, Value::Array(_)) {
+                    "lrt_array"
+                } else {
+                    "lrt_tuple"
+                };
+                let array = self.runtime(symbol, Vec::new());
+                for item in items {
+                    let item = self.constant(item, span)?;
+                    self.runtime("lrt_append", vec![array, item]);
+                }
+                array
+            }
+            Value::Record(fields) => {
+                let record = self.runtime("lrt_record", Vec::new());
+                for (key, item) in fields {
+                    let key = self.string(key);
+                    let item = self.constant(item, span)?;
+                    self.runtime("lrt_store", vec![record, key, item]);
+                }
+                record
+            }
+            Value::Map(fields) => {
+                let map = self.runtime("lrt_map", Vec::new());
+                for (key, item) in fields {
+                    let key = self.constant(key, span)?;
+                    let item = self.constant(item, span)?;
+                    self.runtime("lrt_store", vec![map, key, item]);
+                }
+                map
+            }
+            Value::Tag(tag, items) => {
+                let items = items
+                    .iter()
+                    .map(|item| self.constant(item, span))
+                    .collect::<Result<Vec<_>>>()?;
+                self.tag(tag, items)
+            }
+            Value::Type(_) | Value::Closure(_) | Value::Range { .. } | Value::TypeFnRef(_) => {
+                return Err(self.unsupported(span, "static-only value in runtime code"));
+            }
+        })
+    }
+
+    pub(super) fn read(&mut self, source: DefinitionId, span: Span) -> Result<Register> {
+        if let Some(value) = self.statics.get(&source).cloned() {
+            return self.constant(&value, span);
+        }
+        if let Some(&value) = self.locals.get(&source) {
+            if self.global.boxed.contains(&source) {
+                let key = self.integer("0");
+                return Ok(self.runtime("lrt_load", vec![value, key]));
+            }
+            return Ok(value);
+        }
+        let def = self.global.typed.hir.definition(source);
+        if matches!(def.kind, DefinitionKind::Variant(_) | DefinitionKind::Type)
+            && let Some(Ty::Callable(signature)) = self.global.typed.types.get(&span)
+        {
+            let arity = signature.parameters.len();
+            let function = self.global.queue(Work::Constructor(source, arity));
+            let environment = self.unit();
+            return Ok(self.box_closure(function, arity, environment));
+        }
+        match def.kind {
+            DefinitionKind::Constant => {
+                let prev_file = self.file;
+                self.file = def.name.span.file;
+                let result = match def.stmt.map(|stmt| &self.ast().stmt(stmt).value.kind) {
+                    Some(StmtKind::Binding(binding)) if binding.value.is_some() => {
+                        let expr = binding
+                            .value
+                            .unwrap_or_else(|| lang_source::ice!("checked constant value"));
+                        self.expr(expr)
+                    }
+                    Some(StmtKind::Resource(decl)) => {
+                        let path_span = decl.path_span;
+                        let kind = decl.kind;
+                        let Some(bytes) = self.global.typed.hir.resource_bytes(path_span).cloned()
+                        else {
+                            return Err(self.unsupported(span, "missing embedded resource bytes"));
+                        };
+                        let blob_id = self.global.intern_rodata(bytes);
+                        Ok(self.instruction(match kind {
+                            lang_syntax::syntax::ResourceKind::Str => {
+                                Instruction::StaticText(blob_id)
+                            }
+                            lang_syntax::syntax::ResourceKind::Bytes => {
+                                Instruction::StaticBytes(blob_id)
+                            }
+                        }))
+                    }
+                    _ => Err(self.unsupported(span, "uninitialized constant")),
+                };
+                self.file = prev_file;
+                result
+            }
+            DefinitionKind::Variant(_) => Ok(self.tag(&def.name.value, Vec::new())),
+            DefinitionKind::Type if self.global.typed.hir.unit_constructor(source) => {
+                Ok(self.unit())
+            }
+            DefinitionKind::Function if self.global.declaration(source).is_some() => {
+                let captures = self.named_captures(source);
+                let environment = self.environment(&captures);
+                let (types, statics) = self.project_callee_env(source, span, BTreeMap::new());
+                let id = self
+                    .global
+                    .queue(Work::Named(source, types, captures, statics));
+                let arity = self
+                    .global
+                    .declaration(source)
+                    .map_or(0, |f| f.signature.params.len());
+                Ok(self.box_closure(id, arity, environment))
+            }
+            DefinitionKind::Primitive(_)
+                if self.global.typed.hir.runtime_symbol(source).is_some()
+                    || self.global.typed.hir.intrinsic(source)
+                        == Some(lang_hir::Intrinsic::StringRepr) =>
+            {
+                let symbol = self
+                    .global
+                    .typed
+                    .hir
+                    .runtime_symbol(source)
+                    .unwrap_or("lrt_inspect");
+                let arity = self.global.declaration(source).map_or(0, |f| {
+                    f.signature.params.iter().filter(|p| !p.is_meta).count()
+                });
+                let id = self.global.queue(Work::Primitive(source, symbol, arity));
+                let environment = self.unit();
+                Ok(self.box_closure(id, arity, environment))
+            }
+            _ => Err(self.unsupported(span, "first-class callable or uninitialized local")),
+        }
+    }
+
+    pub(super) fn member_key(&mut self, member: &Member) -> Result<Register> {
+        Ok(match member {
+            Member::Name(name) => self.string(&name.value),
+            Member::Index(index) => self.integer(&index.value),
+            Member::Computed(value) => self.expr(*value)?,
+        })
+    }
+
+    pub(super) fn project_path(
+        &mut self,
+        path: &[(bool, Member)],
+        mut value: Register,
+    ) -> Result<Register> {
+        let mut optional = false;
+        for (safe, member) in path {
+            optional |= *safe;
+            let key = self.member_key(member)?;
+            value = self.runtime(
+                if optional {
+                    "lrt_safe_member"
+                } else {
+                    "lrt_load"
+                },
+                vec![value, key],
+            );
+        }
+        Ok(value)
+    }
+
+    pub(super) fn tag(&mut self, name: &str, args: Vec<Register>) -> Register {
+        let name = self.string(name);
+        let tag = self.runtime("lrt_tag", vec![name]);
+        for arg in args {
+            self.runtime("lrt_append", vec![tag, arg]);
+        }
+        tag
+    }
+}

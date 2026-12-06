@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::toml_lite;
+
 /// Sparse `[lint.options]` overlay recorded from a single `ril.toml` so child
 /// manifests only override options they explicitly specify.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -94,214 +96,11 @@ impl PackageManifest {
     }
 }
 
-fn strip_toml_comment(raw: &str) -> &str {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (idx, ch) in raw.char_indices() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '#' => return raw.get(..idx).unwrap_or(raw),
-                _ => {}
-            }
-        }
-    }
-    raw
-}
-
-fn unquote_toml_string(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(ch) = chars.next() {
-            if ch == '\\' {
-                match chars.next()? {
-                    '"' => out.push('"'),
-                    '\\' => out.push('\\'),
-                    'n' => out.push('\n'),
-                    'r' => out.push('\r'),
-                    't' => out.push('\t'),
-                    other => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                }
-            } else {
-                out.push(ch);
-            }
-        }
-        Some(out)
-    } else {
-        trimmed
-            .strip_prefix('\'')
-            .and_then(|s| s.strip_suffix('\''))
-            .map(str::to_owned)
-    }
-}
-
-fn bracket_depth_delta(line: &str) -> isize {
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    let mut delta = 0isize;
-    for ch in line.chars() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if ch == '\'' {
-                in_single = false;
-            }
-        } else {
-            match ch {
-                '"' => in_double = true,
-                '\'' => in_single = true,
-                '[' => delta += 1,
-                ']' => delta -= 1,
-                _ => {}
-            }
-        }
-    }
-    delta
-}
-
-fn parse_toml_string_array(raw: &str, line_no: usize, key: &str) -> Result<Vec<PathBuf>, String> {
-    let trimmed = raw.trim();
-    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
-        return Err(format!(
-            "ril.toml:{line_no}: expected string array `[...]` for `{key}`"
-        ));
-    };
-    let mut items = Vec::new();
-    let bytes = inner.as_bytes();
-    let mut i = 0usize;
-    let skip_ws = |idx: &mut usize| {
-        while bytes.get(*idx).is_some_and(u8::is_ascii_whitespace) {
-            *idx += 1;
-        }
-    };
-    skip_ws(&mut i);
-    while let Some(&quote) = bytes.get(i) {
-        let start = i;
-        if quote != b'"' && quote != b'\'' {
-            return Err(format!(
-                "ril.toml:{line_no}: expected quoted string element in `{key}` array"
-            ));
-        }
-        i += 1;
-        let mut escaped = false;
-        let mut closed = false;
-        while let Some(&b) = bytes.get(i) {
-            if quote == b'"' {
-                if escaped {
-                    escaped = false;
-                } else if b == b'\\' {
-                    escaped = true;
-                } else if b == b'"' {
-                    i += 1;
-                    closed = true;
-                    break;
-                }
-            } else if b == b'\'' {
-                i += 1;
-                closed = true;
-                break;
-            }
-            i += 1;
-        }
-        if !closed {
-            return Err(format!(
-                "ril.toml:{line_no}: unterminated string in `{key}` array"
-            ));
-        }
-        let token = inner
-            .get(start..i)
-            .ok_or_else(|| format!("ril.toml:{line_no}: invalid string slice in `{key}` array"))?;
-        let val = unquote_toml_string(token).ok_or_else(|| {
-            format!("ril.toml:{line_no}: invalid string literal `{token}` in `{key}`")
-        })?;
-        items.push(PathBuf::from(val));
-        skip_ws(&mut i);
-        if let Some(&next) = bytes.get(i) {
-            if next == b',' {
-                i += 1;
-                skip_ws(&mut i);
-            } else {
-                return Err(format!(
-                    "ril.toml:{line_no}: expected `,` between elements in `{key}` array"
-                ));
-            }
-        }
-    }
-    Ok(items)
-}
-
 /// Parse a `ril.toml` manifest (`[package]`, `[dependencies]`, `[targets]`, `[lint]`, `[lint.options]`).
 pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
     let mut manifest = PackageManifest::default();
     let mut section = String::new();
-    let mut pending: Option<(usize, String)> = None;
-    let mut bracket_depth = 0isize;
-
-    let mut logical_entries: Vec<(usize, String)> = Vec::new();
-    for (idx, raw_line) in text.lines().enumerate() {
-        let line_no = idx + 1;
-        let line = strip_toml_comment(raw_line).trim();
-        if line.is_empty() {
-            continue;
-        }
-        if let Some((start_line, mut buf)) = pending.take() {
-            buf.push(' ');
-            buf.push_str(line);
-            bracket_depth += bracket_depth_delta(line);
-            if bracket_depth < 0 {
-                return Err(format!("ril.toml:{line_no}: unexpected `]`"));
-            }
-            if bracket_depth == 0 {
-                logical_entries.push((start_line, buf));
-            } else {
-                pending = Some((start_line, buf));
-            }
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') && !line.contains('=') {
-            logical_entries.push((line_no, line.to_owned()));
-            continue;
-        }
-        let delta = bracket_depth_delta(line);
-        if delta < 0 {
-            return Err(format!("ril.toml:{line_no}: unexpected `]`"));
-        }
-        if delta > 0 {
-            bracket_depth = delta;
-            pending = Some((line_no, line.to_owned()));
-        } else {
-            logical_entries.push((line_no, line.to_owned()));
-        }
-    }
-    if let Some((start_line, _)) = pending {
-        return Err(format!("ril.toml:{start_line}: unclosed `[` array"));
-    }
+    let logical_entries = toml_lite::collect_logical_entries(text)?;
 
     for (line_no, line) in logical_entries {
         if let Some(header) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']'))
@@ -325,14 +124,15 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
         match section.as_str() {
             "package" => match key {
                 "name" => {
-                    manifest.name = Some(unquote_toml_string(value).ok_or_else(|| {
+                    manifest.name = Some(toml_lite::unquote_string(value).ok_or_else(|| {
                         format!("ril.toml:{line_no}: expected string for `name`")
                     })?);
                 }
                 "entry" => {
-                    manifest.entry = Some(PathBuf::from(unquote_toml_string(value).ok_or_else(
-                        || format!("ril.toml:{line_no}: expected string for `entry`"),
-                    )?));
+                    manifest.entry =
+                        Some(PathBuf::from(toml_lite::unquote_string(value).ok_or_else(
+                            || format!("ril.toml:{line_no}: expected string for `entry`"),
+                        )?));
                 }
                 "stdlib" => match value {
                     "true" => manifest.is_stdlib = true,
@@ -351,17 +151,13 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         "ril.toml:{line_no}: dependency name `{key}` is reserved"
                     ));
                 }
-                let dep_path = if let Some(s) = unquote_toml_string(value) {
+                let dep_path = if let Some(s) = toml_lite::unquote_string(value) {
                     s
-                } else if let Some(inner) =
-                    value.strip_prefix('{').and_then(|s| s.strip_suffix('}'))
-                {
+                } else if let Some(entries) = toml_lite::parse_inline_table(value) {
                     let mut found = None;
-                    for pair in inner.split(',') {
-                        if let Some((k, v)) = pair.split_once('=')
-                            && k.trim() == "path"
-                        {
-                            found = unquote_toml_string(v);
+                    for (k, v) in entries {
+                        if k == "path" {
+                            found = toml_lite::unquote_string(v);
                         }
                     }
                     found.ok_or_else(|| {
@@ -382,7 +178,7 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             }
             "test" => match key {
                 "timeout_ms" => {
-                    let ms = value.parse::<u64>().map_err(|_| {
+                    let ms = toml_lite::parse_u64(value).map_err(|_| {
                         format!(
                             "ril.toml:{line_no}: expected positive integer for `test.timeout_ms`"
                         )
@@ -404,7 +200,7 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                     }
                 },
                 "backend" => {
-                    let b = unquote_toml_string(value).ok_or_else(|| {
+                    let b = toml_lite::unquote_string(value).ok_or_else(|| {
                         format!("ril.toml:{line_no}: expected string (`jit` or `aot`) for `test.backend`")
                     })?;
                     if !matches!(b.as_str(), "jit" | "aot") {
@@ -421,7 +217,7 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 }
             },
             "lint" => {
-                let level_str = unquote_toml_string(value).ok_or_else(|| {
+                let level_str = toml_lite::unquote_string(value).ok_or_else(|| {
                     format!(
                         "ril.toml:{line_no}: expected string level (\"allow\"|\"warn\"|\"deny\") for `{key}`"
                     )
@@ -439,7 +235,7 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 | "max_match_arm_lines"
                 | "max_cognitive_complexity"
                 | "max_up_captures" => {
-                    let num = value.parse::<usize>().map_err(|_| {
+                    let num = toml_lite::parse_usize(value).map_err(|_| {
                         format!(
                             "ril.toml:{line_no}: expected non-negative integer for `lint.options.{key}`"
                         )
@@ -477,7 +273,7 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                     }
                 }
                 "proof_placement" => {
-                    let mode_str = unquote_toml_string(value).ok_or_else(|| {
+                    let mode_str = toml_lite::unquote_string(value).ok_or_else(|| {
                         format!(
                             "ril.toml:{line_no}: expected string (\"signature\"|\"where_multi\"|\"any\") for `lint.options.proof_placement`"
                         )
@@ -498,12 +294,19 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             },
             "targets" => match key {
                 "paths" => {
-                    manifest.targets.paths =
-                        Some(parse_toml_string_array(value, line_no, "targets.paths")?);
+                    manifest.targets.paths = Some(
+                        toml_lite::parse_string_array(value, line_no, "targets.paths")?
+                            .into_iter()
+                            .map(PathBuf::from)
+                            .collect(),
+                    );
                 }
                 "exclude" => {
                     manifest.targets.exclude =
-                        parse_toml_string_array(value, line_no, "targets.exclude")?;
+                        toml_lite::parse_string_array(value, line_no, "targets.exclude")?
+                            .into_iter()
+                            .map(PathBuf::from)
+                            .collect();
                 }
                 _ => {
                     return Err(format!(
@@ -513,13 +316,11 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
             },
             "resources" => match key {
                 "roots" => {
-                    let paths = parse_toml_string_array(value, line_no, "resources.roots")?;
-                    manifest.resource_roots = Some(
-                        paths
-                            .into_iter()
-                            .map(|p| p.to_string_lossy().into_owned())
-                            .collect(),
-                    );
+                    manifest.resource_roots = Some(toml_lite::parse_string_array(
+                        value,
+                        line_no,
+                        "resources.roots",
+                    )?);
                 }
                 _ => {
                     return Err(format!(

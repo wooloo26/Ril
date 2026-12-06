@@ -1,6 +1,7 @@
 mod loader;
 mod manifest;
 mod test_discovery;
+mod toml_lite;
 
 use std::{
     fs,

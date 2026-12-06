@@ -154,10 +154,7 @@ pub(crate) fn code_actions(state: &LspState, params: &Value) -> Value {
                 && let Some(sym) = msg.strip_prefix("cannot resolve ")
             {
                 let sym = sym.trim();
-                if let Some((stem, pascal)) =
-                    lang_hir::stdlib_module_specs().find(|&(_, p)| p == sym)
-                    && stem != "prelude"
-                {
+                if let Some((stem, pascal)) = lang_driver::fix::stdlib_module_for_symbol(sym) {
                     let import_stmt = format!("use std/{stem}\n");
                     if !text.contains(&format!("use std/{stem}")) {
                         actions.push(json!({
@@ -225,18 +222,9 @@ fn fix_to_action(
 
 fn non_overlapping_lsp_edits(
     sources: &lang_source::span::SourceMap,
-    mut edits: Vec<TextEdit>,
+    edits: Vec<TextEdit>,
 ) -> Vec<Value> {
-    edits.sort_by_key(|e| (e.span.start, e.span.end));
-    let mut selected: Vec<TextEdit> = Vec::new();
-    let mut last_end = 0usize;
-    for edit in edits {
-        if selected.is_empty() || edit.span.start >= last_end {
-            last_end = edit.span.end;
-            selected.push(edit);
-        }
-    }
-    selected
+    lang_driver::fix::filter_non_overlapping_edits(edits)
         .into_iter()
         .filter_map(|edit| {
             let range = span_to_lsp_range(sources, edit.span)?;
