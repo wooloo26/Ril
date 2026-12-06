@@ -1,5 +1,5 @@
 use lang_access::{
-    access::Analysis,
+    Analysis,
     behavior::{WitnessStep, is_pure, is_total},
 };
 use lang_hir::{DefinitionId, DefinitionKind};

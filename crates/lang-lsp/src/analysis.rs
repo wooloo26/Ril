@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use lang_access::access::Analysis;
+use lang_access::Analysis;
 use lang_driver::{CompileOptions, Compiler, PartialAnalysis};
 use lang_source::{
     diag::Diagnostic,

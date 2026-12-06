@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
-use lang_access::{access::Analysis, iface::Interface};
+use lang_access::{Analysis, iface::Interface};
 use lang_hir as hir;
 use lang_mir as mir;
 use lang_source::{
@@ -180,7 +180,7 @@ impl CheckKey {
     }
 }
 
-type TypedPair = (Arc<TypedProgram>, Arc<lang_access::access::ImportedAccess>);
+type TypedPair = (Arc<TypedProgram>, Arc<lang_access::ImportedAccess>);
 type TypedResult = Result<TypedPair, Vec<Diagnostic>>;
 type AnalysisPair = (Arc<TypedProgram>, Arc<Analysis>);
 type AnalysisResult = Result<AnalysisPair, Vec<Diagnostic>>;

@@ -1,0 +1,272 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use lang_hir::DefinitionId;
+use lang_source::span::Span;
+
+use super::{
+    BKind, Collector, DirectBehaviorSite, Owner, RuleOrigin, WitnessCause, walk::display_def_name,
+};
+
+impl<'a> Collector<'a> {
+    pub(super) fn seed_imported_behaviors(&mut self) {
+        for (&def_id, imported) in &self.imports.behaviors {
+            let name = self.program.hir.export_name(def_id);
+            let owner = Owner::Fn(def_id);
+            if imported.may_panic {
+                self.seed(
+                    owner,
+                    BKind::Panic,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
+            if imported.may_abort {
+                self.seed(
+                    owner,
+                    BKind::Abort,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
+            if imported.may_diverge {
+                self.seed(
+                    owner,
+                    BKind::Diverge,
+                    RuleOrigin {
+                        at: None,
+                        call: Some(name),
+                        cause: Some(WitnessCause::External),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+            }
+        }
+    }
+
+    pub(super) fn seed_recursion(&mut self) {
+        let recursive = find_recursive_functions(&self.call_edges);
+        for (fn_id, call_span) in recursive {
+            let name = display_def_name(&self.program.hir, fn_id);
+            if !self.program.proofs.proved_terminating_fns.contains(&fn_id) {
+                self.seed(
+                    Owner::Fn(fn_id),
+                    BKind::Diverge,
+                    RuleOrigin {
+                        at: Some(call_span),
+                        call: Some(name.clone()),
+                        cause: Some(WitnessCause::Recursion),
+                        detail: None,
+                        follow_premise: None,
+                    },
+                );
+                self.direct_diverges.push(DirectBehaviorSite {
+                    span: call_span,
+                    enclosing_fn: Some(fn_id),
+                    cause: WitnessCause::Recursion,
+                    detail: Some(format!("recursive call cycle in `{name}`")),
+                });
+            }
+            self.seed(
+                Owner::Fn(fn_id),
+                BKind::Abort,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: Some(name.clone()),
+                    cause: Some(WitnessCause::StackOverflow),
+                    detail: Some("recursive call cycle".into()),
+                    follow_premise: None,
+                },
+            );
+            self.direct_aborts.push(DirectBehaviorSite {
+                span: call_span,
+                enclosing_fn: Some(fn_id),
+                cause: WitnessCause::StackOverflow,
+                detail: Some(format!("recursive call cycle in `{name}`")),
+            });
+        }
+    }
+
+    pub(super) fn propagate_defer_effects(&mut self) {
+        for (&def_id, imported) in &self.imports.behaviors {
+            if !imported.defer_effects.is_empty() {
+                self.defer_effects
+                    .entry(def_id)
+                    .or_default()
+                    .extend(imported.defer_effects.iter().cloned());
+            }
+        }
+        loop {
+            let mut changed = false;
+            for (caller_opt, callee_id, _call_span, active_handlers) in &self.call_site_handlers {
+                let Some(caller_id) = *caller_opt else {
+                    continue;
+                };
+                let Some(callee_ops) = self.defer_effects.get(callee_id).cloned() else {
+                    continue;
+                };
+                for op in callee_ops {
+                    let handled = active_handlers.iter().any(|(k, _, _)| k.matches_op(&op));
+                    if !handled && self.defer_effects.entry(caller_id).or_default().insert(op) {
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut recorded_defer_handlers = BTreeSet::new();
+        let call_sites = std::mem::take(&mut self.call_site_handlers);
+        for (caller_opt, callee_id, call_span, active_handlers) in call_sites {
+            let Some(callee_ops) = self.defer_effects.get(&callee_id).cloned() else {
+                continue;
+            };
+            for op in callee_ops {
+                let bound = active_handlers
+                    .iter()
+                    .rev()
+                    .find(|(k, _, _)| k.matches_op(&op));
+                if let Some((op_key, with_span, handler_owner)) = bound {
+                    let op_label = op_key.label();
+                    let defer_owner = Owner::Defer(*with_span);
+                    if let Some(owner) = *handler_owner {
+                        self.link(
+                            owner,
+                            defer_owner,
+                            BKind::Panic,
+                            RuleOrigin {
+                                at: Some(call_span),
+                                call: Some(op_label.clone()),
+                                cause: None,
+                                detail: Some(format!(
+                                    "handler for '{op_label}' is invoked inside defer cleanup"
+                                )),
+                                follow_premise: Some(0),
+                            },
+                        );
+                    }
+                    if recorded_defer_handlers.insert(*with_span) {
+                        self.defer_records.push((
+                            *with_span,
+                            caller_opt,
+                            defer_owner,
+                            defer_owner,
+                            false,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn find_recursive_functions(
+    edges: &BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span)>>,
+) -> Vec<(DefinitionId, Span)> {
+    struct Tarjan<'a> {
+        edges: &'a BTreeMap<DefinitionId, BTreeSet<(DefinitionId, Span)>>,
+        index: usize,
+        indices: BTreeMap<DefinitionId, usize>,
+        lowlink: BTreeMap<DefinitionId, usize>,
+        stack: Vec<DefinitionId>,
+        on_stack: BTreeSet<DefinitionId>,
+        sccs: Vec<Vec<DefinitionId>>,
+    }
+
+    impl Tarjan<'_> {
+        fn visit(&mut self, v: DefinitionId) {
+            let idx = self.index;
+            self.index += 1;
+            self.indices.insert(v, idx);
+            self.lowlink.insert(v, idx);
+            self.stack.push(v);
+            self.on_stack.insert(v);
+
+            if let Some(neighbors) = self.edges.get(&v) {
+                let targets: Vec<DefinitionId> = neighbors.iter().map(|(w, _)| *w).collect();
+                for w in targets {
+                    if !self.indices.contains_key(&w) {
+                        self.visit(w);
+                        if let Some(&lw) = self.lowlink.get(&w)
+                            && let Some(lv) = self.lowlink.get_mut(&v)
+                        {
+                            *lv = (*lv).min(lw);
+                        }
+                    } else if self.on_stack.contains(&w)
+                        && let Some(&iw) = self.indices.get(&w)
+                        && let Some(lv) = self.lowlink.get_mut(&v)
+                    {
+                        *lv = (*lv).min(iw);
+                    }
+                }
+            }
+
+            if self.lowlink.get(&v) == self.indices.get(&v) {
+                let mut comp = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack.remove(&w);
+                    comp.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                self.sccs.push(comp);
+            }
+        }
+    }
+
+    let mut nodes: BTreeSet<DefinitionId> = edges.keys().copied().collect();
+    for targets in edges.values() {
+        for &(t, _) in targets {
+            nodes.insert(t);
+        }
+    }
+    let mut tarjan = Tarjan {
+        edges,
+        index: 0,
+        indices: BTreeMap::new(),
+        lowlink: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        sccs: Vec::new(),
+    };
+    for node in nodes {
+        if !tarjan.indices.contains_key(&node) {
+            tarjan.visit(node);
+        }
+    }
+
+    let mut recursive = Vec::new();
+    for comp in tarjan.sccs {
+        let member_set: BTreeSet<DefinitionId> = comp.iter().copied().collect();
+        if comp.len() > 1 {
+            for fn_id in comp {
+                if let Some((_, span)) = edges
+                    .get(&fn_id)
+                    .and_then(|ns| ns.iter().find(|(t, _)| member_set.contains(t)))
+                {
+                    recursive.push((fn_id, *span));
+                }
+            }
+        } else if let Some(&fn_id) = comp.first()
+            && let Some((_, span)) = edges
+                .get(&fn_id)
+                .and_then(|ns| ns.iter().find(|(t, _)| *t == fn_id))
+        {
+            recursive.push((fn_id, *span));
+        }
+    }
+    recursive.sort_by_key(|(id, _)| *id);
+    recursive
+}

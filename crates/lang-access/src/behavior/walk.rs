@@ -1,0 +1,982 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic, Program, Resolution};
+use lang_source::span::{FileId, Span};
+use lang_syntax::syntax::{
+    Ast, Condition, Expr, ExprId, Handler, LiteralKind, Mode, Pattern, StmtId, StmtKind, StringPart,
+};
+use lang_ty::Ty;
+
+use super::{
+    BFact, BKind, ClosureMeta, Collector, DirectBehaviorSite, HandlerKey, Owner, RuleOrigin,
+    WalkCtx, WithSiteFact, WitnessCause,
+};
+use crate::horn;
+
+impl<'a> Collector<'a> {
+    pub(super) fn ast(&self, file: FileId) -> &'a Ast {
+        &self.program.hir.file(file).ast
+    }
+
+    pub(super) fn resolve_def(&self, span: Span) -> Option<DefinitionId> {
+        self.program
+            .hir
+            .resolve(span)
+            .and_then(Resolution::definition)
+    }
+
+    pub(super) fn push_rule(&mut self, rule: horn::Rule<BFact>, origin: RuleOrigin) {
+        self.rules.push(rule);
+        self.origins.push(origin);
+    }
+
+    pub(super) fn seed(&mut self, owner: Owner, kind: BKind, origin: RuleOrigin) {
+        self.push_rule(
+            horn::Rule {
+                premises: Vec::new(),
+                conclusion: BFact { owner, kind },
+            },
+            origin,
+        );
+    }
+
+    pub(super) fn seed_in_ctx(&mut self, ctx: &WalkCtx, kind: BKind, origin: RuleOrigin) {
+        self.seed(ctx.owner, kind, origin.clone());
+        if kind == BKind::Panic {
+            for &post in &ctx.active_post_defers {
+                self.seed(post, BKind::Panic, origin.clone());
+            }
+        }
+    }
+
+    pub(super) fn link(&mut self, from: Owner, to: Owner, kind: BKind, origin: RuleOrigin) {
+        if from == to {
+            return;
+        }
+        self.push_rule(
+            horn::Rule {
+                premises: vec![BFact { owner: from, kind }],
+                conclusion: BFact { owner: to, kind },
+            },
+            origin,
+        );
+    }
+
+    pub(super) fn link_in_ctx(
+        &mut self,
+        from: Owner,
+        ctx: &WalkCtx,
+        kind: BKind,
+        origin: RuleOrigin,
+    ) {
+        self.link(from, ctx.owner, kind, origin.clone());
+        if kind == BKind::Panic {
+            for &post in &ctx.active_post_defers {
+                self.link(from, post, BKind::Panic, origin.clone());
+            }
+        }
+    }
+
+    pub(super) fn link_all_in_ctx(&mut self, from: Owner, ctx: &WalkCtx, origin: RuleOrigin) {
+        self.link_in_ctx(from, ctx, BKind::Panic, origin.clone());
+        self.link_in_ctx(from, ctx, BKind::Abort, origin.clone());
+        self.link_in_ctx(from, ctx, BKind::Diverge, origin);
+    }
+
+    pub(super) fn walk_items(
+        &mut self,
+        file: FileId,
+        items: &[StmtId],
+        user_file: bool,
+        reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        for &stmt_id in items {
+            let stmt = self.ast(file).stmt(stmt_id);
+            match &stmt.value.kind {
+                StmtKind::Function(function) => {
+                    if let Some(def_id) = self.resolve_def(function.name.span) {
+                        if function.body.is_some()
+                            && reachable_stdlib.is_some_and(|set| !set.contains(&def_id))
+                        {
+                            continue;
+                        }
+                        all_fns.push(def_id);
+                        self.walk_function(file, def_id, function, user_file, all_fns);
+                    }
+                }
+                StmtKind::Sub { items, .. } => {
+                    self.walk_items(file, items, user_file, reachable_stdlib, all_fns);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn walk_function(
+        &mut self,
+        file: FileId,
+        def_id: DefinitionId,
+        function: &lang_syntax::syntax::Function,
+        user_file: bool,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        // Compile-time `meta fn` runs under `E0811` static step budget and never executes at runtime.
+        if function.is_meta {
+            return;
+        }
+
+        let owner = Owner::Fn(def_id);
+
+        // Walk `where` helpers attached to the function first so helper functions are registered.
+        self.walk_items(file, &function.helpers, user_file, None, all_fns);
+
+        // Bodyless stdlib primitives: seed exact runtime failure/termination traits.
+        if function.body.is_none() {
+            if let Some(intrinsic) = self.program.hir.intrinsic(def_id) {
+                let name = display_def_name(&self.program.hir, def_id);
+                match intrinsic {
+                    Intrinsic::Panic => {
+                        self.seed(
+                            owner,
+                            BKind::Panic,
+                            RuleOrigin {
+                                at: None,
+                                call: Some(name),
+                                cause: Some(WitnessCause::Panic),
+                                detail: None,
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    Intrinsic::ReadStdinBytes
+                    | Intrinsic::ProcRun
+                    | Intrinsic::ProcExit
+                    | Intrinsic::ProcWait
+                    | Intrinsic::TimeSleepMs => {
+                        self.seed(
+                            owner,
+                            BKind::Diverge,
+                            RuleOrigin {
+                                at: None,
+                                call: Some(name),
+                                cause: Some(WitnessCause::Ffi),
+                                detail: None,
+                                follow_premise: None,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+
+        let mut formal_indices = BTreeMap::new();
+        for (idx, param) in function.signature.params.iter().enumerate() {
+            if let Some(name) = &param.name
+                && let Some(param_id) = self.resolve_def(name.span)
+            {
+                formal_indices.insert(param_id, idx);
+            }
+        }
+
+        let parametric_formals: BTreeSet<DefinitionId> = formal_indices.keys().copied().collect();
+
+        let mut ctx = WalkCtx {
+            owner,
+            enclosing_fn: Some(def_id),
+            file,
+            in_defer: false,
+            formal_indices,
+            parametric_formals,
+            local_closures: BTreeMap::new(),
+            non_zero_locals: BTreeSet::new(),
+            active_post_defers: Vec::new(),
+            handlers: Vec::new(),
+            user_file,
+        };
+
+        if let Some(body) = function.body {
+            self.walk_expr(&mut ctx, body, all_fns);
+        }
+    }
+
+    fn walk_block(
+        &mut self,
+        ctx: &mut WalkCtx,
+        statements: &[StmtId],
+        helpers: &[StmtId],
+        block_span: Span,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        self.walk_items(ctx.file, helpers, ctx.user_file, None, all_fns);
+        let saved_post_defers = ctx.active_post_defers.len();
+        let saved_handlers = ctx.handlers.len();
+        let saved_closures = ctx.local_closures.clone();
+        let saved_non_zero = ctx.non_zero_locals.clone();
+
+        for &stmt_id in statements {
+            let stmt = self.ast(ctx.file).stmt(stmt_id);
+            let stmt_span = stmt.span;
+            match &stmt.value.kind {
+                StmtKind::Function(function) => {
+                    if let Some(def_id) = self.resolve_def(function.name.span) {
+                        all_fns.push(def_id);
+                        self.walk_function(ctx.file, def_id, function, ctx.user_file, all_fns);
+                    }
+                }
+                StmtKind::Sub { items, .. } => {
+                    self.walk_items(ctx.file, items, ctx.user_file, None, all_fns);
+                }
+                StmtKind::Binding(binding) => {
+                    let pattern = &binding.pattern;
+                    let value = &binding.value;
+                    let fallback = &binding.fallback;
+                    if let Some(expr) = value {
+                        self.walk_expr(ctx, *expr, all_fns);
+                        if let Pattern::Binding(_, name) =
+                            &self.ast(ctx.file).pattern(*pattern).value
+                            && let Some(binding_id) = self.resolve_def(name.span)
+                            && let Expr::Closure { .. } = &self.ast(ctx.file).expr(*expr).value
+                        {
+                            ctx.local_closures
+                                .insert(binding_id, self.ast(ctx.file).expr(*expr).span);
+                        }
+                    }
+                    if let Some(fb) = fallback {
+                        self.walk_expr(ctx, *fb, all_fns);
+                    }
+                }
+                StmtKind::Defer(body) => {
+                    let defer_owner = Owner::Defer(stmt_span);
+                    let post_owner = Owner::PostDefer(stmt_span);
+
+                    // Walk defer body under its own child owner with `in_defer = true`.
+                    let mut defer_ctx = WalkCtx {
+                        owner: defer_owner,
+                        enclosing_fn: ctx.enclosing_fn,
+                        file: ctx.file,
+                        in_defer: true,
+                        formal_indices: ctx.formal_indices.clone(),
+                        parametric_formals: ctx.parametric_formals.clone(),
+                        local_closures: ctx.local_closures.clone(),
+                        non_zero_locals: ctx.non_zero_locals.clone(),
+                        active_post_defers: Vec::new(),
+                        handlers: ctx.handlers.clone(),
+                        user_file: ctx.user_file,
+                    };
+                    self.walk_expr(&mut defer_ctx, *body, all_fns);
+
+                    // Normal exit or unwind panic in defer propagates to enclosing owner.
+                    let defer_origin = RuleOrigin {
+                        at: Some(stmt_span),
+                        call: None,
+                        cause: None,
+                        detail: Some("defer cleanup".into()),
+                        follow_premise: Some(0),
+                    };
+                    self.link_in_ctx(defer_owner, ctx, BKind::Panic, defer_origin.clone());
+                    self.link_in_ctx(defer_owner, ctx, BKind::Abort, defer_origin.clone());
+                    self.link_in_ctx(defer_owner, ctx, BKind::Diverge, defer_origin);
+
+                    // DOUBLE_PANIC abort rule:
+                    // If already inside an outer defer, any panic in nested defer can abort;
+                    // otherwise if BOTH defer body and post-defer scope can panic -> MayAbort!
+                    let abort_origin = RuleOrigin {
+                        at: Some(stmt_span),
+                        call: None,
+                        cause: Some(WitnessCause::DeferDoublePanic),
+                        detail: Some("panic in defer during unwind".into()),
+                        follow_premise: Some(0),
+                    };
+                    if ctx.in_defer {
+                        self.link_in_ctx(defer_owner, ctx, BKind::Abort, abort_origin);
+                    } else {
+                        self.push_rule(
+                            horn::Rule {
+                                premises: vec![
+                                    BFact {
+                                        owner: defer_owner,
+                                        kind: BKind::Panic,
+                                    },
+                                    BFact {
+                                        owner: post_owner,
+                                        kind: BKind::Panic,
+                                    },
+                                ],
+                                conclusion: BFact {
+                                    owner: ctx.owner,
+                                    kind: BKind::Abort,
+                                },
+                            },
+                            abort_origin,
+                        );
+                    }
+
+                    self.defer_records.push((
+                        stmt_span,
+                        ctx.enclosing_fn,
+                        defer_owner,
+                        post_owner,
+                        ctx.in_defer,
+                    ));
+                    ctx.active_post_defers.push(post_owner);
+                }
+                StmtKind::With(handler) => {
+                    let scope = Span::new(ctx.file, stmt_span.start, block_span.end);
+                    self.register_handler(ctx, handler, stmt_span, scope, all_fns);
+                }
+                StmtKind::WithExpr { desugared, .. } => {
+                    self.walk_expr(ctx, *desugared, all_fns);
+                    break;
+                }
+                StmtKind::Expr(expr) => {
+                    self.walk_expr(ctx, *expr, all_fns);
+                }
+                StmtKind::Type(_)
+                | StmtKind::Effect { .. }
+                | StmtKind::Import(_)
+                | StmtKind::Resource(_)
+                | StmtKind::Error => {}
+            }
+        }
+
+        ctx.active_post_defers.truncate(saved_post_defers);
+        ctx.handlers.truncate(saved_handlers);
+        ctx.local_closures = saved_closures;
+        ctx.non_zero_locals = saved_non_zero;
+    }
+
+    fn register_handler(
+        &mut self,
+        ctx: &mut WalkCtx,
+        handler: &Handler,
+        with_span: Span,
+        scope: Span,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        self.walk_expr(ctx, handler.value, all_fns);
+        let handler_owner = self.callable_owner(ctx, handler.value);
+        let handler_key = HandlerKey::from_handler(handler);
+        if ctx.user_file {
+            let handler_span = self.ast(ctx.file).expr(handler.value).span;
+            self.with_sites.push(WithSiteFact {
+                span: with_span,
+                enclosing: ctx.enclosing_fn,
+                op: handler_key.label(),
+                scope,
+                handler_span,
+            });
+        }
+        ctx.handlers.push((handler_key, with_span, handler_owner));
+    }
+
+    pub(super) fn callable_owner(&self, ctx: &WalkCtx, expr_id: ExprId) -> Option<Owner> {
+        let node = self.ast(ctx.file).expr(expr_id);
+        match &node.value {
+            Expr::Closure { .. } => Some(Owner::Closure(node.span)),
+            Expr::Path(path) => {
+                let def_id = self.resolve_def(path.span)?;
+                if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
+                    Some(Owner::Closure(closure_span))
+                } else if self.program.hir.definition(def_id).kind == DefinitionKind::Function {
+                    Some(Owner::Fn(def_id))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn walk_expr(
+        &mut self,
+        ctx: &mut WalkCtx,
+        expr_id: ExprId,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        let node = self.ast(ctx.file).expr(expr_id);
+        let span = node.span;
+        match &node.value {
+            Expr::Path(_)
+            | Expr::Unit
+            | Expr::Literal(_)
+            | Expr::Quote(_)
+            | Expr::Meta(_)
+            | Expr::MetaBlock { .. }
+            | Expr::Accessor(_)
+            | Expr::Hole => {}
+            Expr::Interpolated(parts) => {
+                for part in parts {
+                    if let StringPart::Interpolation(inner) = part {
+                        self.walk_expr(ctx, *inner, all_fns);
+                    }
+                }
+            }
+            Expr::Block {
+                statements,
+                helpers,
+            } => {
+                self.walk_block(ctx, statements, helpers, span, all_fns);
+            }
+            Expr::With {
+                handlers,
+                statements,
+                helpers,
+            } => {
+                let saved = ctx.handlers.len();
+                for handler in handlers {
+                    self.register_handler(ctx, handler, span, span, all_fns);
+                }
+                self.walk_block(ctx, statements, helpers, span, all_fns);
+                ctx.handlers.truncate(saved);
+            }
+            Expr::Unary { value, .. } => {
+                self.walk_expr(ctx, *value, all_fns);
+            }
+            Expr::Binary { op, left, right } => {
+                let op_str = op.value.as_str();
+                // Assignment to `map[k] = v` inserts safely without panicking; array `xs[i] = v` panics OOB.
+                if op_str == "=" {
+                    if let Expr::Index {
+                        base,
+                        index,
+                        safe: false,
+                    } = &self.ast(ctx.file).expr(*left).value
+                    {
+                        self.walk_expr(ctx, *base, all_fns);
+                        self.walk_expr(ctx, *index, all_fns);
+                        let left_span = self.ast(ctx.file).expr(*left).span;
+                        let base_ty = self.program.types.get(&self.ast(ctx.file).expr(*base).span);
+                        if !matches!(base_ty, Some(Ty::Map(..)))
+                            && !self.program.proofs.proved_ops.contains(&left_span)
+                        {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Panic,
+                                RuleOrigin {
+                                    at: Some(left_span),
+                                    call: None,
+                                    cause: Some(WitnessCause::IndexOob),
+                                    detail: None,
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                    } else {
+                        self.walk_expr(ctx, *left, all_fns);
+                    }
+                    self.walk_expr(ctx, *right, all_fns);
+                    return;
+                }
+                self.walk_expr(ctx, *left, all_fns);
+                self.walk_expr(ctx, *right, all_fns);
+                let left_ty = self.program.types.get(&self.ast(ctx.file).expr(*left).span);
+                match op_str {
+                    "/" | "%" | "/=" | "%=" if matches!(left_ty, Some(Ty::Int) | None) => {
+                        if !self.program.proofs.proved_ops.contains(&span) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Panic,
+                                RuleOrigin {
+                                    at: Some(span),
+                                    call: None,
+                                    cause: Some(WitnessCause::DivZero),
+                                    detail: None,
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                    }
+                    "<<" | ">>" | "<<=" | ">>=" => {
+                        if !self.program.proofs.proved_ops.contains(&span) {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Panic,
+                                RuleOrigin {
+                                    at: Some(span),
+                                    call: None,
+                                    cause: Some(WitnessCause::ShiftBounds),
+                                    detail: None,
+                                    follow_premise: None,
+                                },
+                            );
+                        }
+                        if matches!(op_str, "<<" | "<<=")
+                            && !self.program.proofs.proved_small_shifts.contains(&span)
+                            && !self.is_small_nonneg_int_literal(ctx, *right)
+                        {
+                            self.seed_in_ctx(
+                                ctx,
+                                BKind::Abort,
+                                RuleOrigin {
+                                    at: Some(span),
+                                    call: None,
+                                    cause: Some(WitnessCause::BigShift),
+                                    detail: Some("unbounded left shift allocation".into()),
+                                    follow_premise: None,
+                                },
+                            );
+                            self.direct_aborts.push(DirectBehaviorSite {
+                                span,
+                                enclosing_fn: ctx.enclosing_fn,
+                                cause: WitnessCause::BigShift,
+                                detail: Some("unbounded left shift allocation".into()),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Expr::Cast { value, .. } => {
+                self.walk_expr(ctx, *value, all_fns);
+            }
+            Expr::Pipeline { value, target, .. } => {
+                self.walk_expr(ctx, *value, all_fns);
+                let target_node = self.ast(ctx.file).expr(*target);
+                match &target_node.value {
+                    Expr::Call { callee, args } => {
+                        let mut full_args = Vec::with_capacity(args.len() + 1);
+                        full_args.push(*value);
+                        for arg in args {
+                            full_args.push(arg.value);
+                        }
+                        self.walk_call_like(ctx, span, *callee, &full_args, all_fns);
+                    }
+                    _ => {
+                        self.walk_call_like(ctx, span, *target, &[*value], all_fns);
+                    }
+                }
+            }
+            Expr::Raw(base) => self.walk_expr(ctx, *base, all_fns),
+            Expr::Member { base, member, .. } => {
+                self.walk_expr(ctx, *base, all_fns);
+                if let lang_syntax::syntax::Member::Computed(idx) = member {
+                    self.walk_expr(ctx, *idx, all_fns);
+                }
+            }
+            Expr::Index { base, index, safe } => {
+                self.walk_expr(ctx, *base, all_fns);
+                self.walk_expr(ctx, *index, all_fns);
+                if !*safe && !self.program.proofs.proved_ops.contains(&span) {
+                    self.seed_in_ctx(
+                        ctx,
+                        BKind::Panic,
+                        RuleOrigin {
+                            at: Some(span),
+                            call: None,
+                            cause: Some(WitnessCause::IndexOob),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                }
+            }
+            Expr::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.walk_expr(ctx, *s, all_fns);
+                }
+                if let Some(e) = end {
+                    self.walk_expr(ctx, *e, all_fns);
+                }
+            }
+            Expr::Call { callee, args } => {
+                let arg_ids: Vec<ExprId> = args.iter().map(|a| a.value).collect();
+                self.walk_call_like(ctx, span, *callee, &arg_ids, all_fns);
+            }
+            Expr::Wrap { args, .. } => {
+                for arg in args {
+                    self.walk_expr(ctx, arg.value, all_fns);
+                }
+            }
+            Expr::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(v) = field.value {
+                        self.walk_expr(ctx, v, all_fns);
+                    }
+                }
+            }
+            Expr::Array(items) | Expr::Tuple(items) => {
+                for &item in items {
+                    self.walk_expr(ctx, item, all_fns);
+                }
+            }
+            Expr::Map(entries) => {
+                for &(k, v) in entries {
+                    self.walk_expr(ctx, k, all_fns);
+                    self.walk_expr(ctx, v, all_fns);
+                }
+            }
+            Expr::If {
+                is_meta,
+                condition,
+                yes,
+                no,
+            } => {
+                if *is_meta && let Some(&branch) = self.program.staging.meta_if_decisions.get(&span)
+                {
+                    if branch {
+                        self.walk_expr(ctx, *yes, all_fns);
+                    } else if let Some(no_expr) = no {
+                        self.walk_expr(ctx, *no_expr, all_fns);
+                    }
+                    return;
+                }
+                self.walk_condition(ctx, condition, all_fns);
+                self.walk_expr(ctx, *yes, all_fns);
+                if let Some(no_expr) = no {
+                    self.walk_expr(ctx, *no_expr, all_fns);
+                }
+            }
+            Expr::RecurLoop {
+                inits,
+                spec,
+                body,
+                exit,
+            } => {
+                for init in inits {
+                    self.walk_expr(ctx, init.value, all_fns);
+                }
+                if !self.program.proofs.proved_terminating_loops.contains(&span) {
+                    self.seed_in_ctx(
+                        ctx,
+                        BKind::Diverge,
+                        RuleOrigin {
+                            at: Some(span),
+                            call: None,
+                            cause: Some(WitnessCause::Loop),
+                            detail: None,
+                            follow_premise: None,
+                        },
+                    );
+                    self.direct_diverges.push(DirectBehaviorSite {
+                        span,
+                        enclosing_fn: ctx.enclosing_fn,
+                        cause: WitnessCause::Loop,
+                        detail: Some("unproved `recur` loop".into()),
+                    });
+                }
+                self.walk_block(ctx, &[], &spec.helpers, span, all_fns);
+                self.walk_expr(ctx, *body, all_fns);
+                if let Some(exit) = exit {
+                    self.walk_expr(ctx, *exit, all_fns);
+                }
+            }
+            Expr::RecurJump { args } => {
+                for arg in args {
+                    self.walk_expr(ctx, arg.value, all_fns);
+                }
+            }
+            Expr::Match {
+                is_meta,
+                value,
+                arms,
+                ..
+            } => {
+                if *is_meta
+                    && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
+                    && let Some(arm) = arms.get(chosen)
+                {
+                    self.walk_expr(ctx, arm.body, all_fns);
+                    return;
+                }
+                self.walk_expr(ctx, *value, all_fns);
+                for arm in arms {
+                    self.walk_pattern_exprs(ctx, arm.pattern, all_fns);
+                    if let Some(guard) = &arm.guard {
+                        self.walk_condition(ctx, guard, all_fns);
+                    }
+                    self.walk_expr(ctx, arm.body, all_fns);
+                }
+            }
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => {
+                self.walk_block(ctx, &[], helpers, span, all_fns);
+                if *is_meta
+                    && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
+                    && let Some(arm) = arms.get(chosen)
+                {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            if condition.has_let() {
+                                self.walk_condition(ctx, condition, all_fns);
+                            }
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                    }
+                    return;
+                }
+                for arm in arms {
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.walk_condition(ctx, condition, all_fns);
+                            self.walk_expr(ctx, *body, all_fns);
+                        }
+                    }
+                }
+            }
+            Expr::Closure { params, body, .. } => {
+                let closure_owner = Owner::Closure(span);
+                let mut formal_indices = BTreeMap::new();
+                let mut parametric_formals = ctx.parametric_formals.clone();
+                for (idx, param) in params.iter().enumerate() {
+                    if let Some(name) = &param.name
+                        && let Some(id) = self.resolve_def(name.span)
+                    {
+                        formal_indices.insert(id, idx);
+                        parametric_formals.insert(id);
+                    }
+                }
+                let mut closure_ctx = WalkCtx {
+                    owner: closure_owner,
+                    enclosing_fn: ctx.enclosing_fn,
+                    file: ctx.file,
+                    in_defer: false,
+                    formal_indices,
+                    parametric_formals,
+                    local_closures: BTreeMap::new(),
+                    non_zero_locals: BTreeSet::new(),
+                    active_post_defers: Vec::new(),
+                    handlers: Vec::new(), // Route 1: closures never capture outer `with` handlers!
+                    user_file: ctx.user_file,
+                };
+                self.walk_expr(&mut closure_ctx, *body, all_fns);
+
+                if ctx.user_file {
+                    let captures = self.collect_closure_captures(span);
+                    let effect_ops = self.collect_closure_effect_ops(span);
+                    self.closures_meta.push(ClosureMeta {
+                        span,
+                        enclosing: ctx.enclosing_fn,
+                        captures,
+                        effect_ops,
+                    });
+                }
+            }
+            Expr::In { value, target, .. } => {
+                self.walk_expr(ctx, *value, all_fns);
+                match target {
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        for &bound in start.iter().chain(end) {
+                            self.walk_expr(ctx, bound, all_fns);
+                        }
+                    }
+                    lang_syntax::syntax::InTarget::Expr(t) => {
+                        self.walk_expr(ctx, *t, all_fns);
+                    }
+                }
+            }
+            Expr::Transfer { value, .. } => {
+                if let Some(v) = value {
+                    self.walk_expr(ctx, *v, all_fns);
+                }
+            }
+            Expr::DynamicMember { member, args, .. } => {
+                self.walk_expr(ctx, *member, all_fns);
+                for arg in args.iter().flatten() {
+                    self.walk_expr(ctx, arg.value, all_fns);
+                }
+            }
+            Expr::MappedRecord {
+                iterable, value, ..
+            }
+            | Expr::MappedTuple {
+                iterable, value, ..
+            } => {
+                self.walk_expr(ctx, *iterable, all_fns);
+                self.walk_expr(ctx, *value, all_fns);
+            }
+        }
+    }
+
+    fn walk_pattern_exprs(
+        &mut self,
+        ctx: &mut WalkCtx,
+        pat: lang_syntax::syntax::PatternId,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        let ast = self.ast(ctx.file);
+        match &ast.pattern(pat).value {
+            Pattern::Range { start, end, .. } => {
+                let bounds: Vec<_> = start.iter().chain(end).copied().collect();
+                for bound in bounds {
+                    self.walk_expr(ctx, bound, all_fns);
+                }
+            }
+            Pattern::Tuple(items)
+            | Pattern::Or(items)
+            | Pattern::Wrap(_, items)
+            | Pattern::Slice {
+                elements: items, ..
+            } => {
+                let items = items.clone();
+                for item in items {
+                    self.walk_pattern_exprs(ctx, item, all_fns);
+                }
+            }
+            Pattern::Constructor(_, Some(items)) => {
+                let items = items.clone();
+                for item in items {
+                    self.walk_pattern_exprs(ctx, item, all_fns);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                let pats: Vec<_> = fields.iter().filter_map(|f| f.pattern).collect();
+                for p in pats {
+                    self.walk_pattern_exprs(ctx, p, all_fns);
+                }
+            }
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => {
+                let b = *binding;
+                self.walk_pattern_exprs(ctx, b, all_fns);
+            }
+            Pattern::Wildcard
+            | Pattern::Unit
+            | Pattern::Literal(_)
+            | Pattern::Binding(..)
+            | Pattern::Rest(_)
+            | Pattern::RangeBind { .. }
+            | Pattern::Constructor(_, None)
+            | Pattern::Type(_)
+            | Pattern::TypeBinding(_) => {}
+        }
+    }
+
+    fn walk_condition(
+        &mut self,
+        ctx: &mut WalkCtx,
+        condition: &Condition,
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(e) => {
+                    self.walk_expr(ctx, *e, all_fns);
+                }
+                lang_syntax::syntax::ConditionItem::Let {
+                    pattern, value: e, ..
+                } => {
+                    self.walk_expr(ctx, *e, all_fns);
+                    self.walk_pattern_exprs(ctx, *pattern, all_fns);
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_small_nonneg_int_literal(&self, ctx: &WalkCtx, expr_id: ExprId) -> bool {
+        let node = self.ast(ctx.file).expr(expr_id);
+        if let Expr::Literal(lit) = &node.value
+            && lit.kind == LiteralKind::Int
+            && parse_int_literal(&lit.text).is_some_and(|n| (0..=64).contains(&n))
+        {
+            return true;
+        }
+        if let Some(lang_ty::Value::Int(n)) = self.program.staging.static_values.get(&node.span) {
+            use num_traits::ToPrimitive as _;
+            if n.to_i128().is_some_and(|v| (0..=64).contains(&v)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn collect_closure_captures(&self, closure_span: Span) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        if let Some(entries) = self.analysis.closure_captures.get(&closure_span) {
+            for &(decl_span, mode) in entries {
+                if !seen.insert(decl_span) {
+                    continue;
+                }
+                let name = self
+                    .program
+                    .hir
+                    .definitions()
+                    .find(|(_, d)| d.name.span == decl_span)
+                    .map(|(_, d)| d.name.value.clone());
+                if let Some(name) = name {
+                    let prefix = match mode {
+                        Mode::Mut => "mut ",
+                        Mode::Shared => "^mut ",
+                        Mode::Ref => "ref ",
+                        Mode::New => "new ",
+                        _ => "",
+                    };
+                    out.push(format!("{prefix}{name}"));
+                }
+            }
+        }
+        out
+    }
+
+    fn collect_closure_effect_ops(&self, closure_span: Span) -> Vec<String> {
+        let mut ops = BTreeSet::new();
+        if let Some(Ty::Callable(c)) = self.program.types.get(&closure_span) {
+            for eff in &c.effects {
+                if eff == "io" {
+                    ops.insert("@io".into());
+                } else {
+                    ops.insert(format!("@{eff}"));
+                }
+            }
+            for var in &c.effect_vars {
+                let name = &self.program.hir.definition(*var).name.value;
+                ops.insert(format!("@{name}"));
+            }
+            if c.open_effects {
+                ops.insert("@".into());
+            } else if c.direct_open_effects {
+                ops.insert("@fn".into());
+            }
+        }
+        ops.into_iter().collect()
+    }
+}
+
+fn parse_int_literal(raw: &str) -> Option<i128> {
+    let cleaned = raw.replace('_', "");
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        i128::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        i128::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        i128::from_str_radix(oct, 8).ok()
+    } else {
+        cleaned.parse::<i128>().ok()
+    }
+}
+
+pub(super) fn display_def_name(hir: &Program, id: DefinitionId) -> String {
+    let def = hir.definition(id);
+    if hir.is_stdlib_file(def.name.span.file) {
+        let export = hir.export_name(id);
+        if let Some(rest) = export.strip_prefix("std/") {
+            return format!("std/{rest}");
+        }
+        export
+    } else {
+        def.name.value.clone()
+    }
+}

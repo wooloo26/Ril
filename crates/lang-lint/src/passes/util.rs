@@ -1,4 +1,4 @@
-use lang_access::access::Analysis;
+use lang_access::Analysis;
 use lang_hir::Program;
 use lang_source::span::{FileId, Span};
 use lang_syntax::{

@@ -20,7 +20,7 @@ use lang_ty::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::access::{Analysis, Summary, ViaDomain};
+use crate::{Analysis, Summary, ViaDomain};
 
 const BINARY_MAGIC: &[u8; 5] = b"RILI\x00";
 pub const FORMAT_VERSION: u32 = 1;

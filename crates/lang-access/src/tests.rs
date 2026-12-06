@@ -11,7 +11,7 @@ use lang_syntax::syntax::{Ast, StmtId, StmtKind, Visibility};
 use lang_ty::{Ty, TypedProgram, Value};
 use num_traits::ToPrimitive as _;
 
-use crate::{access::Analysis, behavior};
+use crate::{Analysis, behavior};
 
 /// Discovered and statically validated native Ril test case.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,8 +40,11 @@ pub fn discover_tests(
     analysis: &Analysis,
     only_files: Option<&HashSet<FileId>>,
 ) -> (Vec<TestCaseDesc>, Vec<Diagnostic>) {
-    let mut tests = Vec::new();
-    let mut diagnostics = Vec::new();
+    let mut collector = TestCollector {
+        typed,
+        tests: Vec::new(),
+        diagnostics: Vec::new(),
+    };
 
     for file in typed.hir.files() {
         if typed.hir.is_stdlib_file(file.id) {
@@ -58,20 +61,19 @@ pub fn discover_tests(
             .to_owned();
         let mut prefix = vec![stem];
         let mut inherited_tags = Vec::new();
-        collect_in_items(
-            typed,
+        collector.collect_items(
             file.id,
             &file.ast,
             &file.ast.items,
             &mut prefix,
             &mut inherited_tags,
-            &mut tests,
-            &mut diagnostics,
         );
     }
+    let mut tests = collector.tests;
+    let diagnostics = collector.diagnostics;
 
     if !tests.is_empty() {
-        let beh = behavior::analyze(typed, analysis, &crate::access::ImportedAccess::default());
+        let beh = behavior::analyze(typed, analysis, &crate::ImportedAccess::default());
         for test in &mut tests {
             test.may_abort = beh.witnesses.get(&test.def_id).is_some_and(|w| {
                 w.may_abort.iter().any(|step| {
@@ -91,206 +93,206 @@ pub fn discover_tests(
     (tests, diagnostics)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_in_items(
-    typed: &TypedProgram,
-    file: FileId,
-    ast: &Ast,
-    items: &[StmtId],
-    prefix: &mut Vec<String>,
-    inherited_tags: &mut Vec<String>,
-    tests: &mut Vec<TestCaseDesc>,
-    diagnostics: &mut Vec<Diagnostic>,
-) {
-    for &stmt_id in items {
-        let stmt = ast.stmt(stmt_id);
-        match &stmt.value.kind {
-            StmtKind::Sub { name, items } => {
-                let prev_len = inherited_tags.len();
-                for &attr_id in &stmt.value.attrs {
-                    let attr_span = ast.expr(attr_id).span;
-                    if let Some(("Tag", value)) = testing_attr(typed, attr_span)
-                        && let Some(tag) = extract_str(value)
-                    {
-                        inherited_tags.push(tag);
-                    }
-                }
-                prefix.push(name.value.clone());
-                collect_in_items(
-                    typed,
-                    file,
-                    ast,
-                    items,
-                    prefix,
-                    inherited_tags,
-                    tests,
-                    diagnostics,
-                );
-                prefix.pop();
-                inherited_tags.truncate(prev_len);
-            }
-            StmtKind::Function(fun) => {
-                let mut is_test = false;
-                let mut display_name = None;
-                let mut skip_reason = None;
-                let mut should_panic = None;
-                let mut tags = inherited_tags.clone();
-                let mut gc_stress = false;
-                let mut timeout_ms = None;
+struct TestCollector<'a> {
+    typed: &'a TypedProgram,
+    tests: Vec<TestCaseDesc>,
+    diagnostics: Vec<Diagnostic>,
+}
 
-                for &attr_id in &stmt.value.attrs {
-                    let attr_span = ast.expr(attr_id).span;
-                    let Some((kind, value)) = testing_attr(typed, attr_span) else {
+impl TestCollector<'_> {
+    fn collect_items(
+        &mut self,
+        file: FileId,
+        ast: &Ast,
+        items: &[StmtId],
+        prefix: &mut Vec<String>,
+        inherited_tags: &mut Vec<String>,
+    ) {
+        let typed = self.typed;
+        for &stmt_id in items {
+            let stmt = ast.stmt(stmt_id);
+            match &stmt.value.kind {
+                StmtKind::Sub { name, items } => {
+                    let prev_len = inherited_tags.len();
+                    for &attr_id in &stmt.value.attrs {
+                        let attr_span = ast.expr(attr_id).span;
+                        if let Some(("Tag", value)) = testing_attr(typed, attr_span)
+                            && let Some(tag) = extract_str(value)
+                        {
+                            inherited_tags.push(tag);
+                        }
+                    }
+                    prefix.push(name.value.clone());
+                    self.collect_items(file, ast, items, prefix, inherited_tags);
+                    prefix.pop();
+                    inherited_tags.truncate(prev_len);
+                }
+                StmtKind::Function(fun) => {
+                    let tests = &mut self.tests;
+                    let diagnostics = &mut self.diagnostics;
+                    let mut is_test = false;
+                    let mut display_name = None;
+                    let mut skip_reason = None;
+                    let mut should_panic = None;
+                    let mut tags = inherited_tags.clone();
+                    let mut gc_stress = false;
+                    let mut timeout_ms = None;
+
+                    for &attr_id in &stmt.value.attrs {
+                        let attr_span = ast.expr(attr_id).span;
+                        let Some((kind, value)) = testing_attr(typed, attr_span) else {
+                            continue;
+                        };
+                        match kind {
+                            "Test" => is_test = true,
+                            "Name" => {
+                                if let Some(s) = extract_str(value) {
+                                    display_name = Some(s);
+                                }
+                            }
+                            "Skip" => {
+                                if let Some(s) = extract_str(value) {
+                                    skip_reason = Some(s);
+                                }
+                            }
+                            "ShouldPanic" => {
+                                if let Some(s) = extract_str(value) {
+                                    should_panic = Some(s);
+                                }
+                            }
+                            "Tag" => {
+                                if let Some(s) = extract_str(value)
+                                    && !tags.contains(&s)
+                                {
+                                    tags.push(s);
+                                }
+                            }
+                            "GcStress" => gc_stress = true,
+                            "TimeoutMs" => match extract_positive_u64(value) {
+                                Some(ms) => timeout_ms = Some(ms),
+                                None => diagnostics.push(Diagnostic::error(
+                                    Code::E0904,
+                                    attr_span,
+                                    "Testing::timeout_ms must be a positive integer",
+                                )),
+                            },
+                            _ => {}
+                        }
+                    }
+
+                    if !is_test {
+                        continue;
+                    }
+
+                    let Some(Resolution::Definition(def_id)) = typed.hir.resolve(fun.name.span)
+                    else {
                         continue;
                     };
-                    match kind {
-                        "Test" => is_test = true,
-                        "Name" => {
-                            if let Some(s) = extract_str(value) {
-                                display_name = Some(s);
-                            }
-                        }
-                        "Skip" => {
-                            if let Some(s) = extract_str(value) {
-                                skip_reason = Some(s);
-                            }
-                        }
-                        "ShouldPanic" => {
-                            if let Some(s) = extract_str(value) {
-                                should_panic = Some(s);
-                            }
-                        }
-                        "Tag" => {
-                            if let Some(s) = extract_str(value)
-                                && !tags.contains(&s)
-                            {
-                                tags.push(s);
-                            }
-                        }
-                        "GcStress" => gc_stress = true,
-                        "TimeoutMs" => match extract_positive_u64(value) {
-                            Some(ms) => timeout_ms = Some(ms),
-                            None => diagnostics.push(Diagnostic::error(
-                                Code::E0904,
-                                attr_span,
-                                "Testing::timeout_ms must be a positive integer",
-                            )),
-                        },
-                        _ => {}
+
+                    let mut valid = true;
+                    if stmt.value.visibility != Visibility::Private {
+                        diagnostics.push(Diagnostic::error(
+                            Code::E0905,
+                            fun.name.span,
+                            "test function must be private (remove `pub` or `pkg`)",
+                        ));
+                        valid = false;
                     }
-                }
-
-                if !is_test {
-                    continue;
-                }
-
-                let Some(Resolution::Definition(def_id)) = typed.hir.resolve(fun.name.span) else {
-                    continue;
-                };
-
-                let mut valid = true;
-                if stmt.value.visibility != Visibility::Private {
-                    diagnostics.push(Diagnostic::error(
-                        Code::E0905,
-                        fun.name.span,
-                        "test function must be private (remove `pub` or `pkg`)",
-                    ));
-                    valid = false;
-                }
-                if fun.is_meta {
-                    diagnostics.push(Diagnostic::error(
-                        Code::E0904,
-                        fun.name.span,
-                        "test function must be an ordinary runtime `fn`",
-                    ));
-                    valid = false;
-                }
-                if !fun.generics.is_empty() {
-                    diagnostics.push(Diagnostic::error(
-                        Code::E0904,
-                        fun.name.span,
-                        "test function cannot declare generic parameters",
-                    ));
-                    valid = false;
-                }
-                if !fun.signature.params.is_empty() {
-                    diagnostics.push(Diagnostic::error(
-                        Code::E0904,
-                        fun.name.span,
-                        "test function must take zero parameters",
-                    ));
-                    valid = false;
-                }
-
-                let Some(callable) = typed.callables.get(&def_id) else {
-                    continue;
-                };
-
-                let returns_result = match &callable.result {
-                    Ty::Unit => false,
-                    ty if is_unit_str_result(typed, ty) => true,
-                    _ => {
+                    if fun.is_meta {
                         diagnostics.push(Diagnostic::error(
                             Code::E0904,
                             fun.name.span,
-                            "test function must return `()`, `!<(), str>`, or `new !<(), str>`",
+                            "test function must be an ordinary runtime `fn`",
                         ));
                         valid = false;
-                        false
                     }
-                };
+                    if !fun.generics.is_empty() {
+                        diagnostics.push(Diagnostic::error(
+                            Code::E0904,
+                            fun.name.span,
+                            "test function cannot declare generic parameters",
+                        ));
+                        valid = false;
+                    }
+                    if !fun.signature.params.is_empty() {
+                        diagnostics.push(Diagnostic::error(
+                            Code::E0904,
+                            fun.name.span,
+                            "test function must take zero parameters",
+                        ));
+                        valid = false;
+                    }
 
-                let mut is_io = false;
-                if callable.open_effects
-                    || callable.direct_open_effects
-                    || !callable.effect_vars.is_empty()
-                {
-                    diagnostics.push(Diagnostic::error(
-                        Code::E0612,
-                        fun.name.span,
-                        "test function cannot have open or polymorphic effects",
-                    ));
-                    valid = false;
-                } else {
-                    for eff in &callable.effects {
-                        if eff == "io" {
-                            is_io = true;
-                        } else {
+                    let Some(callable) = typed.callables.get(&def_id) else {
+                        continue;
+                    };
+
+                    let returns_result = match &callable.result {
+                        Ty::Unit => false,
+                        ty if is_unit_str_result(typed, ty) => true,
+                        _ => {
                             diagnostics.push(Diagnostic::error(
+                                Code::E0904,
+                                fun.name.span,
+                                "test function must return `()`, `!<(), str>`, or `new !<(), str>`",
+                            ));
+                            valid = false;
+                            false
+                        }
+                    };
+
+                    let mut is_io = false;
+                    if callable.open_effects
+                        || callable.direct_open_effects
+                        || !callable.effect_vars.is_empty()
+                    {
+                        diagnostics.push(Diagnostic::error(
+                            Code::E0612,
+                            fun.name.span,
+                            "test function cannot have open or polymorphic effects",
+                        ));
+                        valid = false;
+                    } else {
+                        for eff in &callable.effects {
+                            if eff == "io" {
+                                is_io = true;
+                            } else {
+                                diagnostics.push(Diagnostic::error(
                                 Code::E0612,
                                 fun.name.span,
                                 format!(
                                     "test function cannot have unhandled effect `@{eff}`; handle it with `with`"
                                 ),
                             ));
-                            valid = false;
+                                valid = false;
+                            }
                         }
                     }
-                }
 
-                if !valid {
-                    continue;
-                }
+                    if !valid {
+                        continue;
+                    }
 
-                let mut full_parts = prefix.clone();
-                full_parts.push(fun.name.value.clone());
-                tests.push(TestCaseDesc {
-                    def_id,
-                    full_id: full_parts.join("::"),
-                    display_name,
-                    file,
-                    span: fun.name.span,
-                    tags,
-                    skip_reason,
-                    should_panic,
-                    gc_stress,
-                    timeout_ms,
-                    is_io,
-                    may_abort: false,
-                    returns_result,
-                });
+                    let mut full_parts = prefix.clone();
+                    full_parts.push(fun.name.value.clone());
+                    tests.push(TestCaseDesc {
+                        def_id,
+                        full_id: full_parts.join("::"),
+                        display_name,
+                        file,
+                        span: fun.name.span,
+                        tags,
+                        skip_reason,
+                        should_panic,
+                        gc_stress,
+                        timeout_ms,
+                        is_io,
+                        may_abort: false,
+                        returns_result,
+                    });
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 }

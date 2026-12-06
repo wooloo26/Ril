@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_access::{
-    access::{Analysis, Input, Summary},
+    Analysis, Input, Summary,
     behavior::{WitnessStep, is_pure, is_total},
 };
 use lang_hir::{DefinitionId, DefinitionKind, Program};

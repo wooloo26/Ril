@@ -1,0 +1,256 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use lang_hir::DefinitionId;
+use lang_ty::TypedProgram;
+
+use super::{
+    BFact, BKind, BehaviorAnalysis, BehaviorSummary, BehaviorWitnesses, ClosureMeta,
+    ClosureSiteFact, Collector, DeferPanicSite, DirectBehaviorSite, Owner, RuleOrigin,
+    WitnessCause, WitnessStep,
+};
+use crate::horn;
+
+impl<'a> Collector<'a> {
+    fn extract_owner_witnesses(
+        &self,
+        owner: Owner,
+        summary: &BehaviorSummary,
+        derived_by: &BTreeMap<BFact, usize>,
+    ) -> BehaviorWitnesses {
+        let get = |flag: bool, kind: BKind| {
+            if flag {
+                extract_witness(
+                    self.program,
+                    BFact { owner, kind },
+                    &self.rules,
+                    &self.origins,
+                    derived_by,
+                )
+            } else {
+                Vec::new()
+            }
+        };
+        BehaviorWitnesses {
+            may_panic: get(summary.may_panic, BKind::Panic),
+            may_abort: get(summary.may_abort, BKind::Abort),
+            may_diverge: get(summary.may_diverge, BKind::Diverge),
+        }
+    }
+
+    pub(super) fn solve_and_extract(self, all_fns: Vec<DefinitionId>) -> BehaviorAnalysis {
+        let (facts, derived_by) = horn::solve_with_witnesses(&self.rules);
+
+        let mut out = BehaviorAnalysis {
+            direct_aborts: self.direct_aborts.clone(),
+            direct_diverges: self.direct_diverges.clone(),
+            with_sites: self.with_sites.clone(),
+            effect_calls: self.effect_calls.clone(),
+            ..BehaviorAnalysis::default()
+        };
+
+        // Include imported functions in `summaries`.
+        for (&def_id, imported) in &self.imports.behaviors {
+            out.summaries.insert(def_id, imported.clone());
+        }
+
+        // Extract summaries & shortest witnesses for every local/stdlib function.
+        for fn_id in all_fns {
+            let owner = Owner::Fn(fn_id);
+            let summary = BehaviorSummary {
+                may_panic: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Panic,
+                }),
+                may_abort: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Abort,
+                }),
+                may_diverge: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Diverge,
+                }),
+                defer_invoked: self
+                    .defer_invoked
+                    .get(&fn_id)
+                    .map(|s| s.iter().copied().collect())
+                    .unwrap_or_default(),
+                defer_effects: self
+                    .defer_effects
+                    .get(&fn_id)
+                    .map(|s| s.iter().cloned().collect())
+                    .unwrap_or_default(),
+            };
+            let witnesses = self.extract_owner_witnesses(owner, &summary, &derived_by);
+            out.summaries.insert(fn_id, summary);
+            out.witnesses.insert(fn_id, witnesses);
+        }
+
+        // Extract closure site facts (user files only).
+        for ClosureMeta {
+            span,
+            enclosing,
+            captures,
+            effect_ops,
+        } in &self.closures_meta
+        {
+            let owner = Owner::Closure(*span);
+            let behavior = BehaviorSummary {
+                may_panic: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Panic,
+                }),
+                may_abort: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Abort,
+                }),
+                may_diverge: facts.contains(&BFact {
+                    owner,
+                    kind: BKind::Diverge,
+                }),
+                defer_invoked: Vec::new(),
+                defer_effects: Vec::new(),
+            };
+            let witnesses = self.extract_owner_witnesses(owner, &behavior, &derived_by);
+            out.closures.push(ClosureSiteFact {
+                span: *span,
+                enclosing: *enclosing,
+                captures: captures.clone(),
+                effect_ops: effect_ops.clone(),
+                behavior,
+                witnesses,
+            });
+        }
+
+        // Extract hard `E0627` defer-panic sites for user-file `defer` statements,
+        // and record proved `DeferDoublePanic` direct abort origins.
+        for &(defer_span, enclosing_fn, defer_owner, post_owner, nested_in_defer) in
+            &self.defer_records
+        {
+            let defer_panics = facts.contains(&BFact {
+                owner: defer_owner,
+                kind: BKind::Panic,
+            });
+            if defer_panics
+                && (nested_in_defer
+                    || facts.contains(&BFact {
+                        owner: post_owner,
+                        kind: BKind::Panic,
+                    }))
+            {
+                out.direct_aborts.push(DirectBehaviorSite {
+                    span: defer_span,
+                    enclosing_fn,
+                    cause: WitnessCause::DeferDoublePanic,
+                    detail: Some("panic in defer during unwind".into()),
+                });
+            }
+            if self.program.hir.is_stdlib_file(defer_span.file) {
+                continue;
+            }
+            if defer_panics {
+                let witness = extract_witness(
+                    self.program,
+                    BFact {
+                        owner: defer_owner,
+                        kind: BKind::Panic,
+                    },
+                    &self.rules,
+                    &self.origins,
+                    &derived_by,
+                );
+                out.defer_panics.push(DeferPanicSite {
+                    defer_span,
+                    enclosing_fn,
+                    witness,
+                });
+            }
+        }
+        for &(call_span, enclosing_fn, cb_owner) in &self.defer_callback_records {
+            if facts.contains(&BFact {
+                owner: cb_owner,
+                kind: BKind::Panic,
+            }) {
+                out.direct_aborts.push(DirectBehaviorSite {
+                    span: call_span,
+                    enclosing_fn,
+                    cause: WitnessCause::DeferDoublePanic,
+                    detail: Some("panicking callback invoked in callee defer".into()),
+                });
+            }
+        }
+
+        out
+    }
+}
+
+const MAX_WITNESS_HOPS: usize = 8;
+
+/// Reconstructs a shortest, cycle-free witness chain from the BFS derivation tree,
+/// collapsing consecutive stdlib hops so user code + leaf root cause stay crystal clear.
+fn extract_witness(
+    program: &TypedProgram,
+    start: BFact,
+    rules: &[horn::Rule<BFact>],
+    origins: &[RuleOrigin],
+    derived_by: &BTreeMap<BFact, usize>,
+) -> Vec<WitnessStep> {
+    let mut steps = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut cur = start;
+    let mut skipped_stdlib = 0usize;
+
+    while visited.insert(cur) {
+        let Some(&rule_idx) = derived_by.get(&cur) else {
+            break;
+        };
+        let Some(rule) = rules.get(rule_idx) else {
+            break;
+        };
+        let Some(origin) = origins.get(rule_idx) else {
+            break;
+        };
+        let is_leaf = origin.follow_premise.is_none() || rule.premises.is_empty();
+        let is_stdlib_hop = !is_leaf
+            && origin
+                .at
+                .is_some_and(|s| program.hir.is_stdlib_file(s.file));
+
+        if is_stdlib_hop {
+            skipped_stdlib += 1;
+        } else {
+            let mut detail = origin.detail.clone();
+            if skipped_stdlib > 0 {
+                let note = format!("via {skipped_stdlib} stdlib hop(s)");
+                detail = Some(match detail {
+                    Some(existing) => format!("{existing} ({note})"),
+                    None => note,
+                });
+                skipped_stdlib = 0;
+            }
+            steps.push(WitnessStep {
+                at: origin.at,
+                call: origin.call.clone(),
+                cause: origin.cause,
+                detail,
+            });
+            if steps.len() >= MAX_WITNESS_HOPS && !is_leaf {
+                steps.push(WitnessStep {
+                    at: None,
+                    call: None,
+                    cause: Some(WitnessCause::Truncated),
+                    detail: Some("witness depth limit reached".into()),
+                });
+                break;
+            }
+        }
+
+        if let Some(p_idx) = origin.follow_premise
+            && let Some(&next) = rule.premises.get(p_idx)
+        {
+            cur = next;
+        } else {
+            break;
+        }
+    }
+    steps
+}

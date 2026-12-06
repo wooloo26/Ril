@@ -7,7 +7,7 @@ use std::{
 };
 
 use lang_access::{
-    access::{self, Analysis},
+    self as access, Analysis,
     behavior::BehaviorSummary,
     iface::{self, Export, Interface},
 };

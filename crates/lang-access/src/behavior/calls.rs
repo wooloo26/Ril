@@ -1,0 +1,422 @@
+use lang_hir::{DefinitionId, DefinitionKind, Intrinsic};
+use lang_source::span::Span;
+use lang_syntax::syntax::{Expr, ExprId, LiteralKind};
+
+use super::{
+    BFact, BKind, Collector, DirectBehaviorSite, EffectCallSiteFact, Owner, RuleOrigin, WalkCtx,
+    WitnessCause, walk::display_def_name,
+};
+use crate::horn;
+
+impl<'a> Collector<'a> {
+    pub(super) fn walk_call_like(
+        &mut self,
+        ctx: &mut WalkCtx,
+        call_span: Span,
+        callee_expr: ExprId,
+        args: &[ExprId],
+        all_fns: &mut Vec<DefinitionId>,
+    ) {
+        let callee_node = self.ast(ctx.file).expr(callee_expr);
+        for &arg in args {
+            self.walk_expr(ctx, arg, all_fns);
+        }
+        // Only walk callee expression if it is complex (not a plain resolved path).
+        if !matches!(callee_node.value, Expr::Path(_)) {
+            self.walk_expr(ctx, callee_expr, all_fns);
+        }
+
+        // Case 1: Resolved definition (function, primitive, or effect op).
+        if let Expr::Path(path) = &callee_node.value
+            && let Some(def_id) = self.resolve_def(path.span)
+        {
+            // 1a. Effect operation call (`Eff::op(...)`).
+            if let Some(eff_id) = self.program.hir.operation_effect(def_id) {
+                let eff_name = &self.program.hir.definition(eff_id).name.value;
+                let op_short = &self.program.hir.definition(def_id).name.value;
+                let is_ctl = self.program.hir.is_ctl_operation(def_id);
+                let op_label = if is_ctl {
+                    format!("ctl {eff_name}::{op_short}")
+                } else {
+                    format!("{eff_name}::{op_short}")
+                };
+                let lookup_key = format!("{eff_name}::{op_short}");
+                let bound = ctx
+                    .handlers
+                    .iter()
+                    .rev()
+                    .find(|(k, _, _)| k.op == lookup_key)
+                    .cloned();
+                if ctx.user_file {
+                    self.effect_calls.push(EffectCallSiteFact {
+                        span: call_span,
+                        enclosing: ctx.enclosing_fn,
+                        op: op_label.clone(),
+                        bound_by: bound.as_ref().map(|(_, s, _)| *s),
+                    });
+                }
+                if let Some((_, _, Some(handler_owner))) = bound {
+                    self.link_all_in_ctx(
+                        handler_owner,
+                        ctx,
+                        RuleOrigin {
+                            at: Some(call_span),
+                            call: Some(op_label),
+                            cause: None,
+                            detail: None,
+                            follow_premise: Some(0),
+                        },
+                    );
+                } else if ctx.in_defer
+                    && let Some(fn_id) = ctx.enclosing_fn
+                {
+                    self.defer_effects
+                        .entry(fn_id)
+                        .or_default()
+                        .insert(lookup_key);
+                }
+                return;
+            }
+
+            // 1b. Special compiler intrinsics.
+            if let Some(intrinsic) = self.program.hir.intrinsic(def_id) {
+                match intrinsic {
+                    Intrinsic::RecoverPanic => {
+                        if let Some(&arg0) = args.first()
+                            && let Some(cb_owner) = self.callable_owner(ctx, arg0)
+                        {
+                            let origin = RuleOrigin {
+                                at: Some(call_span),
+                                call: Some("Panic::recover".into()),
+                                cause: None,
+                                detail: None,
+                                follow_premise: Some(0),
+                            };
+                            self.link_in_ctx(cb_owner, ctx, BKind::Abort, origin.clone());
+                            self.link_in_ctx(cb_owner, ctx, BKind::Diverge, origin.clone());
+                            // Inside `defer`, `enter_cleanup` suspends the outer panic so
+                            // `recover_panic` CANNOT stop DOUBLE_PANIC!
+                            if ctx.in_defer {
+                                self.link_in_ctx(cb_owner, ctx, BKind::Panic, origin);
+                            }
+                        }
+                        return;
+                    }
+                    Intrinsic::Derive => {
+                        if let Some(&arg1) = args.get(1)
+                            && let Some(cb_owner) = self.callable_owner(ctx, arg1)
+                        {
+                            self.link_all_in_ctx(
+                                cb_owner,
+                                ctx,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("derive".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    Intrinsic::MetaDispatch => {
+                        if let Some(&arg1) = args.get(1)
+                            && let Some(cb_owner) = self.callable_owner(ctx, arg1)
+                        {
+                            self.link_all_in_ctx(
+                                cb_owner,
+                                ctx,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("Meta::dispatch".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    Intrinsic::UnwindCtl => {
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+
+            // 1c. `assert(true, ...)` constant exemption.
+            let def = self.program.hir.definition(def_id);
+            if def.name.value == "assert"
+                && self.program.hir.is_stdlib_file(def.name.span.file)
+                && let Some(&cond_expr) = args.first()
+                && matches!(
+                    &self.ast(ctx.file).expr(cond_expr).value,
+                    Expr::Literal(lit) if lit.kind == LiteralKind::Bool && lit.text == "true"
+                )
+            {
+                return;
+            }
+
+            // 1d. Formal parameter callback call (`f(...)`, including captured outer formal params).
+            if ctx.parametric_formals.contains(&def_id) {
+                if let Some(&formal_idx) = ctx.formal_indices.get(&def_id)
+                    && ctx.in_defer
+                    && let Some(fn_id) = ctx.enclosing_fn
+                {
+                    self.defer_invoked
+                        .entry(fn_id)
+                        .or_default()
+                        .insert(formal_idx);
+                }
+                return;
+            }
+
+            // 1e. Known local closure binding call (`let f = \...; f()`).
+            if let Some(&closure_span) = ctx.local_closures.get(&def_id) {
+                let name = def.name.value.clone();
+                self.link_all_in_ctx(
+                    Owner::Closure(closure_span),
+                    ctx,
+                    RuleOrigin {
+                        at: Some(call_span),
+                        call: Some(name),
+                        cause: None,
+                        detail: None,
+                        follow_premise: Some(0),
+                    },
+                );
+                return;
+            }
+
+            // 1f. Named function call (local, stdlib, foreign, or imported).
+            if matches!(
+                def.kind,
+                DefinitionKind::Function | DefinitionKind::Primitive(_)
+            ) {
+                if let Some(caller_fn) = ctx.enclosing_fn
+                    && !self.imports.behaviors.contains_key(&def_id)
+                {
+                    self.call_edges
+                        .entry(caller_fn)
+                        .or_default()
+                        .insert((def_id, call_span));
+                }
+                let callee_name = display_def_name(&self.program.hir, def_id);
+                let is_assert = def.name.value == "assert"
+                    && self.program.hir.is_stdlib_file(def.name.span.file);
+                let origin = RuleOrigin {
+                    at: Some(call_span),
+                    call: Some(callee_name),
+                    cause: is_assert.then_some(WitnessCause::Assert),
+                    detail: None,
+                    follow_premise: Some(0),
+                };
+                self.link_all_in_ctx(Owner::Fn(def_id), ctx, origin);
+                self.call_site_handlers.push((
+                    ctx.enclosing_fn,
+                    def_id,
+                    call_span,
+                    ctx.handlers.clone(),
+                ));
+                if ctx.in_defer
+                    && let Some(callable) = self.program.callables.get(&def_id)
+                {
+                    for eff_head in callable.effect_heads() {
+                        if eff_head == "io" {
+                            continue;
+                        }
+                        let mut matched_any = false;
+                        for (k, _, handler_owner) in ctx.handlers.iter().rev() {
+                            if k.effect_head() == eff_head {
+                                matched_any = true;
+                                if let Some(owner) = *handler_owner {
+                                    let label = k.label();
+                                    self.link_in_ctx(
+                                        owner,
+                                        ctx,
+                                        BKind::Panic,
+                                        RuleOrigin {
+                                            at: Some(call_span),
+                                            call: Some(label.clone()),
+                                            cause: None,
+                                            detail: Some(format!(
+                                                "handler for '{label}' invoked via defer call"
+                                            )),
+                                            follow_premise: Some(0),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        if !matched_any && let Some(fn_id) = ctx.enclosing_fn {
+                            self.defer_effects
+                                .entry(fn_id)
+                                .or_default()
+                                .insert(eff_head.to_owned());
+                        }
+                    }
+                }
+
+                // Higher-order parametricity: link callback arguments invoked by callee.
+                if let Some(summary) = self.analysis.summaries.get(&def_id) {
+                    for &cb_idx in &summary.invoked {
+                        if let Some(&arg_expr) = args.get(cb_idx) {
+                            self.link_callback_arg(ctx, call_span, arg_expr, false);
+                        }
+                    }
+                }
+                if let Some(imported) = self.imports.behaviors.get(&def_id) {
+                    for &cb_idx in &imported.defer_invoked {
+                        if let Some(&arg_expr) = args.get(cb_idx) {
+                            self.link_callback_arg(ctx, call_span, arg_expr, true);
+                        }
+                    }
+                }
+                return;
+            }
+
+            // 1g. Variant / nominal constructor call (never panics, aborts, or diverges).
+            if matches!(
+                def.kind,
+                DefinitionKind::Variant(_) | DefinitionKind::Type | DefinitionKind::Sum(_)
+            ) {
+                return;
+            }
+        }
+
+        // Case 2: Indirect call to a direct closure literal (`(\x -> ...)(1)`).
+        if let Expr::Closure { .. } = &callee_node.value {
+            self.link_all_in_ctx(
+                Owner::Closure(callee_node.span),
+                ctx,
+                RuleOrigin {
+                    at: Some(call_span),
+                    call: None,
+                    cause: None,
+                    detail: None,
+                    follow_premise: Some(0),
+                },
+            );
+            return;
+        }
+
+        // Case 3: Opaque dynamic callable (e.g. pulled from an array/record).
+        let detail = self
+            .program
+            .hir
+            .file(ctx.file)
+            .source_text()
+            .get(callee_node.span.start..callee_node.span.end)
+            .map(str::trim)
+            .filter(|s| s.len() <= 32)
+            .map(ToOwned::to_owned);
+        self.seed_in_ctx(
+            ctx,
+            BKind::Panic,
+            RuleOrigin {
+                at: Some(call_span),
+                call: None,
+                cause: Some(WitnessCause::IndirectCall),
+                detail: detail.clone(),
+                follow_premise: None,
+            },
+        );
+        self.seed_in_ctx(
+            ctx,
+            BKind::Diverge,
+            RuleOrigin {
+                at: Some(call_span),
+                call: None,
+                cause: Some(WitnessCause::IndirectCall),
+                detail: detail.clone(),
+                follow_premise: None,
+            },
+        );
+        self.direct_diverges.push(DirectBehaviorSite {
+            span: call_span,
+            enclosing_fn: ctx.enclosing_fn,
+            cause: WitnessCause::IndirectCall,
+            detail,
+        });
+    }
+
+    fn link_callback_arg(
+        &mut self,
+        ctx: &WalkCtx,
+        call_span: Span,
+        arg_expr: ExprId,
+        in_callee_defer: bool,
+    ) {
+        if let Some(cb_owner) = self.callable_owner(ctx, arg_expr) {
+            let origin = RuleOrigin {
+                at: Some(call_span),
+                call: None,
+                cause: None,
+                detail: Some("callback argument".into()),
+                follow_premise: Some(0),
+            };
+            self.link_all_in_ctx(cb_owner, ctx, origin);
+            if in_callee_defer {
+                self.push_rule(
+                    horn::Rule {
+                        premises: vec![BFact {
+                            owner: cb_owner,
+                            kind: BKind::Panic,
+                        }],
+                        conclusion: BFact {
+                            owner: ctx.owner,
+                            kind: BKind::Abort,
+                        },
+                    },
+                    RuleOrigin {
+                        at: Some(call_span),
+                        call: None,
+                        cause: Some(WitnessCause::DeferDoublePanic),
+                        detail: Some("callback invoked in callee defer".into()),
+                        follow_premise: Some(0),
+                    },
+                );
+                self.defer_callback_records
+                    .push((call_span, ctx.enclosing_fn, cb_owner));
+            }
+            return;
+        }
+        // Check if passing a formal parameter of the caller (parametric, do not taint caller).
+        if let Expr::Path(path) = &self.ast(ctx.file).expr(arg_expr).value
+            && let Some(def_id) = self.resolve_def(path.span)
+            && ctx.parametric_formals.contains(&def_id)
+        {
+            return;
+        }
+        // Otherwise opaque dynamic callable passed into HOF.
+        self.seed_in_ctx(
+            ctx,
+            BKind::Panic,
+            RuleOrigin {
+                at: Some(call_span),
+                call: None,
+                cause: Some(WitnessCause::IndirectCall),
+                detail: Some("dynamic callback".into()),
+                follow_premise: None,
+            },
+        );
+        self.seed_in_ctx(
+            ctx,
+            BKind::Diverge,
+            RuleOrigin {
+                at: Some(call_span),
+                call: None,
+                cause: Some(WitnessCause::IndirectCall),
+                detail: Some("dynamic callback".into()),
+                follow_premise: None,
+            },
+        );
+        self.direct_diverges.push(DirectBehaviorSite {
+            span: call_span,
+            enclosing_fn: ctx.enclosing_fn,
+            cause: WitnessCause::IndirectCall,
+            detail: Some("dynamic callback".into()),
+        });
+    }
+}

@@ -10,7 +10,7 @@ use std::{
 };
 
 use lang_access::{
-    access::{Access, horn},
+    Access, horn,
     iface::{FORMAT_VERSION, Interface},
 };
 use lang_driver::Driver;
@@ -83,7 +83,7 @@ fn generic_clone_domain_survives_separate_compilation() {
 
 #[test]
 fn transferred_snapshot_requirements_survive_separate_compilation() {
-    use lang_access::access::{Coordinate, SnapshotInput};
+    use lang_access::{Coordinate, SnapshotInput};
     use lang_source::diag::Code;
 
     let source = br#"
@@ -1244,7 +1244,7 @@ fn bad() -> () {
 
 #[test]
 fn clone_replays_callable_constraints_across_interfaces() {
-    use lang_access::access::{StorageStep, StorageTransfer};
+    use lang_access::{StorageStep, StorageTransfer};
     use lang_source::diag::Code;
 
     let source = br#"
@@ -1755,7 +1755,7 @@ fn run() -> int {{
 
 #[test]
 fn joint_via_restrictions_survive_interface_only_forwarding() {
-    use lang_access::access::Input;
+    use lang_access::Input;
     use lang_source::diag::Code;
 
     let provider_source = br#"
@@ -1869,7 +1869,7 @@ pub fn snapshot_aliases() -> (!<int, str>, !<int, str>) {
         export.summary.return_sources.iter().any(|source| {
             source
                 .source_path
-                .contains(&lang_access::access::Coordinate::MapKey)
+                .contains(&lang_access::Coordinate::MapKey)
         })
     }));
     let interface = published.encode().unwrap();
@@ -2019,7 +2019,7 @@ pub fn choose(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count:
     let [left, right] = updates.as_slice() else {
         panic!("expected both member updates: {updates:?}");
     };
-    let root_index = |update: &lang_access::access::StorageUpdate| {
+    let root_index = |update: &lang_access::StorageUpdate| {
         update
             .allocations
             .iter()
@@ -2050,7 +2050,7 @@ pub fn choose(via action: fn(via Node) @& -> infer Node, ^mut tail: Node, count:
             panic!("expected two syntactic invocations: {:?}", row.summary);
         };
         assert_ne!(first.invocation, second.invocation);
-        let shape = |allocs: &[lang_access::access::ReturnAllocation]| {
+        let shape = |allocs: &[lang_access::ReturnAllocation]| {
             allocs
                 .iter()
                 .map(|a| (a.path.clone(), a.access, a.new, a.qualified, a.summarized))
@@ -2475,7 +2475,7 @@ fn interface_roundtrip_is_stable_and_detects_corruption() {
 
 #[test]
 fn forwarded_via_identity_publishes_new_guarantee_only_for_new_input() {
-    use lang_access::access::Input;
+    use lang_access::Input;
 
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
     let case = suite
@@ -2497,7 +2497,7 @@ fn forwarded_via_identity_publishes_new_guarantee_only_for_new_input() {
 
 #[test]
 fn composite_via_rows_publish_the_attenuated_member_source() {
-    use lang_access::access::{Coordinate, Input, ReturnSource};
+    use lang_access::{Coordinate, Input, ReturnSource};
 
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
     let case = suite
@@ -2535,7 +2535,7 @@ fn composite_via_rows_publish_the_attenuated_member_source() {
 
 #[test]
 fn published_storage_updates_keep_the_destination_and_written_source() {
-    use lang_access::access::{Coordinate, ReturnSource};
+    use lang_access::{Coordinate, ReturnSource};
 
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
     let case = suite
@@ -2572,7 +2572,7 @@ fn require_horn_oracle() -> std::ffi::OsString {
 #[test]
 #[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn storage_contracts_agree_with_lean() {
-    use lang_access::access::Coordinate;
+    use lang_access::Coordinate;
 
     let oracle = require_horn_oracle();
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
@@ -2606,7 +2606,7 @@ fn storage_contracts_agree_with_lean() {
 
 #[test]
 fn higher_order_via_rows_publish_callback_reception() {
-    use lang_access::access::{Input, Invocation, InvocationMode};
+    use lang_access::{Input, Invocation, InvocationMode};
 
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
     let case = suite
@@ -2639,7 +2639,7 @@ fn higher_order_via_rows_publish_callback_reception() {
 
 #[test]
 fn exported_callback_results_retain_their_call_entry_sources() {
-    use lang_access::access::{Input, InvocationMode, ReturnSource};
+    use lang_access::{Input, InvocationMode, ReturnSource};
 
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
     let case = suite
@@ -2756,7 +2756,7 @@ fn exported_horn_facts_agree_with_lean() {
 #[test]
 #[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn exported_summaries_and_via_domains_agree_with_lean() {
-    use lang_access::access::{
+    use lang_access::{
         CallbackArgument, CallbackReturn, Coordinate, Input, InvocationMode, ModeAxis,
         ReturnAllocation, ReturnSource, SnapshotArgument, SnapshotCall, SnapshotGraph,
         SnapshotInput, SnapshotOrigin, SnapshotProjection, SnapshotProvider, StorageStep,

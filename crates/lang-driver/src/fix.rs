@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lang_access::access::{Access, AnalysisMode, InferredReturnMode};
+use lang_access::{Access, AnalysisMode, InferredReturnMode};
 use lang_hir::{DefinitionId, DefinitionKind, Program, Resolution};
 use lang_source::{
     diag::{Code, Diagnostic, Severity},

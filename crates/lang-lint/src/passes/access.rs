@@ -1,7 +1,7 @@
 //! Access & Behavior lint pass: Ril-specific snapshot/mode/effect-handler/totality rules.
 
 use lang_access::{
-    access::Analysis,
+    Analysis,
     behavior::{self, WitnessStep},
 };
 use lang_hir::{DefinitionKind, Intrinsic};
@@ -656,7 +656,7 @@ fn check_redundant_clone(
             && vc
                 .choices
                 .iter()
-                .any(|&(idx, inp)| idx == 0 && inp != lang_access::access::Input::Plain)
+                .any(|&(idx, inp)| idx == 0 && inp != lang_access::Input::Plain)
     }) {
         return;
     }

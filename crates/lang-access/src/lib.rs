@@ -1,6 +1,146 @@
 #![forbid(unsafe_code)]
 
-pub mod access;
 pub mod behavior;
+mod check;
+mod flow;
+pub mod horn;
 pub mod iface;
+mod modes;
+mod snapshot_contracts;
+mod summary;
 pub mod tests;
+mod via;
+
+use std::collections::BTreeMap;
+
+use lang_hir::DefinitionId;
+use lang_source::diag::Diagnostic;
+use lang_syntax::syntax::Mode;
+use lang_ty::TypedProgram;
+
+pub use flow::{Access, Coordinate};
+pub use modes::{CallbackModeCall, ModeAxis, ModeExpression, ModeStep};
+pub use summary::{
+    ArrayExtent, CallbackArgument, CallbackReturn, EffectUse, Input, Instance, Invocation,
+    InvocationMode, ReturnAllocation, ReturnSource, SnapshotArgument, SnapshotCall,
+    SnapshotFactoryStep, SnapshotGraph, SnapshotInput, SnapshotOrigin, SnapshotProjection,
+    SnapshotProvider, StorageObservation, StorageStep, StorageTransfer, StorageUpdate, Summary,
+};
+pub use via::{ViaDomain, ViaRow, ViaRows};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ViaCallSite {
+    pub span: lang_source::span::Span,
+    pub callee: DefinitionId,
+    pub choices: Vec<(usize, Input)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum AnalysisMode {
+    #[default]
+    Check,
+    Fix,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InferredReturnMode {
+    New,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct InferredUpCapture {
+    pub binding_span: lang_source::span::Span,
+    pub name: String,
+    pub variable: bool,
+    pub mode: Mode,
+}
+
+#[derive(Clone, Debug)]
+pub struct InferredSignature {
+    pub def_id: DefinitionId,
+    pub owner_span: lang_source::span::Span,
+    pub visibility: lang_syntax::syntax::Visibility,
+    pub is_local_where: bool,
+    pub is_main: bool,
+    pub is_meta: bool,
+    pub has_holes: bool,
+    pub has_pruned_meta: bool,
+    pub has_via: bool,
+    pub effects: Vec<String>,
+    pub effect_causes: BTreeMap<String, Vec<String>>,
+    pub needs_mut: bool,
+    pub needs_shared_mut: bool,
+    pub needs_capture: bool,
+    pub up_captures: Vec<InferredUpCapture>,
+    pub return_mode: Option<InferredReturnMode>,
+    pub return_contained: Vec<(Access, String)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FixMetadata {
+    pub inferred_sigs: BTreeMap<DefinitionId, InferredSignature>,
+}
+
+/// Cross-package `.rili` imported function and behavior summaries consumed by access analysis.
+#[derive(Clone, Default)]
+pub struct ImportedAccess {
+    pub functions: BTreeMap<DefinitionId, crate::iface::Export>,
+    pub behaviors: BTreeMap<DefinitionId, crate::behavior::BehaviorSummary>,
+}
+
+#[derive(Default)]
+pub struct Analysis {
+    pub summaries: BTreeMap<DefinitionId, Summary>,
+    pub via: BTreeMap<DefinitionId, ViaDomain>,
+    pub horn_rules: Vec<horn::Rule<usize>>,
+    pub behavior: crate::behavior::BehaviorAnalysis,
+    pub via_calls: Vec<ViaCallSite>,
+    pub closure_captures: BTreeMap<lang_source::span::Span, Vec<(lang_source::span::Span, Mode)>>,
+    pub fix_meta: FixMetadata,
+    pub imported_functions: std::collections::BTreeSet<DefinitionId>,
+}
+
+pub fn check(program: &TypedProgram) -> Result<Analysis, Vec<Diagnostic>> {
+    check_with_imports(program, &ImportedAccess::default())
+}
+
+pub fn check_with_imports(
+    program: &TypedProgram,
+    imports: &ImportedAccess,
+) -> Result<Analysis, Vec<Diagnostic>> {
+    let (analysis, diagnostics) = check::analyze_with_mode(program, imports, AnalysisMode::Check);
+    if diagnostics.is_empty() {
+        Ok(analysis)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+pub fn check_partial(program: &TypedProgram) -> (Analysis, Vec<Diagnostic>) {
+    check_with_mode_and_imports(program, &ImportedAccess::default(), AnalysisMode::Check)
+}
+
+pub fn check_with_mode(program: &TypedProgram, mode: AnalysisMode) -> (Analysis, Vec<Diagnostic>) {
+    check_with_mode_and_imports(program, &ImportedAccess::default(), mode)
+}
+
+pub fn check_with_mode_and_imports(
+    program: &TypedProgram,
+    imports: &ImportedAccess,
+    mode: AnalysisMode,
+) -> (Analysis, Vec<Diagnostic>) {
+    check::analyze_with_mode(program, imports, mode)
+}
+
+pub fn horn_rules(program: &TypedProgram) -> Vec<horn::Rule<usize>> {
+    horn_rules_with_imports(program, &ImportedAccess::default())
+}
+
+pub fn horn_rules_with_imports(
+    program: &TypedProgram,
+    imports: &ImportedAccess,
+) -> Vec<horn::Rule<usize>> {
+    check::analyze_with_mode(program, imports, AnalysisMode::Check)
+        .0
+        .horn_rules
+}
