@@ -859,24 +859,15 @@ runtime_functions! {
         }
     }
     fn lrt_tag1(rt, tag_id: u64, v0: Value) -> Value {
-        let Ok(tag) = u32::try_from(tag_id) else {
-            rt.raise("invalid tag id");
-            return Value::UNIT;
-        };
+        let tag = u32::try_from(tag_id).unwrap_or(0);
         rt.gc.alloc_tag1(tag, v0)
     }
     fn lrt_tag2(rt, tag_id: u64, v0: Value, v1: Value) -> Value {
-        let Ok(tag) = u32::try_from(tag_id) else {
-            rt.raise("invalid tag id");
-            return Value::UNIT;
-        };
+        let tag = u32::try_from(tag_id).unwrap_or(0);
         rt.gc.alloc_tag2(tag, v0, v1)
     }
     fn lrt_tag_n(rt, tag_id: u64) -> Value {
-        let Ok(tag) = u32::try_from(tag_id) else {
-            rt.raise("invalid tag id");
-            return Value::UNIT;
-        };
+        let tag = u32::try_from(tag_id).unwrap_or(0);
         rt.gc.alloc(Object::TagN { tag, values: Vec::new() })
     }
     fn lrt_is_tag_id(rt, object: Value, expected: u64) -> Value {

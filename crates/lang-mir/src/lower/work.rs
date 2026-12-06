@@ -111,6 +111,7 @@ pub(super) fn build_test_dispatch(test_fns: &[FunctionId]) -> Function {
         reg_types,
         stack_slots: 0,
         inline_always: false,
+        nounwind: false,
         blocks,
     }
 }
@@ -539,6 +540,7 @@ impl<'a> Lowering<'a> {
                 reg_types: Vec::new(),
                 stack_slots: 0,
                 inline_always,
+                nounwind: false,
                 blocks: Vec::new(),
             },
             current: None,

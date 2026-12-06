@@ -270,6 +270,7 @@ pub fn jit_captured_with_opt(
 struct MirToClifTranslator<'a, M> {
     module: &'a mut M,
     functions: Vec<FuncId>,
+    fn_nounwind: Vec<bool>,
     data_pool: HashMap<Box<[u8]>, DataId>,
     rodata_ids: Vec<(DataId, usize)>,
     emit_text: bool,
@@ -314,6 +315,7 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
         let mut compiler = MirToClifTranslator {
             module,
             functions: Vec::new(),
+            fn_nounwind: program.functions.iter().map(|f| f.nounwind).collect(),
             data_pool: HashMap::new(),
             rodata_ids: Vec::with_capacity(program.rodata.len()),
             emit_text,

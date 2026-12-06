@@ -27,12 +27,556 @@ fn optimize_function(function: &mut Function) {
         changed |= unbox_f64_roundtrips(function);
         changed |= unbox_f64_block_params(function);
         changed |= fold_constants(function);
+        changed |= eliminate_redundant_loads(function);
+        changed |= hoist_loop_invariant_boxed_floats(function);
         changed |= propagate_mir_types(function);
         changed |= eliminate_dead_instructions(function);
         if !changed {
             break;
         }
     }
+}
+
+/// Returns `true` when the runtime FFI symbol can never set `rt.unwinding`.
+pub fn runtime_is_nounwind(sym: &str) -> bool {
+    matches!(
+        sym,
+        "lrt_f64_literal"
+            | "lrt_f64_rem_raw"
+            | "lrt_array"
+            | "lrt_f64_array"
+            | "lrt_tuple"
+            | "lrt_map"
+            | "lrt_record0"
+            | "lrt_record1"
+            | "lrt_record2"
+            | "lrt_record3"
+            | "lrt_record4"
+            | "lrt_record_new"
+            | "lrt_tag1"
+            | "lrt_tag2"
+            | "lrt_tag_n"
+            | "lrt_is_tag_id"
+            | "lrt_closure"
+            | "lrt_cleanup_enter"
+            | "lrt_cleanup_leave"
+            | "lrt_write_barrier"
+            | "lrt_register_tag"
+            | "lrt_register_shape"
+            | "lrt_handler_push_fn"
+            | "lrt_handler_pop"
+            | "lrt_handler_leave_fn"
+            | "lrt_time_now_ms"
+            | "lrt_time_now_ns"
+            | "lrt_time_sleep_ms"
+            | "lrt_print"
+            | "lrt_eprint"
+            | "lrt_test_index"
+    )
+}
+
+/// Computes interprocedural `nounwind` facts across all functions in `program`.
+pub(crate) fn compute_nounwind(program: &mut Program) {
+    let n = program.functions.len();
+    let mut nounwind = vec![true; n];
+
+    // Precompute intraprocedural infallibility (instructions + runtime calls + indirect/draft).
+    for (idx, func) in program.functions.iter().enumerate() {
+        let order = func.rpo();
+        let mut small_consts: HashMap<Register, i64> = HashMap::new();
+        for &bid in &order {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for &(dst, ref inst) in &block.instructions {
+                if let Instruction::ConstSmallInt(v) = inst {
+                    small_consts.insert(dst, *v);
+                }
+            }
+        }
+        let mut ok = true;
+        for &bid in &order {
+            let Some(block) = func.blocks.get(bid.0) else {
+                continue;
+            };
+            for (_, inst) in &block.instructions {
+                match inst {
+                    Instruction::IntBinOp {
+                        op: IntBinOp::Div | IntBinOp::Rem,
+                        right,
+                        ..
+                    } if !small_consts.get(right).is_some_and(|&v| v != 0) => {
+                        ok = false;
+                        break;
+                    }
+                    Instruction::IntBinOp {
+                        op: IntBinOp::Shl | IntBinOp::Shr,
+                        right,
+                        ..
+                    } if !small_consts.get(right).is_some_and(|&v| v >= 0) => {
+                        ok = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if !ok {
+                break;
+            }
+            if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
+                match target {
+                    crate::Target::Runtime(sym) if !runtime_is_nounwind(sym) => {
+                        ok = false;
+                        break;
+                    }
+                    crate::Target::Indirect { .. } | crate::Target::Draft(_) => {
+                        ok = false;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(slot) = nounwind.get_mut(idx) {
+            *slot = ok;
+        }
+    }
+
+    // Fixed-point propagation across direct function calls.
+    loop {
+        let mut changed = false;
+        for (idx, func) in program.functions.iter().enumerate() {
+            if !nounwind.get(idx).copied().unwrap_or(false) {
+                continue;
+            }
+            let order = func.rpo();
+            'blocks: for &bid in &order {
+                let Some(block) = func.blocks.get(bid.0) else {
+                    continue;
+                };
+                if let Some(Terminator::Invoke { target, .. }) = &block.terminator {
+                    let callee = match target {
+                        crate::Target::Function(fid)
+                        | crate::Target::FunctionWithEnv { function: fid, .. } => Some(*fid),
+                        _ => None,
+                    };
+                    if let Some(fid) = callee
+                        && !nounwind.get(fid.0).copied().unwrap_or(false)
+                    {
+                        if let Some(slot) = nounwind.get_mut(idx) {
+                            *slot = false;
+                        }
+                        changed = true;
+                        break 'blocks;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for (func, nw) in program.functions.iter_mut().zip(nounwind) {
+        func.nounwind = nw;
+    }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum OperandKey {
+    Reg(Register),
+    RawU64(u64),
+    SmallInt(i64),
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum LoadKey {
+    ArrayGet(OperandKey, OperandKey),
+    F64ArrayGet(OperandKey, OperandKey),
+    RecordGet(OperandKey, OperandKey),
+    RecordGetF64(OperandKey, OperandKey),
+    Len(OperandKey),
+    IsTagId(OperandKey, OperandKey),
+}
+
+/// Eliminates redundant array, record, `len`, and tag-id loads along single-predecessor
+/// chains using Ril's disjoint object-kind memory model (e.g. record field updates never
+/// alias array elements, so repeated `bodies[i]` loads collapse to one).
+fn eliminate_redundant_loads(function: &mut Function) -> bool {
+    let order = function.rpo();
+    let mut has_draft = false;
+    let mut pred_count: HashMap<BlockId, usize> = HashMap::new();
+    let mut single_pred: HashMap<BlockId, BlockId> = HashMap::new();
+    let mut op_consts: HashMap<Register, OperandKey> = HashMap::new();
+
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            match inst {
+                Instruction::RawU64(v) => {
+                    op_consts.insert(dst, OperandKey::RawU64(*v));
+                }
+                Instruction::ConstSmallInt(v) => {
+                    op_consts.insert(dst, OperandKey::SmallInt(*v));
+                }
+                _ => {}
+            }
+        }
+        if let Some(term) = &block.terminator {
+            if matches!(
+                term,
+                Terminator::Invoke {
+                    target: crate::Target::Draft(_),
+                    ..
+                }
+            ) {
+                has_draft = true;
+            }
+            for succ in term.successors() {
+                let count = pred_count.entry(succ).or_insert(0);
+                *count += 1;
+                if *count == 1 {
+                    single_pred.insert(succ, bid);
+                } else {
+                    single_pred.remove(&succ);
+                }
+            }
+        }
+    }
+    if has_draft {
+        return false;
+    }
+
+    let canon = |r: Register| op_consts.get(&r).copied().unwrap_or(OperandKey::Reg(r));
+    let mut out_avail: HashMap<BlockId, HashMap<LoadKey, Register>> = HashMap::new();
+    let mut replacements: HashMap<Register, Register> = HashMap::new();
+    let mut rewrites: Vec<(BlockId, BlockId, Option<Register>, Register)> = Vec::new();
+
+    for &bid in &order {
+        let mut avail = if bid != BlockId(0)
+            && let Some(&pred) = single_pred.get(&bid)
+            && let Some(pred_map) = out_avail.get(&pred)
+        {
+            // Only inherit along non-unwind edges.
+            let is_unwind = function.blocks.get(pred.0).is_some_and(|pb| {
+                matches!(
+                    &pb.terminator,
+                    Some(Terminator::Invoke { unwind, .. }) if *unwind == bid
+                )
+            });
+            if is_unwind {
+                HashMap::new()
+            } else {
+                pred_map.clone()
+            }
+        } else {
+            HashMap::new()
+        };
+
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        if let Some(Terminator::Invoke {
+            target,
+            arguments,
+            normal,
+            cleanup,
+            ..
+        }) = &block.terminator
+        {
+            let normal_unique = pred_count.get(normal).copied().unwrap_or(0) == 1;
+            let normal_param = function.blocks.get(normal.0).and_then(|nb| {
+                (nb.params.len() == 1)
+                    .then(|| nb.params.first().copied())
+                    .flatten()
+            });
+
+            let load_key = if !*cleanup && let crate::Target::Runtime(sym) = target {
+                match (*sym, arguments.as_slice()) {
+                    ("lrt_array_get", [a, k]) => Some(LoadKey::ArrayGet(
+                        canon(resolve_reg(&replacements, *a)),
+                        canon(resolve_reg(&replacements, *k)),
+                    )),
+                    ("lrt_f64_array_get", [a, k]) => Some(LoadKey::F64ArrayGet(
+                        canon(resolve_reg(&replacements, *a)),
+                        canon(resolve_reg(&replacements, *k)),
+                    )),
+                    ("lrt_record_get", [r, i]) => Some(LoadKey::RecordGet(
+                        canon(resolve_reg(&replacements, *r)),
+                        canon(resolve_reg(&replacements, *i)),
+                    )),
+                    ("lrt_record_get_f64", [r, i]) => Some(LoadKey::RecordGetF64(
+                        canon(resolve_reg(&replacements, *r)),
+                        canon(resolve_reg(&replacements, *i)),
+                    )),
+                    ("lrt_len", [o]) => Some(LoadKey::Len(canon(resolve_reg(&replacements, *o)))),
+                    ("lrt_is_tag_id", [o, t]) => Some(LoadKey::IsTagId(
+                        canon(resolve_reg(&replacements, *o)),
+                        canon(resolve_reg(&replacements, *t)),
+                    )),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+
+            if let Some(key) = load_key {
+                if normal_unique && let Some(&cached) = avail.get(&key) {
+                    let cached = resolve_reg(&replacements, cached);
+                    if let Some(param) = normal_param {
+                        replacements.insert(param, cached);
+                    }
+                    rewrites.push((bid, *normal, normal_param, cached));
+                } else if normal_unique && let Some(param) = normal_param {
+                    avail.insert(key, param);
+                }
+            } else if let crate::Target::Runtime(sym) = target {
+                match *sym {
+                    "lrt_record_set_f64" | "lrt_record_set" => {
+                        avail.retain(|k, _| {
+                            !matches!(k, LoadKey::RecordGet(..) | LoadKey::RecordGetF64(..))
+                        });
+                    }
+                    "lrt_f64_array_set" => {
+                        avail.retain(|k, _| !matches!(k, LoadKey::F64ArrayGet(..)));
+                    }
+                    "lrt_f64_array_push" => {
+                        avail.retain(|k, _| {
+                            !matches!(k, LoadKey::F64ArrayGet(..) | LoadKey::Len(_))
+                        });
+                    }
+                    "lrt_array_set" | "lrt_array_swap" => {
+                        avail.retain(|k, _| !matches!(k, LoadKey::ArrayGet(..)));
+                    }
+                    "lrt_append" | "lrt_array_pop" | "lrt_array_remove" => {
+                        avail.retain(|k, _| {
+                            !matches!(
+                                k,
+                                LoadKey::ArrayGet(..) | LoadKey::F64ArrayGet(..) | LoadKey::Len(_)
+                            )
+                        });
+                    }
+                    "lrt_tag1"
+                    | "lrt_tag2"
+                    | "lrt_tag_n"
+                    | "lrt_record0"
+                    | "lrt_record1"
+                    | "lrt_record2"
+                    | "lrt_record3"
+                    | "lrt_record4"
+                    | "lrt_record_new"
+                    | "lrt_array"
+                    | "lrt_f64_array"
+                    | "lrt_tuple"
+                    | "lrt_map"
+                    | "lrt_f64_literal"
+                    | "lrt_f64_unbox"
+                    | "lrt_to_f64"
+                    | "lrt_to_f64_raw"
+                    | "lrt_f64_rem_raw"
+                    | "lrt_int_add"
+                    | "lrt_int_sub"
+                    | "lrt_int_mul"
+                    | "lrt_int_div"
+                    | "lrt_int_rem"
+                    | "lrt_int_and"
+                    | "lrt_int_or"
+                    | "lrt_int_xor"
+                    | "lrt_int_shl"
+                    | "lrt_int_shr"
+                    | "lrt_equal"
+                    | "lrt_not_equal"
+                    | "lrt_lt"
+                    | "lrt_le"
+                    | "lrt_gt"
+                    | "lrt_ge"
+                    | "lrt_neg"
+                    | "lrt_not"
+                    | "lrt_bit_not"
+                    | "lrt_math_floor"
+                    | "lrt_math_ceil"
+                    | "lrt_math_round"
+                    | "lrt_math_trunc"
+                    | "lrt_math_sqrt"
+                    | "lrt_math_pow"
+                    | "lrt_math_exp"
+                    | "lrt_math_ln"
+                    | "lrt_math_sin"
+                    | "lrt_math_cos"
+                    | "lrt_math_tan"
+                    | "lrt_math_atan2"
+                    | "lrt_string"
+                    | "lrt_static_string"
+                    | "lrt_bytes"
+                    | "lrt_static_bytes"
+                    | "lrt_closure"
+                    | "lrt_closure_address"
+                    | "lrt_closure_environment"
+                    | "lrt_cleanup_enter"
+                    | "lrt_cleanup_leave" => {}
+                    _ => avail.clear(),
+                }
+            } else {
+                avail.clear();
+            }
+        }
+        out_avail.insert(bid, avail);
+    }
+
+    if rewrites.is_empty() {
+        return false;
+    }
+
+    for (bid, normal, _param, _cached) in rewrites {
+        if let Some(nb) = function.blocks.get_mut(normal.0) {
+            nb.params.clear();
+        }
+        if let Some(block) = function.blocks.get_mut(bid.0) {
+            block.terminator = Some(Terminator::Jump(normal, Vec::new()));
+        }
+    }
+    if !replacements.is_empty() {
+        substitute_registers(function, &replacements);
+    }
+    true
+}
+
+/// Hoists `BoxF64(FloatConst(bits))` out of natural loops into the loop's unique
+/// outside-loop `Jump` preheader, eliminating per-iteration heap boxing of float constants.
+fn hoist_loop_invariant_boxed_floats(function: &mut Function) -> bool {
+    let order = function.rpo();
+    let mut rpo_pos: HashMap<BlockId, usize> = HashMap::new();
+    for (idx, &bid) in order.iter().enumerate() {
+        rpo_pos.insert(bid, idx);
+    }
+    let mut preds: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    let mut float_consts: HashMap<Register, u64> = HashMap::new();
+    let mut back_edges: Vec<(BlockId, BlockId)> = Vec::new();
+
+    for &bid in &order {
+        let Some(block) = function.blocks.get(bid.0) else {
+            continue;
+        };
+        for &(dst, ref inst) in &block.instructions {
+            if let Instruction::FloatConst(bits) = inst {
+                float_consts.insert(dst, *bits);
+            }
+        }
+        if let Some(term) = &block.terminator {
+            let from_pos = rpo_pos.get(&bid).copied().unwrap_or(usize::MAX);
+            for succ in term.successors() {
+                preds.entry(succ).or_default().push(bid);
+                let to_pos = rpo_pos.get(&succ).copied().unwrap_or(usize::MAX);
+                if to_pos <= from_pos {
+                    back_edges.push((bid, succ));
+                }
+            }
+        }
+    }
+    if back_edges.is_empty() || float_consts.is_empty() {
+        return false;
+    }
+
+    // Map each loop block to the unique Jump preheader of its enclosing natural loop.
+    let mut block_preheader: HashMap<BlockId, BlockId> = HashMap::new();
+    for (tail, header) in back_edges {
+        let mut loop_blocks = BTreeSet::new();
+        loop_blocks.insert(header);
+        let mut stack = vec![tail];
+        while let Some(cur) = stack.pop() {
+            if loop_blocks.insert(cur)
+                && let Some(ps) = preds.get(&cur)
+            {
+                for &p in ps {
+                    if !loop_blocks.contains(&p) {
+                        stack.push(p);
+                    }
+                }
+            }
+        }
+        let outside_preds: Vec<BlockId> = preds
+            .get(&header)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|p| !loop_blocks.contains(p))
+            .collect();
+        if let [pre] = outside_preds.as_slice() {
+            let pre = *pre;
+            let is_jump = function.blocks.get(pre.0).is_some_and(
+                |b| matches!(b.terminator, Some(Terminator::Jump(t, _)) if t == header),
+            );
+            if is_jump {
+                for b in loop_blocks {
+                    block_preheader.entry(b).or_insert(pre);
+                }
+            }
+        }
+    }
+    if block_preheader.is_empty() {
+        return false;
+    }
+
+    let mut hoisted: HashMap<(BlockId, u64), Register> = HashMap::new();
+    let mut replacements: HashMap<Register, Register> = HashMap::new();
+    let mut to_remove: BTreeSet<Register> = BTreeSet::new();
+
+    for &bid in &order {
+        let Some(&pre) = block_preheader.get(&bid) else {
+            continue;
+        };
+        if pre == bid {
+            continue;
+        }
+        let candidates: Vec<(Register, u64)> = function
+            .blocks
+            .get(bid.0)
+            .map(|b| {
+                b.instructions
+                    .iter()
+                    .filter_map(|&(dst, ref inst)| {
+                        if let Instruction::BoxF64(raw) = inst {
+                            float_consts.get(raw).map(|&bits| (dst, bits))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (dst, bits) in candidates {
+            let hoisted_reg = *hoisted.entry((pre, bits)).or_insert_with(|| {
+                let raw_id = Register(function.registers);
+                function.registers += 1;
+                function.reg_types.push(MirTy::RawF64);
+                let boxed_id = Register(function.registers);
+                function.registers += 1;
+                function.reg_types.push(MirTy::F64);
+                if let Some(pb) = function.blocks.get_mut(pre.0) {
+                    pb.instructions
+                        .push((raw_id, Instruction::FloatConst(bits)));
+                    pb.instructions
+                        .push((boxed_id, Instruction::BoxF64(raw_id)));
+                }
+                boxed_id
+            });
+            replacements.insert(dst, hoisted_reg);
+            to_remove.insert(dst);
+        }
+    }
+
+    if replacements.is_empty() {
+        return false;
+    }
+    substitute_registers(function, &replacements);
+    for block in &mut function.blocks {
+        block
+            .instructions
+            .retain(|(dst, _)| !to_remove.contains(dst));
+    }
+    true
 }
 
 /// Refines `MirTy::Any`/`MirTy::Int` on block parameters and bitwise/rem/shr results when

@@ -11,6 +11,8 @@ use lang_hir::DefinitionId;
 use lang_source::diag::Diagnostic;
 use lang_ty::TypedProgram;
 
+pub use opt::runtime_is_nounwind;
+
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct LowerOptions {
     pub stack_promote: bool,
@@ -64,6 +66,7 @@ fn optimize_and_verify(lowered: &mut Program, options: LowerOptions) -> Result<(
             verify::verify(lowered)?;
         }
     }
+    opt::compute_nounwind(lowered);
     Ok(())
 }
 
@@ -329,6 +332,7 @@ pub struct Function {
     pub reg_types: Vec<MirTy>,
     pub stack_slots: usize,
     pub inline_always: bool,
+    pub nounwind: bool,
     pub blocks: Vec<Block>,
 }
 

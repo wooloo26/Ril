@@ -493,6 +493,7 @@ pub(crate) fn clone_function(func: &Function) -> Function {
         reg_types: func.reg_types.clone(),
         stack_slots: func.stack_slots,
         inline_always: func.inline_always,
+        nounwind: func.nounwind,
         blocks: func
             .blocks
             .iter()

@@ -19,7 +19,7 @@ use super::{
     MirToClifTranslator, Result, TAG_FALSE, TAG_TRUE, TAG_UNIT,
     abi::{number, reg},
     diagnostic,
-    liveness::{RootLayout, reachable, store_root},
+    liveness::{RootLayout, reachable, store_root, target_can_unwind},
 };
 
 // Fixed `#[repr(C)]` layout constants verified by `const _` assertions in `lang-rt`.
@@ -69,7 +69,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         };
         let entry = labels(BlockId(0))?;
         builder.append_block_params_for_function_params(entry);
-        let root_layout = RootLayout::build(function, &order);
+        let root_layout = RootLayout::build(function, &order, &self.fn_nounwind);
         let root_frame = if root_layout.total_slots > 0 {
             let bytes = u32::try_from(16 + root_layout.total_slots * 8).map_err(diagnostic)?;
             Some(builder.create_sized_stack_slot(ir::StackSlotData::new(
@@ -440,19 +440,24 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     if *cleanup {
                         self.native(&mut builder, "lrt_cleanup_leave", &[rt], None)?;
                     }
-                    let flag = builder
-                        .ins()
-                        .load(types::I8, ir::MemFlagsData::trusted(), rt, 0);
                     let args = if *keep_result {
                         vec![BlockArg::Value(output)]
                     } else {
                         Vec::new()
                     };
-                    let unwind_block = labels(*unwind)?;
-                    builder.set_cold_block(unwind_block);
-                    builder
-                        .ins()
-                        .brif(flag, unwind_block, &[], labels(*normal)?, &args);
+                    if !*cleanup && !target_can_unwind(target, &self.fn_nounwind) {
+                        builder.ins().jump(labels(*normal)?, &args);
+                    } else {
+                        let flag =
+                            builder
+                                .ins()
+                                .load(types::I8, ir::MemFlagsData::trusted(), rt, 0);
+                        let unwind_block = labels(*unwind)?;
+                        builder.set_cold_block(unwind_block);
+                        builder
+                            .ins()
+                            .brif(flag, unwind_block, &[], labels(*normal)?, &args);
+                    }
                 }
                 Terminator::Return(value) => {
                     let value = reg(&registers, *value)?;
