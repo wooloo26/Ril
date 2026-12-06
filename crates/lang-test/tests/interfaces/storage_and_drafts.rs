@@ -1,0 +1,772 @@
+use lang_access::iface::Interface;
+use lang_driver::Driver;
+use lang_test::{Unit, VirtualPackage};
+
+#[test]
+fn observed_storage_targets_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub type Cell = .{ var count: int }
+pub type Shelf = .{ ^mut item: Cell }
+pub type Out { Frozen(Shelf); Count(int) }
+pub type Action = fn(new Shelf) -> new Out
+pub type Slot = .{ var action: Action }
+pub type Holder = .{ var ^mut slot: Slot }
+pub type Swap = fn(mut Holder) -> ()
+pub type Edit = fn(mut Holder, Swap) -> ()
+pub type Batch = .{ var ^mut items: []Action }
+pub type ReplaceBatch = fn(mut Batch) -> ()
+pub type Extend = fn() &up -> ()
+fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
+pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
+pub fn swap(mut holder: Holder) -> () { holder.slot = Slot.{ action: count } }
+fn paint(mut slot: Slot) -> () { slot.action = freeze }
+pub fn write_after(mut holder: Holder, replace: Swap) -> () {
+    replace(mut holder)
+    holder.slot.action = freeze
+}
+pub fn delegate(mut holder: Holder, replace: Swap) -> () {
+    replace(mut holder)
+    paint(mut holder.slot)
+}
+pub fn write_saved(mut holder: Holder, replace: Swap) -> () {
+    let ^mut saved = holder.slot
+    replace(mut holder)
+    saved.action = freeze
+}
+pub fn write_between(mut holder: Holder, replace: Swap) -> () {
+    replace(mut holder)
+    let ^mut saved = holder.slot
+    replace(mut holder)
+    saved.action = freeze
+}
+pub fn writer() -> Edit {
+    \mut holder: Holder, replace: Swap -> { replace(mut holder); holder.slot.action = freeze }
+}
+fn one() -> new []Action { [count] }
+pub fn replace_one(mut batch: Batch) -> () { batch.items = one() }
+pub fn replace_two(mut batch: Batch) -> () { batch.items = [count, count] }
+pub fn append_twice(mut batch: Batch, replace: ReplaceBatch) -> () {
+    replace(mut batch)
+    Array::push(mut batch.items, count)
+    Array::push(mut batch.items, freeze)
+}
+pub fn unrelated(mut batch: Batch, replace: ReplaceBatch) -> Action {
+    let mut local = [count]
+    replace(mut batch)
+    Array::push(mut local, count)
+    Array::push(mut local, freeze)
+    local[1]
+}
+pub fn append_pair(mut items: []Action) -> () {
+    Array::push(mut items, count)
+    Array::push(mut items, freeze)
+}
+pub fn append_selected(mut items: []Action) -> Action {
+    append_pair(mut items)
+    if len(ref items) > 1 { items[1] } else { count }
+}
+pub fn append_branch(mut items: []Action, flag: bool) -> () {
+    if flag { Array::push(mut items, count) } else { Array::push(mut items, freeze) }
+    Array::push(mut items, count)
+}
+pub fn append_fixed(mut items: []Action) -> () {
+    recur 0..2 as i..end {
+        if i < end {
+            Array::push(mut items, count)
+            recur((i + 1)..end)
+        }
+    }
+    Array::push(mut items, freeze)
+}
+pub fn append_variable(mut items: []Action, times: int) -> () {
+    recur 0..times as i..end {
+        if i < end {
+            Array::push(mut items, count)
+            recur((i + 1)..end)
+        }
+    }
+    Array::push(mut items, freeze)
+}
+pub fn extender(^mut items: []Action) &capture &^mut &return(^mut items) -> new Extend {
+    \-> { Array::push(mut items, count); Array::push(mut items, freeze) }
+}
+"#;
+    let mut library = VirtualPackage::new(Unit::Lib);
+    library.entry = "pkg/storage.ril".into();
+    library.insert(library.entry.clone(), source.to_vec());
+    let interface = Driver.interface(&library).unwrap().encode().unwrap();
+    let mut forwarding = VirtualPackage::new(Unit::Lib);
+    forwarding.entry = "pkg/forwarding.ril".into();
+    forwarding.insert(
+        forwarding.entry.clone(),
+        br#"
+use library/storage
+pub fn write_after(mut holder: Storage::Holder, replace: Storage::Swap) -> () {
+    Storage::write_after(mut holder, replace)
+}
+pub fn write_between(mut holder: Storage::Holder, replace: Storage::Swap) -> () {
+    Storage::write_between(mut holder, replace)
+}
+pub fn writer() -> Storage::Edit { Storage::writer() }
+pub fn append_twice(mut batch: Storage::Batch, replace: Storage::ReplaceBatch) -> () {
+    Storage::append_twice(mut batch, replace)
+}
+pub fn append_pair(mut items: []Storage::Action) -> () { Storage::append_pair(mut items) }
+"#
+        .to_vec(),
+    );
+    forwarding.insert("library/storage.rili".into(), interface.clone());
+    let forwarded = Driver.interface(&forwarding).unwrap().encode().unwrap();
+    for (mount, bytes) in [
+        ("library/storage.ril", source.as_slice()),
+        ("library/storage.rili", interface.as_slice()),
+    ] {
+        for (write, target, freezes) in [
+            ("Storage::write_after", "holder.slot", true),
+            ("Storage::write_after", "original", false),
+            ("Storage::delegate", "holder.slot", true),
+            ("Storage::write_saved", "holder.slot", false),
+            ("Storage::write_saved", "original", true),
+            ("Storage::write_between", "holder.slot", false),
+            ("Storage::writer()", "holder.slot", true),
+            ("Forwarding::write_after", "holder.slot", true),
+            ("Forwarding::write_between", "holder.slot", false),
+            ("Forwarding::writer()", "holder.slot", true),
+        ] {
+            let source = format!(
+                "use library/storage
+use relay/forwarding
+fn observe() -> int {{
+    let mut original = Storage::Slot.{{ action: Storage::count }}
+    original.action = Storage::count
+    let mut holder = Storage::Holder.{{ slot: ^mut original }}
+    {write}(mut holder, Storage::swap)
+    let mut live = Storage::Cell.{{ count: 1 }}
+    live.count += 1
+    let _ = {target}.action(Storage::Shelf.{{ item: ^mut live }})
+    live.count
+}}"
+            );
+            let mut client = VirtualPackage::new(Unit::Lib);
+            client.insert(mount.into(), bytes.to_vec());
+            client.insert("relay/forwarding.rili".into(), forwarded.clone());
+            client.insert(client.entry.clone(), source.into_bytes());
+            match (freezes, Driver.analyze(&client)) {
+                (false, Ok(_)) => {}
+                (true, Err(diagnostics)) => {
+                    assert_eq!(
+                        diagnostics.len(),
+                        1,
+                        "{mount} {write} {target}: {diagnostics:?}"
+                    );
+                    assert_eq!(
+                        diagnostics[0].code,
+                        Some(Code::E0535),
+                        "{mount} {write} {target}"
+                    );
+                }
+                (false, Err(diagnostics)) => panic!("{mount} {write} {target}: {diagnostics:?}"),
+                (true, Ok(_)) => panic!("{mount} {write} accepted a live view via {target}"),
+            }
+        }
+        for (setup, target, freezes) in [
+            (
+                "Storage::append_twice(mut batch, Storage::replace_one)",
+                "batch.items[0]",
+                false,
+            ),
+            (
+                "Storage::append_twice(mut batch, Storage::replace_one)",
+                "batch.items[1]",
+                false,
+            ),
+            (
+                "Storage::append_twice(mut batch, Storage::replace_one)",
+                "batch.items[2]",
+                true,
+            ),
+            (
+                "Storage::append_twice(mut batch, Storage::replace_two)",
+                "batch.items[2]",
+                false,
+            ),
+            (
+                "Storage::append_twice(mut batch, Storage::replace_two)",
+                "batch.items[3]",
+                true,
+            ),
+            (
+                "Forwarding::append_twice(mut batch, Storage::replace_one)",
+                "batch.items[1]",
+                false,
+            ),
+            (
+                "Forwarding::append_twice(mut batch, Storage::replace_one)",
+                "batch.items[2]",
+                true,
+            ),
+            (
+                "let run = Storage::unrelated(mut batch, Storage::replace_one)",
+                "run",
+                false,
+            ),
+        ] {
+            let source = format!(
+                "use library/storage
+use relay/forwarding
+fn observe() -> int {{
+    let mut batch = Storage::Batch.{{ items: [Storage::count, Storage::count, Storage::count] }}
+    {setup}
+    let mut live = Storage::Cell.{{ count: 1 }}
+    live.count += 1
+    if len(ref batch.items) > 3 {{
+        let _ = {target}(Storage::Shelf.{{ item: ^mut live }})
+    }}
+    live.count
+}}"
+            );
+            let mut client = VirtualPackage::new(Unit::Lib);
+            client.insert(mount.into(), bytes.to_vec());
+            client.insert("relay/forwarding.rili".into(), forwarded.clone());
+            client.insert(client.entry.clone(), source.into_bytes());
+            match (freezes, Driver.analyze(&client)) {
+                (false, Ok(_)) => {}
+                (true, Err(diagnostics)) => {
+                    assert_eq!(
+                        diagnostics.len(),
+                        1,
+                        "{mount} {setup} {target}: {diagnostics:?}"
+                    );
+                    assert_eq!(
+                        diagnostics[0].code,
+                        Some(Code::E0535),
+                        "{mount} {setup} {target}"
+                    );
+                }
+                (false, Err(diagnostics)) => panic!("{mount} {setup} {target}: {diagnostics:?}"),
+                (true, Ok(_)) => panic!("{mount} {setup} accepted a live view via {target}"),
+            }
+        }
+        for (setup, target, freezes) in [
+            ("Storage::append_pair(mut items)", "items[1]", false),
+            ("Storage::append_pair(mut items)", "items[2]", true),
+            ("Forwarding::append_pair(mut items)", "items[1]", false),
+            ("Forwarding::append_pair(mut items)", "items[2]", true),
+            (
+                "let selected = Storage::append_selected(mut items)",
+                "selected",
+                false,
+            ),
+            (
+                "Storage::append_branch(mut items, times > 0)",
+                "items[1]",
+                true,
+            ),
+            (
+                "Storage::append_branch(mut items, times > 0)",
+                "items[2]",
+                false,
+            ),
+            ("Storage::append_fixed(mut items)", "items[2]", false),
+            ("Storage::append_fixed(mut items)", "items[3]", true),
+            (
+                "Storage::append_variable(mut items, times)",
+                "items[0]",
+                false,
+            ),
+            (
+                "Storage::append_variable(mut items, times)",
+                "items[1]",
+                true,
+            ),
+            (
+                "let ^mut extend = Storage::extender(^mut items); extend()",
+                "items[1]",
+                false,
+            ),
+            (
+                "let ^mut extend = Storage::extender(^mut items); extend()",
+                "items[2]",
+                true,
+            ),
+        ] {
+            let source = format!(
+                "use library/storage
+use relay/forwarding
+fn observe(times: int) -> int {{
+    let mut items = [Storage::count]
+    {setup}
+    let mut live = Storage::Cell.{{ count: 1 }}
+    live.count += 1
+    if len(ref items) > 3 {{
+        let _ = {target}(Storage::Shelf.{{ item: ^mut live }})
+    }}
+    live.count
+}}"
+            );
+            let mut client = VirtualPackage::new(Unit::Lib);
+            client.insert(mount.into(), bytes.to_vec());
+            client.insert("relay/forwarding.rili".into(), forwarded.clone());
+            client.insert(client.entry.clone(), source.into_bytes());
+            match (freezes, Driver.analyze(&client)) {
+                (false, Ok(_)) => {}
+                (true, Err(diagnostics)) => {
+                    assert_eq!(
+                        diagnostics.len(),
+                        1,
+                        "{mount} {setup} {target}: {diagnostics:?}"
+                    );
+                    assert_eq!(
+                        diagnostics[0].code,
+                        Some(Code::E0535),
+                        "{mount} {setup} {target}"
+                    );
+                }
+                (false, Err(diagnostics)) => panic!("{mount} {setup} {target}: {diagnostics:?}"),
+                (true, Ok(_)) => panic!("{mount} {setup} accepted a live view via {target}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn clone_rejects_live_callable_state_from_an_imported_factory() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub eff Clock { fn now() -> int; fn tick() -> int }
+pub fn now() @Clock -> int { Clock::now() }
+pub fn make() &capture -> new fn() &up -> int {
+    var counter = 0
+    counter = 1
+    \-> { counter += 1; counter }
+}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/clock.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let encoded = Driver.interface(&provider).unwrap().encode().unwrap();
+    for (mount, bytes) in [
+        ("library/clock.ril", source.as_slice()),
+        ("library/clock.rili", encoded.as_slice()),
+    ] {
+        let mut client = VirtualPackage::new(Unit::Lib);
+        client.insert(mount.into(), bytes.to_vec());
+        client.insert(
+            client.entry.clone(),
+            b"use library/clock\nfn run() -> () { let mut h = .{ ^mut cb: Clock::make() }; let _ = h.cb(); let _ = clone(ref h) }".to_vec(),
+        );
+        let diagnostics = Driver.analyze(&client).err().unwrap_or_default();
+        assert_eq!(
+            diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+            [Some(Code::E0530)],
+            "{mount}: {diagnostics:?}"
+        );
+        client.insert(
+            client.entry.clone(),
+            br#"
+use library/clock as Provider
+fn run() -> () {
+    var counter = 0
+    with Provider::Clock::tick = \-> { counter += 1; counter }
+    with Provider::Clock::now = \-> 42
+    let copy = clone([Provider::now])
+    assert(copy[0]() == 42 && Provider::Clock::tick() == 1)
+}
+"#
+            .to_vec(),
+        );
+        assert!(Driver.analyze(&client).is_ok(), "{mount}");
+    }
+}
+
+#[test]
+fn k_iface_no_ctl_params_and_opaque_must_consume_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub opaque linear type Token(.{ k: ctl() -> () })
+pub fn make_token(k: ctl() -> ()) -> Token { Token::(.{ k }) }
+pub fn consume_token(t: Token) -> () {
+    let Token::(.{ k }) = t
+    Ctl::unwind(k)
+}
+pub fn with_defer(cb: fn() @fn -> ()) -> () {
+    defer cb()
+}
+"#;
+    let mut provider = VirtualPackage::new(Unit::Lib);
+    provider.entry = "pkg/kiface.ril".into();
+    provider.insert(provider.entry.clone(), source.to_vec());
+    let encoded = Driver.interface(&provider).unwrap().encode().unwrap();
+    let decoded = Interface::decode(&encoded).unwrap();
+    assert!(
+        decoded.functions["pkg/kiface.ril::with_defer"]
+            .signature
+            .contains("@fn"),
+        "expected @fn in published interface signature: {:?}",
+        decoded.functions["pkg/kiface.ril::with_defer"].signature
+    );
+    for (mount, bytes) in [
+        ("library/kiface.ril", source.as_slice()),
+        ("library/kiface.rili", encoded.as_slice()),
+    ] {
+        // 1. Passing a ctl-performing callback to `with_defer` is rejected with E0616.
+        let mut client1 = VirtualPackage::new(Unit::Lib);
+        client1.insert(mount.into(), bytes.to_vec());
+        client1.insert(
+            client1.entry.clone(),
+            br#"
+use library/kiface
+eff Yield { ctl step() -> () }
+fn bad() @Yield -> () {
+    Kiface::with_defer(\-> Yield::step())
+}
+"#
+            .to_vec(),
+        );
+        let diags1 = Driver.analyze(&client1).err().unwrap_or_default();
+        assert!(
+            diags1.iter().any(|d| d.code == Some(Code::E0616)),
+            "{mount}: expected E0616 for ctl callback in deferred param, got {diags1:?}"
+        );
+
+        // 2. Dropping an opaque must-consume `Token` without consuming it is rejected with E0625.
+        let mut client2 = VirtualPackage::new(Unit::Lib);
+        client2.insert(mount.into(), bytes.to_vec());
+        client2.insert(
+            client2.entry.clone(),
+            br#"
+use library/kiface
+eff Yield { ctl step() -> () }
+fn bad() -> () {
+    with {
+        ctl Yield::step = \k -> {
+            let t = Kiface::make_token(k)
+            let _ = t
+            ()
+        }
+        Yield::step()
+    }
+}
+"#
+            .to_vec(),
+        );
+        let diags2 = Driver.analyze(&client2).err().unwrap_or_default();
+        assert!(
+            diags2.iter().any(|d| d.code == Some(Code::E0625)),
+            "{mount}: expected E0625 for dropped opaque must-consume Token, got {diags2:?}"
+        );
+    }
+}
+
+#[test]
+fn clone_replays_callable_constraints_across_interfaces() {
+    use lang_access::{StorageStep, StorageTransfer};
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub type Cell = .{ var count: int }
+pub type Shelf = .{ ^mut item: Cell }
+pub type Out { Frozen(Shelf); Count(int) }
+pub type Action = fn(new Shelf) -> new Out
+pub type Pair = .{ item: Cell, var tag: int }
+pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
+pub fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
+pub fn duplicate(actions: []Action) -> new []Action { clone(actions) }
+pub fn twice(actions: []Action) -> new []Action { duplicate(duplicate(actions)) }
+pub fn pair() -> new Pair { clone(Pair.{ item: Cell.{ count: 1 }, tag: 0 }) }
+pub fn append_count(mut actions: []Action) -> () { Array::push(mut actions, count) }
+pub fn append_freeze(mut actions: []Action) -> () { Array::push(mut actions, freeze) }
+pub fn after(mut actions: []Action, edit: fn(mut []Action) -> ()) -> new []Action {
+    edit(mut actions)
+    clone(ref actions)
+}
+pub fn after_local(edit: fn(mut []Action) -> ()) -> new []Action {
+    let mut actions = [count]
+    edit(mut actions)
+    clone(ref actions)
+}
+"#;
+    let mut library = VirtualPackage::new(Unit::Lib);
+    library.entry = "pkg/copies.ril".into();
+    library.insert(library.entry.clone(), source.to_vec());
+    let encoded = Driver.interface(&library).unwrap().encode().unwrap();
+    let decoded = Interface::decode(&encoded).unwrap();
+    let export = &decoded.functions["pkg/copies.ril::duplicate"];
+    assert!(matches!(
+        &export.summary.storage_flow,
+        Some(StorageTransfer::Paths(paths))
+            if matches!(paths.as_slice(), [steps] if matches!(steps.as_slice(), [StorageStep::Clone { .. }]))
+    ));
+
+    for (mount, bytes) in [
+        ("library/copies.ril", source.as_slice()),
+        ("library/copies.rili", encoded.as_slice()),
+    ] {
+        let mut client = VirtualPackage::new(Unit::Lib);
+        client.insert(mount.into(), bytes.to_vec());
+        client.insert(
+            client.entry.clone(),
+            br#"
+use library/copies
+fn run() -> int {
+    let mut pair = Copies::pair()
+    pair.tag += 1
+    pair.item.count += 1
+    pair.tag
+}
+"#
+            .to_vec(),
+        );
+        let diagnostics = Driver.analyze(&client).err().unwrap_or_default();
+        assert_eq!(
+            diagnostics.iter().map(|d| d.code).collect::<Vec<_>>(),
+            [Some(Code::E0520)],
+            "{mount}: {diagnostics:?}"
+        );
+        for (callback, code) in [("count", None), ("freeze", Some(Code::E0535))] {
+            for (copy, index) in [
+                (
+                    format!("let copied = Copies::twice([Copies::{callback}])"),
+                    0,
+                ),
+                (
+                    format!(
+                        "let mut actions = [Copies::count]
+    let copied = Copies::after(mut actions, Copies::append_{callback})
+    Array::push(mut actions, Copies::freeze)"
+                    ),
+                    1,
+                ),
+                (
+                    format!("let copied = Copies::after_local(Copies::append_{callback})"),
+                    1,
+                ),
+            ] {
+                let mut client = VirtualPackage::new(Unit::Lib);
+                client.insert(mount.into(), bytes.to_vec());
+                client.insert(
+                    client.entry.clone(),
+                    format!(
+                        "use library/copies
+fn run() -> int {{
+    let mut live = Copies::Cell.{{ count: 1 }}
+    live.count += 1
+    {copy}
+    if len(copied) > {index} {{
+        let _ = copied[{index}](Copies::Shelf.{{ item: ^mut live }})
+    }}
+    live.count
+}}"
+                    )
+                    .into_bytes(),
+                );
+                let diagnostics = Driver.analyze(&client).err().unwrap_or_default();
+                let actual: Vec<_> = diagnostics.iter().map(|d| d.code).collect();
+                let expected: Vec<_> = code.into_iter().map(Some).collect();
+                assert_eq!(actual, expected, "{mount} {copy}: {diagnostics:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ordered_draft_updates_survive_separate_compilation() {
+    use lang_source::diag::Code;
+
+    let source = br#"
+pub type Cell = .{ var count: int }
+pub type Shelf = .{ ^mut item: Cell }
+pub type Out { Frozen(Shelf); Count(int) }
+pub type Action = fn(new Shelf) -> new Out
+pub type Pair = .{ left: []Action, right: []Action }
+pub type Update = fn(mut Derived<Pair>) -> ()
+pub type EditItems = fn(mut []Action) -> ()
+pub type Slot = .{ var action: Action }
+pub type StateUpdate = fn(mut Derived<[]int>) &up -> ()
+pub fn count(new shelf: Shelf) -> new Out { Out::Count(shelf.item.count) }
+fn freeze(new shelf: Shelf) -> new Out { Out::Frozen(shelf) }
+pub fn extend(mut draft: Derived<Pair>) -> () {
+    Array::push(mut draft.left, count)
+    Array::push(mut draft.left, freeze)
+}
+pub fn extend_safe(mut draft: Derived<Pair>) -> () {
+    Array::push(mut draft.left, count)
+}
+pub fn forward(base: Pair, edit: Update) -> Pair { derive(base, edit) }
+pub fn twice(base: Pair, first: Update, second: Update) -> Pair {
+    forward(forward(base, first), second)
+}
+fn update_draft(mut draft: Derived<Pair>, edit: Update) -> () { edit(mut draft) }
+pub fn forward_inside(base: Pair, edit: Update) -> Pair {
+    derive(base) \mut draft -> {
+        Array::push(mut draft.left, count)
+        update_draft(mut draft, edit)
+    }
+}
+pub fn append_freeze(mut items: []Action) -> () { Array::push(mut items, freeze) }
+fn update_items(mut draft: Derived<Pair>, edit: EditItems) -> () {
+    Array::push(mut draft.left, count)
+    edit(mut draft.left)
+}
+pub fn forward_items(base: Pair, edit: EditItems) -> Pair {
+    derive(base) \mut draft -> { update_items(mut draft, edit) }
+}
+pub fn forwarder() -> fn(Pair, Update) -> Pair {
+    \base: Pair, edit: Update -> derive(base, edit)
+}
+pub fn updater(first: Action) &capture &return(first) -> new Update {
+    \mut draft: Derived<Pair> -> { Array::push(mut draft.left, first); Array::push(mut draft.left, freeze) }
+}
+pub fn finished() -> Pair {
+    let shared = [count]
+    derive(Pair.{ left: shared, right: shared }, extend)
+}
+pub fn slot_updater(^mut slot: Slot, action: Action) &capture &^mut &return(^mut slot, action) -> new StateUpdate {
+    \mut draft: Derived<[]int> -> { Array::push(mut draft, 2); slot.action = action }
+}
+pub fn edit_slot(mut slot: Slot, action: Action) -> []int {
+    derive([1]) \mut draft -> { Array::push(mut draft, 2); slot.action = action }
+}
+pub fn edit_through(mut slot: Slot, edit: fn(mut Slot) -> ()) -> []int {
+    derive([1]) \mut draft -> { Array::push(mut draft, 2); edit(mut slot) }
+}
+pub fn forward_state(base: []int, edit: StateUpdate) -> []int {
+    derive(base, edit)
+}
+"#;
+    let mut library = VirtualPackage::new(Unit::Lib);
+    library.entry = "pkg/updates.ril".into();
+    library.insert(library.entry.clone(), source.to_vec());
+    let interface = Driver.interface(&library).unwrap().encode().unwrap();
+    let mut forwarding = VirtualPackage::new(Unit::Lib);
+    forwarding.entry = "pkg/forwarding.ril".into();
+    forwarding.insert(
+        forwarding.entry.clone(),
+        br#"
+use library/updates
+pub fn updater(first: Updates::Action) &capture &return(first) -> new Updates::Update {
+    Updates::updater(first)
+}
+pub fn forward(base: Updates::Pair, edit: Updates::Update) -> Updates::Pair {
+    Updates::forward(base, edit)
+}
+pub fn slot_updater(^mut slot: Updates::Slot, action: Updates::Action) &capture &^mut &return(^mut slot, action) -> new Updates::StateUpdate {
+    Updates::slot_updater(^mut slot, action)
+}
+"#
+        .to_vec(),
+    );
+    forwarding.insert("library/updates.rili".into(), interface.clone());
+    let forwarded = Driver.interface(&forwarding).unwrap().encode().unwrap();
+    for (mount, bytes) in [
+        ("library/updates.ril", source.as_slice()),
+        ("library/updates.rili", interface.as_slice()),
+    ] {
+        for (update, frozen) in [
+            ("derive(base, Updates::extend)", "left[2]"),
+            ("derive(base, Updates::updater(Updates::count))", "left[2]"),
+            (
+                "derive(base, Forwarding::updater(Updates::count))",
+                "left[2]",
+            ),
+            ("Updates::finished()", "left[2]"),
+            ("Updates::forward(base, Updates::extend)", "left[2]"),
+            ("Forwarding::forward(base, Updates::extend)", "left[2]"),
+            ("Updates::forwarder()(base, Updates::extend)", "left[2]"),
+            ("Updates::forward_inside(base, Updates::extend)", "left[3]"),
+            (
+                "Updates::forward_items(base, Updates::append_freeze)",
+                "left[2]",
+            ),
+            (
+                "Updates::twice(base, Updates::extend_safe, Updates::extend)",
+                "left[3]",
+            ),
+        ] {
+            for (target, freezes) in [("left[1]", false), (frozen, true), ("right[0]", false)] {
+                let source = format!(
+                    "use library/updates
+use relay/forwarding
+fn observe() -> int {{
+    let shared = [Updates::count]
+    let base = Updates::Pair.{{ left: shared, right: shared }}
+    let next = {update}
+    let mut live = Updates::Cell.{{ count: len(base.left) }}
+    live.count += 1
+    if len(next.left) > 3 && len(next.right) > 0 {{
+        let _ = next.{target}(Updates::Shelf.{{ item: ^mut live }})
+    }}
+    live.count
+}}"
+                );
+                let mut client = VirtualPackage::new(Unit::Lib);
+                client.insert(mount.into(), bytes.to_vec());
+                client.insert("relay/forwarding.rili".into(), forwarded.clone());
+                client.insert(client.entry.clone(), source.into_bytes());
+                match (freezes, Driver.analyze(&client)) {
+                    (false, Ok(_)) => {}
+                    (true, Err(diagnostics)) => {
+                        assert_eq!(
+                            diagnostics.len(),
+                            1,
+                            "{mount} {update} {target}: {diagnostics:?}"
+                        );
+                        assert_eq!(
+                            diagnostics[0].code,
+                            Some(Code::E0535),
+                            "{mount} {update} {target}"
+                        );
+                    }
+                    (false, Err(diagnostics)) => {
+                        panic!("{mount} {update} {target}: {diagnostics:?}")
+                    }
+                    (true, Ok(_)) => panic!("{mount} {update} accepted a live view via {target}"),
+                }
+            }
+        }
+        for update in [
+            "derive([1], Updates::slot_updater(^mut slot, {action}))",
+            "derive([1], Forwarding::slot_updater(^mut slot, {action}))",
+            "Updates::edit_slot(mut slot, {action})",
+            "Updates::edit_through(mut slot, \\mut target: Updates::Slot -> { target.action = {action} })",
+            "Updates::forward_state([1], Updates::slot_updater(^mut slot, {action}))",
+        ] {
+            for (initial, action, freezes) in [
+                ("freeze", "Updates::count", false),
+                ("Updates::count", "freeze", true),
+            ] {
+                let update = update.replace("{action}", action);
+                let source = format!(
+                    "use library/updates
+use relay/forwarding
+fn freeze(new shelf: Updates::Shelf) -> new Updates::Out {{ Updates::Out::Frozen(shelf) }}
+fn observe() -> int {{
+    let mut slot = Updates::Slot.{{ action: {initial} }}
+    let numbers = {update}
+    let mut live = Updates::Cell.{{ count: len(numbers) }}
+    live.count += 1
+    let _ = slot.action(Updates::Shelf.{{ item: ^mut live }})
+    live.count
+}}"
+                );
+                let mut client = VirtualPackage::new(Unit::Lib);
+                client.insert(mount.into(), bytes.to_vec());
+                client.insert("relay/forwarding.rili".into(), forwarded.clone());
+                client.insert(client.entry.clone(), source.into_bytes());
+                match (freezes, Driver.analyze(&client)) {
+                    (false, Ok(_)) => {}
+                    (true, Err(diagnostics)) => {
+                        assert_eq!(diagnostics.len(), 1, "{mount} {update}: {diagnostics:?}");
+                        assert_eq!(diagnostics[0].code, Some(Code::E0535), "{mount} {update}");
+                    }
+                    (false, Err(diagnostics)) => panic!("{mount} {update}: {diagnostics:?}"),
+                    (true, Ok(_)) => panic!("{mount} {update} accepted a live view"),
+                }
+            }
+        }
+    }
+}

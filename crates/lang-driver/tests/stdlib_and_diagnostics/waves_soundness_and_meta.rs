@@ -1,0 +1,468 @@
+use lang_driver::Driver;
+use lang_source::diag::Code;
+use lang_test::{Stage, Unit, VirtualPackage};
+
+use super::run_aot;
+
+#[test]
+fn wave_c_soundness_static_checks_narrowing_patterns_and_nominals() -> Result<(), String> {
+    let source = r#"
+        use std/io
+        type UserId(int)
+        type Config(.{ host: str = "localhost", port: int = 8080 })
+        meta let DEFAULT_CFG = Config::(.{ port: 9000 })
+
+        fn shared_only<T |> Meta::SharedObject>(v: T) -> T { v }
+
+        fn narrow_and(x: ?int) -> bool { x != None && x > 5 }
+        fn narrow_or(x: ?int) -> bool { x == None || x > 5 }
+
+        fn exit_from_let_else(xs: []?int) -> int {
+            recur 0 as i {
+                let Some(Some(v)) = xs?[i] else { return i }
+                let _ = v
+                recur(i + 1)
+            }
+        }
+
+        fn main() @io -> () {
+            with Io::with_host
+            -- Nominal wrap inside closure
+            let ids = Array::map([1, 2, 3], \x -> UserId::(x))
+            assert(len(ids) == 3 && ids[0]::_ == 1 && ids[2]::_ == 3)
+
+            -- Prelude static checks & helpers
+            assert(UserId::(4)::_ == 4)
+            assert(shared_only([1, 2]) == [1, 2])
+            assert(len("abc") == 3)
+
+            -- Static record defaults evaluated
+            assert(DEFAULT_CFG.host == "localhost" && DEFAULT_CFG.port == 9000)
+
+            -- Safe map indexing preserves ??int
+            let m: [str: ?int] = ["a": None, "b": Some(7)]
+            let got_a: ??int = m?["a"]
+            let got_b: ??int = m?["b"]
+            let got_c: ??int = m?["c"]
+            assert(got_a == Some(None) && got_b == Some(Some(7)) && got_c == None)
+
+            -- Narrowing across && and || + return inside let..else
+            assert(narrow_and(Some(10)) && !narrow_and(None))
+            assert(narrow_or(None) && narrow_or(Some(10)) && !narrow_or(Some(1)))
+            assert(exit_from_let_else([Some(1), Some(2), None]) == 2)
+
+            Io::println("wave-c-ok")
+        }
+    "#;
+    run_aot(source, "wave-c-ok\n")?;
+
+    for (src, code) in [
+        ("fn main() -> () { let _ = \"abc\"[0] }\n", Code::E0352),
+        ("fn main() -> () { let _ = bytes\"abc\"[5] }\n", Code::E0362),
+        (
+            "fn main() -> () { let r = .{ a: 1 }; let i = 0; let _ = r[i] }\n",
+            Code::E0324,
+        ),
+        (
+            "fn f(x: int<str>) -> int { x }\nfn main() -> () {}\n",
+            Code::E0340,
+        ),
+        (
+            "fn f(x: Option<int, str>) -> () { let _ = x }\nfn main() -> () {}\n",
+            Code::E0340,
+        ),
+        (
+            "fn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
+            Code::E0301,
+        ),
+        ("fn main() -> () { let _ = 1::_ }\n", Code::E0301),
+        ("fn main() -> () { let _ = len(1) }\n", Code::E0301),
+        (
+            "fn f<T |> LenTarget>(x: T) -> T { x }\nfn main() -> () { let _ = f(1) }\n",
+            Code::E0301,
+        ),
+        (
+            "type BadKey { Num(f64) }\nfn f(m: [BadKey: int]) -> () { let _ = m }\nfn main() -> () {}\n",
+            Code::E0328,
+        ),
+        (
+            "type FnSum { Call(fn() -> int) }\nfn f(a: FnSum, b: FnSum) -> bool { a == b }\nfn main() -> () {}\n",
+            Code::E0327,
+        ),
+        (
+            "fn main() -> () { match \"hi\" { str[] -> ()\n _ -> () } }\n",
+            Code::E0349,
+        ),
+        (
+            "fn main() -> () { recur Some(1) as Some(v) { let _ = v } }\n",
+            Code::E0345,
+        ),
+        ("fn main() -> () { recur { 42 } }\n", Code::E0301),
+        (
+            "fn f(x: ?int) -> () { if x == None { if x != None { () } } }\nfn main() -> () {}\n",
+            Code::E0311,
+        ),
+        (
+            "type A { Tag }\ntype B { Tag }\nfn f(a: A) -> () { match a { B::Tag -> ()\n _ -> () } }\nfn main() -> () {}\n",
+            Code::E0301,
+        ),
+        (
+            "type U(.{ id: int })\ntype V(.{ id: int })\nfn f(u: U) -> int { let V::(.{ id }) = u; id }\nfn main() -> () {}\n",
+            Code::E0301,
+        ),
+        (
+            "fn main() -> () { let _: .{ var x: int } = .{ x: 1 } }\n",
+            Code::E0357,
+        ),
+    ] {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, Stage::Type);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(code)),
+            "expected {code:?} for `{src}`, got {:?}",
+            checked.result.diagnostics
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wave_d_effects_guards_recover_panic_and_ctl() -> Result<(), String> {
+    let source = r#"
+        use std/io
+        type Box = .{ var v: int }
+        eff Tag { fn mark() -> int }
+        eff Yield { ctl emit(value: int) -> () }
+
+        fn make_box() -> new Box { .{ var v: 7 } }
+        fn take_plain(f: fn() -> Box) -> int { f().v }
+        fn make_ref_reader(ref b: Box) &capture &return(ref b) -> new fn() &up(ref) -> int { \-> b.v }
+        fn take_up(mut f: fn() &up -> int) -> int { f() }
+        fn ref_alias(ref a: Box, ref b: Box = a) -> int { b.v }
+        fn take_eff(f: fn() @Tag -> int) -> bool {
+            let _ = f
+            true
+        }
+
+        fn main() @io -> () {
+            with Io::with_host
+            -- -> new T into -> T
+            assert(take_plain(make_box) == 7)
+
+            -- &up(ref) into &up
+            let mut b: Box = .{ var v: 9 }
+            b.v = 11
+            let mut up_fn: fn() &up -> int = make_ref_reader(ref b)
+            assert(take_up(mut up_fn) == 11)
+            assert(ref_alias(ref b) == 11)
+
+            -- ctl Yield + Ctl::unwind(k) + defer cleanup
+            let mut out: []int = []
+            var unwound = false
+            with {
+                ctl Yield::emit = \v, k -> {
+                    Array::push(mut out, v)
+                    if len(ref out) < 2 { k() } else { Ctl::unwind(k) }
+                }
+                defer { unwound = true }
+                let _ = Array::map([10, 20, 30], \x -> { Yield::emit(x); x })
+            }
+            assert(unwound && out == [10, 20])
+            assert(take_eff(\-> Tag::mark()))
+
+            Io::println("wave-d-ok")
+        }
+    "#;
+    run_aot(source, "wave-d-ok\n")?;
+
+    for (src, stage, code) in [
+        (
+            "type Box = .{ var v: int }\neff E { fn op(x: Box) -> () }\nfn bad(x: Box) &capture -> () { let _ = x }\nfn main() -> () { with E::op = bad; E::op(.{ v: 1 }) }\n",
+            Stage::Type,
+            Code::E0534,
+        ),
+        (
+            "type Box = .{ var v: int }\nfn f(ref a: Box, n: int = a.v) -> int { n }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0409,
+        ),
+        (
+            "fn in_range(v: int, lo: int, hi: int) -> ?() { if v >= lo && v <= hi { Some(()) } else { None } }\nfn f(x: int |> in_range) -> ?int { Some(x) }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0306,
+        ),
+        (
+            "use std/panic\nfn main() -> () { let _ = Panic::recover(42) }\n",
+            Stage::Type,
+            Code::E0338,
+        ),
+        (
+            "use std/panic\nfn main() -> () { let _ = Panic::recover(\\x: int -> x) }\n",
+            Stage::Type,
+            Code::E0314,
+        ),
+        (
+            "use std/panic\neff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = Panic::recover(\\-> Ctl::unwind(k)); () }; Y::step() } }\n",
+            Stage::Access,
+            Code::E0608,
+        ),
+        (
+            "eff Y { ctl step() -> () }\nfn main() -> () { with { Y::step = \\k -> k(); Y::step() } }\n",
+            Stage::Type,
+            Code::E0623,
+        ),
+        (
+            "eff Y { ctl step() -> () }\nfn bad() @Y -> () { defer Y::step() }\nfn main() -> () { with { ctl Y::step = \\k -> k(); bad() } }\n",
+            Stage::Access,
+            Code::E0616,
+        ),
+        (
+            "eff Y { ctl step() -> () }\nfn main() -> () { with { ctl Y::step = \\k -> { let _ = k; () }; Y::step() } }\n",
+            Stage::Access,
+            Code::E0625,
+        ),
+    ] {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, stage);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(code)),
+            "expected {code:?} at {stage:?} for `{src}`, got {:?}",
+            checked.result.diagnostics
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), String> {
+    let source = r#"
+        use std/io
+        use std/panic
+        type Pair(int, str)
+        type Config(.{ host: str = "localhost", port: int })
+        type Box<T>(.{ item: T })
+        type Shape { Circle(f64); Rect(f64, f64); Unit }
+
+        type UnwrapBox = \T -> match <T> {
+            <Box<let X>> -> <X>
+            <Set<let X>> -> <X>
+            <[let K: let M let V]> -> <(K, V)>
+            _ -> <int>
+        }
+        type DropHost = \T -> match <T> {
+            <.{ host: str, ..let Rest }> -> <Rest>
+            _ -> <.{}>
+        }
+        type CirclePayload = Shape.("Circle")
+        type Dict<K, A: Meta::Access, V> = [K: A V]
+        type FieldRec<S: Meta::Slot, A: Meta::Access, V> = .{ S A item: V }
+
+        fn main() @io -> () {
+            with Io::with_host
+            -- Self-hosted LenTarget in std/prelude.ril
+            assert(len("hello") == 5)
+            assert(len([1, 2, 3]) == 3)
+            assert(len(["a": 1]) == 1)
+            assert(len(Set::from_array([1, 2])) == 2)
+
+            -- Structural type pattern matching (Box<let X>, Set<let X>, [K: M V], ..let Rest)
+            let b: UnwrapBox<Box<str>> = "unboxed"
+            let s: UnwrapBox<Set<int>> = 99
+            let kv: UnwrapBox<[str: int]> = ("k", 7)
+            let rest: DropHost<.{ host: str, port: int }> = .{ port: 80 }
+            let r: CirclePayload = 3.5
+            let d: Dict<str, Meta::Access::Immut, int> = ["x": 1]
+            let fr: FieldRec<Meta::Slot::Let, Meta::Access::Immut, int> = .{ item: 5 }
+            assert(b == "unboxed" && s == 99 && kv.0 == "k" && kv.1 == 7 && rest.port == 80)
+            assert(r == 3.5 && d?["x"] == Some(1) && fr.item == 5)
+
+            -- Runtime static folding of Meta::{type_name, field_keys, fields, tuple_len, sum_tags, type_kind, has_default, default_value}
+            assert(meta Meta::type_name(<int>) == "int")
+            assert(meta Meta::tuple_len(<()>) == 0)
+            assert(meta Meta::tuple_len(<Pair>) == 2)
+            assert(meta Meta::field_keys(<Config>) == ["host", "port"])
+            assert(len(meta Meta::fields(<Config>)) == 2)
+            assert(len(meta Meta::sum_tags(<Shape>)) == 3)
+            assert(meta Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
+            assert(meta Meta::type_kind(<()>) == Meta::TypeKind::Unit)
+            assert(meta Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
+            assert(meta Meta::type_kind(<Shape>) == Meta::TypeKind::Sum)
+            assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Opaque)
+            assert(meta Meta::is_shared_object(<Set<int>>))
+            assert(meta Meta::is_opaque_shared_object(<Set<int>>))
+            assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Opaque)
+            assert(!meta Meta::is_shared_object(<Panic::Report>))
+            assert(!meta Meta::is_opaque_shared_object(<Panic::Report>))
+            assert(meta Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
+            assert(meta Meta::has_default(<Config>, "host"))
+            assert(!meta Meta::has_default(<Config>, "port"))
+            assert(meta Meta::default_value(<Config>, "host") == Some("localhost"))
+            assert(meta Meta::default_value(<Config>, "port") == None)
+
+            -- mut element update in recur
+            let mut boxes: [mut].{ var n: int } = [.{ var n: 1 }, .{ var n: 2 }]
+            recur 0..len(ref boxes) as i..end {
+                if i < end {
+                    boxes[i].n += 10
+                    recur((i + 1)..end)
+                }
+            }
+            assert(boxes[0].n == 11 && boxes[1].n == 12)
+
+            Io::println("wave-e-ok")
+        }
+    "#;
+    run_aot(source, "wave-e-ok\n")?;
+
+    for (src, stage, code) in [
+        (
+            "fn f(x: [var][]int) -> () { let _ = x }\nfn main() -> () {}\n",
+            Stage::Parse,
+            Code::E0356,
+        ),
+        (
+            "fn f(x: (int @io, str)) -> () { let _ = x }\nfn main() -> () {}\n",
+            Stage::Parse,
+            Code::E0333,
+        ),
+        (
+            "type Bad = int @io\nfn main() -> () {}\n",
+            Stage::Parse,
+            Code::E0613,
+        ),
+        (
+            "fn main() -> () { let MAX = 1; let _ = MAX }\n",
+            Stage::Parse,
+            Code::E0101,
+        ),
+        (
+            "fn main() -> () { pub let x = 1; let _ = x }\n",
+            Stage::Parse,
+            Code::E0120,
+        ),
+        (
+            "fn main() -> () { var via x = 1; let _ = x }\n",
+            Stage::Parse,
+            Code::E0403,
+        ),
+        (
+            "fn main() -> () { use ref x = 1; let _ = x }\n",
+            Stage::Parse,
+            Code::E0208,
+        ),
+        (
+            "fn main() -> () { var x = Some(1) else { return }; let _ = x }\n",
+            Stage::Parse,
+            Code::E0120,
+        ),
+        (
+            "type F<T> = \\U -> <U>\nfn main() -> () {}\n",
+            Stage::Parse,
+            Code::E0120,
+        ),
+        (
+            "type G = \\x -> <int>\nfn main() -> () {}\n",
+            Stage::Parse,
+            Code::E0544,
+        ),
+        (
+            "fn f(x: .{ mut n: int }) -> () { let _ = x }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0402,
+        ),
+        (
+            "fn f(x: (mut []int, int)) -> () { let _ = x }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0356,
+        ),
+        (
+            "fn main() -> () { let _: .{ a: int, .. } = .{ a: 1 } }\n",
+            Stage::Type,
+            Code::E0344,
+        ),
+        (
+            "fn f() -> .{ a: int, .. } { .{ a: 1 } }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0344,
+        ),
+        (
+            "meta let BAD = Meta::sum_tags(<int>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "type Cfg(.{ host: str = \"a\" })\nmeta let BAD = Meta::has_default(<Cfg>, \"missing\")\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0323,
+        ),
+        (
+            "meta let BAD = Meta::type_attrs(<int>, <str>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "meta let BAD = Meta::type_attrs(<.{ a: int }>, <str>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "meta let BAD = Meta::field_attrs(<.{ a: int }>, \"a\", <str>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "meta let BAD = Meta::default_value(<.{ a: int }>, \"a\")\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "meta let BAD = Meta::fields(<(int, str)>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "meta let BAD = Meta::field_keys(<int>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "meta let BAD = Meta::tuple_len(<.{ a: int }>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "type Color { Red; Blue }\nmeta let BAD = Meta::sum_attrs(<Color>, \"Missing\", <str>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0323,
+        ),
+        (
+            "meta let BAD = Meta::is_opaque_shared_object(<int>)\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+    ] {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, stage);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(code)),
+            "expected {code:?} at {stage:?} for `{src}`, got {:?}",
+            checked.result.diagnostics
+        );
+    }
+    Ok(())
+}

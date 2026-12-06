@@ -1,0 +1,473 @@
+use lang_driver::Driver;
+use lang_source::diag::Code;
+use lang_test::{Stage, Unit, VirtualPackage};
+
+use super::run_aot;
+
+#[test]
+fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_syntax()
+-> Result<(), String> {
+    let source = r#"
+        use std/io
+        eff Ask { ctl value() -> int }
+
+        type UserId(int)
+        type AliasInt = int
+        type Marker
+        type BoxRec(.{ label: str = "def", count: int })
+        opaque type SecretTag(str)
+
+        fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
+        fn read_secret(t: SecretTag) -> str { t::_ }
+
+        meta fn static_stdlib_check() -> int {
+            let s_snap: Set<int> = {
+                let mut s = Set::from_array([3, 1, 2, 1])
+                Set::insert(mut s, 4)
+                let _ = Set::remove(mut s, 2)
+                s
+            }
+            let s_items = Set::to_array(s_snap)
+            let sum = recur 0..len(s_items) as i..end, 0 as acc {
+                if i < end {
+                    recur((i + 1)..end, acc + s_items[i])
+                } else {
+                    acc
+                }
+            }
+            let mut xs = [5, 2, 4, 1, 3]
+            Array::sort(mut xs)
+            let mut m: [str: int] = ["a": 10, "b": 20]
+            Map::insert(mut m, "c", 30)
+            let total = sum + xs[0] + (m?["c"] ?? 0) + len(String::split("x,y,z", ",")) + len(Bytes::to_array(bytes"AB"))
+            Map::clear(mut m)
+            Array::clear(mut xs)
+            total + len(ref m) + len(ref xs)
+        }
+
+        meta let STATIC_TOTAL = static_stdlib_check()
+
+        fn main() @io -> () {
+            with Io::with_host
+            -- Wrapper vs alias distinction
+            let uid = UserId::(7)
+            let alias: AliasInt = 7
+            let plain: int = alias
+            assert(uid::_ == plain && Marker::_ == ())
+            let rec = BoxRec::(.{ count: 2 })
+            assert(rec.label == "def" && rec.count == 2)
+            assert(read_secret(make_secret("ok")) == "ok")
+
+            -- Self-hosted Set + derive + inspect + len + recur
+            let s0 = Set::from_array([10, 20])
+            let s1 = derive(s0, \mut d -> {
+                Set::insert(mut d, 30)
+                let _ = Set::remove(mut d, 10)
+            })
+            assert(len(s0) == 2 && in(10, s0) && !in(30, s0))
+            assert(len(s1) == 2 && !in(10, s1) && in(30, s1))
+            assert(String::repr(s1) == "Set([20, 30])")
+
+            -- Self-hosted Numeric::to_int_exact
+            assert(Numeric::to_int_exact(3.5) == None)
+            assert(Numeric::to_int_exact(4.0) == Some(4))
+
+            -- Self-hosted Array::sort (including NaN), Map, String, Bytes under Draft too
+            let a0 = [3, 1, 2]
+            let a1 = derive(a0, \mut d -> {
+                Array::sort(mut d)
+            })
+            assert(a0 == [3, 1, 2] && a1 == [1, 2, 3])
+            let m0: [str: int] = ["k": 1, "z": 2]
+            let m1 = derive(m0, \mut d -> {
+                Map::clear(mut d)
+                Map::insert(mut d, "n", 9)
+            })
+            assert(len(m0) == 2 && m1?["n"] == Some(9) && Map::keys(m1) == ["n"] && Map::values(m1) == [9])
+            assert(String::split("ab", "") == ["", "a", "b", ""])
+            assert(String::split("", ",") == [""])
+            assert(Bytes::to_array(bytes"AZ") == [65, 90])
+
+            -- First-class Array::pop_front & ctl effect resumption
+            let mut q = [41, 99]
+            let head = Array::pop_front(mut q) ?? 0
+            let result = with {
+                ctl Ask::value = \k -> k(head + 1)
+                Ask::value()
+            }
+            assert(result == 42 && q == [99])
+            assert(STATIC_TOTAL == 44)
+            Io::println("wave-5-ok")
+        }
+    "#;
+    run_aot(source, "wave-5-ok\n")?;
+
+    // compile_error reports E0832 anchored at caller instantiation site with secondary label.
+    let compile_err_src = concat!(
+        "type MustBeInt = \\T -> match <T> {\n",
+        "    <int> -> <int>\n",
+        "    _ -> Meta::compile_error(\"expected int type\")\n",
+        "}\n",
+        "type Bad = MustBeInt<str>\n",
+        "fn main() -> () {}\n",
+    );
+    let mut pkg = VirtualPackage::new(Unit::Bin);
+    pkg.insert(pkg.entry.clone(), compile_err_src.as_bytes().to_vec());
+    let checked = Driver.check(&pkg, Stage::Type);
+    let diag = checked
+        .result
+        .diagnostics
+        .iter()
+        .find(|d| d.code == Some(Code::E0832))
+        .ok_or_else(|| format!("expected E0832, got {:?}", checked.result.diagnostics))?;
+    assert!(
+        diag.message.contains("expected int type"),
+        "unexpected compile_error message: {}",
+        diag.message
+    );
+    let call_offset = compile_err_src
+        .find("MustBeInt<str>")
+        .ok_or("missing call site")?;
+    let primary = diag.primary.ok_or("missing primary span")?;
+    assert_eq!(
+        primary.start, call_offset,
+        "expected compile_error primary span anchored at caller instantiation site"
+    );
+    assert!(
+        !diag.labels().is_empty(),
+        "expected secondary label pointing at compile_error site"
+    );
+
+    // Reject `opaque type Bad = int` (no `=` on opaque wrapper) and distinct wrappers `type A int` vs `type B int`.
+    for (src, stage, code) in [
+        (
+            "opaque type Bad = int\nfn main() -> () {}\n",
+            Stage::Parse,
+            Code::E0120,
+        ),
+        (
+            "type A(int)\ntype B(int)\nfn main() -> () { let _: B = A::(1) }\n",
+            Stage::Type,
+            Code::E0305,
+        ),
+        (
+            "type BadRaw = int::_\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "fn main() -> () { let _ = meta Meta::fields(<int>) }\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "fn main() -> () { let _ = Meta::fields(<int>) }\n",
+            Stage::Type,
+            Code::E0810,
+        ),
+        (
+            "fn main() -> () { let _ = Meta::type_name(<int>) }\n",
+            Stage::Type,
+            Code::E0810,
+        ),
+        (
+            "fn main() -> () { let _ = meta(1 + 2) }\n",
+            Stage::Parse,
+            Code::E0120,
+        ),
+        (
+            "fn f(x: int) -> int { meta { if false { x } else { 1 } } }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0814,
+        ),
+        (
+            "fn f() -> str { let _: int = meta { return \"hi\" }; \"ok\" }\nfn main() -> () {}\n",
+            Stage::Hir,
+            Code::E0707,
+        ),
+        (
+            "fn main() -> () { let _ = meta <int> }\n",
+            Stage::Type,
+            Code::E0816,
+        ),
+        (
+            "fn main() -> () { let _ = meta (\\x: int -> x) }\n",
+            Stage::Type,
+            Code::E0816,
+        ),
+        (
+            "fn main() -> () { let mut xs = meta [1, 2]; Array::push(mut xs, 3) }\n",
+            Stage::Access,
+            Code::E0520,
+        ),
+        (
+            "fn main() -> () { let xs: [mut][]int = meta [[1]]; let _ = xs }\n",
+            Stage::Access,
+            Code::E0522,
+        ),
+        (
+            "type BadRawUnit = ()::_\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "type BadKey = Meta::FieldKey<int>\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "type BadKeyOf = Meta::KeyOf<.{ a: int }>\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0306,
+        ),
+        (
+            "sub Secret { pub opaque type Hidden(int) }\ntype U = Secret::Hidden::_\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0308,
+        ),
+        (
+            "sub Secret { pub opaque type Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0308,
+        ),
+        (
+            "opaque type LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0358,
+        ),
+        (
+            "sub Secret { pub opaque type Hook(fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "type Marker\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(Marker) }\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "type UserId(int)\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn main() -> () { let _ = f(UserId::(1)) }\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+        (
+            "use std/panic\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(r: Panic::Report) -> Panic::Report { f(r) }\nfn main() -> () {}\n",
+            Stage::Type,
+            Code::E0301,
+        ),
+    ] {
+        let mut pkg = VirtualPackage::new(Unit::Bin);
+        pkg.insert(pkg.entry.clone(), src.as_bytes().to_vec());
+        let checked = Driver.check(&pkg, stage);
+        assert!(
+            checked
+                .result
+                .diagnostics
+                .iter()
+                .any(|d| d.code == Some(code)),
+            "expected {code:?} at {stage:?} for `{src}`, got {:?}",
+            checked.result.diagnostics
+        );
+    }
+
+    // Positive self-hosted type-function, ::_, <_::(let P)>, <_::{ .. }>, & Reflect soundness tests
+    let self_hosted_ok = r#"
+        use std/io
+
+        type UserId(int)
+        type Box<T>(T)
+        type Marker
+        type Node(.{ val: int, next: ?Node })
+        opaque type LocalRec(.{ host: str })
+        sub Secret {
+            pub opaque type HiddenShared(.{ n: int })
+            pub opaque type HiddenValue(int)
+            pub opaque type Hook(fn() -> ())
+            pub opaque linear type Ticket(int)
+        }
+        type Shape { Circle(f64); Rect(f64, f64); Origin }
+
+        fn unwrap_box<T>(b: Box<T>) -> Box<T>::_ { b::_ }
+        fn check_shared<T |> Meta::SharedObject>(x: T) -> T { x }
+        fn check_len<T |> LenTarget>(via x: T) -> int { len(x) }
+        fn generic_kind<T>(x: Option<T>) -> int {
+            let _ = x
+            meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
+            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Opaque)
+            meta assert(Meta::is_shared_object(<Set<T>>))
+            meta if <T> == <str> {
+                meta Meta::compile_error("unreachable str branch")
+            } else {
+                meta {
+                    recur 1..=4 as i..=end, 0 as sum {
+                        if i <= end {
+                            recur((i + 1)..=end, sum + i)
+                        } else {
+                            sum
+                        }
+                    }
+                }
+            }
+        }
+
+        type AnyRecMode = \T -> match <T> {
+            <.{ let _ host: str, .. }> -> <str>
+            _ -> <never>
+        }
+        meta let _ = assert(<AnyRecMode<.{ var host: str, port: int }>> == <str>)
+        meta let _ = assert(<AnyRecMode<.{ host: str }>> == <str>)
+        type IsNonEmptyTuple = \T -> match <T> {
+            <(..)> -> <int>
+            _ -> <never>
+        }
+        meta let _ = assert(<IsNonEmptyTuple<(int, str)>> == <int>)
+        meta let _ = assert(<IsNonEmptyTuple<()>> == <never>)
+
+        type InspectNominal = \T -> match <T> {
+            <let N::(let Payload)> -> <(N, Payload)>
+            _ -> <never>
+        }
+
+        -- <let N::(let P)> captures both outer & payload and respects scope transparency
+        meta let _ = assert(<InspectNominal<UserId>> == <(UserId, int)>)
+        meta let _ = assert(<InspectNominal<Marker>> == <(Marker, ())>)
+        meta let _ = assert(<InspectNominal<LocalRec>> == <(LocalRec, .{ host: str })>)
+        meta let _ = assert(<InspectNominal<Secret::HiddenShared>> == <never>)
+
+        -- Sum type patterns: <_::{ .. }>, <let S::{ ... }>, exact & partial
+        type IsSum = \T -> match <T> {
+            <_::{ .. }> -> <bool>
+            _ -> <never>
+        }
+        type ExactResult = \T -> match <T> {
+            <let S::{ Ok(let V), Err(let E) }> -> <(S, V, E)>
+            _ -> <never>
+        }
+        type HasCircle = \T -> match <T> {
+            <let S::{ Circle(let R), .. }> -> <(S, R)>
+            _ -> <never>
+        }
+        meta let _ = assert(<IsSum<Shape>> == <bool>)
+        meta let _ = assert(<IsSum<UserId>> == <never>)
+        meta let _ = assert(<ExactResult<Result<int, str>>> == <(Result<int, str>, int, str)>)
+        meta let _ = assert(<ExactResult<Shape>> == <never>)
+        meta let _ = assert(<HasCircle<Shape>> == <(Shape, f64)>)
+        meta let _ = assert(<HasCircle<Option<int>>> == <never>)
+
+        -- 100% self-hosted TypeKind + 4 irreducible primitives
+        meta let _ = assert(Meta::type_kind(<int>) == Meta::TypeKind::Primitive)
+        meta let _ = assert(Meta::type_kind(<()>) == Meta::TypeKind::Unit)
+        meta let _ = assert(Meta::type_kind(<never>) == Meta::TypeKind::Never)
+        meta let _ = assert(Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
+        meta let _ = assert(Meta::type_kind(<.{ a: int }>) == Meta::TypeKind::Record)
+        meta let _ = assert(Meta::type_kind(<[]int>) == Meta::TypeKind::Array)
+        meta let _ = assert(Meta::type_kind(<[str: int]>) == Meta::TypeKind::Map)
+        meta let _ = assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
+        meta let _ = assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
+        meta let _ = assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
+        meta let _ = assert(Meta::type_kind(<Derived<[]int>>) == Meta::TypeKind::Derived)
+        meta let _ = assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
+
+        meta let _ = assert(Meta::is_opaque(<LocalRec>) && !Meta::is_hidden(<LocalRec>))
+        meta let _ = assert(Meta::is_opaque(<Secret::HiddenShared>) && Meta::is_hidden(<Secret::HiddenShared>))
+        meta let _ = assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
+        meta let _ = assert(Meta::is_opaque_shared_object(<Secret::HiddenShared>) && !Meta::is_opaque_shared_object(<Secret::HiddenValue>))
+        meta let _ = assert(!Meta::is_shared_object(<Secret::Hook>))
+        meta let _ = assert(Meta::is_linear(<Secret::Ticket>) && !Meta::is_linear(<UserId>))
+
+        -- Generalized Derived<T> receiver for third-party opaque container
+        sub Custom {
+            pub opaque type Queue<T>([]T)
+            pub fn empty<T>() -> new Queue<T> { Queue::([]) }
+            pub fn push<T>(mut q: Queue<T>, item: T) -> () {
+                Array::push(mut q::_, item)
+            }
+            pub fn size<T>(via q: Queue<T>) -> int {
+                len(q::_)
+            }
+        }
+
+        fn main() @io -> () {
+            with Io::with_host
+            -- ::_ projection & Meta::FieldKey / LenTarget
+            let u: UserId::_ = 42
+            assert(u == 42)
+            assert(unwrap_box(Box::(7)) == 7)
+            let k: Meta::FieldKey<LocalRec> = "host"
+            assert(k == "host")
+            let _: Meta::FieldKey<.{ a: int }> = "a"
+            let _: Meta::FieldKey<(int, str)> = 0
+            let _: Meta::FieldKey<()> = 0
+
+            -- Meta::SharedObject accepts recursive nominals and shared-backed opaques
+            let node = check_shared(Node::(.{ val: 1, next: None }))
+            assert(node::_.val == 1)
+            let s = check_shared(Set::from_array([1, 2]))
+            assert(check_len(s) == 2)
+            let updated = derive([1, 2], \mut d -> {
+                assert(len(ref d) == 2)
+                Array::push(mut d, 3)
+            })
+            assert(len(updated) == 3)
+
+            -- Third-party opaque Queue<T> inside derive
+            let q0: Custom::Queue<int> = {
+                let mut q_init: Custom::Queue<int> = Custom::empty()
+                Custom::push(mut q_init, 10)
+                q_init
+            }
+            let q1 = derive(q0, \mut d -> {
+                Custom::push(mut d, 20)
+                assert(Custom::size(ref d) == 2)
+            })
+            assert(Custom::size(q0) == 1 && Custom::size(q1) == 2)
+
+            assert(generic_kind(Some(1)) == 10)
+            let spaced = meta (1 + 2) * 3
+            assert(spaced == 9)
+            let slot = meta Meta::Slot::Var
+            let acc = meta Meta::Access::Mut
+            assert(slot == Meta::Slot::Var && acc == Meta::Access::Mut)
+            Io::println("self-hosted-ok")
+        }
+    "#;
+    run_aot(self_hosted_ok, "self-hosted-ok\n")?;
+
+    // Generalized Derived<T> still enforces E0535 against inserting outer live writers into third-party containers!
+    let mut bad_draft_insert = VirtualPackage::new(Unit::Bin);
+    bad_draft_insert.insert(
+        bad_draft_insert.entry.clone(),
+        br#"
+sub Custom {
+    pub opaque type Bag<T>([mut]T)
+    pub fn empty<T>() -> new Bag<T> { Bag::([]) }
+    pub fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b::_, mut x) }
+}
+type Box = .{ var n: int }
+fn main() -> () {
+    let mut outer = Box.{ n: 1 }
+    let base: Custom::Bag<Box> = Custom::empty()
+    let _ = derive(base, \mut d -> {
+        Custom::put(mut d, mut outer)
+    })
+}
+"#
+        .to_vec(),
+    );
+    let checked = Driver.check(&bad_draft_insert, Stage::Access);
+    assert!(
+        checked
+            .result
+            .diagnostics
+            .iter()
+            .any(|d| d.code == Some(Code::E0535)),
+        "expected E0535 when inserting outer live writer into Derived<Custom::Bag>, got {:?}",
+        checked.result.diagnostics
+    );
+
+    Ok(())
+}
