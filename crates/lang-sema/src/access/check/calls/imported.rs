@@ -145,7 +145,7 @@ impl<'program> Analyzer<'program> {
             })
         };
         let Some(summary) = summary else {
-            if ctx.reachable && !ctx.shadow {
+            if ctx.reachable && !ctx.probing_defer {
                 self.error(
                     Code::E0520,
                     span,
@@ -170,7 +170,7 @@ impl<'program> Analyzer<'program> {
                 span,
             );
         }
-        if ctx.reachable && !ctx.shadow {
+        if ctx.reachable && !ctx.probing_defer {
             if let Some(signature) = signature {
                 self.record_callable_arguments(
                     ctx,

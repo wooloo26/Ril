@@ -396,7 +396,11 @@ fn walk_stmt(
         StmtKind::Expr(expr) => {
             walk_expr(hir, ast, *expr, all_var_defs, fn_up_captures, boxed, refs);
         }
-        StmtKind::Type(_) | StmtKind::Effect { .. } | StmtKind::Import(_) | StmtKind::Error => {}
+        StmtKind::Type(_)
+        | StmtKind::Effect { .. }
+        | StmtKind::Import(_)
+        | StmtKind::Resource(_)
+        | StmtKind::Error => {}
     }
 }
 
@@ -737,6 +741,53 @@ fn walk_expr(
                 );
             }
         }
+        Expr::DynamicMember { member, args, .. } => {
+            walk_expr(
+                hir,
+                ast,
+                *member,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs.as_deref_mut(),
+            );
+            for arg in args.iter().flatten() {
+                walk_expr(
+                    hir,
+                    ast,
+                    arg.value,
+                    all_var_defs,
+                    fn_up_captures,
+                    boxed,
+                    refs.as_deref_mut(),
+                );
+            }
+        }
+        Expr::MappedRecord {
+            iterable, value, ..
+        }
+        | Expr::MappedTuple {
+            iterable, value, ..
+        } => {
+            walk_expr(
+                hir,
+                ast,
+                *iterable,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs.as_deref_mut(),
+            );
+            walk_expr(
+                hir,
+                ast,
+                *value,
+                all_var_defs,
+                fn_up_captures,
+                boxed,
+                refs.as_deref_mut(),
+            );
+        }
         Expr::Call { callee, args } => {
             walk_expr(
                 hir,
@@ -1075,6 +1126,7 @@ fn walk_expr(
         | Expr::Unit
         | Expr::Quote(_)
         | Expr::Meta(_)
+        | Expr::MetaBlock { .. }
         | Expr::Accessor(_)
         | Expr::Hole
         | Expr::Transfer { value: None, .. } => {}

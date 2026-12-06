@@ -105,6 +105,7 @@ impl std::error::Error for SuiteError {}
 struct FileSet {
     package: Option<VirtualPackage>,
     active: PathBuf,
+    active_resource: Option<(String, PathBuf)>,
     explicit: bool,
     started: bool,
 }
@@ -127,12 +128,71 @@ impl FileSet {
         }
         files.insert(path.clone(), VirtualFile::default());
         self.active = path;
+        self.active_resource = None;
         self.explicit = true;
         self.started = false;
         Ok(())
     }
 
+    fn resource(&mut self, spec: &str) -> Result<(), String> {
+        let (mount, rel) = match spec.split_once("::") {
+            Some((m, r)) => (m.trim().to_owned(), r.trim()),
+            None => ("pkg".to_owned(), spec.trim()),
+        };
+        if rel.is_empty() {
+            return Err("@resource requires a relative path".into());
+        }
+        let path = PathBuf::from(rel);
+        let key = (mount, path);
+        let resources = &mut self
+            .package
+            .as_mut()
+            .ok_or("internal suite state")?
+            .resources;
+        if resources.contains_key(&key) {
+            return Err(format!("duplicate virtual resource {}", key.1.display()));
+        }
+        resources.insert(key.clone(), std::sync::Arc::from(&[][..]));
+        self.active_resource = Some(key);
+        self.explicit = true;
+        self.started = false;
+        Ok(())
+    }
+
+    fn resource_roots(&mut self, spec: &str) -> Result<(), String> {
+        let (mount, list) = match spec.split_once("::") {
+            Some((m, r)) => (m.trim().to_owned(), r.trim()),
+            None => ("pkg".to_owned(), spec.trim()),
+        };
+        let roots: Vec<String> = list
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        self.package
+            .as_mut()
+            .ok_or("internal suite state")?
+            .resource_roots
+            .insert(mount, roots);
+        Ok(())
+    }
+
     fn source(&mut self, line: &str, number: usize) {
+        if let Some(res_key) = &self.active_resource {
+            if let Some(package) = &mut self.package {
+                let mut buf = package
+                    .resources
+                    .get(res_key)
+                    .map(|b| b.as_ref().to_vec())
+                    .unwrap_or_default();
+                buf.extend_from_slice(line.as_bytes());
+                package
+                    .resources
+                    .insert(res_key.clone(), std::sync::Arc::from(buf));
+                self.started = true;
+            }
+            return;
+        }
         if !self.started && !self.explicit && line.trim().is_empty() {
             return;
         }
@@ -164,6 +224,13 @@ impl FileSet {
             return Err("@bytes-hex requires at least one byte".into());
         }
         let package = self.package.as_mut().ok_or("internal suite state")?;
+        if let Some(res_key) = &self.active_resource {
+            package
+                .resources
+                .insert(res_key.clone(), std::sync::Arc::from(output));
+            self.started = true;
+            return Ok(());
+        }
         let file = package.files.entry(self.active.clone()).or_default();
         file.suite_lines = vec![line; output.iter().filter(|&&b| b == b'\n').count() + 1];
         file.bytes = output;
@@ -322,6 +389,16 @@ impl CaseBuilder {
                 self.current.file(virtual_path(value)?)?;
                 self.previous_line = None;
                 self.whole_bytes = false;
+            }
+            "resource" => {
+                self.require_source()?;
+                self.current.resource(value)?;
+                self.previous_line = None;
+                self.whole_bytes = false;
+            }
+            "resource-roots" => {
+                self.require_source()?;
+                self.current.resource_roots(value)?;
             }
             "forbid" => {
                 let codes = value

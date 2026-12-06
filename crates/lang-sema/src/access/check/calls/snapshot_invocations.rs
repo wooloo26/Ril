@@ -544,7 +544,7 @@ impl Analyzer<'_> {
         (arguments, spans): (&[CallArgument], &[Span]),
         site: Span,
     ) {
-        if !ctx.reachable || ctx.shadow || !ctx.runtime || receiver.roots.is_empty() {
+        if !ctx.reachable || ctx.probing_defer || !ctx.runtime || receiver.roots.is_empty() {
             return;
         }
         if arguments

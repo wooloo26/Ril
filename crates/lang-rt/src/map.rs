@@ -1,11 +1,11 @@
-use std::ops::Deref;
+use std::{borrow::Cow, ops::Deref};
 
 use crate::{GcRuntime, Object, Value};
 
 /// Immutable Ril string with cached UTF-8 scalar length and ASCII fast-path flag.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RtStr {
-    text: String,
+    text: Cow<'static, str>,
     scalar_len: usize,
     is_ascii: bool,
 }
@@ -19,14 +19,28 @@ impl RtStr {
             text.chars().count()
         };
         Self {
-            text,
+            text: Cow::Owned(text),
+            scalar_len,
+            is_ascii,
+        }
+    }
+
+    pub fn from_static(text: &'static str) -> Self {
+        let is_ascii = text.is_ascii();
+        let scalar_len = if is_ascii {
+            text.len()
+        } else {
+            text.chars().count()
+        };
+        Self {
+            text: Cow::Borrowed(text),
             scalar_len,
             is_ascii,
         }
     }
 
     pub fn as_str(&self) -> &str {
-        &self.text
+        self.text.as_ref()
     }
 
     pub const fn scalar_len(&self) -> usize {

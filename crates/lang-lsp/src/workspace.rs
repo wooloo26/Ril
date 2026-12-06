@@ -105,6 +105,71 @@ pub(crate) fn build_package_with_override(
                 }
                 logical_to_uri.entry(logical).or_insert(disk_uri);
             }
+            // Post-overlay scan: resolve resources referenced in unsaved buffers and prefer open asset buffers.
+            if pkg.allow_resources
+                && let Some((manifest_dir, _)) = lang_driver::find_manifest_for(&canonical)
+            {
+                let roots = pkg
+                    .resource_roots
+                    .get("pkg")
+                    .cloned()
+                    .unwrap_or_else(|| vec!["assets".to_owned(), "resources".to_owned()]);
+                let file_snapshots: Vec<(PathBuf, Vec<u8>)> = pkg
+                    .files
+                    .iter()
+                    .filter(|(p, _)| p.extension().is_some_and(|e| e == "ril"))
+                    .map(|(p, vf)| (p.clone(), vf.bytes.clone()))
+                    .collect();
+                for (logical, bytes) in file_snapshots {
+                    let mount = logical
+                        .iter()
+                        .next()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .unwrap_or("pkg")
+                        .to_owned();
+                    if mount != "pkg" {
+                        continue;
+                    }
+                    if let Ok(src) = lang_source::span::SourceFile::from_bytes(
+                        lang_source::span::FileId::from_path(&logical),
+                        logical,
+                        &bytes,
+                    ) {
+                        let lexed = lang_syntax::lexer::lex_with_recovery(&src);
+                        for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
+                            let Ok(norm) = lang_driver::validate_resource_path(&raw_path, &roots)
+                            else {
+                                continue;
+                            };
+                            let disk = manifest_dir.join(&norm);
+                            let canonical_res = disk.canonicalize().unwrap_or(disk);
+                            let res_uri = fs_path_to_uri(&canonical_res);
+                            if let Some(open_res) = documents.get(&res_uri) {
+                                pkg.resource_errors.remove(&(mount.clone(), raw_path));
+                                pkg.insert_resource(
+                                    mount.clone(),
+                                    PathBuf::from(&norm),
+                                    open_res.as_bytes().to_vec(),
+                                );
+                            } else if !pkg
+                                .resources
+                                .contains_key(&(mount.clone(), PathBuf::from(&norm)))
+                                && let Ok(disk_bytes) = std::fs::read(&canonical_res)
+                                && let Ok(canon_root) = manifest_dir.canonicalize()
+                                && canonical_res.starts_with(&canon_root)
+                                && canonical_res.is_file()
+                            {
+                                pkg.resource_errors.remove(&(mount.clone(), raw_path));
+                                pkg.insert_resource(
+                                    mount.clone(),
+                                    PathBuf::from(&norm),
+                                    disk_bytes,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
             return Some(WorkspacePackage {
                 pkg,
                 entry_logical,

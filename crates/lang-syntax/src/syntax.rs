@@ -419,6 +419,20 @@ pub struct Stmt {
     pub kind: StmtKind,
 }
 
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ResourceKind {
+    Str,
+    Bytes,
+}
+
+#[derive(Clone, Debug)]
+pub struct ResourceDecl {
+    pub path_raw: String,
+    pub path_span: Span,
+    pub name: Name,
+    pub kind: ResourceKind,
+}
+
 #[derive(Clone, Debug)]
 pub enum StmtKind {
     Function(Box<Function>),
@@ -434,6 +448,7 @@ pub enum StmtKind {
         items: Vec<StmtId>,
     },
     Import(Import),
+    Resource(ResourceDecl),
     Binding {
         storage: Storage,
         pattern: PatternId,
@@ -491,6 +506,12 @@ pub enum Type {
         iterable: ExprId,
         field: TypeId,
     },
+    MappedTuple {
+        storage: Storage,
+        pattern: PatternId,
+        iterable: ExprId,
+        elem: TypeId,
+    },
     Callable(Box<Signature>),
     TypeFn {
         any_params: bool,
@@ -506,7 +527,6 @@ pub enum Type {
         result: TypeId,
     },
     Unquote(ExprId),
-    TypeOf(ExprId),
     Project {
         base: TypeId,
         field: Member,
@@ -722,15 +742,36 @@ pub enum Expr {
         path: Path,
         args: Vec<Argument>,
     },
+    DynamicMember {
+        path: Path,
+        member: ExprId,
+        args: Option<Vec<Argument>>,
+    },
     Record {
         name: Option<Path>,
         fields: Vec<ValueField>,
     },
+    MappedRecord {
+        name: Option<Path>,
+        storage: Storage,
+        pattern: PatternId,
+        iterable: ExprId,
+        value: ExprId,
+    },
     Array(Vec<ExprId>),
     Tuple(Vec<ExprId>),
+    MappedTuple {
+        pattern: PatternId,
+        iterable: ExprId,
+        value: ExprId,
+    },
     Map(Vec<(ExprId, ExprId)>),
     Quote(TypeId),
     Meta(ExprId),
+    MetaBlock {
+        deps: Vec<Name>,
+        body: ExprId,
+    },
     If {
         is_meta: bool,
         condition: Condition,

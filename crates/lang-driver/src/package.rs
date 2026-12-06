@@ -15,6 +15,192 @@ fn has_top_level_main(source: &SourceFile, tokens: &[Token]) -> bool {
         == lang_syntax::parser::FileKind::Executable
 }
 
+/// Maximum size of a single embedded resource file (4 MiB).
+pub(crate) const MAX_RESOURCE_FILE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum deduplicated embedded resource size per package (32 MiB).
+pub(crate) const MAX_PACKAGE_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
+
+pub(crate) fn default_root_resource_roots() -> Vec<String> {
+    vec!["assets".to_owned(), "resources".to_owned()]
+}
+
+#[derive(Clone, Debug)]
+struct MountInfo {
+    source_root: PathBuf,
+    package_root: Option<PathBuf>,
+    resource_roots: Vec<String>,
+}
+
+/// Validates and normalizes a declarative resource path against the hard denylist and allowlist.
+pub fn validate_resource_path(path_raw: &str, roots: &[String]) -> Result<String, String> {
+    if path_raw.is_empty() {
+        return Err("resource path cannot be empty".to_owned());
+    }
+    if path_raw.contains('\\') || path_raw.contains(':') || path_raw.starts_with('/') {
+        return Err(format!(
+            "resource path '{path_raw}' must be a forward-slash relative path without drive or scheme prefixes"
+        ));
+    }
+    let mut segments = Vec::new();
+    for seg in path_raw.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!(
+                "resource path '{path_raw}' contains an invalid path segment"
+            ));
+        }
+        if seg.starts_with('.') {
+            return Err(format!(
+                "resource path '{path_raw}' is forbidden by security denylist (dot-prefixed segment '{seg}')"
+            ));
+        }
+        if seg == "ril.toml" || lang_source::is_ignored_dir_name(seg) {
+            return Err(format!(
+                "resource path '{path_raw}' is forbidden by security denylist ('{seg}')"
+            ));
+        }
+        segments.push(seg);
+    }
+    if let Some(last) = segments.last()
+        && (last.ends_with(".ril") || last.ends_with(".rili"))
+    {
+        return Err(format!(
+            "resource path '{path_raw}' is forbidden by security denylist (Ril source or interface file)"
+        ));
+    }
+    let normalized = segments.join("/");
+    let allowed = roots.iter().any(|root| {
+        let root_norm = root.trim_matches('/');
+        if root_norm.is_empty() {
+            return false;
+        }
+        normalized == root_norm
+            || normalized
+                .strip_prefix(root_norm)
+                .is_some_and(|rest| rest.starts_with('/'))
+    });
+    if !allowed {
+        return Err(format!(
+            "resource path '{normalized}' is outside allowed [resources] roots {roots:?}"
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Lightweight token-stream scanner collecting module/sub-level `use "..."` resource paths
+/// while skipping function/expression block bodies.
+pub fn scan_use_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let mut brace_kinds: Vec<bool> = Vec::new(); // true = `sub { ... }`, false = non-sub block
+    let mut expect_sub_brace = false;
+    while let Some(tok) = tokens.get(i) {
+        let text = tok.text(source);
+        if text == "sub" && brace_kinds.iter().all(|&is_sub| is_sub) {
+            expect_sub_brace = true;
+            i += 1;
+            continue;
+        }
+        if text == "{" {
+            brace_kinds.push(expect_sub_brace);
+            expect_sub_brace = false;
+            i += 1;
+            continue;
+        }
+        if text == "}" {
+            brace_kinds.pop();
+            expect_sub_brace = false;
+            i += 1;
+            continue;
+        }
+        if text == "use"
+            && brace_kinds.iter().all(|&is_sub| is_sub)
+            && let Some(next) = tokens.get(i + 1)
+            && next.kind == Kind::StringStart
+        {
+            let mut j = i + 2;
+            let mut buf = String::new();
+            let mut ok = true;
+            while let Some(t) = tokens.get(j) {
+                match t.kind {
+                    Kind::StringChunk => {
+                        buf.push_str(t.text(source));
+                        j += 1;
+                    }
+                    Kind::StringEnd => {
+                        j += 1;
+                        break;
+                    }
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && !buf.is_empty() {
+                out.push(buf);
+            }
+            i = j;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn verify_case_sensitive_path(root: &Path, normalized_rel: &str) -> Result<(), String> {
+    let mut cur = root.to_path_buf();
+    for seg in normalized_rel.split('/') {
+        let entries = fs::read_dir(&cur)
+            .map_err(|err| format!("failed to read directory {}: {err}", cur.display()))?;
+        let mut exact = false;
+        for entry in entries.flatten() {
+            if entry.file_name().to_str() == Some(seg) {
+                exact = true;
+                break;
+            }
+        }
+        if !exact {
+            return Err(format!(
+                "resource path '{normalized_rel}' does not match exact on-disk casing at '{seg}'"
+            ));
+        }
+        cur.push(seg);
+    }
+    Ok(())
+}
+
+fn resolve_dep_mount(manifest_dir: &Path, dep_path: &Path) -> MountInfo {
+    let source_root = resolve_dep_root(manifest_dir, dep_path);
+    let dep_dir = {
+        let raw = if dep_path.is_absolute() {
+            dep_path.to_path_buf()
+        } else {
+            manifest_dir.join(dep_path)
+        };
+        if raw.is_file() {
+            raw.parent().unwrap_or(&raw).to_path_buf()
+        } else {
+            raw
+        }
+    };
+    let manifest_path = dep_dir.join("ril.toml");
+    let (package_root, resource_roots) = if manifest_path.is_file() {
+        let roots = fs::read_to_string(&manifest_path)
+            .ok()
+            .and_then(|t| parse_manifest(&t).ok())
+            .and_then(|m| m.resource_roots)
+            .unwrap_or_default(); // Dependency packages default to []
+        (Some(dep_dir), roots)
+    } else {
+        (None, Vec::new())
+    };
+    MountInfo {
+        source_root,
+        package_root,
+        resource_roots,
+    }
+}
+
 /// Lightweight token-stream scanner collecting module `use a/b/c` import paths without full parsing.
 fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
@@ -146,6 +332,7 @@ pub struct PackageManifest {
     pub lint_options: LintOptionsOverlay,
     pub targets: ProjectTargets,
     pub test: TestManifestConfig,
+    pub resource_roots: Option<Vec<String>>,
 }
 
 impl PackageManifest {
@@ -573,6 +760,22 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 _ => {
                     return Err(format!(
                         "ril.toml:{line_no}: unknown targets key `{key}` (expected `paths` or `exclude`)"
+                    ));
+                }
+            },
+            "resources" => match key {
+                "roots" => {
+                    let paths = parse_toml_string_array(value, line_no, "resources.roots")?;
+                    manifest.resource_roots = Some(
+                        paths
+                            .into_iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    );
+                }
+                _ => {
+                    return Err(format!(
+                        "ril.toml:{line_no}: unknown resources key `{key}` (expected `roots`)"
                     ));
                 }
             },
@@ -1103,6 +1306,7 @@ pub fn load_package_with_paths(
         .strip_prefix(&package_dir)
         .map_err(|err| err.to_string())?;
     let mut package = VirtualPackage::new(unit);
+    package.allow_resources = manifest_info.is_some();
     let entry_mount = if in_stdlib_internal { "std" } else { "pkg" };
     package.entry = if in_stdlib_internal {
         Path::new("std").join("tests_internal").join(
@@ -1113,16 +1317,39 @@ pub fn load_package_with_paths(
     } else {
         Path::new(entry_mount).join(local)
     };
-    let mut mounts = BTreeMap::from([(entry_mount.to_owned(), package_dir.clone())]);
+    let root_resource_roots = manifest_info
+        .as_ref()
+        .and_then(|(_, m)| m.resource_roots.clone())
+        .unwrap_or_else(default_root_resource_roots);
+    let root_pkg_dir = manifest_info.as_ref().map(|(dir, _)| dir.clone());
+    package
+        .resource_roots
+        .insert(entry_mount.to_owned(), root_resource_roots.clone());
+    let mut mounts = BTreeMap::from([(
+        entry_mount.to_owned(),
+        MountInfo {
+            source_root: package_dir.clone(),
+            package_root: root_pkg_dir.clone(),
+            resource_roots: root_resource_roots.clone(),
+        },
+    )]);
     let mut pending = vec![(package.entry.clone(), entry.clone())];
     if let Some((manifest_dir, manifest)) = &manifest_info {
         check_manifest_cycles(manifest_dir, manifest)?;
         for (dep_name, dep_path) in &manifest.dependencies {
-            mounts.insert(dep_name.clone(), resolve_dep_root(manifest_dir, dep_path));
+            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
+            package
+                .resource_roots
+                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
+            mounts.insert(dep_name.clone(), dep_mount);
         }
         if entry_is_test {
             for (dep_name, dep_path) in &manifest.dev_dependencies {
-                mounts.insert(dep_name.clone(), resolve_dep_root(manifest_dir, dep_path));
+                let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
+                package
+                    .resource_roots
+                    .insert(dep_name.clone(), dep_mount.resource_roots.clone());
+                mounts.insert(dep_name.clone(), dep_mount);
             }
         }
         if in_manifest_tests
@@ -1135,7 +1362,17 @@ pub fn load_package_with_paths(
             } else {
                 manifest_dir.clone()
             };
-            mounts.insert(pkg_name.clone(), target_root);
+            package
+                .resource_roots
+                .insert(pkg_name.clone(), root_resource_roots.clone());
+            mounts.insert(
+                pkg_name.clone(),
+                MountInfo {
+                    source_root: target_root,
+                    package_root: Some(manifest_dir.clone()),
+                    resource_roots: root_resource_roots.clone(),
+                },
+            );
         }
         if manifest.is_stdlib && in_manifest_tests {
             queue_stdlib_overlays(manifest_dir, &mut pending);
@@ -1169,13 +1406,15 @@ fn queue_stdlib_overlays(std_dir: &Path, pending: &mut Vec<(PathBuf, PathBuf)>) 
 
 fn load_pending_files(
     package: &mut VirtualPackage,
-    mounts: &mut BTreeMap<String, PathBuf>,
+    mounts: &mut BTreeMap<String, MountInfo>,
     parent: &Path,
     bundled: &mut BTreeMap<PathBuf, PathBuf>,
     pending: &mut Vec<(PathBuf, PathBuf)>,
     visited: &mut BTreeSet<PathBuf>,
     disk_paths: &mut BTreeMap<PathBuf, PathBuf>,
 ) -> Result<(), String> {
+    let mut loaded_canonical_resources: BTreeMap<PathBuf, std::sync::Arc<[u8]>> = BTreeMap::new();
+    let mut total_resource_bytes: usize = 0;
     while let Some((path, source_path)) = pending.pop() {
         if !visited.insert(path.clone()) {
             continue;
@@ -1196,6 +1435,13 @@ fn load_pending_files(
             module.set_extension("ril");
             let interface = Interface::decode(&data)
                 .map_err(|error| format!("{}: {error}", source_path.display()))?;
+            for (digest, bytes) in &interface.blobs {
+                package.insert_resource(
+                    current_mount,
+                    PathBuf::from(format!("blob:{digest}")),
+                    bytes.clone(),
+                );
+            }
             for name in interface.modules.keys() {
                 let Ok(relative) = Path::new(name).strip_prefix("pkg") else {
                     continue;
@@ -1227,6 +1473,110 @@ fn load_pending_files(
         };
         if let Ok(src) = SourceFile::from_bytes(FileId::from_path(&module), module, declaration) {
             let lexed = lexer::lex_with_recovery(&src);
+            if interface.is_none() {
+                let resource_refs = scan_use_resources(&src, &lexed.tokens);
+                for raw_path in resource_refs {
+                    let Some(mount_info) = mounts.get(current_mount).cloned() else {
+                        continue;
+                    };
+                    let Some(pkg_root) = mount_info.package_root else {
+                        continue;
+                    };
+                    let normalized =
+                        match validate_resource_path(&raw_path, &mount_info.resource_roots) {
+                            Ok(n) => n,
+                            Err(msg) => {
+                                package
+                                    .resource_errors
+                                    .insert((current_mount.to_owned(), raw_path), msg);
+                                continue;
+                            }
+                        };
+                    let key = (current_mount.to_owned(), PathBuf::from(&normalized));
+                    if package.resources.contains_key(&key) {
+                        continue;
+                    }
+                    let disk_target = pkg_root.join(&normalized);
+                    let Ok(canon_root) = pkg_root.canonicalize() else {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!("failed to canonicalize package root {}", pkg_root.display()),
+                        );
+                        continue;
+                    };
+                    let canon_target = match disk_target.canonicalize() {
+                        Ok(c) => c,
+                        Err(err) => {
+                            package.resource_errors.insert(
+                                (current_mount.to_owned(), raw_path),
+                                format!("missing embedded resource '{normalized}': {err}"),
+                            );
+                            continue;
+                        }
+                    };
+                    if !canon_target.starts_with(&canon_root) {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!(
+                                "resource path '{normalized}' escapes package root via symlink"
+                            ),
+                        );
+                        continue;
+                    }
+                    if !canon_target.is_file() {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!("resource path '{normalized}' is not a regular file"),
+                        );
+                        continue;
+                    }
+                    if let Err(msg) = verify_case_sensitive_path(&canon_root, &normalized) {
+                        package
+                            .resource_errors
+                            .insert((current_mount.to_owned(), raw_path), msg);
+                        continue;
+                    }
+                    if let Some(shared) = loaded_canonical_resources.get(&canon_target) {
+                        package.resources.insert(key, std::sync::Arc::clone(shared));
+                        continue;
+                    }
+                    let bytes = match fs::read(&canon_target) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            package.resource_errors.insert(
+                                (current_mount.to_owned(), raw_path),
+                                format!("failed to read resource '{normalized}': {err}"),
+                            );
+                            continue;
+                        }
+                    };
+                    if bytes.len() > MAX_RESOURCE_FILE_BYTES {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!(
+                                "resource '{normalized}' exceeds single-file limit of {} bytes ({} bytes)",
+                                MAX_RESOURCE_FILE_BYTES,
+                                bytes.len()
+                            ),
+                        );
+                        continue;
+                    }
+                    total_resource_bytes = total_resource_bytes.saturating_add(bytes.len());
+                    if total_resource_bytes > MAX_PACKAGE_RESOURCE_BYTES {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!(
+                                "package embedded resources exceed total limit of {} bytes",
+                                MAX_PACKAGE_RESOURCE_BYTES
+                            ),
+                        );
+                        continue;
+                    }
+                    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
+                    loaded_canonical_resources.insert(canon_target, std::sync::Arc::clone(&shared));
+                    package.resources.insert(key, shared);
+                }
+            }
             let imports = scan_use_imports(&src, &lexed.tokens);
             for parts in imports {
                 let Some(anchor) = parts.first() else {
@@ -1242,11 +1592,15 @@ fn load_pending_files(
                 };
                 let mount = mounts
                     .entry(anchor.to_owned())
-                    .or_insert_with(|| parent.join(anchor));
+                    .or_insert_with(|| MountInfo {
+                        source_root: parent.join(anchor),
+                        package_root: None,
+                        resource_roots: Vec::new(),
+                    });
                 let tail: PathBuf = parts.iter().skip(1).collect();
                 let mut source_available = false;
                 for extension in ["ril", "d.ril"] {
-                    let mut candidate = mount.join(&tail);
+                    let mut candidate = mount.source_root.join(&tail);
                     candidate.set_extension(extension);
                     if candidate.is_file() {
                         source_available = true;
@@ -1256,7 +1610,7 @@ fn load_pending_files(
                     }
                 }
                 if !source_available {
-                    let mut candidate = mount.join(&tail);
+                    let mut candidate = mount.source_root.join(&tail);
                     candidate.set_extension("rili");
                     let mut vpath = Path::new(anchor).join(&tail);
                     vpath.set_extension("rili");
@@ -1546,9 +1900,30 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
     }
 
     let mut package = VirtualPackage::new(Unit::Lib);
-    let mut mounts = BTreeMap::new();
+    package.allow_resources = target.manifest_dir.is_some();
+    let mut mounts: BTreeMap<String, MountInfo> = BTreeMap::new();
     let mut pending = Vec::new();
     let mut test_logical_paths = BTreeSet::new();
+
+    let manifest_parsed = if let Some(manifest_dir) = &target.manifest_dir {
+        let manifest_path = manifest_dir.join("ril.toml");
+        if manifest_path.is_file() {
+            let text = fs::read_to_string(&manifest_path)
+                .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
+            let manifest = parse_manifest(&text)?;
+            check_manifest_cycles(manifest_dir, &manifest)?;
+            Some((manifest_dir.clone(), manifest))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let root_resource_roots = manifest_parsed
+        .as_ref()
+        .and_then(|(_, m)| m.resource_roots.clone())
+        .unwrap_or_else(default_root_resource_roots);
+    let root_pkg_dir = target.manifest_dir.clone();
 
     let (base_dir, entry_mount, logical_prefix): (PathBuf, &str, PathBuf) = match target.kind {
         TestTargetKind::WhiteBox => {
@@ -1557,7 +1932,17 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .as_ref()
                 .ok_or("white-box target missing manifest_dir")?;
             let src = dir.join("src");
-            mounts.insert("pkg".to_owned(), src.clone());
+            package
+                .resource_roots
+                .insert("pkg".to_owned(), root_resource_roots.clone());
+            mounts.insert(
+                "pkg".to_owned(),
+                MountInfo {
+                    source_root: src.clone(),
+                    package_root: root_pkg_dir.clone(),
+                    resource_roots: root_resource_roots.clone(),
+                },
+            );
             (src, "pkg", PathBuf::from("pkg"))
         }
         TestTargetKind::BlackBox => {
@@ -1566,12 +1951,29 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .as_ref()
                 .ok_or("black-box target missing manifest_dir")?;
             let tests_dir = dir.join("tests");
-            mounts.insert("pkg".to_owned(), tests_dir.clone());
+            package
+                .resource_roots
+                .insert("pkg".to_owned(), root_resource_roots.clone());
+            mounts.insert(
+                "pkg".to_owned(),
+                MountInfo {
+                    source_root: tests_dir.clone(),
+                    package_root: root_pkg_dir.clone(),
+                    resource_roots: root_resource_roots.clone(),
+                },
+            );
             if let Some(pkg_name) = &target.package_name {
                 let src = dir.join("src");
+                package
+                    .resource_roots
+                    .insert(pkg_name.clone(), root_resource_roots.clone());
                 mounts.insert(
                     pkg_name.clone(),
-                    if src.is_dir() { src } else { dir.clone() },
+                    MountInfo {
+                        source_root: if src.is_dir() { src } else { dir.clone() },
+                        package_root: root_pkg_dir.clone(),
+                        resource_roots: root_resource_roots.clone(),
+                    },
                 );
             }
             (tests_dir, "pkg", PathBuf::from("pkg"))
@@ -1582,7 +1984,14 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .as_ref()
                 .ok_or("stdlib target missing manifest_dir")?;
             let tests_dir = dir.join("tests");
-            mounts.insert("pkg".to_owned(), tests_dir.clone());
+            mounts.insert(
+                "pkg".to_owned(),
+                MountInfo {
+                    source_root: tests_dir.clone(),
+                    package_root: root_pkg_dir.clone(),
+                    resource_roots: root_resource_roots.clone(),
+                },
+            );
             queue_stdlib_overlays(dir, &mut pending);
             (tests_dir, "pkg", PathBuf::from("pkg"))
         }
@@ -1592,7 +2001,14 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .as_ref()
                 .ok_or("stdlib internal target missing manifest_dir")?;
             let internal_dir = dir.join("tests").join("internal");
-            mounts.insert("std".to_owned(), internal_dir.clone());
+            mounts.insert(
+                "std".to_owned(),
+                MountInfo {
+                    source_root: internal_dir.clone(),
+                    package_root: root_pkg_dir.clone(),
+                    resource_roots: root_resource_roots.clone(),
+                },
+            );
             queue_stdlib_overlays(dir, &mut pending);
             (internal_dir, "std", PathBuf::from("std/tests_internal"))
         }
@@ -1602,24 +2018,32 @@ pub fn load_test_target(target: &TestTarget) -> Result<LoadedTestTarget, String>
                 .parent()
                 .ok_or("test file needs a parent directory")?
                 .to_path_buf();
-            mounts.insert("pkg".to_owned(), base.clone());
+            mounts.insert(
+                "pkg".to_owned(),
+                MountInfo {
+                    source_root: base.clone(),
+                    package_root: None,
+                    resource_roots: Vec::new(),
+                },
+            );
             (base, "pkg", PathBuf::from("pkg"))
         }
     };
 
-    if let Some(manifest_dir) = &target.manifest_dir {
-        let manifest_path = manifest_dir.join("ril.toml");
-        if manifest_path.is_file() {
-            let text = fs::read_to_string(&manifest_path)
-                .map_err(|err| format!("{}: {err}", manifest_path.display()))?;
-            let manifest = parse_manifest(&text)?;
-            check_manifest_cycles(manifest_dir, &manifest)?;
-            for (dep_name, dep_path) in &manifest.dependencies {
-                mounts.insert(dep_name.clone(), resolve_dep_root(manifest_dir, dep_path));
-            }
-            for (dep_name, dep_path) in &manifest.dev_dependencies {
-                mounts.insert(dep_name.clone(), resolve_dep_root(manifest_dir, dep_path));
-            }
+    if let Some((manifest_dir, manifest)) = &manifest_parsed {
+        for (dep_name, dep_path) in &manifest.dependencies {
+            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
+            package
+                .resource_roots
+                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
+            mounts.insert(dep_name.clone(), dep_mount);
+        }
+        for (dep_name, dep_path) in &manifest.dev_dependencies {
+            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
+            package
+                .resource_roots
+                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
+            mounts.insert(dep_name.clone(), dep_mount);
         }
     }
 

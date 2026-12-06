@@ -177,6 +177,32 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let d = self.print_import(vis, &import, stmt_span);
                 parts.push(d);
             }
+            StmtKind::Resource(res) => {
+                let raw = self
+                    .source
+                    .text()
+                    .get(res.path_span.start..res.path_span.end)
+                    .unwrap_or("");
+                let path_text = if raw.starts_with('"') && raw.ends_with('"') {
+                    raw.to_owned()
+                } else {
+                    format!("\"{}\"", res.path_raw)
+                };
+                let segs = [
+                    vis,
+                    self.arena.text("use "),
+                    self.arena.owned(path_text),
+                    self.arena.text(" as "),
+                    self.arena.owned(res.name.value.clone()),
+                    self.arena.text(": "),
+                    self.arena.text(match res.kind {
+                        crate::syntax::ResourceKind::Str => "str",
+                        crate::syntax::ResourceKind::Bytes => "bytes",
+                    }),
+                ];
+                let d = self.arena.concat(&segs);
+                parts.push(d);
+            }
             StmtKind::Binding {
                 storage,
                 pattern,
@@ -1494,7 +1520,10 @@ impl<'src, 'a> Printer<'src, 'a> {
         let spanned = self.ast.ty(id);
         let span = spanned.span;
         let ty = spanned.value.clone();
-        let self_is_parens = matches!(ty, Type::Unit | Type::Tuple(_) | Type::TupleAny);
+        let self_is_parens = matches!(
+            ty,
+            Type::Unit | Type::Tuple(_) | Type::TupleAny | Type::MappedTuple { .. }
+        );
         let pdepth = self.tokens.paren_depth(span, self_is_parens);
 
         let doc = match ty {
@@ -1564,6 +1593,23 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let f = self.print_type(field);
                 let c = self.arena.text(" }");
                 self.arena.concat(&[o, st, lb, it, a, pat, rb, f, c])
+            }
+            Type::MappedTuple {
+                storage,
+                pattern,
+                iterable,
+                elem,
+            } => {
+                let o = self.arena.text("(");
+                let st = self.print_storage(&storage, true);
+                let lb = self.arena.text("[");
+                let it = self.print_expr(iterable);
+                let a = self.arena.text(" as ");
+                let pat = self.print_pattern(pattern);
+                let rb = self.arena.text("]: ");
+                let e = self.print_type(elem);
+                let c = self.arena.text(")");
+                self.arena.concat(&[o, st, lb, it, a, pat, rb, e, c])
             }
             Type::Callable(sig) => {
                 let kw = if sig.is_ctl {
@@ -1648,11 +1694,6 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let e = self.print_expr(expr_id);
                 let r = self.arena.text(">");
                 self.arena.concat(&[l, e, r])
-            }
-            Type::TypeOf(expr_id) => {
-                let kw = self.arena.text("typeof ");
-                let e = self.print_expr(expr_id);
-                self.arena.concat(&[kw, e])
             }
             Type::Project { base, field } => {
                 let b = self.print_type(base);
@@ -1912,7 +1953,7 @@ impl<'src, 'a> Printer<'src, 'a> {
         let spanned = self.ast.expr(id);
         let span = spanned.span;
         let expr = spanned.value.clone();
-        let self_is_parens = matches!(expr, Expr::Unit | Expr::Tuple(_));
+        let self_is_parens = matches!(expr, Expr::Unit | Expr::Tuple(_) | Expr::MappedTuple { .. });
         let pdepth = self.tokens.paren_depth(span, self_is_parens);
 
         let doc = match expr {
@@ -2054,6 +2095,29 @@ impl<'src, 'a> Printer<'src, 'a> {
                     self.print_delimited_list("(", ")", items, path.span.end, span.end, false);
                 self.arena.concat(&[p, col, list])
             }
+            Expr::DynamicMember { path, member, args } => {
+                let p = self.print_path(&path);
+                let lb = self.arena.text("::[");
+                let m = self.print_expr(member);
+                let rb = self.arena.text("]");
+                if let Some(args) = args {
+                    let items: Vec<(Span, DocId)> = args
+                        .iter()
+                        .map(|a| (self.ast.expr(a.value).span, self.print_argument(a)))
+                        .collect();
+                    let list = self.print_delimited_list(
+                        "(",
+                        ")",
+                        items,
+                        self.ast.expr(member).span.end,
+                        span.end,
+                        false,
+                    );
+                    self.arena.concat(&[p, lb, m, rb, list])
+                } else {
+                    self.arena.concat(&[p, lb, m, rb])
+                }
+            }
             Expr::Record { name, fields } => {
                 let prefix = match name.as_ref() {
                     Some(p) => self.print_path(p),
@@ -2068,6 +2132,29 @@ impl<'src, 'a> Printer<'src, 'a> {
                     self.print_delimited_list(".{", "}", items, search_start, span.end, true);
                 self.arena.concat(&[prefix, body])
             }
+            Expr::MappedRecord {
+                name,
+                storage,
+                pattern,
+                iterable,
+                value,
+            } => {
+                let prefix = match name.as_ref() {
+                    Some(p) => self.print_path(p),
+                    None => self.arena.empty(),
+                };
+                let o = self.arena.text(".{ ");
+                let st = self.print_storage(&storage, true);
+                let lb = self.arena.text("[");
+                let it = self.print_expr(iterable);
+                let a = self.arena.text(" as ");
+                let pat = self.print_pattern(pattern);
+                let rb = self.arena.text("]: ");
+                let v = self.print_expr(value);
+                let c = self.arena.text(" }");
+                self.arena
+                    .concat(&[prefix, o, st, lb, it, a, pat, rb, v, c])
+            }
             Expr::Array(items) => {
                 let docs: Vec<(Span, DocId)> = items
                     .iter()
@@ -2081,6 +2168,20 @@ impl<'src, 'a> Printer<'src, 'a> {
                     .map(|&e| (self.ast.expr(e).span, self.print_expr(e)))
                     .collect();
                 self.print_delimited_list("(", ")", docs, span.start, span.end, false)
+            }
+            Expr::MappedTuple {
+                pattern,
+                iterable,
+                value,
+            } => {
+                let o = self.arena.text("([");
+                let it = self.print_expr(iterable);
+                let a = self.arena.text(" as ");
+                let pat = self.print_pattern(pattern);
+                let rb = self.arena.text("]: ");
+                let v = self.print_expr(value);
+                let c = self.arena.text(")");
+                self.arena.concat(&[o, it, a, pat, rb, v, c])
             }
             Expr::Map(entries) => {
                 if entries.is_empty() && !self.comments.has_comment_in(span.start, span.end) {
@@ -2112,6 +2213,18 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let kw = self.arena.text("meta ");
                 let e = self.print_expr(inner);
                 self.arena.concat(&[kw, e])
+            }
+            Expr::MetaBlock { deps, body } => {
+                let mut segs = vec![self.arena.text("meta(")];
+                for (i, dep) in deps.iter().enumerate() {
+                    if i > 0 {
+                        segs.push(self.arena.text(", "));
+                    }
+                    segs.push(self.arena.owned(dep.value.clone()));
+                }
+                segs.push(self.arena.text(") "));
+                segs.push(self.print_expr(body));
+                self.arena.concat(&segs)
             }
             Expr::If {
                 is_meta,
@@ -2849,7 +2962,8 @@ impl<'src, 'a> Printer<'src, 'a> {
             if had_l {
                 inner.push(leading);
             }
-            let mut arm_parts = vec![self.print_pattern(arm.pattern)];
+            let mut arm_parts = Vec::new();
+            arm_parts.push(self.print_pattern(arm.pattern));
             if let Some(g) = &arm.guard {
                 arm_parts.push(self.arena.text(" if "));
                 arm_parts.push(self.print_condition(g));

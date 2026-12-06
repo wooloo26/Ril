@@ -149,7 +149,7 @@ impl Builder<'_, '_> {
             if unit_payload {
                 args.push(self.unit());
             }
-            if let Some(&arity) = self.global.typed.tuple_payloads.get(&span)
+            if let Some(arity) = self.lookup_tuple_payload(span)
                 && let [tuple] = args.as_slice()
             {
                 let tuple = *tuple;
@@ -215,7 +215,7 @@ impl Builder<'_, '_> {
         } else {
             self.types.clone()
         };
-        if let Some(arguments) = self.global.typed.type_arguments.get(&call_span) {
+        if let Some(arguments) = self.lookup_type_arguments(call_span) {
             types.extend(
                 arguments
                     .iter()

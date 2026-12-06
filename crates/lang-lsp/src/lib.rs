@@ -372,11 +372,35 @@ fn publish_diagnostics(state: &mut LspState, uri: &str) -> Value {
                 Severity::Error => 1,
                 Severity::Warning => 2,
             };
+            let mut message = diag.message.clone();
+            let notes = diag.notes();
+            if !notes.is_empty() {
+                if notes.len() > 12 {
+                    for note in notes.iter().take(8) {
+                        message.push_str("\nnote: ");
+                        message.push_str(note);
+                    }
+                    message.push_str(&format!("\n... ({} frames omitted) ...", notes.len() - 12));
+                    for note in notes.iter().skip(notes.len().saturating_sub(4)) {
+                        message.push_str("\nnote: ");
+                        message.push_str(note);
+                    }
+                } else {
+                    for note in notes {
+                        message.push_str("\nnote: ");
+                        message.push_str(note);
+                    }
+                }
+            }
+            for help in diag.help() {
+                message.push_str("\nhelp: ");
+                message.push_str(help);
+            }
             let mut item = json!({
                 "range": range,
                 "severity": severity,
                 "source": "ril",
-                "message": diag.message,
+                "message": message,
             });
             if let Some(code) = diag.code
                 && let Some(obj) = item.as_object_mut()

@@ -79,6 +79,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         for &stmt_id in &ast.items {
             walk_stmt(ctx, typed, file_id, &ast, &src, stmt_id, root_flags);
         }
+        check_prefer_type_pipelines(ctx, typed, file_id, &ast, &src);
     }
 }
 
@@ -1162,6 +1163,7 @@ fn walk_expr(
         }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
+        | Expr::MetaBlock { body: value, .. }
         | Expr::Cast { value, .. }
         | Expr::Member { base: value, .. }
         | Expr::Transfer {
@@ -2204,6 +2206,179 @@ fn static_proof_uniquely_determines_subject(typed: &TypedProgram, tf_id: Definit
     true
 }
 
+fn is_type_first_type_fn(typed: &TypedProgram, path: &lang_syntax::syntax::Path) -> bool {
+    let Some(res) = typed.hir.resolve(path.span) else {
+        return false;
+    };
+    let Some(def_id) = res.definition() else {
+        return false;
+    };
+    let def = typed.hir.definition(def_id);
+    if def.kind != DefinitionKind::Type {
+        return false;
+    }
+    let Some(stmt) = def.stmt else {
+        return false;
+    };
+    let Some(def_file) = typed.hir.files().find(|f| f.id == def.name.span.file) else {
+        return false;
+    };
+    let StmtKind::Type(decl) = &def_file.ast.stmt(stmt).value.kind else {
+        return false;
+    };
+    let TypeDefinition::Function(params, _) = &decl.definition else {
+        return false;
+    };
+    let Some(first) = params.first() else {
+        return false;
+    };
+    first
+        .name
+        .value
+        .starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+fn render_piped_type_call(
+    typed: &TypedProgram,
+    ast: &Ast,
+    src: &str,
+    node_value: &Type,
+    node_span: Span,
+    needs_outer_parens: bool,
+) -> Option<String> {
+    let Type::Named(path) = node_value else {
+        return None;
+    };
+    if !is_type_first_type_fn(typed, path) {
+        return None;
+    }
+    let seg = path.segments.last()?;
+    let (lang_syntax::syntax::GenericArg::Type(first_ty), rest_args) =
+        seg.arguments.split_first()?
+    else {
+        return None;
+    };
+    let full_src = src.get(node_span.start..node_span.end)?;
+    if full_src.contains("--") {
+        return None;
+    }
+    let first_node = ast.ty(*first_ty);
+    let lhs_rendered = if let Some(chained) =
+        render_piped_type_call(typed, ast, src, &first_node.value, first_node.span, false)
+    {
+        chained
+    } else {
+        let first_txt = src.get(first_node.span.start..first_node.span.end)?.trim();
+        let needs_lhs_parens = matches!(
+            first_node.value,
+            Type::Callable(_) | Type::TypeSet(_) | Type::Refined(..)
+        ) && !(first_txt.starts_with('(') && first_txt.ends_with(')'));
+        if needs_lhs_parens {
+            format!("({first_txt})")
+        } else {
+            first_txt.to_owned()
+        }
+    };
+    let callee_end = seg.name.span.end;
+    let callee_txt = src.get(path.span.start..callee_end)?.trim();
+    let rhs = if rest_args.is_empty() {
+        callee_txt.to_owned()
+    } else {
+        let mut rendered_rest = Vec::with_capacity(rest_args.len());
+        for arg in rest_args {
+            let arg_span = match arg {
+                lang_syntax::syntax::GenericArg::Type(t) => ast.ty(*t).span,
+                lang_syntax::syntax::GenericArg::Value(e) => ast.expr(*e).span,
+                lang_syntax::syntax::GenericArg::Effect(_, s) => *s,
+                lang_syntax::syntax::GenericArg::Mode(s) => s
+                    .mode_span
+                    .or(s.slot_path.as_ref().map(|p| p.span))
+                    .or(s.mode_path.as_ref().map(|p| p.span))?,
+            };
+            rendered_rest.push(src.get(arg_span.start..arg_span.end)?.trim().to_owned());
+        }
+        format!("{callee_txt}<{}>", rendered_rest.join(", "))
+    };
+    let combined = format!("{lhs_rendered} |> {rhs}");
+    if needs_outer_parens {
+        Some(format!("({combined})"))
+    } else {
+        Some(combined)
+    }
+}
+
+fn check_prefer_type_pipelines(
+    ctx: &mut LintContext<'_>,
+    typed: &TypedProgram,
+    file_id: FileId,
+    ast: &Ast,
+    src: &str,
+) {
+    if !ctx.may_fire(&registry::PREFER_TYPE_PIPELINE) {
+        return;
+    }
+    let mut pattern_type_spans: Vec<Span> = Vec::new();
+    for pat in ast.patterns() {
+        if let Pattern::Type(ty_id) = pat.value {
+            pattern_type_spans.push(ast.ty(ty_id).span);
+        }
+    }
+    let mut parent_requires_parens = std::collections::HashSet::new();
+    let mut handled_as_nested_lhs = std::collections::HashSet::new();
+    for node in ast.types_iter() {
+        match &node.value {
+            Type::Option(inner)
+            | Type::Array(_, inner)
+            | Type::Raw(inner)
+            | Type::Project { base: inner, .. } => {
+                parent_requires_parens.insert(ast.ty(*inner).span);
+            }
+            Type::Named(path) if is_type_first_type_fn(typed, path) => {
+                if let Some(seg) = path.segments.last()
+                    && let Some(lang_syntax::syntax::GenericArg::Type(first_ty)) =
+                        seg.arguments.first()
+                {
+                    handled_as_nested_lhs.insert(ast.ty(*first_ty).span);
+                }
+            }
+            _ => {}
+        }
+    }
+    for node in ast.types_iter() {
+        if handled_as_nested_lhs.contains(&node.span) || ctx.is_in_pruned_meta_branch(node.span) {
+            continue;
+        }
+        if pattern_type_spans
+            .iter()
+            .any(|ps| node.span.start >= ps.start && node.span.end <= ps.end)
+        {
+            continue;
+        }
+        let needs_outer = parent_requires_parens.contains(&node.span);
+        let Some(replacement) =
+            render_piped_type_call(typed, ast, src, &node.value, node.span, needs_outer)
+        else {
+            continue;
+        };
+        let fix = Fix {
+            id: format!("prefer_type_pipeline:{}:{}", file_id.0, node.span.start),
+            title: format!("Rewrite as `{replacement}`"),
+            safety: FixSafety::Safe,
+            kind: FixKind::Lint,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![TextEdit::new(node.span, replacement.clone())],
+            delta: None,
+        };
+        ctx.report(
+            &registry::PREFER_TYPE_PIPELINE,
+            node.span,
+            format!("prefer pipeline syntax `{replacement}` for type-function application"),
+        )
+        .with_fix(fix);
+    }
+}
+
 fn check_redundant_proof_base_types(
     ctx: &mut LintContext<'_>,
     typed: &TypedProgram,
@@ -2768,7 +2943,10 @@ fn check_recur_lints(
             Expr::RecurLoop { exit: Some(e), .. } => {
                 collect_jumps(typed, ast, *e, out);
             }
-            Expr::RecurLoop { exit: None, .. } | Expr::Closure { .. } | Expr::Meta(_) => {}
+            Expr::RecurLoop { exit: None, .. }
+            | Expr::Closure { .. }
+            | Expr::Meta(_)
+            | Expr::MetaBlock { .. } => {}
             Expr::Block { statements, .. } => {
                 for &s in statements {
                     collect_stmt_jumps(typed, ast, s, out);

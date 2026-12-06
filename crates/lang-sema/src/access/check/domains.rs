@@ -338,7 +338,7 @@ impl Analyzer<'_> {
         values: (&[(usize, Mode, Datum)], &[Span]),
         site: Span,
     ) {
-        if !ctx.reachable || ctx.shadow {
+        if !ctx.reachable || ctx.probing_defer {
             return;
         }
         let offers = self.mode_offers(

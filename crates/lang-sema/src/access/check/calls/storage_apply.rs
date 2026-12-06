@@ -213,7 +213,7 @@ impl<'program> Analyzer<'program> {
         defer: bool,
     ) -> Option<Ledger> {
         if !ctx.runtime
-            || ctx.shadow
+            || ctx.probing_defer
             || !ctx.reachable
             || (!defer
                 && closures

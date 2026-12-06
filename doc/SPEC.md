@@ -399,13 +399,13 @@ QualifiedName      ::= { "Super" "::" } { PathSegment "::" } Identifier
 
 ### Keywords
 
-The following 27 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
+The following 26 reserved syntax keywords cannot be used as identifiers or field labels (`E0113`):
 
 ```text
 as       ctl      defer    eff      else     fn       if
 in       infer    let      match    meta     mut      new
 pkg      pub      recur    ref      return   sub      type
-typeof   use      var      via      where    with
+use      var      via      where    with
 ```
 
 - **Boolean Literal Tokens (`true`, `false`)**: Lexed as boolean literal tokens (`Kind::Bool`) rather than keywords; they remain reserved from identifier and field-label positions (`E0113`) and are valid as boolean literal singleton types (`true`, `false`).
@@ -508,7 +508,7 @@ Literal ::= IntLiteral | FloatLiteral | StringLiteral | RawStringLiteral
 
 ## Types and Memory Model
 
-Type expressions follow a strict six-level precedence hierarchy from lowest to highest: refinement (`|>`), union (`|`), prefix (`?`, array `[...]`), range (`..`, `..=`), postfix projection (`.`, `::_`), and atomic types (`PrimitiveType`, paths, value literals, records, maps, callables, parenthesized types or static expressions, unquotes, and `typeof`).
+Type expressions follow a strict six-level precedence hierarchy from lowest to highest: refinement (`|>`), union (`|`), prefix (`?`, array `[...]`), range (`..`, `..=`), postfix projection (`.`, `::_`), and atomic types (`PrimitiveType`, paths, value literals, records, maps, callables, parenthesized types or static expressions, and unquotes).
 
 ```ebnf
 PrimitiveType         ::= "bool" | "int" | "f64" | "str" | "bytes" | "never"
@@ -537,7 +537,6 @@ TypeAtom              ::= PrimitiveType
                         | TypeFnType
                         | ParenTypeOrStaticExpr
                         | "<" Expression ">"
-                        | "typeof" UnaryExpr
 ValueLiteralType      ::= [ "-" ] IntLiteral
                         | StringLiteral | RawStringLiteral | ByteStringLiteral
                         | "true" | "false"
@@ -855,7 +854,7 @@ assert(demo_dependent(443, ["k": 10], "k") == 485)
 -- fn bad_mut_inv(mut xs: [3]int) -> () { let ^mut ys: []int = xs; Array::push(mut ys, 4) } -- Error [E0306]: mutable slot is invariant
 ```
 
-1. **Inline Refinement Types (`A |> P`, `A |> (expr)`)**: Refines any well-formed type `A` by a `bool`-returning `type` function `P` or parenthesized static boolean expression `(expr)` (`Ref(Erase(A), v. pred_A(v) && P(v))`). Also applies to static type kinds (`Type |> Meta::RecordTarget`).
+1. **Inline Refinement Types & Type-Level Pipelines (`A |> P`, `A |> F`, `A |> (expr)`)**: `|>` threads a type left-to-right just like value pipelines. When the RHS is a type-returning `type` function `F` (or `F<Args...>`), `A |> F` applies `F<A>` (and `A |> F<Args...>` applies `F<A, Args...>`, chaining as `T |> Meta::Readonly |> Wrap`). When the RHS is a `bool`-returning `type` function `P` or parenthesized static boolean expression `(expr)`, it refines `A` (`Ref(Erase(A), v. pred_A(v) && P(v))`; also applies to static type kinds `Type |> Meta::RecordTarget`). Applying a type transformer after a value refinement requires grouping parentheses (`(int |> NonZero) |> Wrap`).
 2. **Range Types (`a..b`, `a..=b`, `a..`, `..b`, `..=b`)**: First-class integer and finite `f64` interval types (`0..n`, `0.0..=1.0`; `std/core` exports `Nat = 0..` and `Positive = 1..`, and `f64` range types imply `Finite`). Bare `..` fails `E0120`; `..` does not scan across a newline for an upper bound; `..=` requires an upper bound; `meta let` constants are valid range bounds. Symbolic empty ranges (e.g., `lo..hi` on a branch where `lo == hi`) are well-formed and do not subtype unrelated base types (`5..2 <: int`, `5..2 </: str`). A function whose entry assumptions are globally `unsat` fails `E0311`; containers over empty element types (`[](5..2)`, `?(5..2)`) remain satisfiable (implying `Len == 0` / `None`).
 3. **Sized and Range-Length Array Types (`[n]T`, `[mut; n]T`, `[1..]T`, `[..=n]T`, `[Nat]T`)**: `[e]T` requires `e >= 0` (`E0815` negative constant, `E0323` unproved); `[lo..hi]T` requires `lo >= 0`; `[..hi]T` implies lower bound `0` with `hi >= 0`. `[n]T` allows length-preserving `mut`/`^mut`/`ref` writes (`xs[i] = v`, `Array::swap`) and rejects resizing (`Array::push`/`pop`); exclusive `mut []T` supports flow-sensitive strong length updates and exiting-scope `new` promotion into `new [n]T`.
 4. **Homogeneous Value Literal Types, Literal Unions, and Singletons**: Value literal types (`42`, `-1`, `"GET"`, `bytes"OK"`, `true`) and homogeneous value literal unions (`"GET" | "POST"`, `200 | 404`) are restricted to `int`, `bool`, `str`, and `bytes` (`f64` literals and heterogeneous unions fail `E0318`). Homogeneous literal unions are zero-overhead runtime types that participate in `match` exhaustiveness. Synthesis widens literals (`let x = 1` synthesizes `int` while DBM retains `x == 1`); bidirectional checking narrows directly to expected literal/range/sized types. Any erased `int`/`bool`/`str`/`bytes` expression `e` in type position denotes the singleton type `Ref(B, v. v == e)`; singleton `bool` return types (`-> In<k, m>`, `-> (1 <= n && n <= 65535)`) automatically inject `pred` in the `true` branch and `!pred` in the `false` branch at call sites.
@@ -1120,7 +1119,7 @@ type Checked<n: int |> WrongCheck> = int
 - **Closed type sets (`T: int | f64`, `T: Orderable`, `To: NextState<From>`)**: Closed type sets may be written inline (`int | f64`), named via top-level type alias (`type Orderable = int | f64 | str | bytes`), or computed by a Type Function returning `<A | B>` or empty `<never>`. Every member is checked at definition time (`E0301`), each instantiation selects one concrete member (`E0306`; empty `<never>` domains admit no instantiation), and `meta match <T>` over all members is exhaustive (redundant `_` triggers the `unreachable_match_arm` lint). Heterogeneous closed type sets are valid strictly as generic domain bounds, quoted compile-time type values (`<A | B>`), top-level aliases, and `meta match` patterns; using them in runtime storage, parameter, return, or compound-type positions fails `E0318` (homogeneous value literal unions such as `"GET" | "POST"` are first-class runtime types).
 - **Static type checks (`T |> Check<Args>`)**: Passes `T` first; holds iff `Check<T, Args>` returns `true` or preserves `T` ($T \not\equiv \text{never} \wedge \text{Check}\langle T, \text{Args} \rangle \equiv T$) (`E0301`, `E0306`).
 - **Static value checks (`cap: int |> NonZero`, `cap |> Positive |> MinCap<1>`)**: Runs after kind checking and substitution; accepts `true`, rejects `false` (`E0323`), and fails `E0306` on any non-`bool` result. `Meta::KeyOf<T>` (`val |> Meta::KeyOf<T>` $\equiv$ `Meta::KeyOf<val, T>`) validates field keys of `T`.
-- **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; write `typeof e`). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
+- **Strict parameter kinds (`E0306`, `E0323`, `E0814`, `E0340`, `E0344`)**: Ordinary values and type values cannot supply type parameters (`E0306`; pass explicit types or infer them via generic type parameters). Type syntax adapts one-way to a declared `Type<T>` static value parameter. `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace; generic arguments for `Slot`/`Access` parameters accept both enum constructors and keyword shorthands (`let`/`var`, `mut`/`^mut`/`ref`).
 
 ```ebnf
 GenericParams         ::= "<" GenericParamDecl { "," GenericParamDecl } [ "," ] ">"
@@ -1294,8 +1293,6 @@ assert(read_id(.{ id: 1, name: "a" }) + read_id(.{ id: 2, ok: true }) == 3)
   - **Strict layer isolation (`E0810`, `E0814`, `E0817`)**: Static-layer code never calls runtime `fn` (`E0810`); runtime code never calls erased `type` functions directly (`E0810`) and bridges into the static layer only via return types (`-> n`, `-> In<k, m>`) and `where ->` postconditions. Inside symbolic `type` functions, calls to `meta fn` require compile-time constant arguments (`E0814`), recursion cycles (`E0313`) and `panic`/`assert` (`E0810`) are prohibited, and erased `0`-quantity indices cannot appear in runtime expressions or runtime refinement patterns (`E0817`).
   - Runtime values and storage cannot hold `Type<T>` values (`E0816`). `meta fn` returns, `meta let` constants, and `meta(...)` attributes must be type-value-free (`E0812` / `E0816`), callable-free (`E0816`), erased-symbol-free (`E0816`), and must-consume-resource-free (`E0816`) deeply immutable values (`E0813` on `@Eff` / `&State` on `meta fn`). `ctl` declarations, `ctl` operations, `ctl` handlers, and `Ctl::unwind` are prohibited in `TypeEval` and `MetaValue` (`E0810`).
   - Runtime code enters compile-time evaluation (Exit A) explicitly via `meta expr` / `meta { ... }` (`E0810` on unprefixed runtime calls to `meta fn` or nested `meta` inside static layers; `E0814` on outer runtime locals or non-static arguments). A `meta` expression evaluates at compile time to a deeply immutable snapshot with `new` stripped (`E0520` on `let mut`; use `clone(...)` for a mutable copy), forbids escaping `Type<T>`, callables, must-consume resources, or live-mode containers (`E0816`), and acts as a control-transfer barrier (`E0707`). First-class runtime references to a `meta fn` fail `E0810`.
-  - `typeof expr` checks `expr` in an isolated shadow scope without evaluating it or running compile-time `meta fn` evaluation (carrying the baseline schema without `new` or source authority).
-    - Internal `E0549` and statement `E0720` apply (root `Result` is exempt from `E0720`); outward `@Eff`, `&State`, `E0527` uses, and caller `E0549` endings are empty.
 
 ```ril
 meta fn build_lookup(scale: int) -> []int {
@@ -1310,9 +1307,7 @@ fn sample(i: int) -> new ?int {
     -- let fn_ref = build_lookup           -- Error [E0810]: 'meta fn' is not a runtime function value
     table?[i]
 }
-type SampleOut = typeof(sample(0))     -- ?int (unevaluated)
--- fn ghost(mut xs: []int) -> int { let _: typeof({ Array::push(mut xs, 1); 0 }) = 0; len(ref xs) } -- Error [E0527]
-assert(sample(1) == Some(20) && <SampleOut> == <?int>)
+assert(sample(1) == Some(20))
 ```
 
 ### Semantic Interfaces and Diagnostic Boundaries
@@ -1333,7 +1328,7 @@ a.v = 9
 assert(len(out.first) == 0 && out.second.v == 2 && a.v == 9)
 ```
 
-- **Module interface (`K-IFACE`)**: Exports erased base `shape` signatures separately from normalized refinement/contract predicates (allowing contravariant plain/`ref` parameter and entry-`where` weakening, invariant `mut`/`^mut` parameter and `^mut` return matching, covariant return and exit-`where ->` tightening, bidirectional public `type` alias/invariant/predicate equivalence, and monotonic `@diverge` tightening under `E0552`), labels and defaults, `via` joint mode summaries, effect op kinds (`fn` vs. `ctl`), `no_ctl` constraints on open `@` callbacks invoked inside `defer` or `fn` handler arms, and value-vs-`SharedObject` / must-consume status across `opaque` boundaries (changing `pub opaque` between value and shared-object, or between ordinary and must-consume, fails `E0552`).
+- **Module interface (`K-IFACE`)**: Exports erased base `shape` signatures separately from normalized refinement/contract predicates (allowing contravariant plain/`ref` parameter and entry-`where` weakening, invariant `mut`/`^mut` parameter and `^mut` return matching, covariant return and exit-`where ->` tightening, bidirectional public `type` alias/invariant/predicate equivalence, and monotonic `@diverge` tightening under `E0552`), labels and defaults, `via` joint mode summaries, effect op kinds (`fn` vs. `ctl`), `no_ctl` constraints on open `@` callbacks invoked inside `defer` or `fn` handler arms, and value-vs-`SharedObject` / must-consume status across `opaque` boundaries (changing `pub opaque` between value and shared-object, or between ordinary and must-consume, fails `E0552`). `.rili` interfaces separate three fingerprints—`abi_hash` (runtime/type ABI excluding `meta fn` bodies), `eval_hash` plus per-item `eval_items` (transitive static evaluation closures), and `codegen_abi_hash` (native layout/calling convention)—and carry a content-addressed `blobs` table for `pub` declarative resources with source paths stripped to `"blob:<sha256>"`.
 - **Path-level contracts**: Return and storage metadata maps `new`/existing subgraphs, concrete effects/state of open `@`/`&`/`@&` callables, and callable snapshot contracts to nested member/element paths and branch alternatives across generics, storage, and module boundaries.
 - **Freeze-requirement tracking**: Freezing a `new` (or `via`-instantiated `new`) input records which call-entry subgraphs must be freezable; an edge definitely replaced before the freeze drops that entry requirement and checks the replacement at the freeze point.
 - **Callback propagation**: Passing or returning callables preserves their argument provenance and snapshot contracts across module boundaries and indirect calls, checked even when results are discarded.
@@ -1370,7 +1365,7 @@ ModePreservingBinding ::= "let" "via" UnmodifiedPattern [ ":" TypeExpression ] "
 #### Reachable Authority Use
 
 Every declared mutable slot, writable binding, shared-authority marker, and mutable parameter must have a statically reachable use after literal dead-branch pruning (`E0527: UnusedAuthorityError`).
-- Code after `never` transfers, literal `if false`, `typeof(...)`, and circular recursive self-forwarding do not count; `meta let` platform branches remain checked.
+- Code after `never` transfers, literal `if false`, and circular recursive self-forwarding do not count; `meta let` platform branches remain checked.
 
 | Declared authority | Required reachable use (`E0527` when absent) |
 | :--- | :--- |
@@ -1577,7 +1572,8 @@ DeferStatement ::= "defer" ( Block | Expression )
 ### Declaration Metadata Attributes
 
 Compile-time `meta(expr1, expr2)` attributes attach deeply immutable constant values (`E0814` on non-static expressions; `E0812`/`E0816` on type values or callables).
-- Permitted on nominal wrapper/marker types, `opaque type`, sum, `sub`, nominal/opaque root record fields, variants, effects, and functions (`E0708` on transparent aliases, structural record fields, `use` imports, `defer` statements, or local `let`/`var`).
+- Permitted on nominal wrapper/marker types, `opaque type`, sum, `sub`, nominal/opaque root record fields, variants, effects, effect operations, and functions (`E0708` on transparent aliases, structural record fields, `use` imports, `defer` statements, or local `let`/`var`).
+- **Typed attribute constraints (`Meta::AttrSpec`)**: Annotating an attribute type declaration with `meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::...], unique: true }))` (`Meta::AttrTarget` variants: `TypeDecl`, `Field`, `Variant`, `Fn`, `Effect`, `EffectOp`, `Sub`) validates allowed attachment targets and uniqueness at every declaration site (`E0708`).
 
 ```ril
 pub type Route(str)
@@ -3168,12 +3164,13 @@ assert(describe(7) == "int:7" && describe(true) == "true")
 | Evaluation context | Permitted calls (`E0810` otherwise) |
 | :--- | :--- |
 | `TypeEval` (Exit B: erased `type` functions, refinements, contracts) | `type` functions, `std/core` erased built-ins (`Len`, `Pre`, `In`), `meta fn` (with compile-time constant arguments in symbolic mode, `E0814`), confined closures, `Meta::*` introspection, and dual-phase core ops in ground mode (runtime `fn` prohibited, `E0810`) |
-| `MetaValue` (Exit A: `meta fn`, `meta let`, `meta(...)`) | `meta fn`, confined closures, `Meta::*` introspection, and dual-phase core operations (`len`, `clone`, `derive`, `assert`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
-| `RunTime` (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters `MetaValue` (Exit A) explicitly via `meta expr` / `meta if` / `meta match` (yielding immutable snapshots); cannot call erased `type` functions directly (`E0810`) and bridges to Exit B solely via return types and `where ->` postconditions |
+| `MetaValue` (Exit A: `meta fn`, `meta let`, `meta(...)`) | `meta fn`, pure static `type` functions (for compile-time constants/predicates; returning `Type<T>` remains forbidden, `E0812`), confined closures, `Meta::*` introspection, and dual-phase core operations (`len`, `clone`, `derive`, `assert`, `panic`, `String::repr`, plus pure `Array`/`Map`/`Set`/`String`/`Bytes`/`Numeric`) |
+| `RunTime` (`fn`, closures) | Ordinary `fn`, closures, and runtime/dual-phase built-ins. Enters `MetaValue` (Exit A) explicitly via `meta expr` / `meta(deps...) { ... }` / `meta if` / `meta match` (yielding immutable snapshots); cannot call erased `type` functions directly (`E0810`) and bridges to Exit B solely via return types and `where ->` postconditions |
 
-- **Explicit runtime-only `meta` expressions, `meta if`, and `meta match` (`E0810`, `E0814`, `E0816`)**:
-  - `meta expr` / `meta { ... }`, `meta if`, and `meta match` are permitted **only** inside runtime functions and closures (`E0810` inside `meta fn`, `meta let`, `meta(...)`, `meta` expressions, or type functions, where code already executes at compile time). Calling a `meta fn` directly in runtime code outside a `meta` context fails `E0810`.
-  - Tight `meta(...)` is reserved for declaration metadata attributes; parenthesized `meta` expressions require whitespace (`meta (a + b)`, `E0120` on tight `meta(...)` in expression position).
+- **Explicit runtime-only `meta` expressions, stage-capture blocks, `meta if`, and `meta match` (`E0810`, `E0814`, `E0816`)**:
+  - `meta expr` / `meta { ... }` / `meta(deps...) { ... }`, `meta if`, and `meta match` are permitted **only** inside runtime functions and closures (`E0810` inside `meta fn`, `meta let`, `meta(...)`, `meta` expressions, or type functions, where code already executes at compile time). Calling a `meta fn` directly in runtime code outside a `meta` context fails `E0810`.
+  - `meta(deps...) { ... }` explicitly lists the outer generic type or `meta` parameters captured into a staged compile-time block; referencing any unlisted outer generic/`meta` parameter inside the block fails `E0814`. Tight `meta(...)` without a trailing `{ ... }` block is reserved for declaration metadata attributes; parenthesized `meta` expressions require whitespace (`meta (a + b)`, `E0120` on tight `meta(...)` in expression position).
+  - Constant-argument `meta fn` calls fold automatically inside type bounds, refinements, and static proofs.
   - The operand of `meta expr`, the condition of `meta if`, and the scrutinee (plus arm guards) of `meta match` must be compile-time known (`E0814` on outer runtime locals or non-static values, `E0810` on runtime calls).
   - When statically concrete (e.g., over `Platform::OS` or a `meta let` constant), only the selected branch is type-, access-, and codegen-checked; untaken branches are skipped.
   - Plain `if` / `match` in runtime code execute at runtime (`match` on `Type<T>` in runtime code fails `E0816`; write `meta match <T>`).
@@ -3259,18 +3256,29 @@ meta let _ = assert(len(Meta::field_attrs(<Args>, "query", <Doc>)) == 1)
   - `Meta::Slot` (`Let`, `Var`) and `Meta::Access` (`Immut`, `Ref`, `Mut`, `SharedMut`) live in the `Meta` namespace (not re-exported top-level in the prelude). `Meta::Field` is the record alias `.{ key: str, slot: Slot, access: Access, has_default: bool }`.
   - Three irreducible scope-invariant compile-time predicates query intrinsic compiler properties: `Meta::is_opaque(<T>)`, `Meta::is_opaque_shared_object(<T>)` (constrained by `Meta::OpaqueTarget`), and `Meta::is_linear(<T>)` (all returning `bool`).
   - `Meta::is_hidden(<T>)`, `Meta::is_shared_object(<T>)`, and `Meta::type_kind(<T>) -> Meta::TypeKind` (14 variants: `Primitive`, `Unit`, `Never`, `Record`, `Tuple`, `Array`, `Map`, `Sum`, `Nominal`, `Opaque`, `Fn`, `Ctl`, `Derived`, `Meta`) are 100% pure-Ril self-hosted over those 3 primitives and structural type patterns.
-  - Record, tuple, and sum introspection are strictly separated and target-constrained by pure-Ril checks (`Meta::RecordTarget`, `Meta::NominalRecordTarget`, `Meta::TupleTarget`, `Meta::SumTarget`, `Meta::DeclaredTarget`, `Meta::VariantOf`):
+  - Record, tuple, and sum introspection are strictly separated and target-constrained by pure-Ril checks (`Meta::RecordTarget`, `Meta::NominalRecordTarget`, `Meta::TupleTarget`, `Meta::NonEmptyTupleTarget`, `Meta::SumTarget`, `Meta::DeclaredTarget`, `Meta::VariantOf`):
     - `Meta::field_keys<T |> Meta::RecordTarget>(<T>) -> []str` returns field keys in UTF-8 byte order without allocating `Field` records; `Meta::fields<T |> Meta::RecordTarget>(<T>) -> []Meta::Field` returns full field descriptors.
     - `Meta::tuple_len<T |> Meta::TupleTarget>(<T>) -> int` returns tuple arity (`0` for `()`).
-    - `Meta::sum_tags<T |> Meta::SumTarget>(<T>) -> []str` lists deduplicated variant names in UTF-8 byte order (`E0301` non-sum; `E0308` hidden opaque sum).
-- **Mapped records (`.{ [ModeModifier] [expr as pat]: Type }`)**: Supports `[keys as k]` (iterating `str` keys) or `[fields as f]` (iterating `Meta::Field` descriptors with `f.slot f.access`, `f.access`, `var f.access`, or fixed modifiers; `E0341` on invalid element/key types). Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`).
-- **Metadata & defaults (`Meta`)**: `Meta::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Meta::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Meta::sum_attrs<T |> SumTarget, A>(<T>, variant |> VariantOf<T>, <A>)`, self-hosted `Meta::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Meta::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
+    - `Meta::sum_tags<T |> Meta::SumTarget>(<T>) -> []str` lists deduplicated case tags in UTF-8 byte order; `Meta::sum_cases<T |> Meta::SumTarget>(<T>) -> []Meta::SumCase` returns `.{ tag: str, arity: int }` descriptors (`E0301` non-sum; `E0308` hidden opaque sum).
+- **Mapped records & tuples (types and values)**:
+  - Record types (`.{ [ModeModifier] [expr as pat]: Type }`) and value-level mapped record literals (`.{ [expr as pat]: expr }` / `Alias.{ [expr as pat]: expr }`) iterate static `[]str` or `[]Meta::Field` collections. Keys must be valid non-keyword `FieldLabel`s (`E0815`) without duplicates (`E0210`; `E0341` on invalid element/key types).
+  - Mapped tuple types (`([expr as pat]: Type)`) and values (`([expr as pat]: expr)`) iterate static collections to synthesize nonempty tuples (`E0312` on single-element tuples; empty comprehension yields `()`).
+- **Generic inverse nominal wrapping, dynamic member reflection & exhaustive sum dispatch (`T::(raw)`, `::[expr]`, `Meta::dispatch`)**:
+  - Inside a `meta match <T>` arm matching `<_::(let Inner)>`, `T::(raw)` constructs the generic nominal wrapper from an `Inner` value (enforcing `E0308` on hidden `opaque` types and `E0323` on unverified nominal invariants per concrete instantiation).
+  - `S::[tag](args)` constructs a sum case dynamically from a compile-time `str` tag (`E0301` non-sum, `E0336` unknown case).
+  - `Meta::dispatch(value, \meta c, payload -> ...)` (or `value |> Meta::dispatch \meta c, payload -> ...`) is a dual-phase exhaustive sum dispatcher requiring an inline closure handler (`E0301` non-sum or non-inline handler, `E0308` sealed `opaque` sum, `E0406` access-mode modifier): each case of `T` is specialized statically with `c: Meta::SumCase` and `payload: T.(c.tag)` (`()` for unit cases, single type `A` for 1-ary, tuple `(A, B, ...)` for multi-ary), supports mutually-exclusive outer `mut` captures, `return` from the dispatch result, and linear sum consumption (`E0625`).
+  - `Namespace::[name]` / `Namespace::[name](args)` resolves a member statically on a `sub` or module namespace by compile-time `str` name (`E0201` private, `E0202` missing).
+- **Metadata, defaults & declaration reflection (`Meta`)**: `Meta::type_attrs<T |> DeclaredTarget, A>(<T>, <A>)`, `Meta::field_attrs<T |> NominalRecordTarget, A>(<T>, key, <A>)`, `Meta::sum_attrs<T |> SumTarget, A>(<T>, variant |> VariantOf<T>, <A>)`, `Meta::fn_attrs(fn_ref, <A>)`, `Meta::eff_ops(Eff)`, `Meta::eff_op_attrs(Eff, op_name, <A>)`, `Meta::sub_fn_names(Sub)`, `Meta::sub_fn_attrs(Sub, fn_name, <A>)`, self-hosted `Meta::has_default<T |> NominalRecordTarget>(<T>, key)`, and `Meta::default_value<T |> NominalRecordTarget>(<T>, key) -> ?T.(key)`.
 
 ```ebnf
 MappedRecordType          ::= ".{" [ ModeModifier ] MappedComprehensionClause ":" TypeExpression "}"
+MappedRecordExpr          ::= [ QualifiedName ] ".{" [ ModeModifier ] MappedComprehensionClause ":" Expression "}"
+MappedTupleType           ::= "(" MappedComprehensionClause ":" TypeExpression ")"
+MappedTupleExpr           ::= "(" MappedComprehensionClause ":" Expression ")"
 MappedComprehensionClause ::= "[" Expression "as" Pattern "]"
 ModeModifier              ::= RecordFieldMode | MappedModeExpr [ MappedModeExpr ] | "var" MappedModeExpr | MappedModeExpr ( "mut" | "^mut" | "ref" )
 MappedModeExpr            ::= QualifiedName { "." FieldLabel | "::_" }
+DynamicMemberExpr         ::= QualifiedName "::" "[" Expression "]" [ "(" [ ArgumentList ] ")" ]
 ```
 
 ### Structural Type Pattern Matching
@@ -3423,10 +3431,15 @@ use pkg/math/circle::(PI, area, UnitCircle as Uc)
 - **Default Module Binding (`E0102`, `E0203`)**: Unaliased `use pkg/http_server` binds `HttpServer` (`to_pascal_case("http_server")`), rejecting invalid acronym casings (`a_b` -> `AB`) and digit-leading segments (`sha_256`; write `sha256.ril` -> `Sha256`) with `E0102`, and rejecting `super.ril` with `E0203`.
 - **Visibility Hierarchy & Local Imports (`E0201`)**: `private(scope) < pkg < pub`. Reachability along an inline `sub` path is capped by every enclosing `sub`, and `pub use` cannot widen target visibility (including `pub use PrivateSum::Variant`, `E0201`). Private `use` declarations may also appear inside function/expression blocks to import sum variants or items into the local block scope (e.g., `use Shape::(Circle, Rect)` or `use Shape::Circle as C`).
 - **Interface Consistency (`E0910`)**: Every type, non-opaque field/variant, `TypeFunctionExpr` body, parameter/field default, and unhandled `@Eff` in a declaration must be accessible from every scope that can reach that declaration (`pub opaque` internal representations remain private; `pub opaque(pkg)` internal representations must be at least `pkg`-accessible).
+- **Declarative Resource Embedding (`[pub | pkg] use "path.ext" as NAME: str | bytes`)**: Embeds a static asset file at module or `sub` scope as a compile-time and runtime constant (`E0120` inside blocks; `NAME` uses `ScreamingSnakeCase`).
+  - Default expression type is `str` or `bytes` (not a singleton literal type), with exact `Len<NAME>` automatically seeded into the static proof solver; `: str` validates UTF-8 (`E0815`) and normalizes `\r\n` to `\n`, while `: bytes` preserves raw bytes verbatim.
+  - **Security & quotas (`E0208`)**: Paths must be relative, slash-separated, symlink-safe, case-matched, and inside the package's `[resources] roots` allowlist (default `["assets"]`; `ril.toml`, `.git`, `.env*`, `*.ril`, `*.rili`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519` are unconditionally denied). Per-file limit is 4 MiB and per-package total is 32 MiB.
+  - **Privacy & `.rili` isolation (`E0201`)**: Non-`pub` embedded resources cannot be referenced inside the transitive evaluation closure of any `pub` `meta fn`, `pub meta let`, or non-opaque `pub type` (`E0201`). `.rili` interfaces emit only `pub` resources into a content-addressed `blobs` table and rewrite their declarations to pathless `"blob:<sha256>"` URIs. Runtime payloads deduplicate by SHA-256 into read-only static `rodata` with zero-copy access.
 
 ```ebnf
 UseDecl     ::= [ Visibility ] "use" FilePath [ "as" PascalCase ]
               | [ Visibility ] "use" ModulePath "::" ( "(" ImportList ")" | "*" | ImportItem )
+              | [ Visibility ] "use" StringLiteral "as" ScreamingSnakeCase ":" ( "str" | "bytes" )
 PackageRoot ::= "pkg" | "std" | SnakeCase
 FilePath    ::= PackageRoot "/" SnakeCase { "/" SnakeCase }
 ModulePath  ::= FilePath { "::" PascalCase }
@@ -3460,7 +3473,7 @@ fn main() @io -> new !<(), str> {
 The implicit prelude encloses every compilation unit and inline `sub`:
 - **Types & effects**: Primitive types, range aliases `Nat` (`0..`) and `Positive` (`1..`), the closed type set `Orderable` (`int | f64 | str | bytes`), `Option<T>` (`?T`; exports `Some`, `None`), `Result<T, E>` (`!<T, E>`; exports `Ok`, `Err`), `Ordering` (`Ordering::Less`, `Ordering::Equal`, `Ordering::Greater`), `Set<T>`, `Derived<T>`, and `@io`.
 - **Static checks & erased `std/core` type functions**: `LenTarget`, `KeyType`, `InElem`, the two public and one package-internal irreducible erased built-in type functions (`Len`, `Pre`, `pkg KeyIn`), the self-hosted statically polymorphic `In` (`type(T) -> bool`, ranges, maps, `Set<T>`, `Derived<T>`) and higher-order predicate combinators (`Not`, `And`, `Or`, `IffIn`), standard self-hosted erased predicate aliases (`NonZero`, `AtLeast`, `AtMost`, `Between`, `NonEmpty`, `LenEq`, `SameLen`, `InBounds`, `WithinLen`, `NonNaN`, `Finite`, `NonZeroF`, `PositiveF`, `NonNegF`, `BetweenF`, `UnitInterval`, `AtLeastLen`, `TrueAtLeastLen`), and `Meta::*` checks (`Meta::SharedObject`, `Meta::InTarget`, `Meta::KeyOf`).
-- **Core modules**: `Ctl` (`Ctl::unwind`, exported via `pub sub Ctl` in `std/core`), `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::contains`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::try_each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`; $O(1)$ membership uses `in(k, m)`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`; $O(1)$ membership uses `in(x, s)`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `SumTarget`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `KeyType`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `type_attrs`, `field_attrs`, `sum_attrs`, `has_default`, `default_value`).
+- **Core modules**: `Ctl` (`Ctl::unwind`, exported via `pub sub Ctl` in `std/core`), `Range` (`Range::each`, `Range::each_inclusive`, `Range::fold`), `Array` (including boundary accessors `Array::first`, `Array::last`, proved mutators/extractors `Array::swap`, `Array::insert`, `Array::remove`, `Array::reverse`, `Array::sort`, `Array::sort_by`, `Array::contains`, `Array::index_of`, `Array::binary_search_by`, `Array::repeat`, `Array::concat`, `Array::extend`, `Array::each`, `Array::try_each`, `Array::each_indexed`, `Array::build`, `Array::map`, `Array::flat_map`, `Array::filter_map`, `Array::zip`, and destructive extractors `Array::pop`, `Array::pop_front` returning `new ?T`), `Map` (including destructive extractors `Map::replace`, `Map::remove` returning `new ?V`, `Map::pop_entry` returning `new ?(K, V)`, linear-safe `Map::keys`, plus `Map::values`, `Map::entries`, `Map::each`, `Map::from_entries`, `Map::map_values`, `Map::filter`, `Map::merge`; $O(1)$ membership uses `in(k, m)`), `Set` (including set algebra `Set::union`, `Set::intersection`, `Set::difference`, `Set::symmetric_difference`, `Set::is_subset`, `Set::is_disjoint`; $O(1)$ membership uses `in(x, s)`), `String`, `Bytes`, `Numeric`, `Math`, `Options`, `Results`, and `Meta` (providing `compile_error`, `Access`, `Slot`, `Field`, `SumCase`, `AttrTarget`, `AttrSpec`, `TypeKind`, `OpaqueTarget`, `DeclaredTarget`, `RecordTarget`, `NominalRecordTarget`, `TupleTarget`, `NonEmptyTupleTarget`, `SumTarget`, `Readonly`, `FieldKey`, `VariantOf`, `KeyOf`, `SharedObject`, `KeyType`, `InTarget`, `is_opaque`, `is_opaque_shared_object`, `is_linear`, `is_hidden`, `is_shared_object`, `type_name`, `type_kind`, `field_keys`, `fields`, `tuple_len`, `sum_tags`, `sum_cases`, `dispatch`, `type_attrs`, `field_attrs`, `sum_attrs`, `fn_attrs`, `eff_ops`, `eff_op_attrs`, `sub_fn_names`, `sub_fn_attrs`, `has_default`, `default_value`).
 - **Explicit standard imports**: `use std/panic`, `use std/io` (`@Io::Ops`, `Io::with_host`, `Io::with_capture`), `use std/fs` (`@Fs::Read`, `@Fs::Write`, `@Fs::Ops`, `Fs::with_host`, `Fs::with_read_host`, `Fs::with_memory`), `use std/env` (`@Env::Ops`, `Env::with_host`, `Env::with_fake`), `use std/time` (`@Time::Clock`, `@Time::Sleep`, `@Time::Ops`, `Time::with_host`, `Time::with_fake_clock`, `Time::with_fake_sleep`), `use std/process` (`@Process::Ops`, `Process::with_host`, `Process::with_fake`, `Process::exit`), `use std/os` (`@Os::Ops`, `Os::with_host`), and `use std/platform`.
 
 #### Built-in Foundational Operations
@@ -3479,7 +3492,9 @@ The implicit prelude encloses every compilation unit and inline `sub`:
 | `Meta::is_opaque` / `is_opaque_shared_object` / `is_linear` | `pub meta fn is_*<T>(target: Type<T>) -> bool` | Static only: 3 irreducible scope-invariant `bool` predicates (`is_opaque_shared_object` constrained by `Meta::OpaqueTarget`); `is_hidden` and `is_shared_object` are pure-Ril self-hosted |
 | `Meta::field_keys` / `fields` | `pub meta fn field_keys<T \|> Meta::RecordTarget>(target: Type<T>) -> []str`<br>`pub meta fn fields<T \|> Meta::RecordTarget>(target: Type<T>) -> []Meta::Field` | Static only (`field_keys` self-hosted over `fields`): field key array (`[]str`) or `Field` descriptors (`key`, `slot`, `access`, `has_default`) of accessible record `T` (`E0358` non-record, `E0308` hidden opaque) |
 | `Meta::tuple_len` | `pub meta fn tuple_len<T \|> Meta::TupleTarget>(target: Type<T>) -> int` | Static only: tuple element count (`0` for `()`; `E0358` non-tuple, `E0308` hidden opaque) |
-| `Meta::sum_tags` | `pub meta fn sum_tags<T \|> Meta::SumTarget>(target: Type<T>) -> []str` | Static only: variant tags of accessible sum `T` (`E0301` non-sum, `E0308` hidden opaque) |
+| `Meta::sum_tags` / `sum_cases` | `pub meta fn sum_tags<T \|> Meta::SumTarget>(target: Type<T>) -> []str`<br>`pub meta fn sum_cases<T \|> Meta::SumTarget>(target: Type<T>) -> []Meta::SumCase` | Static only: case tags (`[]str`) or `SumCase` descriptors (`tag`, `arity`) of accessible sum `T` (`E0301` non-sum, `E0308` hidden opaque) |
+| `Meta::dispatch` | `pub fn dispatch<T \|> Meta::SumTarget, H, R>(value: T, handler: H) -> R` | Dual-phase: exhaustive static sum dispatch with inline `\meta c, payload -> ...` handler (`c: Meta::SumCase`, `payload: T.(c.tag)`; `E0301` non-sum/non-inline, `E0308` hidden opaque, `E0406` mode modifier) |
+| `Meta::fn_attrs` / `eff_ops` / `eff_op_attrs` / `sub_fn_names` / `sub_fn_attrs` | `pub meta fn fn_attrs<A>(target, attr: Type<A>) -> []A`<br>`pub meta fn eff_ops(eff_ref) -> []str`<br>`pub meta fn eff_op_attrs<A>(eff_ref, op: str, attr: Type<A>) -> []A`<br>`pub meta fn sub_fn_names(sub_ref) -> []str`<br>`pub meta fn sub_fn_attrs<A>(sub_ref, name: str, attr: Type<A>) -> []A` | Static only: declaration-level attribute and member reflection over functions, effects, and `sub`/module namespaces |
 | `Meta::default_value` | `pub meta fn default_value<T \|> Meta::NominalRecordTarget>(target: Type<T>, meta key: str \|> Meta::KeyOf<T>) -> ?T.(key)` | Static only: evaluates static default value of root field `key` (`Some(val)` / `None`; `E0814` non-static default, `E0816` non-meta value) |
 | `compile_error` | `pub meta fn Meta::compile_error(message: str) -> never` | Static only: emits compile-time diagnostic `E0832` with `message`, anchored at the enclosing type/meta instantiation site |
 | `panic` | `pub fn panic(message: str) -> never` | Dual-phase: LIFO panic unwinding at runtime; `E0831` in static eval |

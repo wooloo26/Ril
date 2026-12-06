@@ -351,6 +351,7 @@ fn walk_stmt(
                 .with_help("prefer explicit `use M::(a, b)` imports");
             }
         }
+        StmtKind::Resource(_) => {}
         StmtKind::Binding {
             pattern,
             ty,
@@ -1149,7 +1150,7 @@ fn walk_expr(
             walk_type(ctx, file_id, ast, src, *target);
             walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
         }
-        Expr::Unary { value, .. } | Expr::Meta(value) => {
+        Expr::Unary { value, .. } | Expr::Meta(value) | Expr::MetaBlock { body: value, .. } => {
             walk_expr(ctx, file_id, ast, tokens, src, *value, nesting);
         }
         Expr::Binary { left, right, .. } => {
@@ -1466,6 +1467,7 @@ fn check_deep_nesting_expr(
         Expr::Unary { value, .. }
         | Expr::Cast { value, .. }
         | Expr::Meta(value)
+        | Expr::MetaBlock { body: value, .. }
         | Expr::Raw(value)
         | Expr::Member { base: value, .. }
         | Expr::Transfer {
@@ -1792,6 +1794,7 @@ fn collect_cognitive(
         Expr::Unary { value, .. }
         | Expr::Cast { value, .. }
         | Expr::Meta(value)
+        | Expr::MetaBlock { body: value, .. }
         | Expr::Raw(value)
         | Expr::Member { base: value, .. }
         | Expr::Transfer {

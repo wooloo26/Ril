@@ -60,7 +60,7 @@ fn read_str(rt: &Runtime, value: Value) -> Result<String, &'static str> {
 
 fn read_bytes(rt: &Runtime, value: Value) -> Result<Vec<u8>, &'static str> {
     match rt.gc.object(value) {
-        Some(Object::Bytes(b)) => Ok(b.clone()),
+        Some(Object::Bytes(b)) => Ok(b.as_ref().to_vec()),
         _ => Err("expected bytes"),
     }
 }
@@ -137,7 +137,7 @@ pub(crate) fn read_stdin_bytes(rt: &mut Runtime) -> Value {
     let mut buf = Vec::new();
     match std::io::stdin().lock().read_to_end(&mut buf) {
         Ok(_) => {
-            let payload = rt.gc.alloc(Object::Bytes(buf));
+            let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(buf)));
             ok(rt, payload)
         }
         Err(e) => err_str(rt, e.to_string()),
@@ -238,7 +238,7 @@ pub(crate) fn fs_read_bytes(rt: &mut Runtime, path: Value) -> Value {
         .and_then(|p| fs::read(p).map_err(|e| e.to_string()));
     match res {
         Ok(data) => {
-            let payload = rt.gc.alloc(Object::Bytes(data));
+            let payload = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(data)));
             ok(rt, payload)
         }
         Err(e) => err_str(rt, e),
@@ -542,9 +542,9 @@ fn alloc_output_tuple(
     };
     rt.gc.pin(sig_v);
     let to_v = Value::boolean(timed_out);
-    let out_v = rt.gc.alloc(Object::Bytes(stdout));
+    let out_v = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(stdout)));
     rt.gc.pin(out_v);
-    let err_v = rt.gc.alloc(Object::Bytes(stderr));
+    let err_v = rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(stderr)));
     rt.gc.pin(err_v);
     let tup = rt
         .gc

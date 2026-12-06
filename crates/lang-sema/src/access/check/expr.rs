@@ -20,14 +20,10 @@ impl Analyzer<'_> {
             StmtKind::Binding {
                 pattern,
                 storage,
-                ty,
                 value,
                 fallback,
                 ..
             } => {
-                if let Some(ty) = ty {
-                    self.shadow_type(ctx, ledger, *ty);
-                }
                 let Some(value_id) = value else {
                     return Datum::default();
                 };
@@ -92,7 +88,7 @@ impl Analyzer<'_> {
                     ctl_boundary: ctx.ctl_boundary,
                 });
                 let pending: Vec<_> = ledger.pending_linear().cloned().collect();
-                if !pending.is_empty() && ctx.reachable && !ctx.shadow {
+                if !pending.is_empty() && ctx.reachable && !ctx.probing_defer {
                     let diag_len = self.diagnostics.len();
                     let rules_len = self.rules.len();
                     let req_len = self.requirements.len();
@@ -103,7 +99,7 @@ impl Analyzer<'_> {
                     let mu_len = self.mode_uses.len();
                     let glc_len = self.generic_linear_calls.len();
                     let mut probe_ctx = ctx.clone();
-                    probe_ctx.shadow = true;
+                    probe_ctx.probing_defer = true;
                     probe_ctx.scope = node.span;
                     probe_ctx.no_ctl = Some(node.span);
                     probe_ctx.defers.clear();
@@ -133,12 +129,11 @@ impl Analyzer<'_> {
                 }
                 self.discard(ledger, &value);
             }
-            StmtKind::Type(decl) => {
-                if let TypeDefinition::Data(ty) = decl.definition {
-                    self.shadow_type(ctx, ledger, ty);
-                }
-            }
-            StmtKind::Effect { .. } | StmtKind::Import(_) | StmtKind::Error => {}
+            StmtKind::Type(_)
+            | StmtKind::Effect { .. }
+            | StmtKind::Import(_)
+            | StmtKind::Resource(_)
+            | StmtKind::Error => {}
         }
         Datum::default()
     }
@@ -190,7 +185,7 @@ impl Analyzer<'_> {
                         value.requires_new = false;
                     }
                     "?" => {
-                        if !ctx.defers.is_empty() && ctx.reachable && !ctx.shadow {
+                        if !ctx.defers.is_empty() && ctx.reachable && !ctx.probing_defer {
                             let mut err_ledger = ledger.clone();
                             err_ledger.consume_datum_linear(&value);
                             let mut err_ctx = ctx.clone();
@@ -274,6 +269,19 @@ impl Analyzer<'_> {
                     record.members.insert(coordinate, value);
                 }
                 record
+            }
+            Expr::MappedRecord {
+                pattern,
+                value: body,
+                ..
+            } => self.eval_mapped_record_access(ctx, ledger, *pattern, *body, span),
+            Expr::MappedTuple {
+                pattern,
+                value: body,
+                ..
+            } => self.eval_mapped_tuple_access(ctx, ledger, *pattern, *body, span),
+            Expr::DynamicMember { args, .. } => {
+                self.eval_dynamic_member_access(ctx, ledger, args.as_deref(), span)
             }
             Expr::Tuple(items) | Expr::Array(items) => {
                 let mut sequence = Datum::source(span, Access::Mut, true);
@@ -856,15 +864,8 @@ impl Analyzer<'_> {
                 }
                 Datum::default()
             }
-            Expr::Meta(inner) => {
-                let mut meta_ctx = Context::new(span);
-                meta_ctx.file = ctx.file;
-                meta_ctx.hir_scope = ctx.hir_scope;
-                meta_ctx.runtime = false;
-                let mut meta_ledger = Ledger::default();
-                let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *inner);
-                self.check_linear(&meta_ledger, &BTreeSet::new());
-                self.snapshot_value(span)
+            Expr::Meta(inner) | Expr::MetaBlock { body: inner, .. } => {
+                self.eval_meta_access(ctx, *inner, span)
             }
             Expr::Quote(_) | Expr::Literal(_) | Expr::Unit | Expr::Accessor(_) | Expr::Hole => {
                 Datum::default()
@@ -879,7 +880,7 @@ impl Analyzer<'_> {
             ledger.record_result(&mut value, span);
         }
         if ctx.reachable
-            && !ctx.shadow
+            && !ctx.probing_defer
             && self.program.is_must_consume(self.ty(span))
             && value
                 .all_linear()
@@ -1556,5 +1557,121 @@ impl Analyzer<'_> {
         }
         ledger.merge(&before, &alternatives);
         output.unwrap_or_default()
+    }
+
+    #[inline(never)]
+    fn eval_mapped_record_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        pattern: lang_syntax::syntax::PatternId,
+        body: ExprId,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut record = Datum::source(span, Access::Mut, true);
+        let mut local_ledger = Box::new(ledger.clone());
+        let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
+        let plain = lang_syntax::syntax::Storage::default();
+        self.bind(
+            ctx,
+            &mut local_ledger,
+            pattern,
+            &plain,
+            Datum::default(),
+            super::BindingSite::ScopedPattern,
+        );
+        let val_span = ast.expr(body).span;
+        let mut datum = self.expr(ctx, &mut local_ledger, body);
+        if self.program.is_must_consume(self.ty(val_span)) {
+            self.consume_linear(ctx, &mut local_ledger, &mut datum);
+        }
+        let access = self.member_schema(span, &Coordinate::Dynamic).0;
+        let datum = self.receive_member(ctx, &local_ledger, datum, access, val_span);
+        record.members.insert(Coordinate::Dynamic, datum);
+        local_ledger.slots.retain(|id, _| prior.contains(id));
+        *ledger = *local_ledger;
+        record
+    }
+
+    #[inline(never)]
+    fn eval_mapped_tuple_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        pattern: lang_syntax::syntax::PatternId,
+        body: ExprId,
+        span: Span,
+    ) -> Datum {
+        if self
+            .program
+            .concrete_mapped
+            .get(&span)
+            .is_some_and(Vec::is_empty)
+        {
+            return Datum::default();
+        }
+        let ast = self.ast(ctx.file);
+        let mut tuple = Datum::source(span, Access::Mut, true);
+        let mut local_ledger = Box::new(ledger.clone());
+        let prior: BTreeSet<_> = local_ledger.slots.keys().copied().collect();
+        let plain = lang_syntax::syntax::Storage::default();
+        self.bind(
+            ctx,
+            &mut local_ledger,
+            pattern,
+            &plain,
+            Datum::default(),
+            super::BindingSite::ScopedPattern,
+        );
+        let val_span = ast.expr(body).span;
+        let mut datum = self.expr(ctx, &mut local_ledger, body);
+        if self.program.is_must_consume(self.ty(val_span)) {
+            self.consume_linear(ctx, &mut local_ledger, &mut datum);
+        }
+        let access = self.member_schema(span, &Coordinate::Dynamic).0;
+        let datum = self.receive_member(ctx, &local_ledger, datum, access, val_span);
+        tuple.members.insert(Coordinate::Dynamic, datum);
+        local_ledger.slots.retain(|id, _| prior.contains(id));
+        *ledger = *local_ledger;
+        tuple
+    }
+
+    #[inline(never)]
+    fn eval_dynamic_member_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        args: Option<&[lang_syntax::syntax::Argument]>,
+        span: Span,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut result = Datum::source(span, Access::Mut, true);
+        if let Some(args) = args {
+            for (i, arg) in args.iter().enumerate() {
+                let arg_span = ast.expr(arg.value).span;
+                let mut datum = self.expr(ctx, ledger, arg.value);
+                if self.program.is_must_consume(self.ty(arg_span)) {
+                    self.consume_linear(ctx, ledger, &mut datum);
+                }
+                let datum = self.receive_member(ctx, ledger, datum, Access::Immutable, arg_span);
+                result
+                    .members
+                    .insert(Coordinate::Index(i.to_string()), datum);
+            }
+        }
+        result
+    }
+
+    #[inline(never)]
+    fn eval_meta_access(&mut self, ctx: &Context, inner: ExprId, span: Span) -> Datum {
+        let mut meta_ctx = Box::new(Context::new(span));
+        meta_ctx.file = ctx.file;
+        meta_ctx.hir_scope = ctx.hir_scope;
+        meta_ctx.runtime = false;
+        let mut meta_ledger = Box::new(Ledger::default());
+        let _ = self.expr(&mut meta_ctx, &mut meta_ledger, inner);
+        self.check_linear(&meta_ledger, &BTreeSet::new());
+        self.snapshot_value(span)
     }
 }

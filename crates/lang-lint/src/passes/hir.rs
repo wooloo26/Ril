@@ -1,6 +1,6 @@
 //! HIR lint pass: full-AST resolution-based unused/dead-code/shadowing/import hygiene checks.
 //!
-//! Uses full HIR `resolutions()` (including `meta if`/`meta match` pruned branches, `typeof(...)`,
+//! Uses full HIR `resolutions()` (including `meta if`/`meta match` pruned branches,
 //! and `|> Proof(...)` guards) so compile-time pruned branches NEVER cause false unused warnings.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -766,7 +766,7 @@ fn walk_stmt(
         StmtKind::Expr(e) => {
             walk_expr(ctx, hir, file_id, ast, src, *e, referenced_defs, outer_live);
         }
-        StmtKind::Import(_) | StmtKind::Error => {}
+        StmtKind::Import(_) | StmtKind::Resource(_) | StmtKind::Error => {}
     }
 }
 
@@ -1489,6 +1489,7 @@ fn walk_expr(
         }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
+        | Expr::MetaBlock { body: value, .. }
         | Expr::Cast { value, .. }
         | Expr::Member { base: value, .. }
         | Expr::Transfer {

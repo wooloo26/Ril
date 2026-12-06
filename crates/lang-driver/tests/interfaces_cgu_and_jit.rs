@@ -118,14 +118,18 @@ fn opaque_type_dual_hash_early_cutoff_and_codegen_invalidation() -> Result<(), S
 }
 
 #[test]
-fn meta_fn_body_edit_invalidates_abi_hash() -> Result<(), String> {
+fn meta_fn_body_edit_invalidates_eval_hash_not_abi_hash() -> Result<(), String> {
     let v1 = lib_package("pub meta fn factor() -> int { 10 }\n");
     let v2 = lib_package("pub meta fn factor() -> int { 20 }\n");
     let i1 = Driver.interface(&v1).map_err(|d| format!("{d:?}"))?;
     let i2 = Driver.interface(&v2).map_err(|d| format!("{d:?}"))?;
-    assert_ne!(
+    assert_eq!(
         i1.abi_hash, i2.abi_hash,
-        "meta fn implementation change must invalidate abi_hash"
+        "meta fn implementation change must preserve abi_hash"
+    );
+    assert_ne!(
+        i1.eval_hash, i2.eval_hash,
+        "meta fn implementation change must invalidate eval_hash"
     );
     Ok(())
 }
@@ -629,6 +633,120 @@ fn main() -> () {
             .any(|d| d.code == Some(lang_source::diag::Code::E0323)),
         "expected E0323 for Not<0..10> violation across .rili, got {:?}",
         bad.result.diagnostics
+    );
+    Ok(())
+}
+
+#[test]
+fn rili_triple_hash_separates_abi_and_eval_and_embeds_pub_resources() -> Result<(), String> {
+    let mut lib_v1 = lib_package(
+        r#"
+pub use "assets/greeting.txt" as GREETING: str
+use "assets/private.txt" as HIDDEN: str
+pub meta fn factor() -> int { 2 }
+pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
+"#,
+    );
+    lib_v1.allow_resources = true;
+    lib_v1.resources.insert(
+        ("pkg".into(), "assets/greeting.txt".into()),
+        b"hello".to_vec().into(),
+    );
+    lib_v1.resources.insert(
+        ("pkg".into(), "assets/private.txt".into()),
+        b"secret".to_vec().into(),
+    );
+
+    let iface_v1 = Driver
+        .interface(&lib_v1)
+        .map_err(|diags| format!("unexpected lib_v1 diagnostics: {diags:?}"))?;
+    assert!(
+        !iface_v1.blobs.is_empty(),
+        "expected pub resource blob in .rili"
+    );
+    assert_eq!(
+        iface_v1.blobs.len(),
+        1,
+        "private resource blob must not be emitted into .rili"
+    );
+    let decl_src = iface_v1
+        .modules
+        .values()
+        .next()
+        .ok_or("missing module source")?;
+    assert!(
+        decl_src.contains("\"blob:"),
+        "expected pathless blob URI in .rili modules, got:\n{decl_src}"
+    );
+    assert!(
+        !decl_src.contains("assets/greeting.txt") && !decl_src.contains("HIDDEN"),
+        "source paths and private resources must be stripped from .rili, got:\n{decl_src}"
+    );
+
+    // Changing only `pub meta fn factor()` body must change `eval_hash` and `eval_items["factor"]`,
+    // while keeping `abi_hash` identical (no false ABI break).
+    let mut lib_v2 = lib_package(
+        r#"
+pub use "assets/greeting.txt" as GREETING: str
+use "assets/private.txt" as HIDDEN: str
+pub meta fn factor() -> int { 3 }
+pub fn runtime_api(x: int) -> int { x + len(HIDDEN) }
+"#,
+    );
+    lib_v2.allow_resources = true;
+    lib_v2.resources.insert(
+        ("pkg".into(), "assets/greeting.txt".into()),
+        b"hello".to_vec().into(),
+    );
+    lib_v2.resources.insert(
+        ("pkg".into(), "assets/private.txt".into()),
+        b"secret".to_vec().into(),
+    );
+
+    let iface_v2 = Driver
+        .interface(&lib_v2)
+        .map_err(|diags| format!("unexpected lib_v2 diagnostics: {diags:?}"))?;
+    assert_eq!(
+        iface_v1.abi_hash, iface_v2.abi_hash,
+        "editing pub meta fn body must not change abi_hash"
+    );
+    assert_ne!(
+        iface_v1.eval_hash, iface_v2.eval_hash,
+        "editing pub meta fn body must change eval_hash"
+    );
+    let factor_v1 = iface_v1
+        .eval_items
+        .iter()
+        .find(|(k, _)| k.ends_with("::factor") || k.as_str() == "factor")
+        .map(|(_, v)| v.as_str());
+    let factor_v2 = iface_v2
+        .eval_items
+        .iter()
+        .find(|(k, _)| k.ends_with("::factor") || k.as_str() == "factor")
+        .map(|(_, v)| v.as_str());
+    assert!(
+        factor_v1.is_some() && factor_v1 != factor_v2,
+        "eval_items must track per-item eval closure digest: v1={factor_v1:?}, v2={factor_v2:?}"
+    );
+
+    // Downstream consumer importing the .rili resolves `Lib::GREETING` purely from the embedded blob table.
+    let bin = iface_v2.encode().map_err(|e| e.to_string())?;
+    let mut consumer = bin_package(
+        r#"
+use dep/lib
+meta let TOTAL_LEN = Lib::factor() + len(Lib::GREETING)
+fn main() -> () {
+    assert(TOTAL_LEN == 8)
+    assert(Lib::GREETING == "hello")
+}
+"#,
+    );
+    consumer.insert("dep/lib.rili".into(), bin);
+    let checked = Driver.check(&consumer, Stage::Access);
+    assert!(
+        checked.result.diagnostics.is_empty(),
+        "expected .rili consumer with blob resource to check cleanly, got {:?}",
+        checked.result.diagnostics
     );
     Ok(())
 }

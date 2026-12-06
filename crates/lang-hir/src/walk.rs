@@ -309,7 +309,11 @@ impl Walk<'_> {
                         self.ty(spread);
                     }
                     for &op in operations {
-                        if let StmtKind::Function(fun) = &self.ast.stmt(op).value.kind {
+                        let op_stmt = self.ast.stmt(op);
+                        for &attr in &op_stmt.value.attrs {
+                            self.expr(attr);
+                        }
+                        if let StmtKind::Function(fun) = &op_stmt.value.kind {
                             self.function(fun);
                         }
                     }
@@ -377,7 +381,7 @@ impl Walk<'_> {
                     self.local_import(import);
                 }
             }
-            StmtKind::Error => {}
+            StmtKind::Resource(_) | StmtKind::Error => {}
         }
         self.exposure = previous;
     }
@@ -845,6 +849,13 @@ impl Walk<'_> {
                     self.expr(argument.value);
                 }
             }
+            Expr::DynamicMember { path, member, args } => {
+                self.path(path);
+                self.expr(*member);
+                for argument in args.iter().flatten() {
+                    self.expr(argument.value);
+                }
+            }
             Expr::Record { name, fields } => {
                 if let Some(name) = name {
                     self.path(name);
@@ -861,6 +872,34 @@ impl Walk<'_> {
                         self.resolve_name(&field.name);
                     }
                 }
+            }
+            Expr::MappedRecord {
+                name,
+                storage,
+                pattern,
+                iterable,
+                value,
+            } => {
+                if let Some(name) = name {
+                    self.path(name);
+                }
+                self.expr(*iterable);
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                self.storage(storage);
+                self.expr(*value);
+                self.frames.pop();
+            }
+            Expr::MappedTuple {
+                pattern,
+                iterable,
+                value,
+            } => {
+                self.expr(*iterable);
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                self.expr(*value);
+                self.frames.pop();
             }
             Expr::Array(values) | Expr::Tuple(values) => {
                 for &value in values {
@@ -880,6 +919,27 @@ impl Walk<'_> {
                 let prev_top = std::mem::replace(&mut self.fn_top_block, false);
                 self.in_barrier += 1;
                 self.expr(*inner);
+                self.in_barrier -= 1;
+                self.fn_top_block = prev_top;
+                self.recurs = prev_recurs;
+                self.funcs = prev_funcs;
+            }
+            Expr::MetaBlock { deps, body } => {
+                for dep in deps {
+                    let path = lang_syntax::syntax::Path {
+                        segments: vec![lang_syntax::syntax::Segment {
+                            name: dep.clone(),
+                            arguments: Vec::new(),
+                        }],
+                        span: dep.span,
+                    };
+                    self.path(&path);
+                }
+                let prev_funcs = std::mem::take(&mut self.funcs);
+                let prev_recurs = std::mem::take(&mut self.recurs);
+                let prev_top = std::mem::replace(&mut self.fn_top_block, false);
+                self.in_barrier += 1;
+                self.expr(*body);
                 self.in_barrier -= 1;
                 self.fn_top_block = prev_top;
                 self.recurs = prev_recurs;
@@ -1114,6 +1174,7 @@ impl Walk<'_> {
                 | StmtKind::Effect { .. }
                 | StmtKind::Sub { .. }
                 | StmtKind::Import(_)
+                | StmtKind::Resource(_)
                 | StmtKind::Error => {}
             }
         }
@@ -1260,6 +1321,21 @@ impl Walk<'_> {
                     self.check_recur_tail(arg.value, false);
                 }
             }
+            Expr::DynamicMember { member, args, .. } => {
+                self.check_recur_tail(*member, false);
+                for arg in args.iter().flatten() {
+                    self.check_recur_tail(arg.value, false);
+                }
+            }
+            Expr::MappedRecord {
+                iterable, value, ..
+            }
+            | Expr::MappedTuple {
+                iterable, value, ..
+            } => {
+                self.check_recur_tail(*iterable, false);
+                self.check_recur_tail(*value, false);
+            }
             Expr::Record { fields, .. } => {
                 for f in fields {
                     if let Some(v) = f.value {
@@ -1288,6 +1364,7 @@ impl Walk<'_> {
             Expr::Transfer { value: Some(v), .. } => self.check_recur_tail(*v, false),
             Expr::Closure { .. }
             | Expr::Meta(_)
+            | Expr::MetaBlock { .. }
             | Expr::Path(_)
             | Expr::Quote(_)
             | Expr::Accessor(_)
@@ -1416,6 +1493,19 @@ impl Walk<'_> {
                 self.ty(*field);
                 self.frames.pop();
             }
+            Type::MappedTuple {
+                storage,
+                pattern,
+                iterable,
+                elem,
+            } => {
+                self.expr(*iterable);
+                self.frames.push(Frame::default());
+                self.bind_pattern(*pattern, false);
+                self.storage(storage);
+                self.ty(*elem);
+                self.frames.pop();
+            }
             Type::Callable(signature) => {
                 self.frames.push(Frame {
                     synthetic_labels: true,
@@ -1435,7 +1525,7 @@ impl Walk<'_> {
                 }
                 self.ty(*result);
             }
-            Type::Unquote(expr) | Type::TypeOf(expr) => {
+            Type::Unquote(expr) => {
                 let prev_in_ty = std::mem::replace(&mut self.in_type_expr, false);
                 self.expr(*expr);
                 self.in_type_expr = prev_in_ty;

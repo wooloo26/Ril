@@ -72,7 +72,9 @@ impl Checker<'_> {
             Expr::Unit => Ok(Value::Unit),
             Expr::Path(path) => self.eval_path(env, slots, path, fuel),
             Expr::Raw(base) => self.evaluate(env, slots, *base, fuel),
-            Expr::Meta(inner) => self.evaluate(env, slots, *inner, fuel),
+            Expr::Meta(inner) | Expr::MetaBlock { body: inner, .. } => {
+                self.evaluate(env, slots, *inner, fuel)
+            }
             Expr::Quote(ty) => {
                 let mut quoted = env.clone();
                 quoted.allow_domain = true;
@@ -495,6 +497,20 @@ impl Checker<'_> {
             }
             Expr::Call { callee, args } => self.eval_call(env, slots, *callee, args, span, fuel),
             Expr::Wrap { path, args } => self.eval_wrap(env, slots, path, args, span, fuel),
+            Expr::DynamicMember { member, args, .. } => {
+                self.eval_dynamic_member(env, slots, *member, args.as_deref(), span, fuel)
+            }
+            Expr::MappedRecord {
+                pattern,
+                iterable,
+                value,
+                ..
+            } => self.eval_mapped_record(env, slots, *pattern, *iterable, *value, span, fuel),
+            Expr::MappedTuple {
+                pattern,
+                iterable,
+                value,
+            } => self.eval_mapped_tuple(env, slots, *pattern, *iterable, *value, span, fuel),
             Expr::Pipeline {
                 value,
                 pipe_span,
@@ -754,9 +770,9 @@ impl Checker<'_> {
             .segments
             .last()
             .is_some_and(|s| !s.arguments.is_empty());
-        if env.phase == crate::ty::check::Phase::TypeEval
+        if env.phase != crate::ty::check::Phase::Runtime
             && self.hir.definition(id).kind == DefinitionKind::Type
-            && self.is_value_type_fn_readonly(id)
+            && (self.is_value_type_fn_readonly(id) || self.is_type_guard_readonly(id))
         {
             if !has_args {
                 return Ok(Value::TypeFnRef(id));
@@ -764,7 +780,7 @@ impl Checker<'_> {
             return self.eval_value_type_fn(env, slots, id, path, fuel);
         }
         let base = self.eval_def(env, slots, id, path.span, fuel)?;
-        if env.phase == crate::ty::check::Phase::TypeEval
+        if env.phase != crate::ty::check::Phase::Runtime
             && has_args
             && let Some(seg) = path.segments.last()
         {
@@ -1258,6 +1274,20 @@ impl Checker<'_> {
                 let stmt = def.stmt.ok_or_else(|| nonstatic(span))?;
                 let mut local = Env::new(def.name.span.file, def.scope);
                 local.phase = env.phase;
+                if let StmtKind::Resource(decl) = &self.ast(local.file).stmt(stmt).value.kind {
+                    if let Some(val) = self.static_values.get(&decl.path_span) {
+                        return Ok(val.clone());
+                    }
+                    if let Some(bytes) = self.hir.resource_bytes(decl.path_span) {
+                        return Ok(match decl.kind {
+                            syntax::ResourceKind::Str => {
+                                Value::Str(String::from_utf8_lossy(bytes).into_owned())
+                            }
+                            syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
+                        });
+                    }
+                    return Err(nonstatic(span));
+                }
                 let StmtKind::Binding {
                     value: Some(value),
                     is_meta,
@@ -1294,6 +1324,12 @@ impl Checker<'_> {
                 Ok(Value::Closure(Box::new(
                     crate::ty::value::StaticCallable::Fn(id),
                 )))
+            }
+            DefinitionKind::Local
+                if env.phase != crate::ty::check::Phase::Runtime
+                    && env.static_boundary.is_none() =>
+            {
+                Err(Signal::Dependent(span))
             }
             _ => Err(nonstatic(span)),
         }
@@ -1395,5 +1431,113 @@ impl Checker<'_> {
                 }
             }
         }
+    }
+
+    #[inline(never)]
+    fn eval_dynamic_member(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        tag: ExprId,
+        args: Option<&[Argument]>,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let tag_val = self.evaluate(env, slots, tag, fuel)?;
+        let Value::Str(tag_name) = tag_val else {
+            return Err(Signal::Error(
+                Code::E0301,
+                span,
+                "dynamic variant selector must evaluate to str",
+            ));
+        };
+        let mut values = Vec::new();
+        if let Some(args) = args {
+            for arg in args {
+                values.push(self.evaluate(env, slots, arg.value, fuel)?);
+            }
+        }
+        if let Some(&arity) = self.tuple_payloads.get(&span)
+            && let [Value::Tuple(items)] = values.as_slice()
+            && items.len() == arity
+        {
+            values = items.clone();
+        }
+        Ok(Value::Tag(tag_name, values))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_mapped_record(
+        &mut self,
+        env: &Env,
+        slots: &mut Frame,
+        pattern: lang_syntax::syntax::PatternId,
+        iterable: ExprId,
+        value: ExprId,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let items = self.eval_static_iterable_raw(env, iterable, span)?;
+        let mut record = BTreeMap::new();
+        for item in items {
+            let key = match &item {
+                Value::Str(k) => k.clone(),
+                Value::Record(rec) => match rec.get("key") {
+                    Some(Value::Str(k)) => k.clone(),
+                    _ => {
+                        return Err(Signal::Error(
+                            Code::E0341,
+                            span,
+                            "mapped record coordinate has the wrong shape",
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(Signal::Error(
+                        Code::E0341,
+                        span,
+                        "mapped record coordinate has the wrong shape",
+                    ));
+                }
+            };
+            let mut local = env.clone();
+            self.map_static_bindings(&mut local, pattern, &item);
+            let val = self.evaluate(&mut local, slots, value, fuel)?;
+            record.insert(key, val);
+        }
+        Ok(Value::Record(record))
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn eval_mapped_tuple(
+        &mut self,
+        env: &Env,
+        slots: &mut Frame,
+        pattern: lang_syntax::syntax::PatternId,
+        iterable: ExprId,
+        value: ExprId,
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let items = self.eval_static_iterable_raw(env, iterable, span)?;
+        if items.len() == 1 {
+            return Err(Signal::Error(
+                Code::E0312,
+                span,
+                "single-element tuple is not allowed; mapped tuple produced 1 element",
+            ));
+        }
+        if items.is_empty() {
+            return Ok(Value::Unit);
+        }
+        let mut tuple = Vec::with_capacity(items.len());
+        for item in items {
+            let mut local = env.clone();
+            self.map_static_bindings(&mut local, pattern, &item);
+            tuple.push(self.evaluate(&mut local, slots, value, fuel)?);
+        }
+        Ok(Value::Tuple(tuple))
     }
 }

@@ -4,8 +4,9 @@ use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Expr, ExprId, Mode, StmtKind, TypeDefinition, ValueField};
 
 use crate::ty::{
-    AdtKind, Member, MemberMode, Ty,
-    check::{Checker, Env},
+    AdtKind, Member, MemberMode, Ty, Value,
+    check::{Checker, Env, Phase},
+    staging::{MappedKind, StaticMapped},
 };
 
 impl Checker<'_> {
@@ -406,6 +407,249 @@ impl Checker<'_> {
         if member.ty.has_via_members() && actual != Ty::Never {
             member.ty = actual;
         }
+    }
+
+    pub(in crate::ty) fn infer_iterable_element_ty(&mut self, env: &Env, iterable: ExprId) -> Ty {
+        let mut meta_env = env.clone();
+        meta_env.phase = Phase::MetaValue;
+        meta_env.shadow = true;
+        if let Expr::Range { start, end, .. } = self.ast(env.file).expr(iterable).value.clone() {
+            for e in start.into_iter().chain(end) {
+                self.expect(&mut meta_env, e, &Ty::Int);
+            }
+            return Ty::Int;
+        }
+        let iter_ty = self.expr(&mut meta_env, iterable, None);
+        let norm = self.normalize(&iter_ty).erased_base();
+        match norm {
+            Ty::Array(member) => member.ty,
+            Ty::Str => Ty::Str,
+            Ty::Map(k, v) => Ty::Tuple(vec![Member::plain(*k), (*v).clone()]),
+            _ => Ty::Unknown,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn mapped_record_expr(
+        &mut self,
+        env: &mut Env,
+        name: Option<&syntax::Path>,
+        storage: &syntax::Storage,
+        pattern: syntax::PatternId,
+        iterable: ExprId,
+        value: ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let data = if let Some(path) = name {
+            Some(self.constructor_type(env, path, expected))
+        } else {
+            expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
+        };
+        if let Some(Ty::Adt(adt)) = &data {
+            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.scope) {
+                self.error(Code::E0308, span, "opaque type construction is sealed");
+                return Ty::Unknown;
+            }
+            self.error(
+                Code::E0338,
+                span,
+                "nominal record construction uses '::(...)', e.g. 'Type::(.{ ... })'",
+            );
+            return Ty::Unknown;
+        }
+        if !env.shadow {
+            self.static_mapped.insert(
+                span,
+                StaticMapped {
+                    caller: env.clone(),
+                    iterable,
+                    pattern,
+                    body: value,
+                    kind: MappedKind::Record,
+                },
+            );
+        }
+        let elem_ty = self.infer_iterable_element_ty(env, iterable);
+        let items = match self.eval_static_iterable_raw(env, iterable, span) {
+            Ok(items) => items,
+            Err(crate::ty::eval::Signal::Dependent(_)) => {
+                let mut local = env.clone();
+                self.pattern(&mut local, pattern, &elem_ty);
+                let _ = self.expr(&mut local, value, None);
+                env.merge_effects_from(&local);
+                return data.or_else(|| expected.cloned()).unwrap_or(Ty::Unknown);
+            }
+            Err(failure) => {
+                self.diagnostics.push(failure.diagnostic(span));
+                return Ty::Unknown;
+            }
+        };
+        if !env.shadow {
+            self.concrete_mapped.insert(span, items.clone());
+        }
+        let written_mode = self.member_mode(env, storage);
+        let (mut required, open, has_schema) = match data {
+            Some(Ty::Record(req, open)) => (req, open, true),
+            Some(Ty::Unknown) | None => (BTreeMap::new(), false, false),
+            Some(_) => {
+                self.error(
+                    Code::E0301,
+                    span,
+                    "named record construction requires a record representation",
+                );
+                return Ty::Unknown;
+            }
+        };
+        let mut fields = BTreeMap::new();
+        let mut seen = HashSet::new();
+        for item in items {
+            let key = match &item {
+                Value::Str(k) => Some(k.clone()),
+                Value::Record(rec) => match rec.get("key") {
+                    Some(Value::Str(k)) => Some(k.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(key) = key else {
+                self.error(
+                    Code::E0341,
+                    span,
+                    "mapped record coordinate has the wrong shape",
+                );
+                continue;
+            };
+            if lang_syntax::lexer::word_kind(&key) != Some(lang_syntax::lexer::Word::Value) {
+                self.error(
+                    Code::E0815,
+                    span,
+                    "mapped record key is not a valid field label",
+                );
+                continue;
+            }
+            if !seen.insert(key.clone()) {
+                self.error(Code::E0210, span, "duplicate mapped record field");
+                continue;
+            }
+            let mut local = env.clone();
+            self.pattern(&mut local, pattern, &elem_ty);
+            self.map_static_bindings(&mut local, pattern, &item);
+            let field_expected = if has_schema {
+                if let Some(m) = required.get(&key) {
+                    Some(m.ty.clone())
+                } else {
+                    if !open {
+                        self.error(Code::E0302, span, format!("unexpected record field {key}"));
+                    }
+                    None
+                }
+            } else {
+                None
+            };
+            let ty = self.expr(&mut local, value, field_expected.as_ref());
+            env.merge_effects_from(&local);
+            if has_schema {
+                if let Some(found) = required.get_mut(&key) {
+                    let fits = self.require(env, span, &ty, &found.ty);
+                    if fits && name.is_none() && found.ty.has_via_members() && ty != Ty::Never {
+                        found.ty = ty.clone();
+                    }
+                }
+            } else {
+                let mut mode = written_mode;
+                if mode == MemberMode::PLAIN {
+                    mode = self.literal_element_mode(env, Some(value));
+                }
+                fields.insert(key, Member { mode, ty });
+            }
+        }
+        if has_schema {
+            for field in required.keys() {
+                if !seen.contains(field) && !open {
+                    self.error(Code::E0307, span, format!("missing record field {field}"));
+                }
+            }
+            Ty::Record(required, open)
+        } else {
+            Ty::Record(fields, false)
+        }
+    }
+
+    pub(super) fn mapped_tuple_expr(
+        &mut self,
+        env: &mut Env,
+        pattern: syntax::PatternId,
+        iterable: ExprId,
+        value: ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        if !env.shadow {
+            self.static_mapped.insert(
+                span,
+                StaticMapped {
+                    caller: env.clone(),
+                    iterable,
+                    pattern,
+                    body: value,
+                    kind: MappedKind::Tuple,
+                },
+            );
+        }
+        let expected_base = expected.map(|t| {
+            let mut cur = self.normalize(t);
+            while let Ty::Refined(base, _) = cur {
+                cur = self.normalize(&base);
+            }
+            cur
+        });
+        let elem_ty = self.infer_iterable_element_ty(env, iterable);
+        let items = match self.eval_static_iterable_raw(env, iterable, span) {
+            Ok(items) => items,
+            Err(crate::ty::eval::Signal::Dependent(_)) => {
+                let mut local = env.clone();
+                self.pattern(&mut local, pattern, &elem_ty);
+                let _ = self.expr(&mut local, value, None);
+                env.merge_effects_from(&local);
+                return expected.cloned().unwrap_or(Ty::Unknown);
+            }
+            Err(failure) => {
+                self.diagnostics.push(failure.diagnostic(span));
+                return Ty::Unknown;
+            }
+        };
+        if items.len() == 1 {
+            self.error(
+                Code::E0312,
+                span,
+                "single-element tuple is not allowed; mapped tuple produced 1 element",
+            );
+            return Ty::Unknown;
+        }
+        if !env.shadow {
+            self.concrete_mapped.insert(span, items.clone());
+        }
+        if items.is_empty() {
+            return Ty::Unit;
+        }
+        let mut members = Vec::with_capacity(items.len());
+        for (position, item) in items.into_iter().enumerate() {
+            let mut local = env.clone();
+            self.pattern(&mut local, pattern, &elem_ty);
+            self.map_static_bindings(&mut local, pattern, &item);
+            let member = match &expected_base {
+                Some(Ty::Tuple(known)) => known.get(position),
+                _ => None,
+            };
+            let ty = self.expr(&mut local, value, member.map(|m| &m.ty));
+            env.merge_effects_from(&local);
+            let mode = member.map_or(MemberMode::PLAIN, |m| {
+                self.literal_element(env, Some(value), m).mode
+            });
+            members.push(Member { mode, ty });
+        }
+        Ty::Tuple(members)
     }
 
     fn literal_element_mode(&self, env: &Env, element: Option<ExprId>) -> MemberMode {

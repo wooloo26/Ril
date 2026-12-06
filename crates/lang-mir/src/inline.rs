@@ -520,6 +520,8 @@ pub(crate) fn clone_instruction(inst: &Instruction) -> Instruction {
         Instruction::Float(v) => Instruction::Float(*v),
         Instruction::Text(b) => Instruction::Text(b.clone()),
         Instruction::Bytes(b) => Instruction::Bytes(b.clone()),
+        Instruction::StaticText(id) => Instruction::StaticText(*id),
+        Instruction::StaticBytes(id) => Instruction::StaticBytes(*id),
         Instruction::IntBinOp { op, left, right } => Instruction::IntBinOp {
             op: *op,
             left: *left,

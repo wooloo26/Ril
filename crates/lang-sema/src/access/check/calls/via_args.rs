@@ -41,7 +41,7 @@ impl Analyzer<'_> {
                 obligation: Obligation::Schema(axis.clone(), required),
             };
             if let Some(axes) = &forwarded {
-                if ctx.reachable && !ctx.shadow {
+                if ctx.reachable && !ctx.probing_defer {
                     for axis in axes {
                         self.rules.push(Rule {
                             premises: vec![premise.clone()],
@@ -71,7 +71,7 @@ impl Analyzer<'_> {
         value: &Datum,
         (owner, formal): (Span, Span),
     ) {
-        if !ctx.reachable || ctx.shadow {
+        if !ctx.reachable || ctx.probing_defer {
             return;
         }
         for root in &value.roots {
@@ -112,7 +112,7 @@ impl Analyzer<'_> {
                         "via application requires a writable projection",
                     ),
                 ));
-            } else if ctx.reachable && !ctx.shadow {
+            } else if ctx.reachable && !ctx.probing_defer {
                 for obligation in self.schema_requirements(value, required) {
                     self.rules.push(Rule {
                         premises: vec![premise.clone()],
@@ -206,7 +206,7 @@ impl Analyzer<'_> {
             obligation: Obligation::Invoke(formal),
         };
         self.link_invocation_if(ctx, value, Some(&invocation));
-        if ctx.reachable && !ctx.shadow {
+        if ctx.reachable && !ctx.probing_defer {
             if formal_open_effects {
                 self.charge_latent_effects_if(ctx, ledger, value, span, Some(&invocation));
                 let arg_ty = self.ty(span).clone();
@@ -243,7 +243,7 @@ impl Analyzer<'_> {
                 });
             }
         }
-        if !ctx.reachable || ctx.shadow || !Access::from_mode(mode).writes() {
+        if !ctx.reachable || ctx.probing_defer || !Access::from_mode(mode).writes() {
             return;
         }
         for source in value.root_dependencies().collect::<BTreeSet<_>>() {

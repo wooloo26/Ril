@@ -56,6 +56,8 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         signature_implicit_indices: HashMap::new(),
         entry,
         prelude: ScopeId(0),
+        resources: HashMap::new(),
+        resource_paths: HashMap::new(),
     };
     program.init_prelude();
     let units: Vec<_> = program
@@ -374,6 +376,9 @@ impl Program {
                 StmtKind::Import(_) => {
                     imports.push((scope, id));
                     continue;
+                }
+                StmtKind::Resource(decl) => {
+                    self.register(scope, decl.name.clone(), DefinitionKind::Constant, id, vis)
                 }
                 StmtKind::Defer(_)
                 | StmtKind::With(_)

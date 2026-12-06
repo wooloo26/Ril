@@ -19,6 +19,31 @@ pub(crate) fn definition(state: &mut LspState, params: &Value) -> Option<Value> 
     let file = typed.hir.files().find(|f| f.path == ws.entry_logical)?;
     let file_id = file.id;
 
+    // 0. If cursor is on the quoted path literal of `use "assets/..." as NAME: str | bytes`,
+    //    jump directly to the embedded resource file on disk at (0, 0).
+    for stmt in file.ast.statements() {
+        if let lang_syntax::syntax::StmtKind::Resource(decl) = &stmt.value.kind
+            && decl.path_span.file == file_id
+            && offset >= decl.path_span.start
+            && offset <= decl.path_span.end
+            && let Some(norm_rel) = typed.hir.resource_path(decl.path_span)
+            && !norm_rel.starts_with("blob:")
+            && let Some(fs_path) = crate::protocol::uri_to_fs_path(uri)
+            && let Some((manifest_dir, _)) = lang_driver::find_manifest_for(&fs_path)
+        {
+            let target = manifest_dir.join(norm_rel);
+            let canon = target.canonicalize().unwrap_or(target);
+            let target_uri = crate::protocol::fs_path_to_uri(&canon);
+            return Some(json!({
+                "uri": target_uri,
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": 0 }
+                }
+            }));
+        }
+    }
+
     let res = typed
         .hir
         .resolutions()

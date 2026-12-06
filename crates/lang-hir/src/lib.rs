@@ -55,6 +55,8 @@ pub enum Intrinsic {
     TypeName,
     Fields,
     SumTags,
+    SumCases,
+    MetaDispatch,
     CompileErrorCode,
     KeyIn,
     Pre,
@@ -119,6 +121,11 @@ pub enum Intrinsic {
     ReflectTypeAttrs,
     ReflectFieldAttrs,
     ReflectSumAttrs,
+    ReflectFnAttrs,
+    ReflectEffOps,
+    ReflectEffOpAttrs,
+    ReflectSubFnNames,
+    ReflectSubFnAttrs,
     ReflectDefaultValue,
     ReflectIsOpaque,
     ReflectIsOpaqueSharedObject,
@@ -135,7 +142,19 @@ impl Intrinsic {
     /// are typechecked directly via `declare_function()`.
     pub const fn uses_declared_signature(self) -> bool {
         use Intrinsic::*;
-        !matches!(self, Len | Clone | Derive | UnwindCtl | RecoverPanic)
+        !matches!(
+            self,
+            Len | Clone
+                | Derive
+                | MetaDispatch
+                | UnwindCtl
+                | RecoverPanic
+                | ReflectFnAttrs
+                | ReflectEffOps
+                | ReflectEffOpAttrs
+                | ReflectSubFnNames
+                | ReflectSubFnAttrs
+        )
     }
 }
 
@@ -149,6 +168,7 @@ pub enum StdType {
     Access,
     Slot,
     Field,
+    AttrSpec,
     PanicReport,
     PanicError,
     Len,
@@ -310,11 +330,34 @@ pub struct Program {
     signature_implicit_indices: HashMap<Span, Vec<DefinitionId>>,
     pub entry: FileId,
     prelude: ScopeId,
+    resources: HashMap<Span, Arc<[u8]>>,
+    resource_paths: HashMap<Span, String>,
 }
 
 impl Program {
     pub fn is_erased_index(&self, id: DefinitionId) -> bool {
         self.erased_indices.contains(&id)
+    }
+
+    pub fn set_resources(
+        &mut self,
+        resources: HashMap<Span, Arc<[u8]>>,
+        resource_paths: HashMap<Span, String>,
+    ) {
+        self.resources = resources;
+        self.resource_paths = resource_paths;
+    }
+
+    pub fn resource_bytes(&self, span: Span) -> Option<&Arc<[u8]>> {
+        self.resources.get(&span)
+    }
+
+    pub fn resource_path(&self, span: Span) -> Option<&str> {
+        self.resource_paths.get(&span).map(String::as_str)
+    }
+
+    pub fn all_resources(&self) -> &HashMap<Span, Arc<[u8]>> {
+        &self.resources
     }
 
     pub fn signature_implicit_indices(&self, arrow_span: Span) -> &[DefinitionId] {

@@ -56,16 +56,6 @@ impl Parser<'_> {
         self.expression(1, ExprContext::default())
     }
 
-    pub(super) fn unary(&mut self, angle: bool) -> Result<ExprId> {
-        self.expression(
-            UNARY,
-            ExprContext {
-                angle,
-                ..ExprContext::default()
-            },
-        )
-    }
-
     pub(super) fn expression(&mut self, min: u8, context: ExprContext) -> Result<ExprId> {
         self.nested(|p| p.expr_inner(min, context))
     }
@@ -199,6 +189,15 @@ impl Parser<'_> {
         if self.is("meta") && !matches!(self.next_text(), "if" | "match") {
             let token = self.bump();
             if self.tight("(") {
+                if self.meta_paren_followed_by_brace(self.pos) {
+                    self.open("(", ")", Layout::List)?;
+                    let deps = self.list(")", |p| p.name(None, false))?;
+                    self.skip_lines();
+                    let body = self.block()?;
+                    return Ok(self
+                        .ast
+                        .add_expr(token.span.join(self.last), Expr::MetaBlock { deps, body }));
+                }
                 return Err(self.error(
                     Code::E0120,
                     self.current().span,
@@ -313,10 +312,7 @@ impl Parser<'_> {
                     break;
                 };
                 let name = name.clone();
-                Expr::Record {
-                    name: Some(name),
-                    fields: self.value_fields()?,
-                }
+                self.parse_record_or_mapped(Some(name))?
             } else if propagate && self.is("?") {
                 let token = self.bump();
                 Expr::Unary {
@@ -506,23 +502,44 @@ impl Parser<'_> {
             }
             "(" => {
                 self.open("(", ")", Layout::List)?;
-                let mut elements = self.list(")", Self::expr)?;
-                match elements.len() {
-                    0 => Expr::Unit,
-                    1 => {
-                        let value = elements
-                            .pop()
-                            .unwrap_or_else(|| lang_source::ice!("missing grouped expression"));
-                        return Ok(self.ast.add_group(start.join(self.last), value));
+                self.skip_lines();
+                if self.looks_like_mapped_clause(")") && self.eat("[") {
+                    let iterable = self.expression(
+                        1,
+                        ExprContext {
+                            stop_at_as: true,
+                            allow_range: true,
+                            ..ExprContext::default()
+                        },
+                    )?;
+                    self.require("as")?;
+                    let pattern = self.pattern(false)?;
+                    self.require("]")?;
+                    self.require(":")?;
+                    let value = self.expr()?;
+                    self.skip_lines();
+                    self.close(")")?;
+                    Expr::MappedTuple {
+                        pattern,
+                        iterable,
+                        value,
                     }
-                    _ => Expr::Tuple(elements),
+                } else {
+                    let mut elements = self.list(")", Self::expr)?;
+                    match elements.len() {
+                        0 => Expr::Unit,
+                        1 => {
+                            let value = elements
+                                .pop()
+                                .unwrap_or_else(|| lang_source::ice!("missing grouped expression"));
+                            return Ok(self.ast.add_group(start.join(self.last), value));
+                        }
+                        _ => Expr::Tuple(elements),
+                    }
                 }
             }
             "[" => return self.collection(),
-            ".{" => Expr::Record {
-                name: None,
-                fields: self.value_fields()?,
-            },
+            ".{" => self.parse_record_or_mapped(None)?,
             "<" => {
                 self.open("<", ">", Layout::List)?;
                 let ty = self.type_set(false)?;
@@ -577,6 +594,33 @@ impl Parser<'_> {
                         self.open("(", ")", Layout::List)?;
                         let args = self.list(")", Self::argument)?;
                         Expr::Wrap { path, args }
+                    } else if self.is("::") && self.next_text() == "[" {
+                        if !self.tight("::") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "dynamic member lookup requires tightly attached '::['",
+                            ));
+                        }
+                        self.bump();
+                        if !self.tight("[") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "dynamic member lookup requires tightly attached '::['",
+                            ));
+                        }
+                        self.open("[", "]", Layout::List)?;
+                        let member = self.expr()?;
+                        self.skip_lines();
+                        self.close("]")?;
+                        let args = if self.tight("(") {
+                            self.open("(", ")", Layout::List)?;
+                            Some(self.list(")", Self::argument)?)
+                        } else {
+                            None
+                        };
+                        Expr::DynamicMember { path, member, args }
                     } else {
                         Expr::Path(path)
                     }
@@ -1010,9 +1054,41 @@ impl Parser<'_> {
         }
     }
 
-    fn value_fields(&mut self) -> Result<Vec<ValueField>> {
+    fn parse_record_or_mapped(&mut self, name: Option<crate::syntax::Path>) -> Result<Expr> {
         self.open(".{", "}", Layout::List)?;
-        self.list("}", |p| {
+        self.skip_lines();
+        if self.looks_like_mapped_clause("}") {
+            let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+            if let Ok(storage) = self.storage(false)
+                && self.eat("[")
+            {
+                let iterable = self.expression(
+                    1,
+                    ExprContext {
+                        stop_at_as: true,
+                        allow_range: true,
+                        ..ExprContext::default()
+                    },
+                )?;
+                self.require("as")?;
+                let pattern = self.pattern(false)?;
+                self.require("]")?;
+                self.require(":")?;
+                let value = self.expr()?;
+                self.skip_lines();
+                self.close("}")?;
+                return Ok(Expr::MappedRecord {
+                    name,
+                    storage,
+                    pattern,
+                    iterable,
+                    value,
+                });
+            }
+            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
+            self.delimiters.truncate(checkpoint.3);
+        }
+        let fields = self.list("}", |p| {
             let storage = p.storage(false)?;
             let name = p.name(Some(Word::Value), false)?;
             let value = if p.eat(":") { Some(p.expr()?) } else { None };
@@ -1021,7 +1097,8 @@ impl Parser<'_> {
                 storage,
                 value,
             })
-        })
+        })?;
+        Ok(Expr::Record { name, fields })
     }
 
     fn collection(&mut self) -> Result<ExprId> {

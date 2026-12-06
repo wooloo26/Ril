@@ -234,7 +234,7 @@ impl<'program> Analyzer<'program> {
         (span, invocation): (Span, &[InvocationSite]),
     ) -> Datum {
         if let Some(id) = self.definition(fun.name.span) {
-            if !fun.generics.is_empty() && ctx.reachable && !ctx.shadow {
+            if !fun.generics.is_empty() && ctx.reachable && !ctx.probing_defer {
                 self.generic_linear_calls.push((id, span));
             }
             if fun.body.is_none() {
@@ -303,14 +303,14 @@ impl<'program> Analyzer<'program> {
         let mut before_updates = None;
         let mut modeled_stores = false;
         let mut normal_exit = true;
-        if has_body && ctx.reachable && !ctx.shadow && ctx.in_function {
+        if has_body && ctx.reachable && !ctx.probing_defer && ctx.in_function {
             self.call_edges.push(crate::access::check::CallEdge {
                 caller_owner: ctx.owner,
                 callee_owner: fun.name.span,
                 handled_ops: ctx.handlers.keys().cloned().collect(),
             });
         }
-        if has_body && ctx.reachable && !ctx.shadow {
+        if has_body && ctx.reachable && !ctx.probing_defer {
             self.function(fun, ledger);
             let checked = self
                 .functions
@@ -399,7 +399,7 @@ impl<'program> Analyzer<'program> {
                     .and_then(|s| s.parameters.get(*index))
                     .map(|p| p.ty.clone());
                 if ctx.reachable
-                    && !ctx.shadow
+                    && !ctx.probing_defer
                     && let Some(formal_ty) = &formal_param_ty
                     && formal_ty.contains_any_open_effect_callable()
                 {
@@ -440,7 +440,7 @@ impl<'program> Analyzer<'program> {
                         }
                     }
                 }
-                if ctx.reachable && !ctx.shadow {
+                if ctx.reachable && !ctx.probing_defer {
                     for source in value.root_dependencies() {
                         self.rules.push(Rule {
                             premises: vec![invocation.clone()],
@@ -485,7 +485,7 @@ impl<'program> Analyzer<'program> {
                     if let Some(formal) = formal
                         && has_body
                         && ctx.reachable
-                        && !ctx.shadow
+                        && !ctx.probing_defer
                     {
                         self.rules.push(Rule {
                             premises: vec![Fact {
@@ -798,7 +798,7 @@ impl<'program> Analyzer<'program> {
         target: &Datum,
         if_exercised: Option<&Fact>,
     ) {
-        if !ctx.reachable || ctx.shadow {
+        if !ctx.reachable || ctx.probing_defer {
             return;
         }
         let receiver: BTreeSet<_> = if target.writers() {

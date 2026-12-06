@@ -1511,7 +1511,8 @@ impl Analyzer<'_> {
                 Expr::Unary { value, .. }
                 | Expr::Cast { value, .. }
                 | Expr::Raw(value)
-                | Expr::Meta(value) => expr_has_transfer_or_recur(ast, *value),
+                | Expr::Meta(value)
+                | Expr::MetaBlock { body: value, .. } => expr_has_transfer_or_recur(ast, *value),
                 Expr::Member { base, member, .. } => {
                     expr_has_transfer_or_recur(ast, *base)
                         || matches!(
@@ -1543,6 +1544,13 @@ impl Analyzer<'_> {
                 Expr::Record { fields, .. } => fields
                     .iter()
                     .any(|f| f.value.is_some_and(|v| expr_has_transfer_or_recur(ast, v))),
+                Expr::MappedRecord { value, .. } | Expr::MappedTuple { value, .. } => {
+                    expr_has_transfer_or_recur(ast, *value)
+                }
+                Expr::DynamicMember { args, .. } => args
+                    .iter()
+                    .flatten()
+                    .any(|a| expr_has_transfer_or_recur(ast, a.value)),
                 Expr::Array(items) | Expr::Tuple(items) => {
                     items.iter().any(|&e| expr_has_transfer_or_recur(ast, e))
                 }
@@ -1581,6 +1589,7 @@ impl Analyzer<'_> {
                 | StmtKind::Effect { .. }
                 | StmtKind::Sub { .. }
                 | StmtKind::Import(_)
+                | StmtKind::Resource(_)
                 | StmtKind::Error => false,
             }
         }

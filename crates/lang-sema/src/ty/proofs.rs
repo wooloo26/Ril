@@ -1025,7 +1025,12 @@ impl Checker<'_> {
 
             let mut conjuncts = Vec::new();
             for (idx, vp) in value_params.iter().enumerate() {
-                for guard_path in &vp.guards {
+                let skip = if !vp.bound.is_empty() {
+                    self.count_leading_type_pipe_guards(&vp.guards)
+                } else {
+                    0
+                };
+                for guard_path in vp.guards.get(skip..).unwrap_or(&[]) {
                     if let Some(sub_id) = self.resolve(guard_path.span)
                         && let Some(subj_local) = tf_args.get(idx)
                     {
@@ -1358,7 +1363,12 @@ impl Checker<'_> {
             let empty_types = HashMap::new();
             let mut conjuncts = Vec::new();
             for (idx, vp) in value_params.iter().enumerate() {
-                for guard_path in &vp.guards {
+                let skip = if !vp.bound.is_empty() {
+                    self.count_leading_type_pipe_guards(&vp.guards)
+                } else {
+                    0
+                };
+                for guard_path in vp.guards.get(skip..).unwrap_or(&[]) {
                     if let Some(sub_id) = self.resolve(guard_path.span) {
                         let mut extra_places: Vec<TfLocal> = Vec::new();
                         extra_places.push(TfLocal::Place(ProofPlace {
@@ -2355,6 +2365,13 @@ impl Checker<'_> {
                 }
             },
             Expr::Call { callee, args } => {
+                if let Some(Value::Bool(b)) = self.static_values.get(&span) {
+                    return Ok(if *b {
+                        ProofPred::True
+                    } else {
+                        ProofPred::False
+                    });
+                }
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
@@ -2607,6 +2624,11 @@ impl Checker<'_> {
                 })
             }
             Expr::Call { callee, args } => {
+                if let Some(Value::Int(n)) = self.static_values.get(&span)
+                    && let Some(c) = n.to_i128()
+                {
+                    return Ok(LinExpr::Const(c));
+                }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::ProofLen)
@@ -2823,8 +2845,16 @@ impl Checker<'_> {
         param: &syntax::Parameter,
     ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
-        for guard in &param.guards {
-            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
+        let skip = if param.ty.is_some() {
+            self.count_leading_type_pipe_guards(&param.guards)
+        } else {
+            0
+        };
+        for guard in param.guards.get(skip..).unwrap_or(&[]) {
+            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
+                && !self.is_type_transformer_readonly(tf_id)
+                && !self.is_type_guard_readonly(tf_id)
+            {
                 out.push((tf_id, extra, guard.span));
             }
         }
@@ -2835,7 +2865,11 @@ impl Checker<'_> {
                 if let syntax::RefinementPred::Named(guard) = pred
                     && let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
                 {
-                    out.push((tf_id, extra, guard.span));
+                    if self.is_type_transformer_readonly(tf_id) {
+                        out.clear();
+                    } else if !self.is_type_guard_readonly(tf_id) {
+                        out.push((tf_id, extra, guard.span));
+                    }
                 }
             }
         }
@@ -2848,8 +2882,16 @@ impl Checker<'_> {
         sig: &syntax::Signature,
     ) -> Vec<(DefinitionId, Vec<Option<ProofAstArg>>, Span)> {
         let mut out = Vec::new();
-        for guard in &sig.guards {
-            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) {
+        let skip = if sig.result.is_some() {
+            self.count_leading_type_pipe_guards(&sig.guards)
+        } else {
+            0
+        };
+        for guard in sig.guards.get(skip..).unwrap_or(&[]) {
+            if let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
+                && !self.is_type_transformer_readonly(tf_id)
+                && !self.is_type_guard_readonly(tf_id)
+            {
                 out.push((tf_id, extra, guard.span));
             }
         }
@@ -2860,7 +2902,11 @@ impl Checker<'_> {
                 if let syntax::RefinementPred::Named(guard) = pred
                     && let Some((tf_id, extra)) = self.extract_static_proof_guard(guard)
                 {
-                    out.push((tf_id, extra, guard.span));
+                    if self.is_type_transformer_readonly(tf_id) {
+                        out.clear();
+                    } else if !self.is_type_guard_readonly(tf_id) {
+                        out.push((tf_id, extra, guard.span));
+                    }
                 }
             }
         }
@@ -4894,6 +4940,12 @@ impl Checker<'_> {
                 })
             }
             Expr::Call { callee, args } => {
+                let call_span = ast.expr(expr).span;
+                if let Some(Value::Int(n)) = self.static_values.get(&call_span)
+                    && let Some(c) = n.to_i128()
+                {
+                    return Some(LinExpr::Const(c));
+                }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                 {
@@ -5353,6 +5405,17 @@ impl Checker<'_> {
             ProofAstArg::Expr(e) => e,
         };
         let ast = self.ast(def_file);
+        if let Some(val) = self.static_values.get(&ast.expr(guard_arg).span) {
+            return match val {
+                Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
+                Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                _ => None,
+            };
+        }
         match &ast.expr(guard_arg).value {
             Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
             Expr::Range {
@@ -5482,6 +5545,17 @@ impl Checker<'_> {
             ProofAstArg::Expr(e) => e,
         };
         let ast = self.ast(def_file);
+        if let Some(val) = self.static_values.get(&ast.expr(guard_arg).span) {
+            return match val {
+                Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
+                Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                _ => None,
+            };
+        }
         match &ast.expr(guard_arg).value {
             Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
             Expr::Range {
@@ -8314,8 +8388,8 @@ impl Checker<'_> {
                             report_span,
                             format!(
                                 "{msg_prefix}: expected literal {}, got {}",
-                                super::render(expected_val),
-                                super::render(actual_val)
+                                super::render_preview(expected_val),
+                                super::render_preview(actual_val)
                             ),
                         );
                     }
@@ -8330,8 +8404,8 @@ impl Checker<'_> {
                             report_span,
                             format!(
                                 "{msg_prefix}: expected literal {}, got {}",
-                                super::render(expected_val),
-                                super::render(&actual_val)
+                                super::render_preview(expected_val),
+                                super::render_preview(&actual_val)
                             ),
                         );
                     }
@@ -8364,7 +8438,7 @@ impl Checker<'_> {
                     report_span,
                     format!(
                         "{msg_prefix}: value is not statically proved equal to {}",
-                        super::render(expected_val)
+                        super::render_preview(expected_val)
                     ),
                 );
             }
@@ -9591,7 +9665,7 @@ impl Checker<'_> {
             Ty::Literal(v) => {
                 out.push(ExportProof {
                     pred: None,
-                    fallback: format!("lit:{}", super::render(&v)),
+                    fallback: format!("lit:{}", super::render_shape(&v)),
                     is_payload,
                 });
             }

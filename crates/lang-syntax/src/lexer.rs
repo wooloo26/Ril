@@ -15,8 +15,8 @@ pub enum Word {
 
 pub const KEYWORDS: &[&str] = &[
     "as", "ctl", "defer", "eff", "else", "fn", "if", "in", "infer", "let", "match", "meta", "mut",
-    "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "typeof", "use", "var", "via",
-    "where", "with",
+    "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via", "where",
+    "with",
 ];
 
 pub const PRIMITIVES: &[&str] = &["bool", "int", "f64", "str", "bytes", "never"];

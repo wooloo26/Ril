@@ -277,7 +277,24 @@ impl Parser<'_> {
                 StmtKind::Sub { name, items }
             }
             "eff" => self.effect()?,
-            "use" => StmtKind::Import(self.import()?),
+            "use" => {
+                let next_kind = self.tokens.get(self.pos + 1).map(|t| t.kind);
+                if matches!(
+                    next_kind,
+                    Some(Kind::StringStart | Kind::RawString | Kind::Bytes | Kind::RawBytes)
+                ) {
+                    if !matches!(context, Context::Module | Context::Sub | Context::Snippet) {
+                        return Err(self.error(
+                            Code::E0120,
+                            start,
+                            "declarative resource embedding is only allowed at module or sub level",
+                        ));
+                    }
+                    StmtKind::Resource(self.resource_decl()?)
+                } else {
+                    StmtKind::Import(self.import()?)
+                }
+            }
             "let" | "var" => self.binding(meta, top)?,
             "defer" if !top => {
                 self.bump();
@@ -308,7 +325,10 @@ impl Parser<'_> {
         if !attrs.is_empty()
             && (matches!(
                 kind,
-                StmtKind::Binding { .. } | StmtKind::Import(_) | StmtKind::Defer(_)
+                StmtKind::Binding { .. }
+                    | StmtKind::Import(_)
+                    | StmtKind::Resource(_)
+                    | StmtKind::Defer(_)
             ) || matches!(&kind, StmtKind::Type(decl) if decl.kind == TypeKind::Alias && !matches!(decl.definition, TypeDefinition::Sum(_))))
         {
             return Err(self.error(
@@ -327,6 +347,43 @@ impl Parser<'_> {
         ))
     }
 
+    pub(super) fn meta_paren_followed_by_brace(&self, lparen_pos: usize) -> bool {
+        let mut idx = lparen_pos;
+        if !self
+            .tokens
+            .get(idx)
+            .is_some_and(|t| t.text(self.file) == "(")
+        {
+            return false;
+        }
+        let mut depth = 0usize;
+        while let Some(tok) = self.tokens.get(idx) {
+            match tok.text(self.file) {
+                "(" => depth += 1,
+                ")" => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        idx += 1;
+                        while self
+                            .tokens
+                            .get(idx)
+                            .is_some_and(|t| t.kind == Kind::Newline)
+                        {
+                            idx += 1;
+                        }
+                        return self
+                            .tokens
+                            .get(idx)
+                            .is_some_and(|t| t.text(self.file) == "{");
+                    }
+                }
+                _ => {}
+            }
+            idx += 1;
+        }
+        false
+    }
+
     fn tight_attributes(&mut self) -> Result<Vec<ExprId>> {
         let mut attrs = Vec::new();
         while self.is("meta")
@@ -334,6 +391,7 @@ impl Parser<'_> {
                 .tokens
                 .get(self.pos + 1)
                 .is_some_and(|tok| tok.tight_left && tok.text(self.file) == "(")
+            && !self.meta_paren_followed_by_brace(self.pos + 1)
         {
             self.bump();
             self.open("(", ")", Layout::List)?;
@@ -1059,6 +1117,74 @@ impl Parser<'_> {
             generics,
             operations,
             spreads,
+        })
+    }
+
+    fn resource_decl(&mut self) -> Result<crate::syntax::ResourceDecl> {
+        self.require("use")?;
+        if matches!(
+            self.current().kind,
+            Kind::RawString | Kind::Bytes | Kind::RawBytes
+        ) {
+            let span = self.current().span;
+            self.bump();
+            return Err(self.error(
+                Code::E0120,
+                span,
+                "declarative resource path must be a plain double-quoted string literal",
+            ));
+        }
+        let expr_id = self.string()?;
+        let path_span = self.ast.expr(expr_id).span;
+        let path_raw = match &self.ast.expr(expr_id).value {
+            crate::syntax::Expr::Literal(lit) => {
+                let raw = lit.text.as_str();
+                let inner = raw
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(raw);
+                if inner.contains('\\') || inner.chars().any(char::is_control) {
+                    return Err(self.error(
+                        Code::E0120,
+                        path_span,
+                        "declarative resource path cannot contain escapes or control characters",
+                    ));
+                }
+                inner.to_owned()
+            }
+            _ => {
+                return Err(self.error(
+                    Code::E0120,
+                    path_span,
+                    "declarative resource path cannot contain string interpolation",
+                ));
+            }
+        };
+        self.require("as")?;
+        let name = self.name(Some(Word::Constant), false)?;
+        self.require(":")?;
+        let kind = match self.text() {
+            "str" => {
+                self.bump();
+                crate::syntax::ResourceKind::Str
+            }
+            "bytes" => {
+                self.bump();
+                crate::syntax::ResourceKind::Bytes
+            }
+            _ => {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "declarative resource type must be 'str' or 'bytes'",
+                ));
+            }
+        };
+        Ok(crate::syntax::ResourceDecl {
+            path_raw,
+            path_span,
+            name,
+            kind,
         })
     }
 

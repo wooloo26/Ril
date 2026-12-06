@@ -65,7 +65,7 @@ pub enum Object {
     Int(BigInt),
     F64(u64),
     Str(RtStr),
-    Bytes(Vec<u8>),
+    Bytes(std::borrow::Cow<'static, [u8]>),
     Array(Vec<Value>),
     Tuple(Vec<Value>),
     Record(BTreeMap<String, Value>),

@@ -53,10 +53,7 @@ impl Parser<'_> {
                 return Ok((base, paths));
             }
             let (final_base, mut merged) = match base {
-                Some(id) => match p.ast.ty(id).value.clone() {
-                    Type::Refined(inner_base, existing) => (inner_base, existing),
-                    _ => (Some(id), Vec::new()),
-                },
+                Some(id) => (Some(id), Vec::new()),
                 None => (None, Vec::new()),
             };
             merged.extend(preds);
@@ -657,10 +654,6 @@ impl Parser<'_> {
             ));
         }
         let ty = match self.text() {
-            "typeof" if !pattern => {
-                self.bump();
-                Type::TypeOf(self.unary(self.delimiters.last().is_some_and(|d| d.close == ">"))?)
-            }
             "fn" if !pattern => {
                 self.bump();
                 Type::Callable(Box::new(self.signature(false, true, false)?))
@@ -830,6 +823,74 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(Type::Unit);
         }
+        // Check for type-level tuple comprehension `([S as pat]: Elem)` before `has_expr_op` prescan.
+        if !pattern && self.looks_like_mapped_clause(")") {
+            let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+            if let Ok(mut mapped_storage) = self.storage(true) {
+                let mut exprs = Vec::new();
+                while !self.is("[") && exprs.len() < 2 {
+                    if mapped_storage.mode == Mode::Plain {
+                        let (m, ms) =
+                            self.mode_spanned(&[Mode::Mut, Mode::Shared, Mode::Ref, Mode::Via]);
+                        if m != Mode::Plain {
+                            mapped_storage.mode = m;
+                            mapped_storage.mode_span = ms;
+                            continue;
+                        }
+                    }
+                    if matches!(
+                        self.current().kind,
+                        Kind::Word(Word::Value | Word::Pascal | Word::Constant)
+                    ) {
+                        if let Ok(expr) = self.mapped_mode_expr() {
+                            exprs.push(expr);
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if self.eat("[") {
+                    match exprs.as_slice() {
+                        [only] => {
+                            if mapped_storage.mode_path.is_some() {
+                                mapped_storage.slot_path = mapped_storage.mode_path.take();
+                            }
+                            mapped_storage.access_expr = Some(*only);
+                        }
+                        [first, second] => {
+                            mapped_storage.slot_expr = Some(*first);
+                            mapped_storage.access_expr = Some(*second);
+                        }
+                        _ => {}
+                    }
+                    let iterable = self.expression(
+                        1,
+                        ExprContext {
+                            stop_at_as: true,
+                            allow_range: true,
+                            ..ExprContext::default()
+                        },
+                    )?;
+                    self.require("as")?;
+                    let pat = self.pattern(false)?;
+                    self.require("]")?;
+                    self.require(":")?;
+                    let elem = self.ty()?;
+                    self.skip_lines();
+                    self.close(")")?;
+                    return Ok(Type::MappedTuple {
+                        storage: mapped_storage,
+                        pattern: pat,
+                        iterable,
+                        elem,
+                    });
+                }
+            }
+            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
+            self.delimiters.truncate(checkpoint.3);
+        }
         // Depth-0 prescan inside `(...)` to distinguish:
         // - Tuple (contains depth-0 `,`)
         // - TypeStaticExpr (contains expr-only op at depth 0, and no `|`, `|>`, `..`, `..=`, `->`)
@@ -851,8 +912,7 @@ impl Parser<'_> {
                         has_comma = true;
                         break;
                     }
-                    "|" | "|>" | ".." | "..=" | "->" | "fn" | "ctl" | "type" | "?" | "??"
-                    | "typeof" => {
+                    "|" | "|>" | ".." | "..=" | "->" | "fn" | "ctl" | "type" | "?" | "??" => {
                         has_type_only = true;
                     }
                     "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "==" | "!=" | "<=" | ">="
@@ -1775,9 +1835,54 @@ impl Parser<'_> {
         }
     }
 
+    pub(super) fn looks_like_mapped_clause(&self, close: &str) -> bool {
+        let mut i = self.pos;
+        let mut depth = 0usize;
+        let mut bracket_start = None;
+        while let Some(tok) = self.tokens.get(i) {
+            let txt = tok.text(self.file);
+            if depth == 0 && txt == close {
+                return false;
+            }
+            if depth == 0 && txt == "[" && bracket_start.is_none() {
+                bracket_start = Some(i);
+                depth = 1;
+                i += 1;
+                continue;
+            }
+            if bracket_start.is_some() {
+                match txt {
+                    "(" | "[" | "{" | ".{" => depth += 1,
+                    ")" | "]" | "}" => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 && txt == "]" {
+                            let mut next = i + 1;
+                            while matches!(
+                                self.tokens.get(next).map(|t| t.kind),
+                                Some(Kind::Newline)
+                            ) {
+                                next += 1;
+                            }
+                            return self
+                                .tokens
+                                .get(next)
+                                .is_some_and(|t| t.text(self.file) == ":");
+                        }
+                    }
+                    _ => {}
+                }
+            } else if matches!(txt, "," | ":" | "->" | ";") {
+                return false;
+            }
+            i += 1;
+        }
+        false
+    }
+
     fn is_likely_value_expr_type(&self, id: TypeId) -> bool {
         match &self.ast.ty(id).value {
             Type::Literal(_) | Type::StaticExpr(_) | Type::Range { .. } => true,
+            Type::MappedTuple { elem, .. } => self.is_likely_value_expr_type(*elem),
             Type::Named(path) => path.segments.last().is_some_and(|seg| {
                 matches!(
                     crate::lexer::word_kind(&seg.name.value),

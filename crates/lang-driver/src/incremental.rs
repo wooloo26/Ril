@@ -60,9 +60,23 @@ pub struct QueryStats {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]
 pub(crate) enum FileFingerprint {
-    Source { path: PathBuf, hash: ContentDigest },
-    Interface { path: PathBuf, abi_hash: String },
-    InvalidInterface { path: PathBuf, hash: ContentDigest },
+    Source {
+        path: PathBuf,
+        hash: ContentDigest,
+    },
+    Interface {
+        path: PathBuf,
+        abi_hash: String,
+        eval_hash: String,
+    },
+    InvalidInterface {
+        path: PathBuf,
+        hash: ContentDigest,
+    },
+    Resource {
+        path: PathBuf,
+        hash: ContentDigest,
+    },
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize)]

@@ -502,6 +502,21 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                     .iconst(types::I64, i64::from_ne_bytes(bits.to_ne_bytes()));
                 self.handle(builder, "lrt_f64_literal", &[rt, bits])
             }
+            Instruction::StaticText(blob_id) | Instruction::StaticBytes(blob_id) => {
+                let name = match instruction {
+                    Instruction::StaticText(_) => "lrt_static_string",
+                    _ => "lrt_static_bytes",
+                };
+                let (id, byte_len) = self
+                    .rodata_ids
+                    .get(*blob_id)
+                    .copied()
+                    .ok_or_else(|| diagnostic(format!("invalid rodata blob id {blob_id}")))?;
+                let global = self.module.declare_data_in_func(id, builder.func);
+                let addr = builder.ins().symbol_value(types::I64, global);
+                let len = number(builder, byte_len)?;
+                self.handle(builder, name, &[rt, addr, len])
+            }
             Instruction::Integer(data) | Instruction::Text(data) | Instruction::Bytes(data) => {
                 let name = match instruction {
                     Instruction::Integer(_) => "lrt_int_literal",

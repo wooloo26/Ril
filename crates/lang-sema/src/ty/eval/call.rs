@@ -165,6 +165,16 @@ impl Checker<'_> {
                     use lang_hir::Intrinsic;
                     match self.hir.intrinsic(id) {
                         Some(Intrinsic::Derive) => self.eval_derive(env, slots, args, span, fuel),
+                        Some(Intrinsic::MetaDispatch) => {
+                            self.eval_meta_dispatch(env, slots, args, span, fuel)
+                        }
+                        Some(
+                            intrinsic @ (Intrinsic::ReflectFnAttrs
+                            | Intrinsic::ReflectEffOps
+                            | Intrinsic::ReflectEffOpAttrs
+                            | Intrinsic::ReflectSubFnNames
+                            | Intrinsic::ReflectSubFnAttrs),
+                        ) => self.eval_tier2_reflect(env, slots, intrinsic, args, span, fuel),
                         Some(Intrinsic::ArrayPush) => {
                             let [array, item] = args else {
                                 return Err(nonstatic(span));
@@ -521,6 +531,84 @@ impl Checker<'_> {
         }
     }
 
+    #[inline(never)]
+    fn eval_meta_dispatch(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        args: &[Argument],
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        let [value_arg, handler_arg] = args else {
+            return Err(nonstatic(span));
+        };
+        let subject = self.evaluate(env, slots, value_arg.value, fuel)?;
+        let Value::Tag(tag, values) = subject else {
+            return Err(Signal::Error(
+                Code::E0301,
+                span,
+                "Meta::dispatch requires a sum value",
+            ));
+        };
+        let (params, body) = match &self.ast(env.file).expr(handler_arg.value).value {
+            Expr::Closure { params, body, .. } => (params.clone(), *body),
+            _ => return Err(nonstatic(span)),
+        };
+        let [case_param, payload_param] = params.as_slice() else {
+            return Err(nonstatic(span));
+        };
+        fuel.step(span)?;
+        let arity = values.len();
+        let case_val = Value::Record(std::collections::BTreeMap::from([
+            ("arity".into(), Value::Int(arity.into())),
+            ("tag".into(), Value::Str(tag)),
+        ]));
+        let payload_val = match values.len() {
+            0 => Value::Unit,
+            1 => values.into_iter().next().unwrap_or(Value::Unit),
+            _ => Value::Tuple(values),
+        };
+        let mut local = env.clone();
+        let saved_locals = slots.locals.clone();
+        if let Some(pat) = case_param.pattern {
+            self.map_static_bindings(&mut local, pat, &case_val);
+            let _ = self.bind_pattern_value(
+                &mut local,
+                slots,
+                pat,
+                &(case_val, None),
+                syntax::Mode::Plain,
+            )?;
+        } else if let Some(name) = &case_param.name
+            && let Some(id) = self.resolve(name.span)
+        {
+            local
+                .generics
+                .insert(id, GenericValue::Data(case_val.clone()));
+            slots.locals.insert(id, case_val);
+        }
+        if let Some(pat) = payload_param.pattern {
+            let _ = self.bind_pattern_value(
+                &mut local,
+                slots,
+                pat,
+                &(payload_val, None),
+                syntax::Mode::Plain,
+            )?;
+        } else if let Some(name) = &payload_param.name
+            && let Some(id) = self.resolve(name.span)
+        {
+            slots.locals.insert(id, payload_val);
+        }
+        let outcome = self.evaluate(&mut local, slots, body, fuel);
+        slots.locals = saved_locals;
+        match outcome {
+            Ok(v) | Err(Signal::Return(v)) => Ok(v),
+            Err(sig) => Err(sig),
+        }
+    }
+
     pub(super) fn eval_function(
         &mut self,
         env: &Env,
@@ -552,15 +640,19 @@ impl Checker<'_> {
         } else {
             env.caller_scope
         };
-        local.phase = match env.phase {
-            Phase::TypeEval => Phase::TypeEval,
-            _ => Phase::MetaValue,
-        };
         local.generics.clone_from(&env.generics);
         let ast = self.ast(local.file);
         let stmt = def.stmt.ok_or_else(|| nonstatic(span))?;
         let StmtKind::Function(fun) = &ast.stmt(stmt).value.kind else {
             return Err(nonstatic(span));
+        };
+        local.phase = if fun.is_meta {
+            Phase::MetaValue
+        } else {
+            match env.phase {
+                Phase::TypeEval => Phase::TypeEval,
+                _ => Phase::MetaValue,
+            }
         };
         if !fun.is_meta && !self.hir.is_stdlib_file(def.name.span.file) {
             return Err(Signal::Error(
@@ -786,6 +878,177 @@ impl Checker<'_> {
                 fuel.depth -= 1;
                 res
             }
+        }
+    }
+
+    #[inline(never)]
+    fn eval_tier2_reflect(
+        &mut self,
+        env: &mut Env,
+        slots: &mut Frame,
+        intrinsic: lang_hir::Intrinsic,
+        args: &[Argument],
+        span: Span,
+        fuel: &mut Budget,
+    ) -> Eval {
+        use lang_hir::Intrinsic;
+        let Some(target_arg) = args.first() else {
+            return Err(nonstatic(span));
+        };
+        let target_res = match &self.ast(env.file).expr(target_arg.value).value {
+            Expr::Path(path) => self.hir.resolve(path.span),
+            _ => None,
+        };
+        let eval_attrs_for =
+            |checker: &mut Self, def_id: DefinitionId, attr_ty: &Ty| -> Vec<Value> {
+                let def = checker.hir.definition(def_id);
+                let Some(stmt_id) = def.stmt else {
+                    return Vec::new();
+                };
+                let file = def.name.span.file;
+                if file == lang_source::span::FileId::BUILTIN {
+                    return Vec::new();
+                }
+                let exprs = checker.ast(file).stmt(stmt_id).value.attrs.clone();
+                let local = Env::new(file, def.scope);
+                let expected = checker.normalize(attr_ty);
+                let mut out = Vec::new();
+                for e in exprs {
+                    if let Some((t, v)) = checker.metadata(&local, e)
+                        && checker.normalize(&t) == expected
+                    {
+                        out.push(v);
+                    }
+                }
+                out
+            };
+        match intrinsic {
+            Intrinsic::ReflectFnAttrs => {
+                let [_, attr_arg] = args else {
+                    return Err(nonstatic(span));
+                };
+                let Some(def_id) = target_res.and_then(lang_hir::Resolution::definition) else {
+                    return Err(nonstatic(span));
+                };
+                let Value::Type(attr_ty) = self.evaluate(env, slots, attr_arg.value, fuel)? else {
+                    return Err(nonstatic(span));
+                };
+                Ok(Value::Array(eval_attrs_for(self, def_id, &attr_ty)))
+            }
+            Intrinsic::ReflectEffOps => {
+                let Some(def_id) = target_res.and_then(lang_hir::Resolution::definition) else {
+                    return Err(nonstatic(span));
+                };
+                let mut names: Vec<String> = self
+                    .hir
+                    .effect_operations(def_id)
+                    .map(|op_id| self.hir.definition(op_id).name.value.clone())
+                    .collect();
+                names.sort();
+                Ok(Value::Array(names.into_iter().map(Value::Str).collect()))
+            }
+            Intrinsic::ReflectEffOpAttrs => {
+                let [_, op_arg, attr_arg] = args else {
+                    return Err(nonstatic(span));
+                };
+                let Some(eff_id) = target_res.and_then(lang_hir::Resolution::definition) else {
+                    return Err(nonstatic(span));
+                };
+                let Value::Str(op_name) = self.evaluate(env, slots, op_arg.value, fuel)? else {
+                    return Err(nonstatic(span));
+                };
+                let Value::Type(attr_ty) = self.evaluate(env, slots, attr_arg.value, fuel)? else {
+                    return Err(nonstatic(span));
+                };
+                let op_id = self
+                    .hir
+                    .effect_operations(eff_id)
+                    .find(|&id| self.hir.definition(id).name.value == op_name);
+                match op_id {
+                    Some(id) => Ok(Value::Array(eval_attrs_for(self, id, &attr_ty))),
+                    None => Err(Signal::Error(Code::E0336, span, "unknown effect operation")),
+                }
+            }
+            Intrinsic::ReflectSubFnNames => {
+                let scope = match target_res {
+                    Some(lang_hir::Resolution::Module(s)) => Some(s),
+                    Some(lang_hir::Resolution::Definition(id)) => {
+                        match self.hir.definition(id).kind {
+                            DefinitionKind::Namespace(s) => Some(s),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(scope) = scope else {
+                    return Err(nonstatic(span));
+                };
+                let mut names: Vec<String> = self
+                    .hir
+                    .scope_entries(scope)
+                    .into_iter()
+                    .filter_map(|(name, res, vis)| {
+                        let def_id = res.definition()?;
+                        if self.hir.definition(def_id).kind == DefinitionKind::Function
+                            && self.hir.is_visible(scope, env.effective_scope(), vis)
+                        {
+                            Some(name)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                names.sort();
+                Ok(Value::Array(names.into_iter().map(Value::Str).collect()))
+            }
+            Intrinsic::ReflectSubFnAttrs => {
+                let [_, name_arg, attr_arg] = args else {
+                    return Err(nonstatic(span));
+                };
+                let scope = match target_res {
+                    Some(lang_hir::Resolution::Module(s)) => Some(s),
+                    Some(lang_hir::Resolution::Definition(id)) => {
+                        match self.hir.definition(id).kind {
+                            DefinitionKind::Namespace(s) => Some(s),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                let Some(scope) = scope else {
+                    return Err(nonstatic(span));
+                };
+                let Value::Str(fn_name) = self.evaluate(env, slots, name_arg.value, fuel)? else {
+                    return Err(nonstatic(span));
+                };
+                let Value::Type(attr_ty) = self.evaluate(env, slots, attr_arg.value, fuel)? else {
+                    return Err(nonstatic(span));
+                };
+                let found =
+                    self.hir
+                        .scope_entries(scope)
+                        .into_iter()
+                        .find_map(|(name, res, vis)| {
+                            let def_id = res.definition()?;
+                            if name == fn_name
+                                && self.hir.definition(def_id).kind == DefinitionKind::Function
+                                && self.hir.is_visible(scope, env.effective_scope(), vis)
+                            {
+                                Some(def_id)
+                            } else {
+                                None
+                            }
+                        });
+                match found {
+                    Some(id) => Ok(Value::Array(eval_attrs_for(self, id, &attr_ty))),
+                    None => Err(Signal::Error(
+                        Code::E0202,
+                        span,
+                        "unknown or invisible sub function",
+                    )),
+                }
+            }
+            _ => Err(nonstatic(span)),
         }
     }
 }

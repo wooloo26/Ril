@@ -7,7 +7,7 @@ use lang_source::{
 };
 use lang_syntax::syntax::{
     Ast, Condition, Expr, ExprId, Function, LiteralKind, MatchArm, Member, Mode, Path, Pattern,
-    PatternId, Signature, StateKind, StmtId, StmtKind, Storage, Transfer, TypeDefinition,
+    PatternId, Signature, StateKind, StmtId, StmtKind, Storage, Transfer,
 };
 
 use super::{
@@ -158,7 +158,7 @@ struct Context {
     recur_slots: Vec<RecurSlotAccess>,
     recur_traversal: Option<RecurCollectionTraversal>,
     reachable: bool,
-    shadow: bool,
+    probing_defer: bool,
     in_function: bool,
     runtime: bool,
 }
@@ -192,7 +192,7 @@ impl Context {
             recur_slots: Vec::new(),
             recur_traversal: None,
             reachable: true,
-            shadow: false,
+            probing_defer: false,
             in_function: false,
             runtime: true,
         }
@@ -685,7 +685,7 @@ impl<'a> Analyzer<'a> {
                 }
             }
             ConflictKind::Via(via) => {
-                if !ctx.reachable || ctx.shadow {
+                if !ctx.reachable || ctx.probing_defer {
                     return;
                 }
                 self.mode_constraints.push(domains::ModeConstraint {
@@ -711,7 +711,7 @@ impl<'a> Analyzer<'a> {
     }
 
     fn seed(&mut self, ctx: &Context, obligation: Obligation) {
-        if ctx.reachable && !ctx.shadow {
+        if ctx.reachable && !ctx.probing_defer {
             self.rules.push(Rule {
                 premises: Vec::new(),
                 conclusion: Fact {

@@ -93,9 +93,7 @@ impl<'a> Checker<'a> {
                     payload,
                     attrs,
                 } => {
-                    for &attribute in attrs {
-                        self.metadata(&local, attribute);
-                    }
+                    self.check_attr_specs(&local, attrs, Some("Variant"));
                     let payload = payload.as_ref().map(|items| {
                         items
                             .iter()

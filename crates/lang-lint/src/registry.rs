@@ -578,6 +578,16 @@ pub const UNEXPECTED_BEHAVIOR_IN_PUB: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const PREFER_TYPE_PIPELINE: LintDescriptor = LintDescriptor {
+    id: "prefer_type_pipeline",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Type-function call whose first parameter is a type should use `|>` pipeline syntax",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
 pub const REDUNDANT_PROOF_BASE_TYPE: LintDescriptor = LintDescriptor {
     id: "redundant_proof_base_type",
     category: LintCategory::Style,
@@ -1027,6 +1037,7 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &TOO_MANY_ARGUMENTS,
     &LARGE_FUNCTION,
     &UNEXPECTED_BEHAVIOR_IN_PUB,
+    &PREFER_TYPE_PIPELINE,
     &REDUNDANT_PROOF_BASE_TYPE,
     &PROOF_PLACEMENT,
     &MISSING_RECUR_IN_UNIT_BRANCH,

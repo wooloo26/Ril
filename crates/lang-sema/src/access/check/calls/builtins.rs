@@ -41,7 +41,7 @@ impl Analyzer<'_> {
             .map(|(_, _, v)| v);
         match intrinsic {
             Some(Intrinsic::Panic) => {
-                if !ctx.defers.is_empty() && ctx.reachable && !ctx.shadow {
+                if !ctx.defers.is_empty() && ctx.reachable && !ctx.probing_defer {
                     let mut unwind_ledger = ledger.clone();
                     let mut unwind_ctx = ctx.clone();
                     self.run_defers(&mut unwind_ctx, &mut unwind_ledger, 0);
@@ -120,7 +120,7 @@ impl Analyzer<'_> {
                     if let Some(base) = first
                         && ctx.runtime
                         && ctx.reachable
-                        && !ctx.shadow
+                        && !ctx.probing_defer
                     {
                         let index = self.storage_read_index(
                             crate::access::check::storage::ReadSite::Derive(span),
@@ -133,6 +133,23 @@ impl Analyzer<'_> {
                         );
                     }
                 }
+            }
+            Some(Intrinsic::MetaDispatch) => {
+                if let Some(val_arg) = syntax.first() {
+                    let val_span = self.ast(ctx.file).expr(val_arg.value).span;
+                    if let Some(val_datum) = first
+                        && self.program.is_must_consume(self.ty(val_span))
+                    {
+                        ledger.consume_datum_linear(val_datum);
+                    }
+                }
+                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if callback.result_fresh {
+                        return Datum::source(span, Access::Mut, true);
+                    }
+                }
+                return self.snapshot_value(span);
             }
             Some(Intrinsic::RecoverPanic) => {
                 let has_forbidden_outer_handle = syntax.first().is_some_and(|arg| {

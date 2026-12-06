@@ -32,10 +32,16 @@ pub struct Interface {
     pub format_version: u32,
     pub abi_hash: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub eval_hash: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub eval_items: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub codegen_abi_hash: String,
     pub functions: BTreeMap<String, Export>,
     pub declarations: BTreeMap<String, Declaration>,
     pub modules: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blobs: BTreeMap<String, Vec<u8>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub behavior: BTreeMap<String, crate::behavior::BehaviorSummary>,
 }
@@ -360,7 +366,19 @@ impl Interface {
                                 && let Some(value) = value
                                     .and_then(|id| program.static_values.get(&ast.expr(id).span))
                             {
-                                shape = format!("meta {shape} = {}", crate::ty::render(value));
+                                shape =
+                                    format!("meta {shape} = {}", crate::ty::render_shape(value));
+                            }
+                            (shape, &[][..], false, Vec::new(), Vec::new())
+                        }
+                        (StmtKind::Resource(decl), DefinitionKind::Constant) => {
+                            let ty = program.bindings.get(&id)?;
+                            let mut shape = ty.qualified_display(&program.hir).to_string();
+                            if let Some(value) = program.static_values.get(&decl.path_span) {
+                                shape = format!(
+                                    "resource {shape} = {}",
+                                    crate::ty::render_shape(value)
+                                );
                             }
                             (shape, &[][..], false, Vec::new(), Vec::new())
                         }
@@ -404,26 +422,44 @@ impl Interface {
                 opaque_layouts.insert(program.hir.export_name(id), layout);
             }
         }
+        let mut blobs = BTreeMap::new();
+        let modules = program
+            .hir
+            .files()
+            .filter(|file| {
+                matches!(file.kind, FileKind::Module | FileKind::Interface)
+                    && file.path.starts_with("pkg")
+            })
+            .map(|file| {
+                (
+                    file.path.display().to_string(),
+                    declaration_source(file, &program.hir, &mut blobs),
+                )
+            })
+            .collect();
+        let eval_items = collect_eval_items(program, &blobs);
         let mut result = Self {
             format_version: FORMAT_VERSION,
             abi_hash: String::new(),
+            eval_hash: String::new(),
+            eval_items,
             codegen_abi_hash: String::new(),
             functions,
             declarations,
-            modules: program
-                .hir
-                .files()
-                .filter(|file| {
-                    matches!(file.kind, FileKind::Module | FileKind::Interface)
-                        && file.path.starts_with("pkg")
-                })
-                .map(|file| (file.path.display().to_string(), declaration_source(file)))
-                .collect(),
+            modules,
+            blobs,
             behavior,
         };
         result.abi_hash = result.compute_hash();
+        result.eval_hash = result.compute_eval_hash();
         result.codegen_abi_hash = result.compute_codegen_hash(&opaque_layouts);
         result
+    }
+
+    fn compute_eval_hash(&self) -> String {
+        let data = serde_json::to_vec(&(&self.eval_items, &self.blobs))
+            .unwrap_or_else(|err| lang_source::ice!("eval hash serialization failed: {err}"));
+        format!("{:x}", Sha256::digest(data))
     }
 
     fn compute_hash(&self) -> String {
@@ -608,32 +644,54 @@ impl Interface {
     }
 }
 
-fn declaration_source(file: &lang_hir::File) -> String {
-    fn omit_bodies(ast: &Ast, items: &[StmtId], replacements: &mut Vec<(Span, &'static str)>) {
+fn declaration_source(
+    file: &lang_hir::File,
+    hir: &Program,
+    blobs: &mut BTreeMap<String, Vec<u8>>,
+) -> String {
+    fn omit_bodies(
+        ast: &Ast,
+        hir: &Program,
+        items: &[StmtId],
+        replacements: &mut Vec<(Span, String)>,
+        blobs: &mut BTreeMap<String, Vec<u8>>,
+    ) {
         for &item in items {
-            match &ast.stmt(item).value.kind {
+            let stmt = ast.stmt(item);
+            match &stmt.value.kind {
                 StmtKind::Function(function) if !function.is_meta => {
-                    omit_bodies(ast, &function.helpers, replacements);
+                    omit_bodies(ast, hir, &function.helpers, replacements, blobs);
                     if let Some(body) = function.body {
                         let repl = if function.helpers.is_empty() {
-                            ""
+                            String::new()
                         } else {
-                            "{}"
+                            "{}".to_owned()
                         };
                         replacements.push((ast.expr(body).span, repl));
                     }
                 }
-                StmtKind::Sub { items, .. } => omit_bodies(ast, items, replacements),
+                StmtKind::Resource(decl) => {
+                    if stmt.value.visibility != Visibility::Public {
+                        replacements.push((stmt.span, String::new()));
+                    } else if let Some(bytes) = hir.resource_bytes(decl.path_span) {
+                        let digest = format!("{:x}", Sha256::digest(bytes.as_ref()));
+                        blobs
+                            .entry(digest.clone())
+                            .or_insert_with(|| bytes.as_ref().to_vec());
+                        replacements.push((decl.path_span, format!("\"blob:{digest}\"")));
+                    }
+                }
+                StmtKind::Sub { items, .. } => omit_bodies(ast, hir, items, replacements, blobs),
                 _ => {}
             }
         }
     }
     let mut replacements = Vec::new();
-    omit_bodies(&file.ast, &file.ast.items, &mut replacements);
+    omit_bodies(&file.ast, hir, &file.ast.items, &mut replacements, blobs);
     let mut source = file.source_text().to_owned();
     replacements.sort_unstable_by_key(|(span, _)| *span);
     for (span, repl) in replacements.into_iter().rev() {
-        source.replace_range(span.start..span.end, repl);
+        source.replace_range(span.start..span.end, &repl);
     }
     source
 }
@@ -646,6 +704,11 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
     ) {
         for &item in items {
             match &ast.stmt(item).value.kind {
+                StmtKind::Function(function) if function.is_meta => {
+                    if let Some(body) = function.body {
+                        replacements.push((ast.expr(body).span, ""));
+                    }
+                }
                 StmtKind::Type(decl) if decl.kind == TypeKind::Opaque => {
                     if let TypeDefinition::Data(ty) = decl.definition {
                         let ty_span = ast.ty(ty).span;
@@ -783,4 +846,89 @@ pub fn signatures(program: &TypedProgram) -> BTreeMap<String, String> {
 
 pub fn module_names(program: &Program) -> impl Iterator<Item = &std::path::Path> {
     program.files().map(|file| file.path.as_path())
+}
+
+fn collect_eval_items(
+    program: &TypedProgram,
+    blobs: &BTreeMap<String, Vec<u8>>,
+) -> BTreeMap<String, String> {
+    use std::collections::{BTreeSet, VecDeque};
+
+    let mut items = BTreeMap::new();
+    for (id, def) in program.hir.definitions() {
+        if def.visibility != Visibility::Public
+            || def.name.span.file == FileId::BUILTIN
+            || program.hir.is_stdlib_file(def.name.span.file)
+        {
+            continue;
+        }
+        let Some(stmt_id) = def.stmt else {
+            continue;
+        };
+        let file = program.hir.file(def.name.span.file);
+        let stmt = file.ast.stmt(stmt_id);
+        let is_static_entry = matches!(
+            &stmt.value.kind,
+            StmtKind::Function(f) if f.is_meta
+        ) || matches!(
+            &stmt.value.kind,
+            StmtKind::Type(d) if d.kind != TypeKind::Opaque
+        ) || matches!(&stmt.value.kind, StmtKind::Resource(_))
+            || matches!(&stmt.value.kind, StmtKind::Binding { is_meta: true, .. });
+        if !is_static_entry {
+            continue;
+        }
+        // Walk transitive static dependencies in deterministic order to hash the full eval closure.
+        let mut queue = VecDeque::from([id]);
+        let mut seen = BTreeSet::from([id]);
+        let mut closure_parts = Vec::new();
+        while let Some(cur) = queue.pop_front() {
+            let cur_def = program.hir.definition(cur);
+            if cur_def.name.span.file == FileId::BUILTIN
+                || program.hir.is_stdlib_file(cur_def.name.span.file)
+            {
+                continue;
+            }
+            let Some(cur_stmt_id) = cur_def.stmt else {
+                continue;
+            };
+            let cur_file = program.hir.file(cur_def.name.span.file);
+            let cur_stmt = cur_file.ast.stmt(cur_stmt_id);
+            match &cur_stmt.value.kind {
+                StmtKind::Resource(decl) => {
+                    if let Some(bytes) = program.hir.resource_bytes(decl.path_span) {
+                        let digest = format!("{:x}", Sha256::digest(bytes.as_ref()));
+                        let has_blob = blobs.contains_key(&digest);
+                        closure_parts.push(format!(
+                            "res:{}:{digest}:{has_blob}",
+                            program.hir.export_name(cur)
+                        ));
+                    }
+                }
+                _ => {
+                    closure_parts.push(format!(
+                        "{}:{}",
+                        program.hir.export_name(cur),
+                        fingerprint(program, cur_stmt.span)
+                    ));
+                    for (_, target) in program.hir.references_within(cur_stmt.span) {
+                        if seen.insert(target) {
+                            queue.push_back(target);
+                        }
+                    }
+                }
+            }
+        }
+        closure_parts.sort();
+        let mut hasher = Sha256::new();
+        for part in &closure_parts {
+            hasher.update(part.as_bytes());
+            hasher.update(b"\0");
+        }
+        items.insert(
+            program.hir.export_name(id),
+            format!("{:x}", hasher.finalize()),
+        );
+    }
+    items
 }

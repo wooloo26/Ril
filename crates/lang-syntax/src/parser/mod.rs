@@ -469,7 +469,7 @@ impl Parser<'_> {
             if is_value_name {
                 break;
             }
-            if self.is("::") && matches!(self.next_text(), "(" | "_") {
+            if self.is("::") && matches!(self.next_text(), "(" | "[" | "_") {
                 break;
             }
             if self.current().kind == Kind::Newline {
@@ -480,14 +480,14 @@ impl Parser<'_> {
                 if self.tokens.get(look).map(|t| t.text(self.file)) == Some("::")
                     && matches!(
                         self.tokens.get(look + 1).map(|t| t.text(self.file)),
-                        Some("(" | "_")
+                        Some("(" | "[" | "_")
                     )
                 {
                     break;
                 }
             }
             self.continue_lines(|token| token == "::");
-            if self.is("::") && matches!(self.next_text(), "(" | "_") {
+            if self.is("::") && matches!(self.next_text(), "(" | "[" | "_") {
                 break;
             }
             if !self.eat("::") {

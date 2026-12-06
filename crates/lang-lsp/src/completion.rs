@@ -44,7 +44,6 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("infer", "infer "),
     ("opaque", "opaque type "),
     ("linear", "linear type "),
-    ("typeof", "typeof "),
     ("as", "as "),
     ("true", "true"),
     ("false", "false"),

@@ -612,6 +612,7 @@ dependencies = [
  "lang-sema",
  "lang-source",
  "lang-syntax",
+ "sha2",
 ]
 
 [[package]]

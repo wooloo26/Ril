@@ -42,7 +42,7 @@ meta fn align(n: int, size: int = 16) -> int {
 meta let COUNT = align(22)
 meta let _ = assert(COUNT == 32)
 fn get() -> int { meta align(size: 8, n: 17) }
-meta let _ = assert(<typeof get()> == <int>)
+fn check_get() -> () { let _: int = get() }
 
 -- @case recursive_meta compile-pass budget=100
 meta fn factorial(n: int) -> int {
@@ -87,16 +87,6 @@ fn bad() -> int { twice(3) }
 -- @case nested_meta_expr_inside_meta_fn_rejected compile-fail E0810
 meta fn bad() -> int { meta (1 + 2) }
 -- ^ E0810
-
--- @case typeof_is_unevaluated compile-pass
-meta fn doomed() -> int { panic("never evaluated") }
-type Output = typeof doomed()
-meta let _ = assert(<Output> == <int>)
-
--- @case typeof_shadow_checks_discarded_result compile-fail E0720
-fn receive() -> new !<int, str> { Ok(3) }
-type Invalid = typeof { receive(); true }
--- ^ E0720
 
 -- @case runtime_cannot_hold_type_values compile-fail E0816
 fn bad(t: Type<int>) -> () {}
@@ -356,18 +346,75 @@ meta fn edit(base: Pair) -> Pair {
 }
 meta let CHECK = assert(edit(Pair::(1, 2))::_ == (41, 3))
 
--- @case meta_if_in_meta_fn_is_rejected compile-fail E0810
-meta fn bad(flag: bool) -> int {
+-- @case meta_if_in_meta_fn_is_allowed compile-pass
+meta fn choose(flag: bool) -> int {
     meta if flag { 1 } else { 2 }
-    -- ^ E0810
 }
+meta let _ = assert(choose(true) == 1 && choose(false) == 2)
 
--- @case meta_match_in_type_function_is_rejected compile-fail E0810
-type Bad = \T -> meta match <T> {
-    -- ^ E0810
+-- @case meta_match_in_type_function_is_allowed compile-pass
+type Pick = \T -> meta match <T> {
     <int> -> <int>
     _ -> <str>
 }
+meta let _ = assert(<Pick<int>> == <int> && <Pick<bool>> == <str>)
+
+-- @case meta_fn_can_call_pure_static_type_fn compile-pass
+meta fn is_valid_port(n: int) -> bool {
+    Between<n, 1, 65535>
+}
+meta fn has_key<T |> Meta::RecordTarget>(k: str) -> bool {
+    Meta::KeyOf<k, T>
+}
+type User = .{ id: int, name: str }
+meta let _ = assert(is_valid_port(8080) && !is_valid_port(0))
+meta let _ = assert(has_key<User>("id") && !has_key<User>("missing"))
+
+-- @case const_meta_fn_folds_in_bounds_and_proofs compile-pass
+meta fn align_up(n: int, align |> Positive) -> int {
+    ((n + align - 1) / align) * align
+}
+type Buf = [align_up(10, 8)]int
+fn accept(x: int) -> int where Between<x, 0, align_up(10, 8)> {
+    x
+}
+fn check_buf(b: Buf) -> int {
+    let _ = accept(16)
+    len(b)
+}
+
+-- @case type_level_pipe_transforms_and_chains compile-pass
+meta fn select_fields(fields: []Meta::Field, keys: []str) -> new []Meta::Field {
+    fields |> Array::filter(\f -> Array::contains(keys, f.key))
+}
+type Select = \T: .{ .. }, keys: []str -> {
+    let chosen = select_fields(Meta::fields(<T>), keys)
+    <.{ f.slot f.access [chosen as f]: T.(f.key) }>
+}
+type Box = \T -> <.{ value: T }>
+type Model = .{ id: int, var title: str, mut rows: []int }
+type Patch = Model |> Select<["title", "rows"]>
+type PatchKey = Model |> Select<["title", "rows"]> |> Meta::FieldKey
+type CheckedModel = Model |> Meta::RecordTarget
+type BoxedPort = (int |> Between<1, 65535>) |> Box
+meta let _ = assert(<Patch> == <.{ var title: str, mut rows: []int }>)
+meta let _ = assert(<PatchKey> == <str>)
+meta let _ = assert(<CheckedModel> == <Model>)
+fn make_box(p |> Between<1, 65535>) -> new BoxedPort {
+    .{ value: p }
+}
+fn read_piped<T: .{ .. }>(via item: T, meta key: T |> Meta::FieldKey |> Meta::KeyOf<T>) -> infer T.(key) {
+    item.(key)
+}
+fn use_read_piped() -> int {
+    let p: Model |> Select<["id"]> = .{ id: 42 }
+    read_piped(p, "id")
+}
+
+-- @case type_level_pipe_after_value_refinement_requires_parens compile-fail E0306
+type Box = \T -> <.{ value: T }>
+type Bad = int |> Positive |> Box
+-- ^ E0306
 
 -- @case meta_if_requires_static_condition compile-fail E0814
 fn bad(flag: bool) -> int {
@@ -689,4 +736,375 @@ fn main() -> () {
     assert(dispatch(42) == "int:42")
     assert(dispatch(1.5) == "f64")
     assert(dispatch("hi") == "str:hi")
+}
+
+-- @case value_level_mapped_record_and_alias_construction run-pass
+type Point = .{ x: int, y: int }
+
+fn make_zero_point() -> new Point {
+    Point.{ [Meta::fields(<Point>) as f]: if f.key == "x" { 10 } else { 20 } }
+}
+
+fn make_anon_mapped() -> new .{ a: str, b: str } {
+    .{ [["a", "b"] as k]: "val:{k}" }
+}
+
+fn main() -> () {
+    let p = make_zero_point()
+    assert(p.x == 10 && p.y == 20)
+    let r = make_anon_mapped()
+    assert(r.a == "val:a" && r.b == "val:b")
+}
+
+-- @case mapped_tuple_type_and_value_synthesis run-pass
+type Triple = ([0..3 as _]: int)
+type Empty = ([0..0 as _]: int)
+type Mirrored<T |> Meta::TupleTarget> = ([0..Meta::tuple_len(<T>) as i]: T.(i))
+
+meta let _ = assert(<Triple> == <(int, int, int)>)
+meta let _ = assert(<Empty> == <()>)
+meta let _ = assert(<Mirrored<(int, str)>> == <(int, str)>)
+meta let _ = assert(<Mirrored<()>> == <()>)
+
+fn make_triple(base: int) -> new Triple {
+    ([0..3 as i]: base + i)
+}
+
+fn make_empty() -> Empty {
+    ([0..0 as i]: i)
+}
+
+fn main() -> () {
+    let t = make_triple(10)
+    assert(t.0 == 10 && t.1 == 11 && t.2 == 12)
+    let e = make_empty()
+    assert(e == ())
+}
+
+-- @case mapped_tuple_single_element_type_rejected_e0312 compile-fail E0312
+type Bad = ([0..1 as _]: int)
+--         ^ E0312
+
+-- @case mapped_tuple_single_element_value_rejected_e0312 compile-fail E0312
+fn bad() -> () {
+    let _ = ([0..1 as i]: i)
+    --      ^ E0312
+}
+
+-- @case generic_inverse_wrap_and_invariant_enforcement run-pass
+type UserId(int)
+type Tag(str)
+
+fn rewrap<T>(x: T) -> T {
+    meta match <T> {
+        <_::(let Inner)> -> {
+            let raw: Inner = x::_
+            T::(raw)
+        }
+        _ -> x
+    }
+}
+
+fn main() -> () {
+    let uid = rewrap(UserId::(42))
+    let tag = rewrap(Tag::("ok"))
+    assert(uid::_ == 42)
+    assert(tag::_ == "ok")
+}
+
+-- @case generic_inverse_wrap_rejects_unverified_invariant_e0323 compile-fail E0323
+type Port(int) |> Positive
+
+fn bad_wrap<T>(raw_int: int) -> T {
+    meta match <T> {
+        <_::(let Inner)> -> {
+            meta match <Inner> {
+                <int> -> T::(raw_int)
+                --       ^ E0323
+                _ -> panic("unreachable")
+            }
+        }
+        _ -> panic("unreachable")
+    }
+}
+
+fn trigger() -> Port {
+    bad_wrap<Port>(0)
+}
+
+-- @case sum_dynamic_construct_sum_cases_and_meta_dispatch run-pass
+type Shape {
+    Origin
+    Circle(f64)
+    Rect(f64, f64)
+}
+
+type Solo {
+    Only(int)
+}
+
+meta let CASES = Meta::sum_cases(<Shape>)
+meta let _ = assert(len(CASES) == 3)
+meta let _ = assert(CASES[0].tag == "Circle" && CASES[0].arity == 1)
+meta let _ = assert(CASES[1].tag == "Origin" && CASES[1].arity == 0)
+meta let _ = assert(CASES[2].tag == "Rect" && CASES[2].arity == 2)
+
+meta fn static_describe(s: Shape) -> str {
+    s |> Meta::dispatch \meta c, _p -> "{c.tag}:{c.arity}"
+}
+
+meta let _ = assert(static_describe(Shape::Origin) == "Origin:0")
+meta let _ = assert(static_describe(Shape::Rect(1.0, 2.0)) == "Rect:2")
+
+fn describe_shape(s: Shape) -> str {
+    s |> Meta::dispatch \meta c, payload -> {
+        meta if c.arity == 0 {
+            return "{c.tag}:unit"
+        } else {
+            meta if c.arity == 1 {
+                "{c.tag}:1"
+            } else {
+                let (w, h) = payload
+                "{c.tag}:{w}x{h}"
+            }
+        }
+    }
+}
+
+fn tag_of<T |> Meta::SumTarget>(val: T) -> str {
+    val |> Meta::dispatch \meta c, _payload -> "{c.tag}({c.arity})"
+}
+
+fn push_tag<T |> Meta::SumTarget>(val: T, mut out: []str) -> () {
+    Meta::dispatch(
+        val,
+        \meta c, _payload -> {
+            Array::push(mut out, c.tag)
+        },
+    )
+}
+
+fn main() -> () {
+    let o = Shape::["Origin"]
+    let c = Shape::["Circle"](2.5)
+    let r1 = Shape::["Rect"](3.0, 4.0)
+    let r2 = Shape::["Rect"]((5.0, 6.0))
+    assert(describe_shape(o) == "Origin:unit")
+    assert(describe_shape(c) == "Circle:1")
+    assert(describe_shape(r1) == "Rect:3.0x4.0")
+    assert(describe_shape(r2) == "Rect:5.0x6.0")
+    assert(tag_of(o) == "Origin(0)")
+    assert(tag_of(c) == "Circle(1)")
+    assert(tag_of(r1) == "Rect(2)")
+    assert(tag_of(Solo::Only(9)) == "Only(1)")
+    let mut tags: []str = []
+    push_tag(o, mut tags)
+    push_tag(r1, mut tags)
+    assert(tags == ["Origin", "Rect"])
+}
+
+-- @case meta_dispatch_rejects_non_sum_e0301 compile-fail E0301
+fn bad(x: int) -> str {
+    Meta::dispatch(x, \meta c, _p -> c.tag)
+    -- ^ E0301
+}
+
+-- @case meta_dispatch_rejects_sealed_opaque_sum_e0308 compile-fail E0308
+sub Secret {
+    pub opaque type Hidden {
+        A
+        B(int)
+    }
+
+    pub fn make() -> Hidden { Hidden::A }
+}
+
+fn bad() -> str {
+    let h = Secret::make()
+    Meta::dispatch(h, \meta c, _p -> c.tag)
+    -- ^ E0308
+}
+
+-- @case meta_dispatch_rejects_non_inline_handler_e0301 compile-fail E0301
+type Color {
+    Red
+    Blue
+}
+
+fn bad(c: Color, f: fn(int) -> str) -> str {
+    Meta::dispatch(c, f)
+    --                ^ E0301
+}
+
+-- @case resource_embedding_str_bytes_len_proof_and_static_parsing run-pass
+-- @file pkg/main.ril
+use "assets/routes.txt" as ROUTES: str
+use "assets/magic.bin" as MAGIC: bytes
+use "assets/crlf.txt" as CRLF_TEXT: str
+
+meta fn split_lines_nonempty(s: str) -> []str {
+    let parts = String::split(s, "\n")
+    let mut out: []str = []
+    recur 0..len(parts) as i {
+        if len(parts[i]) > 0 {
+            Array::push(mut out, parts[i])
+        }
+        recur(i + 1)
+    }
+    out
+}
+
+meta let ROUTE_KEYS = split_lines_nonempty(ROUTES)
+type RouteTable = .{ [ROUTE_KEYS as k]: int }
+
+fn main() -> () {
+    -- Default type is `str`, not `Ty::Literal`, so array literal unifies cleanly:
+    let all: []str = [ROUTES, "extra"]
+    assert(len(all) == 2)
+    -- Exact `Len<MAGIC>` is seeded into DBM, discharging bounds proof for `MAGIC[0]`:
+    assert(MAGIC[0] == 0x89 && MAGIC[1] == 0x50 && len(MAGIC) == 4)
+    -- CRLF normalization for `: str`:
+    assert(CRLF_TEXT == "a\nb")
+    -- Compile-time parsed mapped record type from embedded resource:
+    let tbl: RouteTable = .{ health: 200, metrics: 201 }
+    assert(tbl.health == 200 && tbl.metrics == 201)
+}
+-- @resource assets/routes.txt
+health
+metrics
+-- @resource assets/magic.bin
+-- @bytes-hex 89 50 4E 47
+-- @resource assets/crlf.txt
+-- @bytes-hex 61 0D 0A 62
+
+-- @case resource_embedding_block_local_rejected_e0120 compile-fail E0120
+fn bad() -> () {
+    use "assets/a.txt" as A: str
+    -- ^ E0120
+}
+
+-- @case resource_embedding_denylist_dotenv_rejected_e0208 compile-fail E0208
+-- @resource-roots .env assets
+-- @file pkg/main.ril
+use ".env" as SECRET: str
+--  ^ E0208
+-- @resource .env
+TOKEN=123
+
+-- @case resource_embedding_denylist_ril_source_rejected_e0208 compile-fail E0208
+-- @file pkg/main.ril
+use "assets/leak.ril" as SRC: str
+--  ^ E0208
+-- @resource assets/leak.ril
+fn f() -> () {}
+
+-- @case resource_embedding_outside_allowed_roots_rejected_e0208 compile-fail E0208
+-- @file pkg/main.ril
+use "secrets/key.txt" as KEY: str
+--  ^ E0208
+-- @resource secrets/key.txt
+secret
+
+-- @case resource_embedding_invalid_utf8_rejected_e0815 compile-fail E0815
+-- @file pkg/main.ril
+use "assets/bad.txt" as BAD: str
+--  ^ E0815
+-- @resource assets/bad.txt
+-- @bytes-hex FF FE 00
+
+-- @case resource_embedding_privacy_closure_rejected_e0201 compile-fail E0201 unit=lib
+-- @file pkg/main.ril
+use "assets/secret.txt" as SECRET: str
+pub meta fn leak() -> str {
+    SECRET
+    -- ^ E0201
+}
+-- @resource assets/secret.txt
+top-secret
+
+-- @case meta_block_explicit_stage_capture run-pass
+fn label_of<T>(x: T) -> str {
+    let _ = x
+    let name = meta(T) {
+        Meta::type_name(<T>)
+    }
+    let prefix = meta() {
+        "type:"
+    }
+    "{prefix}{name}"
+}
+
+fn main() -> () {
+    assert(label_of(42) == "type:int")
+    assert(label_of("hi") == "type:str")
+}
+
+-- @case meta_block_unlisted_outer_generic_rejected_e0814 compile-fail E0814
+fn bad<T>(x: T) -> str {
+    let _ = x
+    meta() {
+        Meta::type_name(<T>)
+        --               ^ E0814
+    }
+}
+
+-- @case meta_attr_spec_wrong_target_rejected_e0708 compile-fail E0708
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+type Route(str)
+
+meta(Route::("/users"))
+--   ^ E0708
+type User(.{ id: int })
+
+-- @case meta_attr_spec_duplicate_unique_rejected_e0708 compile-fail E0708
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn], unique: true }))
+type Route(str)
+
+meta(Route::("/a"))
+meta(Route::("/b"))
+--   ^ E0708
+fn handler() -> () {}
+
+-- @case meta_fn_eff_sub_reflection_and_dynamic_dispatch run-pass
+-- @file pkg/defs.ril
+meta(Meta::AttrSpec::(.{ targets: [Meta::AttrTarget::Fn, Meta::AttrTarget::EffectOp], unique: true }))
+pub type Route(str)
+
+-- @file pkg/main.ril
+use pkg/defs::Route
+
+meta(Route::("/health"))
+fn health() -> int { 200 }
+
+eff Store {
+    meta(Route::("store.get"))
+    fn get(key: str) -> int
+    fn put(key: str, val: int) -> ()
+}
+
+sub Api {
+    use pkg/defs::Route
+
+    meta(Route::("/ping"))
+    pub fn ping(x: int) -> int { x + 1 }
+
+    meta(Route::("/pong"))
+    pub fn pong(x: int) -> int { x + 2 }
+}
+
+meta let HEALTH_ROUTES = Meta::fn_attrs(health, <Route>)
+meta let STORE_OPS = Meta::eff_ops(Store)
+meta let GET_ROUTES = Meta::eff_op_attrs(Store, "get", <Route>)
+meta let API_FNS = Meta::sub_fn_names(Api)
+meta let PING_ROUTES = Meta::sub_fn_attrs(Api, "ping", <Route>)
+
+meta let _ = assert(HEALTH_ROUTES == [Route::("/health")])
+meta let _ = assert(STORE_OPS == ["get", "put"])
+meta let _ = assert(GET_ROUTES == [Route::("store.get")])
+meta let _ = assert(API_FNS == ["ping", "pong"])
+meta let _ = assert(PING_ROUTES == [Route::("/ping")])
+
+fn main() -> () {
+    assert(Api::["ping"](41) == 42)
+    assert(Api::["pong"](40) == 42)
 }

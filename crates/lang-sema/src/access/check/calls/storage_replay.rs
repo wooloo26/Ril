@@ -43,7 +43,7 @@ impl Analyzer<'_> {
         if ctx.in_function
             && ctx.runtime
             && ctx.reachable
-            && !ctx.shadow
+            && !ctx.probing_defer
             && (deferred_writes
                 || !base.capture_paths.is_empty()
                 || base.origins().any(depends_on_caller))

@@ -220,9 +220,33 @@ impl Checker<'_> {
             Expr::In { value, target, .. } => self.check_in_expr(env, *value, target, span),
             Expr::Call { callee, args } => self.call(env, id, *callee, args, expected, span),
             Expr::Wrap { path, args } => self.wrap(env, path, args, expected, span),
+            Expr::DynamicMember { path, member, args } => {
+                self.dynamic_member(env, path, *member, args.as_deref(), expected, span)
+            }
             Expr::Record { name, fields } => {
                 self.record(env, name.as_ref(), fields, expected, span)
             }
+            Expr::MappedRecord {
+                name,
+                storage,
+                pattern,
+                iterable,
+                value,
+            } => self.mapped_record_expr(
+                env,
+                name.as_ref(),
+                storage,
+                *pattern,
+                *iterable,
+                *value,
+                expected,
+                span,
+            ),
+            Expr::MappedTuple {
+                pattern,
+                iterable,
+                value,
+            } => self.mapped_tuple_expr(env, *pattern, *iterable, *value, expected, span),
             Expr::Array(items) => {
                 let expected_base = expected.map(|t| {
                     let mut cur = self.normalize(t);
@@ -327,6 +351,9 @@ impl Checker<'_> {
                 Ty::TypeValue(Some(Box::new(inner)))
             }
             Expr::Meta(inner) => self.check_meta(env, *inner, expected, span),
+            Expr::MetaBlock { deps, body } => {
+                self.check_meta_block(env, deps, *body, expected, span)
+            }
             Expr::If {
                 is_meta,
                 condition,
@@ -722,13 +749,20 @@ impl Checker<'_> {
             if matches!(def.kind, DefinitionKind::Variant(_)) {
                 return self.variant(env, id, expected, path.span);
             }
-            if !called && def.kind == DefinitionKind::Type && self.is_value_type_fn(id) {
-                if env.phase == Phase::TypeEval {
+            if !called
+                && def.kind == DefinitionKind::Type
+                && (self.is_value_type_fn(id) || self.is_type_guard(id))
+            {
+                let is_pre = self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::Pre);
+                if env.phase != Phase::Runtime && (!is_pre || env.phase == Phase::TypeEval) {
                     let has_args = path
                         .segments
                         .last()
                         .is_some_and(|s| !s.arguments.is_empty());
-                    if !has_args && let Some(tf_ty) = self.type_fn_as_value_ty(env, id) {
+                    if !has_args
+                        && !self.is_type_guard_readonly(id)
+                        && let Some(tf_ty) = self.type_fn_as_value_ty(env, id)
+                    {
                         return tf_ty;
                     }
                     return self.check_inline_value_tf_call(env, id, path);
@@ -737,7 +771,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0810,
                         path.span,
-                        "erased type function cannot be evaluated in runtime or meta value context",
+                        "erased type function cannot be evaluated in runtime context",
                     );
                 }
                 return Ty::Unknown;
@@ -750,12 +784,12 @@ impl Checker<'_> {
             {
                 let norm = self.normalize(&ty);
                 if let Ty::TypeFn { params, result } = norm {
-                    if env.phase != Phase::TypeEval {
+                    if env.phase == Phase::Runtime {
                         if !env.shadow {
                             self.error(
                                 Code::E0810,
                                 path.span,
-                                "erased type function cannot be evaluated in runtime or meta value context",
+                                "erased type function cannot be evaluated in runtime context",
                             );
                         }
                         return Ty::Unknown;
@@ -3234,15 +3268,12 @@ impl Checker<'_> {
         check_tail: bool,
         tail_checked_inside: &mut bool,
     ) -> Ty {
-        if env.phase != Phase::Runtime {
-            self.error(
-                Code::E0810,
-                span,
-                "'meta if' is only allowed in runtime functions; compile-time code uses plain 'if'",
-            );
-        }
         let mut cond_env = Box::new(env.clone());
-        cond_env.phase = Phase::MetaValue;
+        cond_env.phase = if env.phase == Phase::Runtime {
+            Phase::MetaValue
+        } else {
+            env.phase
+        };
         let cond_span = condition.span;
         if env.phase == Phase::Runtime {
             cond_env.static_boundary = Some(cond_span);
@@ -3303,7 +3334,11 @@ impl Checker<'_> {
             yes_env.generics = cond_env.generics.clone();
             no_env.refinements = cond_no.refinements;
             let mut concrete = Box::new((*env).clone());
-            concrete.phase = Phase::MetaValue;
+            concrete.phase = if env.phase == Phase::Runtime {
+                Phase::MetaValue
+            } else {
+                env.phase
+            };
             concrete.require_concrete_types = true;
             let mut bindings = Default::default();
             match self.evaluate_condition_with_bindings(&mut concrete, condition, &mut bindings) {
@@ -3397,14 +3432,22 @@ impl Checker<'_> {
                     }
                     syntax::GuardArm::Cond { condition, body } => {
                         let mut cond_env = remaining.clone();
-                        cond_env.phase = Phase::MetaValue;
+                        cond_env.phase = if env.phase == Phase::Runtime {
+                            Phase::MetaValue
+                        } else {
+                            env.phase
+                        };
                         if env.phase == Phase::Runtime {
                             cond_env.static_boundary = Some(condition.span);
                         }
                         let cond_no =
                             self.check_condition_chain(&remaining, &mut cond_env, condition, false);
                         let mut concrete = remaining.clone();
-                        concrete.phase = Phase::MetaValue;
+                        concrete.phase = if env.phase == Phase::Runtime {
+                            Phase::MetaValue
+                        } else {
+                            env.phase
+                        };
                         concrete.require_concrete_types = true;
                         let mut bindings = Default::default();
                         match self.evaluate_condition_with_bindings(
@@ -3537,5 +3580,40 @@ impl Checker<'_> {
             env.refinements.dbm.unsat = true;
         }
         result_ty.unwrap_or(Ty::Unit)
+    }
+
+    #[inline(never)]
+    fn check_meta_block(
+        &mut self,
+        env: &mut Env,
+        deps: &[syntax::Name],
+        body: ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let allowed: HashSet<DefinitionId> = deps
+            .iter()
+            .filter_map(|dep| self.resolve(dep.span))
+            .collect();
+        let body_span = self.ast(env.file).expr(body).span;
+        for (ref_span, target_id) in self.hir.references_within(body_span) {
+            let def = self.hir.definition(target_id);
+            let is_outer_static_param = (def.kind == DefinitionKind::Generic
+                || self.meta_parameters.contains(&target_id))
+                && !(def.name.span.file == body_span.file
+                    && def.name.span.start >= body_span.start
+                    && def.name.span.end <= body_span.end);
+            if is_outer_static_param && !allowed.contains(&target_id) {
+                self.error(
+                    Code::E0814,
+                    ref_span,
+                    format!(
+                        "meta(...) block references outer static parameter '{}' not listed in its capture list",
+                        def.name.value
+                    ),
+                );
+            }
+        }
+        self.check_meta(env, body, expected, span)
     }
 }

@@ -81,6 +81,7 @@ fn check_impl(
     for (env, ty, span) in std::mem::take(&mut ck.pending_clone_checks) {
         ck.check_clone(&env, &ty, span, false);
     }
+    ck.check_resource_privacy();
     let mut diagnostics = std::mem::take(&mut ck.diagnostics);
     if !partial && !diagnostics.is_empty() {
         return (
@@ -100,6 +101,14 @@ fn check_impl(
                 static_folds: HashMap::new(),
                 static_conditions: HashMap::new(),
                 static_matches: HashMap::new(),
+                static_mapped: HashMap::new(),
+                concrete_mapped: HashMap::new(),
+                static_dynamic_members: HashMap::new(),
+                concrete_dynamic_tags: HashMap::new(),
+                concrete_dynamic_targets: HashMap::new(),
+                static_generic_wraps: HashMap::new(),
+                static_sum_dispatches: HashMap::new(),
+                concrete_sum_dispatches: HashMap::new(),
                 meta_if_decisions: HashMap::new(),
                 meta_match_decisions: HashMap::new(),
                 unreachable_match_arms: Vec::new(),
@@ -217,6 +226,14 @@ fn check_impl(
         static_folds,
         static_conditions,
         static_matches,
+        static_mapped,
+        concrete_mapped,
+        static_dynamic_members,
+        concrete_dynamic_tags,
+        concrete_dynamic_targets,
+        static_generic_wraps,
+        static_sum_dispatches,
+        concrete_sum_dispatches,
         meta_if_decisions,
         meta_match_decisions,
         unreachable_match_arms,
@@ -264,6 +281,14 @@ fn check_impl(
         static_folds,
         static_conditions,
         static_matches,
+        static_mapped,
+        concrete_mapped,
+        static_dynamic_members,
+        concrete_dynamic_tags,
+        concrete_dynamic_targets,
+        static_generic_wraps,
+        static_sum_dispatches,
+        concrete_sum_dispatches,
         meta_if_decisions,
         meta_match_decisions,
         unreachable_match_arms,
@@ -530,6 +555,10 @@ pub(super) struct Env {
     pub(super) recur_frame: Option<RecurFrame>,
     /// Maps a local destructured from a plain immutable parent (`sub -> parent`) for GC-safe structural SCT.
     pub(super) structural_parents: HashMap<DefinitionId, DefinitionId>,
+    /// Maps a generic type parameter refined via `<_::(let Inner)>` to its inner representation type.
+    /// Boxed to keep `Env` stack frames small during recursive static evaluation.
+    #[allow(clippy::box_collection)]
+    pub(super) nominal_inner: Option<Box<HashMap<DefinitionId, Ty>>>,
 }
 
 impl Env {
@@ -597,6 +626,7 @@ impl Env {
             static_boundary: None,
             recur_frame: None,
             structural_parents: HashMap::new(),
+            nominal_inner: None,
         }
     }
 
@@ -617,6 +647,14 @@ pub(super) struct Checker<'a> {
     pub(super) static_folds: HashMap<Span, super::staging::StaticFold>,
     pub(super) static_conditions: HashMap<Span, super::staging::StaticCondition>,
     pub(super) static_matches: HashMap<Span, super::staging::StaticMatch>,
+    pub(super) static_mapped: HashMap<Span, super::staging::StaticMapped>,
+    pub(super) concrete_mapped: HashMap<Span, Vec<Value>>,
+    pub(super) static_dynamic_members: HashMap<Span, super::staging::StaticDynamicMember>,
+    pub(super) concrete_dynamic_tags: HashMap<Span, String>,
+    pub(super) concrete_dynamic_targets: HashMap<Span, DefinitionId>,
+    pub(super) static_generic_wraps: HashMap<Span, super::staging::StaticGenericWrap>,
+    pub(super) static_sum_dispatches: HashMap<Span, super::staging::StaticSumDispatch>,
+    pub(super) concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
     pub(super) meta_if_decisions: HashMap<Span, bool>,
     pub(super) meta_match_decisions: HashMap<Span, usize>,
     pub(super) unreachable_match_arms: Vec<Span>,
@@ -694,6 +732,14 @@ impl<'a> Checker<'a> {
             static_folds: HashMap::new(),
             static_conditions: HashMap::new(),
             static_matches: HashMap::new(),
+            static_mapped: HashMap::new(),
+            concrete_mapped: HashMap::new(),
+            static_dynamic_members: HashMap::new(),
+            concrete_dynamic_tags: HashMap::new(),
+            concrete_dynamic_targets: HashMap::new(),
+            static_generic_wraps: HashMap::new(),
+            static_sum_dispatches: HashMap::new(),
+            concrete_sum_dispatches: HashMap::new(),
             meta_if_decisions: HashMap::new(),
             meta_match_decisions: HashMap::new(),
             unreachable_match_arms: Vec::new(),
@@ -766,6 +812,11 @@ impl<'a> Checker<'a> {
             .navigation_values
             .clone_from(&program.navigation_values);
         checker.tuple_payloads.clone_from(&program.tuple_payloads);
+        checker.nominal_layouts.clone_from(&program.nominal_layouts);
+        checker
+            .sum_variant_payloads
+            .clone_from(&program.sum_variant_payloads);
+        checker.record_adts.clone_from(&program.record_adts);
         checker
     }
 
@@ -2370,7 +2421,7 @@ impl<'a> Checker<'a> {
             self.normalize(&one)
         } else if self.fits(env, &one, &two) {
             self.normalize(&two)
-        } else if env.phase == Phase::TypeEval
+        } else if env.phase != Phase::Runtime
             && matches!((&one, &two), (Ty::TypeValue(_), Ty::TypeValue(_)))
         {
             Ty::TypeValue(None)
@@ -2562,4 +2613,109 @@ pub(super) fn path_name(path: &syntax::Path) -> String {
         .map(|segment| segment.name.value.as_str())
         .collect::<Vec<_>>()
         .join("::")
+}
+
+impl Checker<'_> {
+    pub(super) fn check_resource_privacy(&mut self) {
+        use std::collections::VecDeque;
+        let mut queue: VecDeque<(Span, Span)> = VecDeque::new();
+        let mut visited: HashSet<DefinitionId> = HashSet::new();
+
+        for (id, def) in self.hir.definitions() {
+            if def.visibility != syntax::Visibility::Public
+                || def.name.span.file == FileId::BUILTIN
+                || self.hir.is_stdlib_file(def.name.span.file)
+            {
+                continue;
+            }
+            let file = self.hir.file(def.name.span.file);
+            if file.kind != lang_syntax::parser::FileKind::Module {
+                continue;
+            }
+            let Some(stmt_id) = def.stmt else {
+                continue;
+            };
+            let stmt = file.ast.stmt(stmt_id);
+            match &stmt.value.kind {
+                StmtKind::Function(fun) if fun.is_meta => {
+                    visited.insert(id);
+                    queue.push_back((stmt.span, def.name.span));
+                }
+                StmtKind::Function(fun) => {
+                    for g in &fun.generics {
+                        if let Some(d) = &g.default {
+                            let s = match d {
+                                syntax::GenericArg::Type(t) => file.ast.ty(*t).span,
+                                syntax::GenericArg::Value(e) => file.ast.expr(*e).span,
+                                syntax::GenericArg::Mode(_) | syntax::GenericArg::Effect(_, _) => {
+                                    continue;
+                                }
+                            };
+                            queue.push_back((s, def.name.span));
+                        }
+                    }
+                    for p in &fun.signature.params {
+                        if let Some(d) = p.default {
+                            queue.push_back((file.ast.expr(d).span, def.name.span));
+                        }
+                    }
+                }
+                StmtKind::Type(decl) if decl.kind != syntax::TypeKind::Opaque => {
+                    visited.insert(id);
+                    queue.push_back((stmt.span, def.name.span));
+                }
+                _ => {}
+            }
+        }
+
+        let mut reported: HashSet<(Span, DefinitionId)> = HashSet::new();
+        while let Some((scan_span, origin_span)) = queue.pop_front() {
+            for (ref_span, target_id) in self.hir.references_within(scan_span) {
+                let target_def = self.hir.definition(target_id);
+                if target_def.name.span.file == FileId::BUILTIN
+                    || self.hir.is_stdlib_file(target_def.name.span.file)
+                {
+                    continue;
+                }
+                let Some(target_stmt_id) = target_def.stmt else {
+                    continue;
+                };
+                let target_file = self.hir.file(target_def.name.span.file);
+                let target_stmt = target_file.ast.stmt(target_stmt_id);
+                match &target_stmt.value.kind {
+                    StmtKind::Resource(decl) => {
+                        if target_def.visibility != syntax::Visibility::Public
+                            && reported.insert((ref_span, target_id))
+                        {
+                            self.error(
+                                Code::E0201,
+                                ref_span,
+                                format!(
+                                    "exported static declaration cannot reference non-public resource '{}'",
+                                    decl.name.value
+                                ),
+                            );
+                        }
+                    }
+                    StmtKind::Function(fun) if fun.is_meta => {
+                        if visited.insert(target_id) {
+                            queue.push_back((target_stmt.span, origin_span));
+                        }
+                    }
+                    StmtKind::Type(decl) if decl.kind != syntax::TypeKind::Opaque => {
+                        if visited.insert(target_id) {
+                            queue.push_back((target_stmt.span, origin_span));
+                        }
+                    }
+                    StmtKind::Binding { is_meta: true, .. }
+                        if target_def.visibility != syntax::Visibility::Public
+                            && visited.insert(target_id) =>
+                    {
+                        queue.push_back((target_stmt.span, origin_span));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }

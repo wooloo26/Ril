@@ -1,4 +1,5 @@
--- Showcases compile-time `Meta::*` reflection, `std/json` round-tripping, and `derive` snapshot updates.
+-- Showcases compile-time `Meta::*` reflection, value-level mapped record synthesis,
+-- generic `T::(raw)` nominal construction, Sum `::[tag]` reflection, and `derive`.
 
 use std/io
 use std/json
@@ -13,11 +14,49 @@ type ServiceConfig(.{
     tags: []str,
 })
 
+type Mode {
+    Standby
+    Active(int)
+    Canary(str, int)
+}
+
 meta let TYPE_NAME = Meta::type_name(<ServiceConfig>)
 meta let FIELD_KEYS = Meta::field_keys(<ServiceConfig>)
 meta let HAS_PORT_DEFAULT = Meta::has_default(<ServiceConfig>, "port")
 meta let DEFAULT_PORT = Meta::default_value(<ServiceConfig>, "port")
 meta let SCHEMAS = Meta::type_attrs(<ServiceConfig>, <Schema>)
+
+fn decode_field<T>(val: Json::Value, field: str) -> new !<T, str> {
+    meta match <T> {
+        <str> -> match Json::as_str(val) {
+            Some(s) -> Ok(s)
+            None -> Err("field '{field}' must be a string")
+        }
+        <int> -> match Json::as_int(val) {
+            Some(n) -> Ok(n)
+            None -> Err("field '{field}' must be an int")
+        }
+        <bool> -> match Json::as_bool(val) {
+            Some(b) -> Ok(b)
+            None -> Err("field '{field}' must be a bool")
+        }
+        <[]str> -> match Json::as_array(val) {
+            Some(items) -> {
+                let mut tags: []str = []
+                recur 0..len(items) as i {
+                    match Json::as_str(items[i]) {
+                        Some(s) -> Array::push(mut tags, s)
+                        None -> return Err("element of '{field}' must be a string")
+                    }
+                    recur(i + 1)
+                }
+                Ok(tags)
+            }
+            None -> Err("field '{field}' must be an array")
+        }
+        _ -> Err("unsupported field type for '{field}'")
+    }
+}
 
 fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
     let frozen_tags: []Json::Value = {
@@ -41,46 +80,33 @@ fn config_to_json(cfg: ServiceConfig) -> new Json::Value {
 }
 
 fn config_from_json(val: Json::Value) -> new !<ServiceConfig, str> {
-    let name = match Json::get(val, "name") {
-        Some(v) -> match Json::as_str(v) {
-            Some(s) -> s
-            None -> return Err("field 'name' must be a string")
-        }
-        None -> return Err("missing required field 'name'")
-    }
-    let port = match Json::get(val, "port") {
-        Some(v) -> match Json::as_int(v) {
-            Some(p) -> p
-            None -> return Err("field 'port' must be an int")
-        }
-        None -> DEFAULT_PORT ?? 8080
-    }
-    let tls = match Json::get(val, "tls") {
-        Some(v) -> match Json::as_bool(v) {
-            Some(b) -> b
-            None -> return Err("field 'tls' must be a bool")
-        }
-        None -> true
-    }
-    let frozen_tags: []str = {
-        let mut tags: []str = []
-        if let Some(v) = Json::get(val, "tags") {
-            match Json::as_array(v) {
-                Some(items) -> {
-                    recur 0..len(items) as i {
-                        match Json::as_str(items[i]) {
-                            Some(s) -> Array::push(mut tags, s)
-                            None -> return Err("element of 'tags' must be a string")
-                        }
-                        recur(i + 1)
-                    }
+    let raw = .{ [Meta::fields(<ServiceConfig>) as f]: match Json::get(val, f.key) {
+        Some(field_val) -> decode_field<ServiceConfig.(f.key)>(field_val, f.key)?
+        None ->
+            meta if f.has_default {
+                match meta Meta::default_value(<ServiceConfig>, f.key) {
+                    Some(d) -> d
+                    None -> return Err("missing default for '{f.key}'")
                 }
-                None -> return Err("field 'tags' must be an array")
+            } else {
+                return Err("missing required field '{f.key}'")
             }
+    } }
+    Ok(ServiceConfig::(raw))
+}
+
+fn rewrap_nominal<T>(x: T) -> T {
+    meta match <T> {
+        <_::(let Inner)> -> {
+            let inner: Inner = x::_
+            T::(inner)
         }
-        tags
+        _ -> x
     }
-    Ok(ServiceConfig::(.{ name, port, tls, tags: frozen_tags }))
+}
+
+fn describe_mode<T |> Meta::SumTarget>(m: T) -> str {
+    m |> Meta::dispatch \meta c, _payload -> "{c.tag}/{c.arity}"
 }
 
 fn main() @io -> () {
@@ -118,10 +144,19 @@ fn main() @io -> () {
         }
         Err(e) -> panic("json parse failed: {e}")
     }
-    assert(decoded.name == "gateway")
-    assert(decoded.port == 9090)
-    assert(decoded.tls)
-    assert(len(decoded.tags) == 3 && decoded.tags?[2] == Some("canary"))
+    let wrapped = rewrap_nominal(decoded)
+    assert(wrapped.name == "gateway")
+    assert(wrapped.port == 9090)
+    assert(wrapped.tls)
+    assert(len(wrapped.tags) == 3 && wrapped.tags?[2] == Some("canary"))
+
+    -- Sum dynamic variant construction and `meta [...]` match expansion.
+    let m0 = Mode::["Standby"]
+    let m1 = Mode::["Active"](42)
+    let m2 = Mode::["Canary"]("v2", 10)
+    assert(describe_mode(m0) == "Standby/0")
+    assert(describe_mode(m1) == "Active/1")
+    assert(describe_mode(m2) == "Canary/2")
 
     Io::println("json-meta-ok ({TYPE_NAME}, {len(FIELD_KEYS)} fields)")
 }

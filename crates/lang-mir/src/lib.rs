@@ -202,11 +202,29 @@ pub struct SourceLocEntry {
     pub column: u32,
 }
 
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ConstBlob {
+    pub sha256: [u8; 32],
+    pub bytes: std::sync::Arc<[u8]>,
+}
+
+impl ConstBlob {
+    pub fn hex16(&self) -> String {
+        use std::fmt::Write as _;
+        let mut s = String::with_capacity(16);
+        for b in &self.sha256[..8] {
+            let _ = write!(s, "{b:02x}");
+        }
+        s
+    }
+}
+
 #[derive(Debug)]
 pub struct Program {
     pub functions: Vec<Function>,
     pub entry: FunctionId,
     pub source_locs: Vec<SourceLocEntry>,
+    pub rodata: Vec<ConstBlob>,
 }
 
 impl Program {
@@ -278,6 +296,8 @@ pub enum Instruction {
     Float(u64),
     Text(Box<[u8]>),
     Bytes(Box<[u8]>),
+    StaticText(usize),
+    StaticBytes(usize),
     IntBinOp {
         op: IntBinOp,
         left: Register,
@@ -314,6 +334,8 @@ impl Instruction {
             | Self::Float(_)
             | Self::Text(_)
             | Self::Bytes(_)
+            | Self::StaticText(_)
+            | Self::StaticBytes(_)
             | Self::StackLoad(_) => {}
         }
     }
@@ -336,6 +358,8 @@ impl Instruction {
             | Self::Float(_)
             | Self::Text(_)
             | Self::Bytes(_)
+            | Self::StaticText(_)
+            | Self::StaticBytes(_)
             | Self::StackLoad(_) => {}
         }
     }

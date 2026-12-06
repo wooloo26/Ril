@@ -501,6 +501,17 @@ fn collect_ast_roles(
                     }
                 }
             }
+            StmtKind::Resource(decl) => {
+                if decl.name.span.file == file_id {
+                    insert_token(
+                        tokens_by_start,
+                        text,
+                        decl.name.span,
+                        TT_VARIABLE,
+                        MOD_READONLY,
+                    );
+                }
+            }
             StmtKind::Import(imp) => {
                 if let Some(file_segs) = &imp.file {
                     for seg in file_segs {

@@ -458,7 +458,7 @@ impl<'a> Analyzer<'a> {
         let mut selected = ledger.project_schema(base, coordinate.clone(), mode);
         if ctx.reachable
             && ctx.runtime
-            && !ctx.shadow
+            && !ctx.probing_defer
             && ledger.storage_flow.is_some()
             && !self.program.is_value(self.ty(span))
             && !selected.roots.is_empty()

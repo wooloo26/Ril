@@ -65,6 +65,8 @@ pub(super) fn lower(typed: &TypedProgram, _analysis: &Analysis) -> Result<Progra
         adapter_index: HashMap::new(),
         used_symbols: HashSet::new(),
         source_locs: Vec::new(),
+        rodata: Vec::new(),
+        rodata_index: HashMap::new(),
         effect_ops: HashMap::new(),
         top_level_fns: collect_top_level_functions(typed),
         boxed: captured_slots(typed),
@@ -83,6 +85,7 @@ pub(super) fn lower(typed: &TypedProgram, _analysis: &Analysis) -> Result<Progra
         entry,
         functions,
         source_locs: lowering.source_locs,
+        rodata: lowering.rodata,
     })
 }
 
@@ -103,6 +106,8 @@ pub(super) fn lower_tests(
         adapter_index: HashMap::new(),
         used_symbols: HashSet::new(),
         source_locs: Vec::new(),
+        rodata: Vec::new(),
+        rodata_index: HashMap::new(),
         effect_ops: HashMap::new(),
         top_level_fns: collect_top_level_functions(typed),
         boxed: captured_slots(typed),
@@ -128,6 +133,7 @@ pub(super) fn lower_tests(
             entry,
             functions,
             source_locs: lowering.source_locs,
+            rodata: lowering.rodata,
         },
         test_fns,
     })
@@ -291,6 +297,8 @@ struct Lowering<'a> {
     adapter_index: HashMap<(usize, bool, bool), FunctionId>,
     used_symbols: HashSet<String>,
     source_locs: Vec<SourceLocEntry>,
+    rodata: Vec<crate::ConstBlob>,
+    rodata_index: HashMap<[u8; 32], usize>,
     effect_ops: HashMap<String, u64>,
     top_level_fns: HashSet<DefinitionId>,
     boxed: BTreeSet<DefinitionId>,
@@ -337,6 +345,21 @@ enum Work {
 }
 
 impl<'a> Lowering<'a> {
+    fn intern_rodata(&mut self, bytes: std::sync::Arc<[u8]>) -> usize {
+        use sha2::{Digest as _, Sha256};
+        let digest: [u8; 32] = Sha256::digest(bytes.as_ref()).into();
+        if let Some(&id) = self.rodata_index.get(&digest) {
+            return id;
+        }
+        let id = self.rodata.len();
+        self.rodata.push(crate::ConstBlob {
+            sha256: digest,
+            bytes,
+        });
+        self.rodata_index.insert(digest, id);
+        id
+    }
+
     fn effect_op_id(&mut self, label: &str) -> u64 {
         if let Some(&id) = self.effect_ops.get(label) {
             return id;
@@ -734,6 +757,8 @@ impl<'a> Lowering<'a> {
             types,
             statics,
             tail_resume_k,
+            overlays: Vec::new(),
+            inline_return: None,
         };
         let entry = builder.block(arity);
         builder.current = Some(entry);
@@ -849,9 +874,63 @@ struct Builder<'b, 'a> {
     types: BTreeMap<DefinitionId, Ty>,
     statics: BTreeMap<DefinitionId, Value>,
     tail_resume_k: Option<DefinitionId>,
+    overlays: Vec<lang_sema::ty::MappedIterationOverlay>,
+    inline_return: Option<(BlockId, usize, Vec<DefinitionId>)>,
 }
 
 impl<'a> Builder<'_, 'a> {
+    pub(super) fn lookup_type_arguments(&self, span: Span) -> Option<&BTreeMap<DefinitionId, Ty>> {
+        self.overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.type_arguments.get(&span))
+            .or_else(|| self.global.typed.type_arguments.get(&span))
+    }
+
+    pub(super) fn lookup_meta_if(&self, span: Span) -> Option<bool> {
+        self.overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.meta_if_decisions.get(&span).copied())
+            .or_else(|| self.global.typed.meta_if_decisions.get(&span).copied())
+    }
+
+    pub(super) fn lookup_meta_match(&self, span: Span) -> Option<usize> {
+        self.overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.meta_match_decisions.get(&span).copied())
+            .or_else(|| self.global.typed.meta_match_decisions.get(&span).copied())
+    }
+
+    pub(super) fn lookup_tuple_payload(&self, span: Span) -> Option<usize> {
+        self.overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.tuple_payloads.get(&span).copied())
+            .or_else(|| self.global.typed.tuple_payloads.get(&span).copied())
+    }
+
+    pub(super) fn lookup_dynamic_target(&self, span: Span) -> Option<DefinitionId> {
+        self.overlays
+            .iter()
+            .rev()
+            .find_map(|o| o.dynamic_targets.get(&span).copied())
+            .or_else(|| {
+                self.global
+                    .typed
+                    .concrete_dynamic_targets
+                    .get(&span)
+                    .copied()
+            })
+            .or_else(|| {
+                self.global
+                    .typed
+                    .eval_dynamic_target(span, &self.statics, &self.types)
+                    .ok()
+                    .flatten()
+            })
+    }
     fn ast(&self) -> &'a Ast {
         &self.global.typed.hir.file(self.file).ast
     }
@@ -897,8 +976,8 @@ impl<'a> Builder<'_, 'a> {
             Instruction::Environment => MirTy::Obj,
             Instruction::Integer(_) => MirTy::Int,
             Instruction::Float(_) => MirTy::F64,
-            Instruction::Text(_) => MirTy::Str,
-            Instruction::Bytes(_) => MirTy::Bytes,
+            Instruction::Text(_) | Instruction::StaticText(_) => MirTy::Str,
+            Instruction::Bytes(_) | Instruction::StaticBytes(_) => MirTy::Bytes,
             Instruction::IntBinOp { op, .. } => op.result_ty(),
             Instruction::IntUnaryOp { .. } | Instruction::StackLoad(_) => MirTy::Any,
         }
@@ -1280,6 +1359,125 @@ impl<'a> Builder<'_, 'a> {
                 }
                 Ok(record)
             }
+            Expr::MappedRecord { name, value, .. } => {
+                let items =
+                    self.global
+                        .typed
+                        .eval_mapped_items(span, &self.statics, &self.types)?;
+                let record = self.runtime("lrt_record", Vec::new());
+                let mut provided = BTreeMap::new();
+                for item in items {
+                    let key_str = match &item {
+                        Value::Str(k) => k.clone(),
+                        Value::Record(rec) => match rec.get("key") {
+                            Some(Value::Str(k)) => k.clone(),
+                            _ => {
+                                return Err(self.unsupported(span, "mapped record coordinate"));
+                            }
+                        },
+                        _ => return Err(self.unsupported(span, "mapped record coordinate")),
+                    };
+                    let overlay = self.global.typed.specialize_mapped_iteration(
+                        span,
+                        &item,
+                        &self.statics,
+                        &self.types,
+                    );
+                    let old_statics = self.statics.clone();
+                    self.statics.extend(overlay.bound_statics.clone());
+                    self.overlays.push(overlay);
+                    let lowered = self.expr(*value);
+                    self.overlays.pop();
+                    self.statics = old_statics;
+                    let lowered = lowered?;
+                    let key = self.string(&key_str);
+                    self.runtime("lrt_store", vec![record, key, lowered]);
+                    provided.insert(key_str, lowered);
+                }
+                if let Some(name) = name {
+                    self.defaults(name, record, &provided)?;
+                }
+                Ok(record)
+            }
+            Expr::MappedTuple { value, .. } => {
+                let items =
+                    self.global
+                        .typed
+                        .eval_mapped_items(span, &self.statics, &self.types)?;
+                if items.is_empty() {
+                    return Ok(self.unit());
+                }
+                let tuple = self.runtime("lrt_tuple", Vec::new());
+                for item in items {
+                    let overlay = self.global.typed.specialize_mapped_iteration(
+                        span,
+                        &item,
+                        &self.statics,
+                        &self.types,
+                    );
+                    let old_statics = self.statics.clone();
+                    self.statics.extend(overlay.bound_statics.clone());
+                    self.overlays.push(overlay);
+                    let lowered = self.expr(*value);
+                    self.overlays.pop();
+                    self.statics = old_statics;
+                    let lowered = lowered?;
+                    self.runtime("lrt_append", vec![tuple, lowered]);
+                }
+                Ok(tuple)
+            }
+            Expr::DynamicMember { args, .. } => {
+                if let Some(target_id) = self.lookup_dynamic_target(span) {
+                    if let Some(args) = args {
+                        let callee_reg = self.read(target_id, span)?;
+                        let lowered: Vec<_> = args
+                            .iter()
+                            .map(|a| self.expr(a.value))
+                            .collect::<Result<_>>()?;
+                        return Ok(self.invoke_closure(callee_reg, lowered));
+                    }
+                    return self.read(target_id, span);
+                }
+                let (tag_name, arity) = self.global.typed.eval_dynamic_variant_info(
+                    span,
+                    &self.statics,
+                    &self.types,
+                )?;
+                match args.as_deref() {
+                    None => Ok(self.tag(&tag_name, Vec::new())),
+                    Some([]) => {
+                        let payload = if arity == 1 {
+                            vec![self.unit()]
+                        } else {
+                            Vec::new()
+                        };
+                        Ok(self.tag(&tag_name, payload))
+                    }
+                    Some([single]) => {
+                        let val = self.expr(single.value)?;
+                        if arity == 0 {
+                            Ok(self.tag(&tag_name, Vec::new()))
+                        } else if arity == 1 {
+                            Ok(self.tag(&tag_name, vec![val]))
+                        } else {
+                            let unpacked: Vec<_> = (0..arity)
+                                .map(|i| {
+                                    let idx = self.integer(&i.to_string());
+                                    self.runtime("lrt_load", vec![val, idx])
+                                })
+                                .collect();
+                            Ok(self.tag(&tag_name, unpacked))
+                        }
+                    }
+                    Some(many) => {
+                        let vals: Vec<_> = many
+                            .iter()
+                            .map(|a| self.expr(a.value))
+                            .collect::<Result<_>>()?;
+                        Ok(self.tag(&tag_name, vals))
+                    }
+                }
+            }
             Expr::Array(items) | Expr::Tuple(items) => {
                 let symbol = if matches!(node.value, Expr::Array(_)) {
                     "lrt_array"
@@ -1346,7 +1544,9 @@ impl<'a> Builder<'_, 'a> {
                     }
                 }
             }
-            Expr::Meta(_) => Err(self.unsupported(span, "unresolved meta expression")),
+            Expr::Meta(_) | Expr::MetaBlock { .. } => {
+                Err(self.unsupported(span, "unresolved meta expression"))
+            }
             _ => Err(self.unsupported(span, "this expression form")),
         }
     }
@@ -1703,9 +1903,16 @@ impl<'a> Builder<'_, 'a> {
         fields: &BTreeMap<String, Register>,
     ) -> Result<()> {
         use lang_sema::syntax::{Type, TypeDefinition};
-        let Some(id) = self.global.resolve(name.span) else {
+        let Some(mut id) = self.global.resolve(name.span) else {
             return Ok(());
         };
+        if self.global.typed.hir.definition(id).kind == DefinitionKind::Generic {
+            if let Some(Ty::Adt(adt)) = self.types.get(&id) {
+                id = adt.definition;
+            } else {
+                return Ok(());
+            }
+        }
         let definition = self.global.typed.hir.definition(id);
         let Some(stmt) = definition.stmt else {
             return Ok(());
@@ -1825,6 +2032,23 @@ impl<'a> Builder<'_, 'a> {
                     Some(StmtKind::Binding {
                         value: Some(expr), ..
                     }) => self.expr(*expr),
+                    Some(StmtKind::Resource(decl)) => {
+                        let path_span = decl.path_span;
+                        let kind = decl.kind;
+                        let Some(bytes) = self.global.typed.hir.resource_bytes(path_span).cloned()
+                        else {
+                            return Err(self.unsupported(span, "missing embedded resource bytes"));
+                        };
+                        let blob_id = self.global.intern_rodata(bytes);
+                        Ok(self.instruction(match kind {
+                            lang_sema::syntax::ResourceKind::Str => {
+                                Instruction::StaticText(blob_id)
+                            }
+                            lang_sema::syntax::ResourceKind::Bytes => {
+                                Instruction::StaticBytes(blob_id)
+                            }
+                        }))
+                    }
                     _ => Err(self.unsupported(span, "uninitialized constant")),
                 };
                 self.file = prev_file;

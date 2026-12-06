@@ -122,7 +122,7 @@ impl Analyzer<'_> {
         (site, ledger): (Span, &Ledger),
         (values, spans): (&[(usize, Mode, Datum)], &[Span]),
     ) {
-        if !ctx.reachable || ctx.shadow || !ctx.runtime {
+        if !ctx.reachable || ctx.probing_defer || !ctx.runtime {
             return;
         }
         if values.iter().any(|(_, _, value)| !value.roots.is_empty()) {

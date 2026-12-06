@@ -2,63 +2,6 @@ use super::*;
 use crate::ty::reception;
 
 impl Analyzer<'_> {
-    pub(super) fn shadow_type(
-        &mut self,
-        ctx: &Context,
-        ledger: &Ledger,
-        ty: lang_syntax::syntax::TypeId,
-    ) {
-        use lang_syntax::syntax::{GenericArg, Type};
-        match &self.ast(ctx.file).ty(ty).value {
-            Type::TypeOf(expr) => {
-                let mut shadow = ctx.clone();
-                shadow.shadow = true;
-                let mut slots = ledger.clone();
-                slots.clear_result_obligations();
-                let result = self.expr(&mut shadow, &mut slots, *expr);
-                self.check_results(&slots, &result.root_results());
-            }
-            Type::Named(path) => {
-                for parameter in path.segments.iter().flat_map(|segment| &segment.arguments) {
-                    if let GenericArg::Type(ty) = parameter {
-                        self.shadow_type(ctx, ledger, *ty);
-                    }
-                }
-            }
-            Type::Array(_, ty) | Type::Option(ty) | Type::Project { base: ty, .. } => {
-                self.shadow_type(ctx, ledger, *ty);
-            }
-            Type::Result(left, right) | Type::Map(left, _, right) => {
-                self.shadow_type(ctx, ledger, *left);
-                self.shadow_type(ctx, ledger, *right);
-            }
-            Type::Tuple(items) => {
-                for (_, ty) in items {
-                    self.shadow_type(ctx, ledger, *ty);
-                }
-            }
-            Type::TypeSet(members) => {
-                for &ty in members {
-                    self.shadow_type(ctx, ledger, ty);
-                }
-            }
-            Type::Record { fields, .. } => {
-                for field in fields {
-                    self.shadow_type(ctx, ledger, field.ty);
-                }
-            }
-            Type::Callable(call) => {
-                for ty in call.params.iter().filter_map(|param| param.ty) {
-                    self.shadow_type(ctx, ledger, ty);
-                }
-                if let Some(res) = call.result {
-                    self.shadow_type(ctx, ledger, res);
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn retarget(value: &mut Datum, path: &[reception::Step], mode: Access) -> bool {
         let Some((step, rest)) = path.split_first() else {
             if value.roots.iter().any(|root| !root.new) {
@@ -189,7 +132,7 @@ impl Analyzer<'_> {
         }
         // A symbolic path can be treated as immutable after this reception.
         // Keep only the mode assignments for which all such paths are plain.
-        if ctx.reachable && !ctx.shadow {
+        if ctx.reachable && !ctx.probing_defer {
             self.snapshots.freeze(ledger, value);
             self.mode_constraints
                 .extend(conditions.into_iter().map(|(owner, expressions)| {
@@ -1023,7 +966,7 @@ impl Analyzer<'_> {
             ledger.record_result(value, span);
         }
         if ctx.reachable
-            && !ctx.shadow
+            && !ctx.probing_defer
             && self.program.is_must_consume(self.ty(span))
             && value
                 .all_linear()
@@ -1069,7 +1012,7 @@ impl Analyzer<'_> {
         if value.origins().any(|origin| origin.confined.is_some()) {
             self.error(Code::E0604, span, "confined authority cannot be returned");
         }
-        if !ctx.runtime || ctx.shadow {
+        if !ctx.runtime || ctx.probing_defer {
             return;
         }
         if !ctx.return_guards.is_empty() {
@@ -1179,7 +1122,7 @@ impl Analyzer<'_> {
     pub(super) fn storage_exit(&mut self, ctx: &Context, ledger: &Ledger) {
         if !ctx.in_function
             || !ctx.runtime
-            || ctx.shadow
+            || ctx.probing_defer
             || !ctx.reachable
             || ledger.no_continuation
         {
@@ -1196,7 +1139,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn publish_at_exit(&mut self, ctx: &Context, ledger: &Ledger, normal: bool) {
-        if !ctx.runtime || ctx.shadow || !ctx.reachable {
+        if !ctx.runtime || ctx.probing_defer || !ctx.reachable {
             return;
         }
         for &slot in ctx.caller_slots.iter().chain(ctx.formals.iter().flatten()) {

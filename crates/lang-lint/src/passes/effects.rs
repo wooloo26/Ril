@@ -915,6 +915,7 @@ fn collect_ctl_handlers_expr(
         | Expr::Cast { value, .. }
         | Expr::Raw(value)
         | Expr::Meta(value)
+        | Expr::MetaBlock { body: value, .. }
         | Expr::Member { base: value, .. } => collect_ctl_handlers_expr(typed, ast, *value, out),
         Expr::Index { base, index, .. } => {
             collect_ctl_handlers_expr(typed, ast, *base, out);

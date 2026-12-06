@@ -451,6 +451,14 @@ struct PackageWire {
     #[serde(default)]
     opt_level: crate::OptLevel,
     files: Vec<(PathBuf, Vec<u8>)>,
+    #[serde(default)]
+    resources: Vec<(String, PathBuf, Vec<u8>)>,
+    #[serde(default)]
+    resource_roots: Vec<(String, Vec<String>)>,
+    #[serde(default)]
+    resource_errors: Vec<(String, String, String)>,
+    #[serde(default)]
+    allow_resources: bool,
 }
 
 impl PackageWire {
@@ -471,6 +479,24 @@ impl PackageWire {
                 .iter()
                 .map(|(path, file)| (path.clone(), file.bytes.clone()))
                 .collect(),
+            resources: package
+                .resources
+                .iter()
+                .map(|((mount, path), bytes)| {
+                    (mount.clone(), path.clone(), bytes.as_ref().to_vec())
+                })
+                .collect(),
+            resource_roots: package
+                .resource_roots
+                .iter()
+                .map(|(m, r)| (m.clone(), r.clone()))
+                .collect(),
+            resource_errors: package
+                .resource_errors
+                .iter()
+                .map(|((m, p), e)| (m.clone(), p.clone(), e.clone()))
+                .collect(),
+            allow_resources: package.allow_resources,
         }
     }
 
@@ -478,8 +504,21 @@ impl PackageWire {
         let mut package = VirtualPackage::new(self.unit.parse().map_err(failure)?);
         package.entry = self.entry;
         package.budget = self.budget;
+        package.allow_resources = self.allow_resources;
         for (path, data) in self.files {
             package.insert(path, data);
+        }
+        for (mount, path, bytes) in self.resources {
+            package.insert_resource(mount, path, bytes);
+        }
+        if !self.resource_roots.is_empty() {
+            package.resource_roots.clear();
+            for (m, r) in self.resource_roots {
+                package.resource_roots.insert(m, r);
+            }
+        }
+        for (m, p, e) in self.resource_errors {
+            package.resource_errors.insert((m, p), e);
         }
         Ok(package)
     }

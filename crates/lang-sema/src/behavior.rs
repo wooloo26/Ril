@@ -987,6 +987,7 @@ impl<'a> Collector<'a> {
                 StmtKind::Type(_)
                 | StmtKind::Effect { .. }
                 | StmtKind::Import(_)
+                | StmtKind::Resource(_)
                 | StmtKind::Error => {}
             }
         }
@@ -1076,6 +1077,7 @@ impl<'a> Collector<'a> {
             | Expr::Literal(_)
             | Expr::Quote(_)
             | Expr::Meta(_)
+            | Expr::MetaBlock { .. }
             | Expr::Accessor(_)
             | Expr::Hole => {}
             Expr::Interpolated(parts) => {
@@ -1518,6 +1520,21 @@ impl<'a> Collector<'a> {
                     self.walk_expr(ctx, *v, all_fns);
                 }
             }
+            Expr::DynamicMember { member, args, .. } => {
+                self.walk_expr(ctx, *member, all_fns);
+                for arg in args.iter().flatten() {
+                    self.walk_expr(ctx, arg.value, all_fns);
+                }
+            }
+            Expr::MappedRecord {
+                iterable, value, ..
+            }
+            | Expr::MappedTuple {
+                iterable, value, ..
+            } => {
+                self.walk_expr(ctx, *iterable, all_fns);
+                self.walk_expr(ctx, *value, all_fns);
+            }
         }
     }
 
@@ -1717,6 +1734,24 @@ impl<'a> Collector<'a> {
                                     cause: Some(WitnessCause::LoopAlloc),
                                     detail: None,
                                     follow_premise: None,
+                                },
+                            );
+                        }
+                        return;
+                    }
+                    Intrinsic::MetaDispatch => {
+                        if let Some(&arg1) = args.get(1)
+                            && let Some(cb_owner) = self.callable_owner(ctx, arg1)
+                        {
+                            self.link_all_in_ctx(
+                                cb_owner,
+                                ctx,
+                                RuleOrigin {
+                                    at: Some(call_span),
+                                    call: Some("Meta::dispatch".into()),
+                                    cause: None,
+                                    detail: None,
+                                    follow_premise: Some(0),
                                 },
                             );
                         }

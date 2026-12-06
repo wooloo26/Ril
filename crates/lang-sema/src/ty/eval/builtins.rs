@@ -19,7 +19,13 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
     Some(match (intrinsic, args) {
         (StringAt, [Value::Str(text), Value::Int(index)]) => index
             .to_usize()
-            .and_then(|index| text.chars().nth(index))
+            .and_then(|index| {
+                if text.is_ascii() {
+                    text.as_bytes().get(index).copied().map(char::from)
+                } else {
+                    text.chars().nth(index)
+                }
+            })
             .map(|scalar| Value::Int(u32::from(scalar).into()))
             .ok_or_else(|| defect(span, "static String::scalar_at index is out of bounds")),
         (StringConcatMany, [Value::Array(items)]) => {
@@ -187,6 +193,9 @@ impl Checker<'_> {
                 }
             }
             (SumTags, [Value::Type(ty)]) => match self.normalize(ty) {
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                    Err(Signal::Dependent(span))
+                }
                 Ty::Adt(adt) => {
                     if adt.kind == AdtKind::OpaqueSum
                         && !adt.is_transparent_in(self.hir, env.effective_scope())
@@ -215,6 +224,45 @@ impl Checker<'_> {
                     Code::E0301,
                     span,
                     "sum_tags requires a sum type",
+                )),
+            },
+            (SumCases, [Value::Type(ty)]) => match self.normalize(ty) {
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                    Err(Signal::Dependent(span))
+                }
+                Ty::Adt(adt) => {
+                    if adt.kind == AdtKind::OpaqueSum
+                        && !adt.is_transparent_in(self.hir, env.effective_scope())
+                    {
+                        return Err(Signal::Error(
+                            Code::E0308,
+                            span,
+                            "opaque representation is sealed",
+                        ));
+                    }
+                    if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                        return Err(Signal::Error(
+                            Code::E0301,
+                            span,
+                            "sum_cases requires a sum type",
+                        ));
+                    }
+                    Ok(Value::Array(
+                        self.sum_variants(&adt)
+                            .into_iter()
+                            .map(|(tag, payload)| {
+                                Value::Record(std::collections::BTreeMap::from([
+                                    ("arity".into(), Value::Int(BigInt::from(payload.len()))),
+                                    ("tag".into(), Value::Str(tag)),
+                                ]))
+                            })
+                            .collect(),
+                    ))
+                }
+                _ => Err(Signal::Error(
+                    Code::E0301,
+                    span,
+                    "sum_cases requires a sum type",
                 )),
             },
             (NumericToF64, [Value::Int(value)]) => Ok(Value::F64(
@@ -429,6 +477,9 @@ impl Checker<'_> {
         let (original, cur) = self.unwrap_accessible_target(env, ty, span)?;
         let defaults = self.record_defaults(&Some(original));
         match &cur {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                Err(Signal::Dependent(span))
+            }
             Ty::Record(fields, _) => Ok(Value::Array(
                 fields
                     .iter()
@@ -448,6 +499,9 @@ impl Checker<'_> {
     fn eval_tuple_len(&mut self, env: &Env, ty: &Ty, span: Span) -> Eval {
         let (_, cur) = self.unwrap_accessible_target(env, ty, span)?;
         match &cur {
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
+                Err(Signal::Dependent(span))
+            }
             Ty::Tuple(items) => Ok(integer(items.len())),
             Ty::Unit => Ok(integer(0)),
             _ => Err(Signal::Error(

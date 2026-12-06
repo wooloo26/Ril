@@ -387,7 +387,7 @@ impl Analyzer<'_> {
                     path.inspect(&value);
                     self.check_results(&path, &Inspections::new());
                     self.storage_exit(ctx, &path);
-                    if ctx.runtime && !ctx.shadow {
+                    if ctx.runtime && !ctx.probing_defer {
                         ctx.return_values.push(path.snapshot(&value));
                     }
                     continue;

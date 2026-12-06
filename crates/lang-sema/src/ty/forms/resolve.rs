@@ -129,10 +129,8 @@ impl Checker<'_> {
                             field.name.span,
                             "metadata requires a nominal root field",
                         );
-                    } else {
-                        for &attribute in &field.attrs {
-                            self.metadata(env, attribute);
-                        }
+                    } else if !field.attrs.is_empty() {
+                        self.check_attr_specs(env, &field.attrs, Some("Field"));
                     }
                     if let Some(default) = field.default {
                         if !nominal {
@@ -239,12 +237,6 @@ impl Checker<'_> {
                     result: Box::new(lowered_result),
                 }
             }
-            Type::TypeOf(expr) => {
-                let mut shadow = env.clone();
-                shadow.shadow = true;
-                let ty = self.expr(&mut shadow, *expr, None);
-                self.normalize(&ty)
-            }
             Type::Unquote(expr) => {
                 let mut local = env.clone();
                 local.phase = Phase::TypeEval;
@@ -288,137 +280,7 @@ impl Checker<'_> {
                     Ty::make_domain(self.hir, evaluated)
                 }
             }
-            Type::Refined(base_id, preds) => {
-                let base_ty = if let Some(b) = base_id {
-                    self.type_expr(env, *b)
-                } else if let Some(first) = preds.first() {
-                    match first {
-                        syntax::RefinementPred::Range { start, end, .. } => {
-                            if self.range_endpoints_are_f64(env, *start, *end) {
-                                Ty::F64
-                            } else {
-                                Ty::Int
-                            }
-                        }
-                        syntax::RefinementPred::Named(path) => self.guard_parameter(env, path),
-                        syntax::RefinementPred::Expr(expr) => {
-                            self.error(
-                                Code::E0306,
-                                self.ast(env.file).expr(*expr).span,
-                                "inline refinement '(...)' requires an explicit base type",
-                            );
-                            Ty::Unknown
-                        }
-                    }
-                } else {
-                    Ty::Unknown
-                };
-                let mut refinements = Vec::new();
-                for pred in preds {
-                    match pred {
-                        syntax::RefinementPred::Named(path) => {
-                            if let Some(tf_id) = self.hir.resolve_static_proof_guard(path) {
-                                if matches!(base_ty, Ty::TypeValue(_)) {
-                                    // Kind-level refinement `Type |> Check`
-                                    let _ = tf_id;
-                                    continue;
-                                }
-                                let def = self.hir.definition(tf_id);
-                                if let Some(stmt) = def.stmt
-                                    && let StmtKind::Type(decl) =
-                                        &self.ast(def.name.span.file).stmt(stmt).value.kind
-                                    && decl.kind == syntax::TypeKind::Alias
-                                    && let TypeDefinition::Data(target_ty) = &decl.definition
-                                {
-                                    let mut alias_env = Env::new(def.name.span.file, def.scope);
-                                    let resolved = self.type_expr(&mut alias_env, *target_ty);
-                                    let norm = self.normalize(&resolved);
-                                    if let Ty::Refined(alias_base, alias_refs) = norm {
-                                        if !matches!(base_ty, Ty::Unknown | Ty::Infer(_))
-                                            && !self.fits(env, &base_ty, &alias_base)
-                                        {
-                                            self.error(
-                                                Code::E0306,
-                                                path.span,
-                                                "refinement alias base type does not match subject type",
-                                            );
-                                        }
-                                        refinements.extend(alias_refs);
-                                        continue;
-                                    }
-                                }
-                                let angle_args = path
-                                    .segments
-                                    .last()
-                                    .map(|s| s.arguments.as_slice())
-                                    .unwrap_or(&[]);
-                                self.check_static_proof_args(
-                                    env, tf_id, angle_args, path.span, &base_ty,
-                                );
-                                let value_args = self
-                                    .extract_static_proof_angle_args(env.file, tf_id, angle_args)
-                                    .unwrap_or_default();
-                                refinements.push(TypeRefinement::NamedGuard {
-                                    tf_id,
-                                    file: env.file,
-                                    value_args,
-                                    span: path.span,
-                                });
-                            } else {
-                                self.error(
-                                    Code::E0306,
-                                    path.span,
-                                    "refinement predicate must be a boolean type function or range alias",
-                                );
-                            }
-                        }
-                        syntax::RefinementPred::Range {
-                            start,
-                            end,
-                            inclusive,
-                            span,
-                        } => {
-                            let erased_base = self.normalize(&base_ty).erased_base();
-                            if matches!(erased_base, Ty::F64) {
-                                let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
-                                let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
-                                refinements.push(TypeRefinement::FloatRange {
-                                    lo,
-                                    hi,
-                                    inclusive: *inclusive,
-                                });
-                            } else {
-                                if !matches!(erased_base, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
-                                    self.error(
-                                        Code::E0306,
-                                        *span,
-                                        "range refinement applies only to 'int' or 'f64'",
-                                    );
-                                }
-                                let lo = start.map(|e| self.resolve_bound_expr(env, e));
-                                let hi = end.map(|e| self.resolve_bound_expr(env, e));
-                                refinements.push(TypeRefinement::IntRange {
-                                    lo,
-                                    hi,
-                                    inclusive: *inclusive,
-                                });
-                            }
-                        }
-                        syntax::RefinementPred::Expr(expr) => {
-                            let mut pred_env = env.clone();
-                            pred_env.phase = Phase::TypeEval;
-                            pred_env.shadow = true;
-                            let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
-                            refinements.push(TypeRefinement::ExprGuard {
-                                file: env.file,
-                                expr: *expr,
-                                span: self.ast(env.file).expr(*expr).span,
-                            });
-                        }
-                    }
-                }
-                Ty::with_refinements(base_ty, refinements)
-            }
+            Type::Refined(base_id, preds) => self.resolve_refined_type(env, *base_id, preds),
             Type::Range {
                 start,
                 end,
@@ -523,6 +385,12 @@ impl Checker<'_> {
                 iterable,
                 field,
             } => self.mapped_record(env, storage, *pattern, *iterable, *field, node.span),
+            Type::MappedTuple {
+                storage,
+                pattern,
+                iterable,
+                elem,
+            } => self.mapped_tuple(env, storage, *pattern, *iterable, *elem, node.span),
             Type::TupleAny
             | Type::CallablePattern { .. }
             | Type::NominalPattern { .. }
@@ -533,6 +401,109 @@ impl Checker<'_> {
         };
         self.types.insert(node.span, ty.clone());
         ty
+    }
+
+    pub(in crate::ty) fn eval_static_iterable_raw(
+        &mut self,
+        env: &Env,
+        iterable: syntax::ExprId,
+        span: Span,
+    ) -> Result<Vec<Value>, super::super::eval::Signal> {
+        let mut meta_env = env.clone();
+        meta_env.phase = Phase::MetaValue;
+        let expr_val = self.ast(env.file).expr(iterable).value.clone();
+        if let syntax::Expr::Range {
+            start: Some(lo),
+            end: Some(hi),
+            inclusive,
+        } = expr_val
+        {
+            let lo_val = self.evaluate_static(&meta_env, lo)?;
+            let hi_val = self.evaluate_static(&meta_env, hi)?;
+            let (Value::Int(start), Value::Int(end)) = (lo_val, hi_val) else {
+                return Err(super::super::eval::Signal::Error(
+                    Code::E0341,
+                    span,
+                    "mapped range requires integer bounds",
+                ));
+            };
+            let diff = &end - &start + if inclusive { 1 } else { 0 };
+            if diff <= num_bigint::BigInt::from(0) {
+                return Ok(Vec::new());
+            }
+            let Some(count) = num_traits::ToPrimitive::to_u64(&diff) else {
+                return Err(super::super::eval::Signal::Error(
+                    Code::E0811,
+                    span,
+                    "mapped range exceeded static evaluation budget",
+                ));
+            };
+            if count > self.budget {
+                return Err(super::super::eval::Signal::Error(
+                    Code::E0811,
+                    span,
+                    "mapped range exceeded static evaluation budget",
+                ));
+            }
+            let mut out = Vec::with_capacity(count as usize);
+            for offset in 0..count {
+                out.push(Value::Int(&start + num_bigint::BigInt::from(offset)));
+            }
+            return Ok(out);
+        }
+        let val = self.evaluate_static(&meta_env, iterable)?;
+        match val {
+            Value::Array(items) => Ok(items),
+            Value::Str(text) => Ok(text.chars().map(|ch| Value::Str(ch.to_string())).collect()),
+            Value::Map(entries) => Ok(entries
+                .into_iter()
+                .map(|(key, value)| Value::Tuple(vec![key, value]))
+                .collect()),
+            _ => Err(super::super::eval::Signal::Error(
+                Code::E0341,
+                span,
+                "mapped construct requires an iterable of coordinates",
+            )),
+        }
+    }
+
+    fn mapped_tuple(
+        &mut self,
+        env: &Env,
+        storage: &syntax::Storage,
+        pattern: syntax::PatternId,
+        iterable: syntax::ExprId,
+        elem: TypeId,
+        span: Span,
+    ) -> Ty {
+        let items = match self.eval_static_iterable_raw(env, iterable, span) {
+            Ok(items) => items,
+            Err(super::super::eval::Signal::Dependent(_)) => return Ty::Unknown,
+            Err(failure) => {
+                if !env.checking_type_template {
+                    self.diagnostics.push(failure.diagnostic(span));
+                }
+                return Ty::Unknown;
+            }
+        };
+        let mut members = Vec::with_capacity(items.len());
+        for item in items {
+            let mut local = env.clone();
+            self.map_static_bindings(&mut local, pattern, &item);
+            members.push(self.member(&mut local, storage, elem));
+        }
+        match members.len() {
+            0 => Ty::Unit,
+            1 => {
+                self.error(
+                    Code::E0312,
+                    span,
+                    "single-element tuple type is not allowed; mapped tuple produced 1 element",
+                );
+                Ty::Unknown
+            }
+            _ => Ty::Tuple(members),
+        }
     }
 
     fn mapped_record(
@@ -700,6 +671,7 @@ impl Checker<'_> {
                     | StdType::Access
                     | StdType::Slot
                     | StdType::Field
+                    | StdType::AttrSpec
                     | StdType::PanicReport
                     | StdType::PanicError => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
@@ -1172,6 +1144,21 @@ impl Checker<'_> {
         check_env.phase = Phase::TypeEval;
         check_env.shadow = true;
         let _ = self.expect(&mut check_env, expr, &Ty::Int);
+        let expr_span = self.ast(env.file).expr(expr).span;
+        if !self.static_values.contains_key(&expr_span)
+            && !matches!(
+                self.ast(env.file).expr(expr).value,
+                syntax::Expr::Literal(_)
+            )
+        {
+            let mut eval_env = env.clone();
+            eval_env.phase = Phase::TypeEval;
+            eval_env.shadow = false;
+            eval_env.require_concrete_types = true;
+            if let Ok(Value::Int(n)) = self.evaluate_static(&eval_env, expr) {
+                self.static_values.insert(expr_span, Value::Int(n));
+            }
+        }
         self.lower_bound_expr(env, expr)
     }
 
@@ -1545,7 +1532,9 @@ impl Checker<'_> {
                 }],
             ),
             Ty::Str | Ty::Bytes => {
-                if let Some(val) = self.eval_root(&eval_env, expr, false)
+                let mut const_env = eval_env.clone();
+                const_env.shadow = false;
+                if let Some(val) = self.eval_root(&const_env, expr, false)
                     && matches!(val, Value::Str(_) | Value::Bytes(_))
                 {
                     Ty::Literal(val)
@@ -1594,5 +1583,187 @@ impl Checker<'_> {
             })
             .collect();
         BoolSingletonPred::Named { tf_id, value_args }
+    }
+
+    #[inline(never)]
+    fn resolve_refined_type(
+        &mut self,
+        env: &mut Env,
+        base_id: Option<TypeId>,
+        preds: &[syntax::RefinementPred],
+    ) -> Ty {
+        let base_ty = if let Some(b) = base_id {
+            self.type_expr(env, b)
+        } else if let Some(first) = preds.first() {
+            match first {
+                syntax::RefinementPred::Range { start, end, .. } => {
+                    if self.range_endpoints_are_f64(env, *start, *end) {
+                        Ty::F64
+                    } else {
+                        Ty::Int
+                    }
+                }
+                syntax::RefinementPred::Named(path) => self.guard_parameter(env, path),
+                syntax::RefinementPred::Expr(expr) => {
+                    self.error(
+                        Code::E0306,
+                        self.ast(env.file).expr(*expr).span,
+                        "inline refinement '(...)' requires an explicit base type",
+                    );
+                    Ty::Unknown
+                }
+            }
+        } else {
+            Ty::Unknown
+        };
+        let mut cur = base_ty;
+        let mut has_value_refinement = false;
+        for pred in preds {
+            match pred {
+                syntax::RefinementPred::Named(path) => {
+                    if let Some(tf_id) = self.resolve(path.span)
+                        && self.hir.definition(tf_id).kind == DefinitionKind::Type
+                    {
+                        if self.is_type_transformer(tf_id) {
+                            if has_value_refinement {
+                                self.error(
+                                    Code::E0306,
+                                    path.span,
+                                    "cannot pipe a value-refined type into a type transformer without parentheses; wrap the refined type in '(...)'",
+                                );
+                                cur = Ty::Unknown;
+                            } else {
+                                cur = self.apply_type_transformer_pipe(env, tf_id, path, cur);
+                            }
+                            continue;
+                        }
+                        if self.is_type_guard(tf_id) {
+                            if !matches!(cur, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+                                && !cur.has_unresolved_static_type()
+                            {
+                                self.apply_static_check(
+                                    env,
+                                    path,
+                                    &GenericValue::Type(cur.clone()),
+                                    path.span,
+                                );
+                            }
+                            continue;
+                        }
+                    }
+                    if let Some(tf_id) = self.hir.resolve_static_proof_guard(path) {
+                        if matches!(cur, Ty::TypeValue(_)) {
+                            let _ = tf_id;
+                            continue;
+                        }
+                        let def = self.hir.definition(tf_id);
+                        if let Some(stmt) = def.stmt
+                            && let StmtKind::Type(decl) =
+                                &self.ast(def.name.span.file).stmt(stmt).value.kind
+                            && decl.kind == syntax::TypeKind::Alias
+                            && let TypeDefinition::Data(target_ty) = &decl.definition
+                        {
+                            let mut alias_env = Env::new(def.name.span.file, def.scope);
+                            let resolved = self.type_expr(&mut alias_env, *target_ty);
+                            let norm = self.normalize(&resolved);
+                            if let Ty::Refined(alias_base, alias_refs) = norm {
+                                if !matches!(cur, Ty::Unknown | Ty::Infer(_))
+                                    && !self.fits(env, &cur, &alias_base)
+                                {
+                                    self.error(
+                                        Code::E0306,
+                                        path.span,
+                                        "refinement alias base type does not match subject type",
+                                    );
+                                }
+                                has_value_refinement = true;
+                                cur = Ty::with_refinements(cur, alias_refs);
+                                continue;
+                            }
+                        }
+                        let angle_args = path
+                            .segments
+                            .last()
+                            .map(|s| s.arguments.as_slice())
+                            .unwrap_or(&[]);
+                        self.check_static_proof_args(env, tf_id, angle_args, path.span, &cur);
+                        let value_args = self
+                            .extract_static_proof_angle_args(env.file, tf_id, angle_args)
+                            .unwrap_or_default();
+                        has_value_refinement = true;
+                        cur = Ty::with_refinement(
+                            cur,
+                            TypeRefinement::NamedGuard {
+                                tf_id,
+                                file: env.file,
+                                value_args,
+                                span: path.span,
+                            },
+                        );
+                    } else {
+                        self.error(
+                            Code::E0306,
+                            path.span,
+                            "refinement predicate must be a boolean type function or range alias",
+                        );
+                    }
+                }
+                syntax::RefinementPred::Range {
+                    start,
+                    end,
+                    inclusive,
+                    span,
+                } => {
+                    let erased_base = self.normalize(&cur).erased_base();
+                    has_value_refinement = true;
+                    if matches!(erased_base, Ty::F64) {
+                        let lo = start.map(|e| self.resolve_float_bound_expr(env, e));
+                        let hi = end.map(|e| self.resolve_float_bound_expr(env, e));
+                        cur = Ty::with_refinement(
+                            cur,
+                            TypeRefinement::FloatRange {
+                                lo,
+                                hi,
+                                inclusive: *inclusive,
+                            },
+                        );
+                    } else {
+                        if !matches!(erased_base, Ty::Int | Ty::Unknown | Ty::Infer(_)) {
+                            self.error(
+                                Code::E0306,
+                                *span,
+                                "range refinement applies only to 'int' or 'f64'",
+                            );
+                        }
+                        let lo = start.map(|e| self.resolve_bound_expr(env, e));
+                        let hi = end.map(|e| self.resolve_bound_expr(env, e));
+                        cur = Ty::with_refinement(
+                            cur,
+                            TypeRefinement::IntRange {
+                                lo,
+                                hi,
+                                inclusive: *inclusive,
+                            },
+                        );
+                    }
+                }
+                syntax::RefinementPred::Expr(expr) => {
+                    let mut pred_env = env.clone();
+                    pred_env.phase = Phase::TypeEval;
+                    pred_env.shadow = true;
+                    let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
+                    has_value_refinement = true;
+                    cur = Ty::with_refinement(
+                        cur,
+                        TypeRefinement::ExprGuard {
+                            file: env.file,
+                            expr: *expr,
+                            span: self.ast(env.file).expr(*expr).span,
+                        },
+                    );
+                }
+            }
+        }
+        cur
     }
 }

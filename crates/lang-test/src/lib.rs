@@ -107,6 +107,10 @@ pub struct VirtualPackage {
     pub files: BTreeMap<PathBuf, VirtualFile>,
     pub entry: PathBuf,
     pub budget: Option<u64>,
+    pub resources: BTreeMap<(String, PathBuf), std::sync::Arc<[u8]>>,
+    pub resource_roots: BTreeMap<String, Vec<String>>,
+    pub resource_errors: BTreeMap<(String, String), String>,
+    pub allow_resources: bool,
 }
 
 impl VirtualPackage {
@@ -116,6 +120,13 @@ impl VirtualPackage {
             files: BTreeMap::new(),
             entry: unit.entry().into(),
             budget: None,
+            resources: BTreeMap::new(),
+            resource_roots: BTreeMap::from([(
+                "pkg".to_owned(),
+                vec!["assets".to_owned(), "resources".to_owned()],
+            )]),
+            resource_errors: BTreeMap::new(),
+            allow_resources: true,
         }
     }
 
@@ -127,6 +138,15 @@ impl VirtualPackage {
                 suite_lines: Vec::new(),
             },
         );
+    }
+
+    pub fn insert_resource(
+        &mut self,
+        mount: impl Into<String>,
+        path: PathBuf,
+        bytes: impl Into<std::sync::Arc<[u8]>>,
+    ) {
+        self.resources.insert((mount.into(), path), bytes.into());
     }
 }
 

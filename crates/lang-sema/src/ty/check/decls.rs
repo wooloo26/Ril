@@ -260,7 +260,12 @@ impl Checker<'_> {
             .enumerate()
         {
             if !p.is_meta {
-                for guard in &p.guards {
+                let skip = if p.ty.is_some() {
+                    self.count_leading_type_pipe_guards(&p.guards)
+                } else {
+                    0
+                };
+                for guard in p.guards.get(skip..).unwrap_or(&[]) {
                     self.check_guard(&mut local, guard, &ty.ty);
                 }
                 if let Some(default) = p.default {
@@ -299,7 +304,12 @@ impl Checker<'_> {
         };
         local.return_proofs.clear();
         local.exit_where_proofs.clear();
-        for guard in &fun.signature.guards {
+        let ret_skip = if fun.signature.result.is_some() {
+            self.count_leading_type_pipe_guards(&fun.signature.guards)
+        } else {
+            0
+        };
+        for guard in fun.signature.guards.get(ret_skip..).unwrap_or(&[]) {
             self.check_guard(&mut local, guard, &return_subject);
             if self.hir.resolve_static_proof_guard(guard).is_some() {
                 local.return_proofs.push(guard.clone());
@@ -621,10 +631,22 @@ impl Checker<'_> {
         }
     }
 
-    pub(in crate::ty) fn statement(&mut self, env: &mut Env, item: StmtId, tail: bool) -> Ty {
+    pub(in crate::ty) fn statement(&mut self, env: &mut Env, item: StmtId, _tail: bool) -> Ty {
         let node = self.ast(env.file).stmt(item);
-        for &attribute in &node.value.attrs {
-            self.metadata(env, attribute);
+        if !node.value.attrs.is_empty() {
+            let target_tag = match &node.value.kind {
+                StmtKind::Type(_) => Some("TypeDecl"),
+                StmtKind::Effect { .. } => Some("Effect"),
+                StmtKind::Sub { .. } => Some("Sub"),
+                StmtKind::Function(fun) => {
+                    let is_op = self
+                        .resolve(fun.name.span)
+                        .is_some_and(|id| self.hir.operation_effect(id).is_some());
+                    Some(if is_op { "EffectOp" } else { "Fn" })
+                }
+                _ => None,
+            };
+            self.check_attr_specs(env, &node.value.attrs, target_tag);
         }
         match &node.value.kind {
             StmtKind::Binding {
@@ -647,13 +669,15 @@ impl Checker<'_> {
                 } else {
                     env
                 };
-                let expect = if let Some(ty) = ty {
+                let (expect, guard_skip) = if let Some(ty) = ty {
                     self.reject_colon_refinement_or_range(local, *ty);
-                    let resolved = self.type_expr(local, *ty);
+                    let base_resolved = self.type_expr(local, *ty);
+                    let (resolved, consumed) =
+                        self.apply_type_pipe_guards(local, base_resolved, guards);
                     if !local.shadow {
                         self.check_stable_refinements(&resolved, self.ast(local.file).ty(*ty).span);
                     }
-                    Some(resolved)
+                    (Some(resolved), consumed)
                 } else if let Some(first_guard) = guards.first()
                     && let Some(tf_id) = self.hir.resolve_static_proof_guard(first_guard)
                 {
@@ -662,11 +686,15 @@ impl Checker<'_> {
                         .last()
                         .map(|s| s.arguments.clone())
                         .unwrap_or_default();
-                    self.static_proof_subject_type(local, tf_id, &angle_args, first_guard.span)
+                    (
+                        self.static_proof_subject_type(local, tf_id, &angle_args, first_guard.span),
+                        0,
+                    )
                 } else {
-                    None
+                    (None, 0)
                 };
-                let has_static_refinement = !guards.is_empty()
+                let value_guards = guards.get(guard_skip..).unwrap_or(&[]);
+                let has_static_refinement = !value_guards.is_empty()
                     || ty.is_some_and(|ty_id| {
                         matches!(
                             self.ast(local.file).ty(ty_id).value,
@@ -674,7 +702,7 @@ impl Checker<'_> {
                         )
                     });
                 if fallback.is_some() && has_static_refinement {
-                    let diag_span = guards
+                    let diag_span = value_guards
                         .first()
                         .map(|g| g.span)
                         .or_else(|| ty.map(|ty_id| self.ast(local.file).ty(ty_id).span))
@@ -723,8 +751,8 @@ impl Checker<'_> {
                     }
                 }
                 let inferred = expect.unwrap_or(inferred);
-                if !guards.is_empty() {
-                    let guards_owned = guards.clone();
+                if !value_guards.is_empty() {
+                    let guards_owned = value_guards.to_vec();
                     for guard in &guards_owned {
                         self.check_guard(local, guard, &inferred);
                     }
@@ -780,8 +808,8 @@ impl Checker<'_> {
                 }
                 self.pattern(local, *pattern, &inferred);
                 self.seed_binding_proofs(local, *pattern, *value, storage.variable);
-                if !guards.is_empty() {
-                    let guards_owned = guards.clone();
+                if !value_guards.is_empty() {
+                    let guards_owned = value_guards.to_vec();
                     self.seed_binding_guard_proofs(local, *pattern, &guards_owned);
                 }
                 let norm_inferred = self.normalize(&inferred);
@@ -838,11 +866,7 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Expr(expr) => {
-                let ty = self.expr(env, *expr, None);
-                if !tail && env.shadow && ty.is_result(self.hir) {
-                    self.error(Code::E0720, node.span, "fallible result must be inspected");
-                }
-                return ty;
+                return self.expr(env, *expr, None);
             }
             StmtKind::Function(fun) => self.function(env, fun),
             StmtKind::Sub { name, items } => {
@@ -1076,26 +1100,7 @@ impl Checker<'_> {
                     self.statement(env, operation, false);
                 }
             }
-            StmtKind::Defer(expr) => {
-                // Deferred cleanup executes at block/unwind exit after subsequent mutations;
-                // wipe all live/var/confined facts before typechecking the defer body.
-                let mut defer_env = env.clone();
-                defer_env
-                    .refinements
-                    .options
-                    .retain(|p, _| !self.live.contains(&p.root));
-                defer_env.refinements.dbm.forget_matching(|a| match a {
-                    crate::ty::dbm::Atom::Val(p) | crate::ty::dbm::Atom::Len(p) => {
-                        self.live.contains(&p.root)
-                    }
-                    _ => false,
-                });
-                defer_env.refinements.call_proofs.clear();
-                defer_env.recur_frame = None;
-                self.expect(&mut defer_env, *expr, &Ty::Unit);
-                env.merge_effects_from(&defer_env);
-                env.active_defers.push(*expr);
-            }
+            StmtKind::Defer(expr) => self.check_defer_stmt(env, *expr),
             StmtKind::With(handler) => {
                 let answer = env.expected_return.clone();
                 self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
@@ -1104,9 +1109,55 @@ impl Checker<'_> {
                 let answer = env.expected_return.clone();
                 return self.expr(env, *desugared, answer.as_ref());
             }
+            StmtKind::Resource(decl) => self.check_resource_stmt(decl),
             StmtKind::Import(_) | StmtKind::Error => {}
         }
         Ty::Unit
+    }
+
+    #[inline(never)]
+    fn check_defer_stmt(&mut self, env: &mut Env, expr: syntax::ExprId) {
+        // Deferred cleanup executes at block/unwind exit after subsequent mutations;
+        // wipe all live/var/confined facts before typechecking the defer body.
+        let mut defer_env = Box::new(env.clone());
+        defer_env
+            .refinements
+            .options
+            .retain(|p, _| !self.live.contains(&p.root));
+        defer_env.refinements.dbm.forget_matching(|a| match a {
+            crate::ty::dbm::Atom::Val(p) | crate::ty::dbm::Atom::Len(p) => {
+                self.live.contains(&p.root)
+            }
+            _ => false,
+        });
+        defer_env.refinements.call_proofs.clear();
+        defer_env.recur_frame = None;
+        self.expect(&mut defer_env, expr, &Ty::Unit);
+        env.merge_effects_from(&defer_env);
+        env.active_defers.push(expr);
+    }
+
+    #[inline(never)]
+    fn check_resource_stmt(&mut self, decl: &syntax::ResourceDecl) {
+        let ty = match decl.kind {
+            syntax::ResourceKind::Str => Ty::Str,
+            syntax::ResourceKind::Bytes => Ty::Bytes,
+        };
+        if let Some(id) = self.resolve(decl.name.span) {
+            self.bindings.insert(id, ty.clone());
+        }
+        self.types.insert(decl.name.span, ty.clone());
+        self.types.insert(decl.path_span, ty);
+        if let Some(bytes) = self.hir.resource_bytes(decl.path_span) {
+            let val = match decl.kind {
+                syntax::ResourceKind::Str => {
+                    Value::Str(String::from_utf8_lossy(bytes).into_owned())
+                }
+                syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
+            };
+            self.static_values.insert(decl.path_span, val.clone());
+            self.static_values.insert(decl.name.span, val);
+        }
     }
 
     pub(in crate::ty) fn check_handler_arm(
@@ -1285,6 +1336,79 @@ impl Checker<'_> {
         };
         self.active_metadata.remove(&span);
         result
+    }
+
+    #[inline(never)]
+    pub(in crate::ty) fn check_attr_specs(
+        &mut self,
+        env: &Env,
+        attrs: &[syntax::ExprId],
+        target_tag: Option<&str>,
+    ) {
+        let mut seen_unique: HashSet<DefinitionId> = HashSet::new();
+        for &attribute in attrs {
+            let Some((ty, _)) = self.metadata(env, attribute) else {
+                continue;
+            };
+            let attr_span = self.ast(env.file).expr(attribute).span;
+            let Ty::Adt(attr_adt) = self.normalize(&ty) else {
+                continue;
+            };
+            let attr_def = self.hir.definition(attr_adt.definition);
+            let Some(attr_stmt_id) = attr_def.stmt else {
+                continue;
+            };
+            let attr_file = attr_def.name.span.file;
+            if attr_file == lang_source::span::FileId::BUILTIN {
+                continue;
+            }
+            let spec_exprs: Vec<syntax::ExprId> =
+                self.ast(attr_file).stmt(attr_stmt_id).value.attrs.clone();
+            if spec_exprs.is_empty() {
+                continue;
+            }
+            let spec_env = Env::new(attr_file, attr_def.scope);
+            for spec_expr in spec_exprs {
+                let Some((spec_ty, spec_val)) = self.metadata(&spec_env, spec_expr) else {
+                    continue;
+                };
+                let Ty::Adt(spec_adt) = self.normalize(&spec_ty) else {
+                    continue;
+                };
+                if self.hir.std_type(spec_adt.definition) != Some(lang_hir::StdType::AttrSpec) {
+                    continue;
+                }
+                if let Value::Record(fields) = spec_val {
+                    if let Some(target_tag) = target_tag
+                        && let Some(Value::Array(targets)) = fields.get("targets")
+                        && !targets.is_empty()
+                    {
+                        let allowed = targets.iter().any(
+                            |t| matches!(t, Value::Tag(name, _) if name.as_str() == target_tag),
+                        );
+                        if !allowed {
+                            self.error(
+                                Code::E0708,
+                                attr_span,
+                                format!(
+                                    "attribute '{}' is not allowed on {} declarations",
+                                    attr_def.name.value, target_tag
+                                ),
+                            );
+                        }
+                    }
+                    if matches!(fields.get("unique"), Some(Value::Bool(true)))
+                        && !seen_unique.insert(attr_adt.definition)
+                    {
+                        self.error(
+                            Code::E0708,
+                            attr_span,
+                            format!("duplicate unique attribute '{}'", attr_def.name.value),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     pub(in crate::ty) fn def_type(

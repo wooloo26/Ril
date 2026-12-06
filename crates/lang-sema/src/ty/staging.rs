@@ -1,14 +1,14 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use lang_hir::DefinitionId;
 use lang_source::{
     diag::{Code, Diagnostic},
     span::Span,
 };
-use lang_syntax::syntax::{Condition, ExprId, MatchArm, PatternId};
+use lang_syntax::syntax::{self, Condition, ExprId, MatchArm, PatternId};
 
 use super::{
-    GenericValue, Ty, TypedProgram, Value,
+    AdtKind, GenericValue, Ty, TypedProgram, Value,
     check::{Checker, Env, Phase},
     eval::Signal,
 };
@@ -63,6 +63,51 @@ pub(super) struct StaticFold {
     pub expr: ExprId,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MappedKind {
+    Record,
+    Tuple,
+}
+
+pub(super) struct StaticMapped {
+    pub caller: Env,
+    pub iterable: ExprId,
+    pub pattern: PatternId,
+    pub body: ExprId,
+    pub kind: MappedKind,
+}
+
+pub(super) struct StaticDynamicMember {
+    pub caller: Env,
+    pub path: syntax::Path,
+    pub tag: ExprId,
+}
+
+pub(super) struct StaticGenericWrap {
+    pub caller: Env,
+    pub param_id: DefinitionId,
+    pub span: Span,
+}
+
+pub(super) struct StaticSumDispatch {
+    pub caller: Env,
+    pub subject: ExprId,
+    pub case_param: syntax::Parameter,
+    pub payload_param: syntax::Parameter,
+    pub body: ExprId,
+}
+
+#[derive(Default)]
+pub struct MappedIterationOverlay {
+    pub type_arguments: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
+    pub meta_if_decisions: HashMap<Span, bool>,
+    pub meta_match_decisions: HashMap<Span, usize>,
+    pub dynamic_tags: HashMap<Span, String>,
+    pub dynamic_targets: HashMap<Span, DefinitionId>,
+    pub tuple_payloads: HashMap<Span, usize>,
+    pub bound_statics: BTreeMap<DefinitionId, Value>,
+}
+
 #[derive(Clone, Default, PartialEq, Eq)]
 struct StaticContext {
     values: BTreeMap<DefinitionId, Value>,
@@ -75,6 +120,10 @@ enum Site<'a> {
     Fold(&'a StaticFold),
     MetaCondition(&'a StaticCondition),
     MetaMatch(&'a StaticMatch),
+    Mapped(&'a StaticMapped),
+    DynamicMember(&'a StaticDynamicMember),
+    GenericWrap(&'a StaticGenericWrap),
+    SumDispatch(&'a StaticSumDispatch),
 }
 
 impl Site<'_> {
@@ -84,6 +133,10 @@ impl Site<'_> {
             Self::Fold(plan) => &plan.caller,
             Self::MetaCondition(plan) => &plan.caller,
             Self::MetaMatch(plan) => &plan.caller,
+            Self::Mapped(plan) => &plan.caller,
+            Self::DynamicMember(plan) => &plan.caller,
+            Self::GenericWrap(plan) => &plan.caller,
+            Self::SumDispatch(plan) => &plan.caller,
         }
     }
 }
@@ -193,6 +246,408 @@ impl TypedProgram {
         None
     }
 
+    pub fn eval_mapped_items(
+        &self,
+        span: Span,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<Vec<Value>, Diagnostic> {
+        if let Some(plan) = self.static_mapped.get(&span) {
+            let caller = realize_override(&plan.caller, statics, types);
+            let mut checker = self.static_checker();
+            let items = checker
+                .eval_static_iterable_raw(&caller, plan.iterable, span)
+                .map_err(|failure| failure.diagnostic(span))?;
+            match plan.kind {
+                MappedKind::Record => {
+                    let mut seen = HashSet::new();
+                    for item in &items {
+                        let key = match item {
+                            Value::Str(k) => Some(k.as_str()),
+                            Value::Record(rec) => match rec.get("key") {
+                                Some(Value::Str(k)) => Some(k.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(key) = key else {
+                            return Err(Diagnostic::error(
+                                Code::E0341,
+                                span,
+                                "mapped record coordinate has the wrong shape",
+                            ));
+                        };
+                        if lang_syntax::lexer::word_kind(key)
+                            != Some(lang_syntax::lexer::Word::Value)
+                        {
+                            return Err(Diagnostic::error(
+                                Code::E0815,
+                                span,
+                                "mapped record key is not a valid field label",
+                            ));
+                        }
+                        if !seen.insert(key.to_owned()) {
+                            return Err(Diagnostic::error(
+                                Code::E0210,
+                                span,
+                                "duplicate mapped record field",
+                            ));
+                        }
+                    }
+                }
+                MappedKind::Tuple => {
+                    if items.len() == 1 {
+                        return Err(Diagnostic::error(
+                            Code::E0312,
+                            span,
+                            "single-element tuple is not allowed; mapped tuple produced 1 element",
+                        ));
+                    }
+                }
+            }
+            return Ok(items);
+        }
+        if let Some(items) = self.concrete_mapped.get(&span) {
+            return Ok(items.clone());
+        }
+        Err(Diagnostic::error(
+            Code::E0814,
+            span,
+            "unresolved mapped expression",
+        ))
+    }
+
+    pub fn eval_dynamic_tag(
+        &self,
+        span: Span,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<String, Diagnostic> {
+        if let Some(plan) = self.static_dynamic_members.get(&span) {
+            let mut caller = realize_override(&plan.caller, statics, types);
+            caller.phase = Phase::MetaValue;
+            let mut checker = self.static_checker();
+            let val = checker
+                .evaluate_static(&caller, plan.tag)
+                .map_err(|failure| failure.diagnostic(span))?;
+            return match val {
+                Value::Str(tag) => Ok(tag),
+                _ => Err(Diagnostic::error(
+                    Code::E0301,
+                    span,
+                    "dynamic member selector must evaluate to str",
+                )),
+            };
+        }
+        if let Some(tag) = self.concrete_dynamic_tags.get(&span) {
+            return Ok(tag.clone());
+        }
+        Err(Diagnostic::error(
+            Code::E0814,
+            span,
+            "unresolved dynamic member selector",
+        ))
+    }
+
+    pub fn eval_dynamic_variant_info(
+        &self,
+        span: Span,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<(String, usize), Diagnostic> {
+        let tag = self.eval_dynamic_tag(span, statics, types)?;
+        let Some(plan) = self.static_dynamic_members.get(&span) else {
+            return Ok((tag, 0));
+        };
+        let mut caller = realize_override(&plan.caller, statics, types);
+        let mut checker = self.static_checker();
+        let ty = if let Some(def_id) = checker.resolve(plan.path.span)
+            && checker.hir.definition(def_id).kind == lang_hir::DefinitionKind::Generic
+        {
+            match caller.generics.get(&def_id) {
+                Some(GenericValue::Type(t)) => checker.normalize(t),
+                _ => Ty::Unknown,
+            }
+        } else {
+            checker.constructor_type(&mut caller, &plan.path, None)
+        };
+        let Ty::Adt(adt) = checker.normalize(&ty) else {
+            return Err(Diagnostic::error(
+                Code::E0301,
+                span,
+                "dynamic variant requires a sum type",
+            ));
+        };
+        let variants = checker.sum_variants(&adt);
+        let Some(payload) = variants.get(&tag) else {
+            return Err(Diagnostic::error(
+                Code::E0336,
+                span,
+                format!("unknown sum variant {tag}"),
+            ));
+        };
+        Ok((tag, payload.len()))
+    }
+
+    pub fn eval_dynamic_target(
+        &self,
+        span: Span,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<Option<DefinitionId>, Diagnostic> {
+        let Some(plan) = self.static_dynamic_members.get(&span) else {
+            return Ok(self.concrete_dynamic_targets.get(&span).copied());
+        };
+        let namespace_scope = match self.hir.resolve(plan.path.span) {
+            Some(lang_hir::Resolution::Module(scope)) => Some(scope),
+            Some(lang_hir::Resolution::Definition(def_id)) => {
+                match self.hir.definition(def_id).kind {
+                    lang_hir::DefinitionKind::Namespace(scope) => Some(scope),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let Some(target_scope) = namespace_scope else {
+            return Ok(None);
+        };
+        let member_name = self.eval_dynamic_tag(span, statics, types)?;
+        let caller = realize_override(&plan.caller, statics, types);
+        let found =
+            self.hir
+                .scope_entries(target_scope)
+                .into_iter()
+                .find_map(|(name, res, vis)| {
+                    if name == member_name {
+                        res.definition().map(|id| (id, vis))
+                    } else {
+                        None
+                    }
+                });
+        let Some((member_id, vis)) = found else {
+            return Err(Diagnostic::error(
+                Code::E0202,
+                span,
+                format!("unknown member '{member_name}'"),
+            ));
+        };
+        if !self
+            .hir
+            .is_visible(target_scope, caller.effective_scope(), vis)
+        {
+            return Err(Diagnostic::error(
+                Code::E0201,
+                span,
+                format!("member '{member_name}' is not visible in this scope"),
+            ));
+        }
+        Ok(Some(member_id))
+    }
+
+    pub fn specialize_mapped_iteration(
+        &self,
+        span: Span,
+        item: &Value,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> MappedIterationOverlay {
+        let Some(plan) = self.static_mapped.get(&span) else {
+            return MappedIterationOverlay::default();
+        };
+        let mut env = realize_override(&plan.caller, statics, types);
+        let mut checker = self.static_checker();
+        let mut bound = HashMap::new();
+        let _ = checker.value_pattern(&mut env, plan.pattern, item, &mut bound);
+        for (&def_id, val) in &bound {
+            env.generics.insert(def_id, GenericValue::Data(val.clone()));
+            let val_ty = Ty::literal_base(val);
+            if val_ty != Ty::Unknown {
+                checker.bindings.insert(def_id, val_ty);
+            }
+        }
+        // Clear per-span caches in the body before re-checking so this iteration's results win.
+        match plan.kind {
+            MappedKind::Record | MappedKind::Tuple => {
+                let _ = checker.expr(&mut env, plan.body, None);
+            }
+        }
+        let raw_generic_args = std::mem::take(&mut checker.generic_arguments);
+        let type_arguments = raw_generic_args
+            .into_iter()
+            .map(|(s, args)| {
+                let mapped = args
+                    .into_iter()
+                    .filter_map(|(id, gv)| match gv {
+                        GenericValue::Type(t) => Some((id, checker.finalize(&t))),
+                        _ => None,
+                    })
+                    .collect();
+                (s, mapped)
+            })
+            .collect();
+        MappedIterationOverlay {
+            type_arguments,
+            meta_if_decisions: checker.meta_if_decisions,
+            meta_match_decisions: checker.meta_match_decisions,
+            dynamic_tags: checker.concrete_dynamic_tags,
+            dynamic_targets: checker.concrete_dynamic_targets,
+            tuple_payloads: checker.tuple_payloads,
+            bound_statics: bound.into_iter().collect(),
+        }
+    }
+
+    pub fn eval_sum_dispatch_cases(
+        &self,
+        span: Span,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<Vec<(String, usize)>, Diagnostic> {
+        if let Some(plan) = self.static_sum_dispatches.get(&span) {
+            let caller = realize_override(&plan.caller, statics, types);
+            let mut checker = self.static_checker();
+            let subj_span = checker.ast(caller.file).expr(plan.subject).span;
+            let raw_ty = self
+                .types
+                .get(&subj_span)
+                .cloned()
+                .map(|t| t.specialize(types))
+                .unwrap_or(Ty::Unknown);
+            let norm = checker.normalize(&raw_ty).erased_base();
+            return match norm {
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => Err(
+                    Diagnostic::error(Code::E0814, span, "unresolved sum type in Meta::dispatch"),
+                ),
+                Ty::Adt(adt) => {
+                    if adt.kind == AdtKind::OpaqueSum
+                        && !adt.is_transparent_in(&self.hir, caller.effective_scope())
+                    {
+                        return Err(Diagnostic::error(
+                            Code::E0308,
+                            span,
+                            "opaque sum representation is sealed",
+                        ));
+                    }
+                    if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                        return Err(Diagnostic::error(
+                            Code::E0301,
+                            span,
+                            "Meta::dispatch requires a sum type",
+                        ));
+                    }
+                    Ok(checker
+                        .sum_variants(&adt)
+                        .into_iter()
+                        .map(|(tag, payload)| (tag, payload.len()))
+                        .collect())
+                }
+                _ => Err(Diagnostic::error(
+                    Code::E0301,
+                    span,
+                    "Meta::dispatch requires a sum type",
+                )),
+            };
+        }
+        if let Some(cases) = self.concrete_sum_dispatches.get(&span) {
+            return Ok(cases.clone());
+        }
+        Err(Diagnostic::error(
+            Code::E0814,
+            span,
+            "unresolved Meta::dispatch site",
+        ))
+    }
+
+    pub fn specialize_sum_dispatch_case(
+        &self,
+        span: Span,
+        tag: &str,
+        arity: usize,
+        statics: &BTreeMap<DefinitionId, Value>,
+        types: &BTreeMap<DefinitionId, Ty>,
+    ) -> Result<MappedIterationOverlay, Diagnostic> {
+        let Some(plan) = self.static_sum_dispatches.get(&span) else {
+            return Ok(MappedIterationOverlay::default());
+        };
+        let mut env = realize_override(&plan.caller, statics, types);
+        let mut checker = self.static_checker();
+        let subj_span = checker.ast(env.file).expr(plan.subject).span;
+        let raw_ty = self
+            .types
+            .get(&subj_span)
+            .cloned()
+            .map(|t| t.specialize(types))
+            .unwrap_or(Ty::Unknown);
+        let norm = checker.normalize(&raw_ty).erased_base();
+        let payload_ty = if let Ty::Adt(adt) = &norm {
+            let variants = checker.sum_variants(adt);
+            variants
+                .get(tag)
+                .map(|ps| match ps.as_slice() {
+                    [] => Ty::Unit,
+                    [one] => one.clone(),
+                    many => Ty::Tuple(many.iter().cloned().map(super::Member::plain).collect()),
+                })
+                .unwrap_or(Ty::Unknown)
+        } else {
+            Ty::Unknown
+        };
+        let case_ty = Ty::Record(
+            BTreeMap::from([
+                ("arity".into(), super::Member::plain(Ty::Int)),
+                ("tag".into(), super::Member::plain(Ty::Str)),
+            ]),
+            false,
+        );
+        let case_val = Value::Record(BTreeMap::from([
+            ("arity".into(), Value::Int(arity.into())),
+            ("tag".into(), Value::Str(tag.to_owned())),
+        ]));
+        let before_generics = env.generics.clone();
+        checker.bind_dispatch_param(&mut env, &plan.case_param, &case_ty, Some(&case_val));
+        checker.bind_dispatch_param(&mut env, &plan.payload_param, &payload_ty, None);
+        let bound: BTreeMap<DefinitionId, Value> = env
+            .generics
+            .iter()
+            .filter_map(|(&k, v)| match v {
+                GenericValue::Data(val) if !before_generics.contains_key(&k) => {
+                    Some((k, val.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        env.recur_frame = None;
+        let _ = checker.expr(&mut env, plan.body, None);
+        if let Some(err) = std::mem::take(&mut checker.diagnostics)
+            .into_iter()
+            .find(|d| d.severity == lang_source::diag::Severity::Error)
+        {
+            return Err(err);
+        }
+        let raw_generic_args = std::mem::take(&mut checker.generic_arguments);
+        let type_arguments = raw_generic_args
+            .into_iter()
+            .map(|(s, args)| {
+                let mapped = args
+                    .into_iter()
+                    .filter_map(|(id, gv)| match gv {
+                        GenericValue::Type(t) => Some((id, checker.finalize(&t))),
+                        _ => None,
+                    })
+                    .collect();
+                (s, mapped)
+            })
+            .collect();
+        Ok(MappedIterationOverlay {
+            type_arguments,
+            meta_if_decisions: checker.meta_if_decisions,
+            meta_match_decisions: checker.meta_match_decisions,
+            dynamic_tags: checker.concrete_dynamic_tags,
+            dynamic_targets: checker.concrete_dynamic_targets,
+            tuple_payloads: checker.tuple_payloads,
+            bound_statics: bound,
+        })
+    }
+
     /// Select an arm when the subject and the guards needed for selection are static.
     pub fn static_selected_arm(
         &self,
@@ -234,7 +689,31 @@ impl TypedProgram {
             .static_matches
             .iter()
             .map(|(&span, plan)| (span, Site::MetaMatch(plan)));
-        for (span, site) in calls.chain(folds).chain(conds).chain(matches) {
+        let mapped = self
+            .static_mapped
+            .iter()
+            .map(|(&span, plan)| (span, Site::Mapped(plan)));
+        let dyn_members = self
+            .static_dynamic_members
+            .iter()
+            .map(|(&span, plan)| (span, Site::DynamicMember(plan)));
+        let generic_wraps = self
+            .static_generic_wraps
+            .iter()
+            .map(|(&span, plan)| (span, Site::GenericWrap(plan)));
+        let sum_dispatches = self
+            .static_sum_dispatches
+            .iter()
+            .map(|(&span, plan)| (span, Site::SumDispatch(plan)));
+        for (span, site) in calls
+            .chain(folds)
+            .chain(conds)
+            .chain(matches)
+            .chain(mapped)
+            .chain(dyn_members)
+            .chain(generic_wraps)
+            .chain(sum_dispatches)
+        {
             sites
                 .entry(site.caller().staging_owner)
                 .or_default()
@@ -314,6 +793,83 @@ impl TypedProgram {
                             }
                             Err(Signal::Dependent(_)) => Ok(()),
                             Err(failure) => Err(failure.diagnostic(span)),
+                        }
+                    }
+                    Site::Mapped(_) => {
+                        match self.eval_mapped_items(span, &context.values, &context.types) {
+                            Ok(_) => Ok(()),
+                            Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
+                            Err(diag) => Err(diag),
+                        }
+                    }
+                    Site::DynamicMember(_) => {
+                        match self.eval_dynamic_target(span, &context.values, &context.types) {
+                            Ok(Some(_)) => Ok(()),
+                            Ok(None) => match self.eval_dynamic_variant_info(
+                                span,
+                                &context.values,
+                                &context.types,
+                            ) {
+                                Ok(_) => Ok(()),
+                                Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
+                                Err(diag) => Err(diag),
+                            },
+                            Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
+                            Err(diag) => Err(diag),
+                        }
+                    }
+                    Site::GenericWrap(plan) => {
+                        if let Some(ty) = context.types.get(&plan.param_id) {
+                            let caller =
+                                realize_override(&plan.caller, &context.values, &context.types);
+                            let checker = self.static_checker();
+                            let norm = checker.normalize(ty);
+                            if let Ty::Adt(adt) = norm {
+                                if adt.kind == AdtKind::Opaque
+                                    && !adt.is_transparent_in(&self.hir, caller.effective_scope())
+                                {
+                                    Err(Diagnostic::error(
+                                        Code::E0308,
+                                        plan.span,
+                                        "opaque constructor is sealed",
+                                    ))
+                                } else if self.has_type_invariants(adt.definition) {
+                                    Err(Diagnostic::error(
+                                        Code::E0323,
+                                        plan.span,
+                                        "cannot generically wrap a nominal type with unverified static invariants",
+                                    ))
+                                } else {
+                                    Ok(())
+                                }
+                            } else {
+                                Ok(())
+                            }
+                        } else {
+                            Ok(())
+                        }
+                    }
+                    Site::SumDispatch(_) => {
+                        match self.eval_sum_dispatch_cases(span, &context.values, &context.types) {
+                            Ok(cases) => {
+                                let mut outcome = Ok(());
+                                for (tag, arity) in cases {
+                                    if let Err(diag) = self.specialize_sum_dispatch_case(
+                                        span,
+                                        &tag,
+                                        arity,
+                                        &context.values,
+                                        &context.types,
+                                    ) && diag.code != Some(Code::E0814)
+                                    {
+                                        outcome = Err(diag);
+                                        break;
+                                    }
+                                }
+                                outcome
+                            }
+                            Err(diag) if diag.code == Some(Code::E0814) => Ok(()),
+                            Err(diag) => Err(diag),
                         }
                     }
                     Site::Bind(plan) => self
@@ -489,8 +1045,9 @@ impl Checker<'_> {
         input: &Value,
         span: Span,
     ) {
+        let skip = self.count_leading_type_pipe_guards(guards);
         let input_gv = GenericValue::Data(input.clone());
-        for guard in guards {
+        for guard in guards.get(skip..).unwrap_or(&[]) {
             self.apply_static_check(env, guard, &input_gv, span);
         }
     }
@@ -520,6 +1077,39 @@ fn realize(
             };
             (id, argument)
         }))
+        .collect();
+    env
+}
+
+/// Like `realize`, but explicit `types` and `statics` (e.g. mapped iteration bindings) override
+/// any pre-existing template entries.
+fn realize_override(
+    template: &Env,
+    statics: &BTreeMap<DefinitionId, Value>,
+    types: &BTreeMap<DefinitionId, Ty>,
+) -> Env {
+    let mut env = template.clone();
+    env.require_concrete_types = true;
+    env.generics = template
+        .generics
+        .iter()
+        .map(|(&id, argument)| {
+            let argument = match argument {
+                GenericValue::Type(ty) => GenericValue::Type(ty.specialize(types)),
+                value => value.clone(),
+            };
+            (id, argument)
+        })
+        .chain(
+            types
+                .iter()
+                .map(|(&id, ty)| (id, GenericValue::Type(ty.clone()))),
+        )
+        .chain(
+            statics
+                .iter()
+                .map(|(&id, value)| (id, GenericValue::Data(value.clone()))),
+        )
         .collect();
     env
 }

@@ -54,6 +54,8 @@ fn inst_is_safepoint(inst: &Instruction) -> bool {
             | Instruction::Integer(_)
             | Instruction::Text(_)
             | Instruction::Bytes(_)
+            | Instruction::StaticText(_)
+            | Instruction::StaticBytes(_)
             | Instruction::IntBinOp { .. }
             | Instruction::IntUnaryOp { .. }
     )

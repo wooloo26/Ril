@@ -73,7 +73,20 @@ runtime_functions! {
     fn lrt_bytes(rt, data: *const u8, len: usize) -> Value {
         // SAFETY: generated code passes the address and length of the bytes' data symbol.
         let data = unsafe { raw_bytes(data, len) };
-        rt.gc.alloc(Object::Bytes(data.to_vec()))
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(data.to_vec())))
+    }
+    fn lrt_static_string(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
+        let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
+        match std::str::from_utf8(data) {
+            Ok(text) => rt.gc.alloc(Object::Str(RtStr::from_static(text))),
+            Err(_) => { rt.raise("invalid static string resource"); Value::UNIT }
+        }
+    }
+    fn lrt_static_bytes(rt, data: *const u8, len: usize) -> Value {
+        // SAFETY: generated code passes a rodata symbol alive for the entire Runtime execution.
+        let data: &'static [u8] = unsafe { std::slice::from_raw_parts(data, len) };
+        rt.gc.alloc(Object::Bytes(std::borrow::Cow::Borrowed(data)))
     }
     fn lrt_int_add(rt, a: Value, b: Value) -> Value { numeric(rt, "+", a, b) }
     fn lrt_int_sub(rt, a: Value, b: Value) -> Value { numeric(rt, "-", a, b) }
@@ -272,12 +285,16 @@ runtime_functions! {
         text::option(&mut rt.gc, result)
     }
     fn lrt_bytes_from_array(rt, values: Value) -> Value {
-        let result = text::bytes(&rt.gc, values).map(|bytes| rt.gc.alloc(Object::Bytes(bytes)));
+        let result = text::bytes(&rt.gc, values)
+            .map(|bytes| rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes))));
         text::option(&mut rt.gc, result)
     }
     fn lrt_encode_utf8(rt, value: Value) -> Value {
         match rt.gc.object(value) {
-            Some(Object::Str(text)) => rt.gc.alloc(Object::Bytes(text.as_bytes().to_vec())),
+            Some(Object::Str(text)) => {
+                rt.gc
+                    .alloc(Object::Bytes(std::borrow::Cow::Owned(text.as_bytes().to_vec())))
+            }
             _ => rt.checked(Err("String::encode_utf8 requires str")),
         }
     }
@@ -755,7 +772,9 @@ fn slice(
             }
             Object::Array(values)
         }
-        Object::Bytes(bytes) => Object::Bytes(bytes.get(start..end)?.to_vec()),
+        Object::Bytes(bytes) => {
+            Object::Bytes(std::borrow::Cow::Owned(bytes.get(start..end)?.to_vec()))
+        }
         Object::Str(text) => Object::Str(RtStr::new(text.slice_scalars(start, end)?)),
         _ => return None,
     };

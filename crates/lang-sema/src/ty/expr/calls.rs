@@ -647,6 +647,16 @@ impl Checker<'_> {
                         let generic = self.call_argument_types(env, id, type_args, span);
                         (Ty::Callable(self.declare_function(id)), generic)
                     } else {
+                        if let Some(
+                            intrinsic @ (lang_hir::Intrinsic::ReflectFnAttrs
+                            | lang_hir::Intrinsic::ReflectEffOps
+                            | lang_hir::Intrinsic::ReflectEffOpAttrs
+                            | lang_hir::Intrinsic::ReflectSubFnNames
+                            | lang_hir::Intrinsic::ReflectSubFnAttrs),
+                        ) = self.hir.intrinsic(id)
+                        {
+                            return self.check_tier2_reflect_call(env, intrinsic, args, span);
+                        }
                         return self.primitive_call(
                             env,
                             self.hir.intrinsic(id),
@@ -1480,6 +1490,26 @@ impl Checker<'_> {
             } else {
                 result
             };
+        if env.phase == Phase::TypeEval
+            && def_id.is_some_and(|id| self.is_meta_fn(id))
+            && !self.static_values.contains_key(&span)
+        {
+            let mut eval_env = env.clone();
+            eval_env.shadow = false;
+            eval_env.require_concrete_types = true;
+            if let Ok(val) = self.evaluate_static(&eval_env, call_expr)
+                && matches!(
+                    val,
+                    crate::ty::Value::Bool(_)
+                        | crate::ty::Value::Int(_)
+                        | crate::ty::Value::F64(_)
+                        | crate::ty::Value::Str(_)
+                        | crate::ty::Value::Bytes(_)
+                )
+            {
+                self.static_values.insert(span, val);
+            }
+        }
         self.finalize(&result)
     }
 
@@ -1491,22 +1521,343 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        if let Some(id) = self.resolve(path.span)
-            && self.hir.definition(id).kind != DefinitionKind::Type
-        {
-            for arg in args {
-                self.expr(env, arg.value, None);
+        if let Some(id) = self.resolve(path.span) {
+            let kind = self.hir.definition(id).kind;
+            if kind == DefinitionKind::Generic {
+                if let Some(crate::ty::GenericValue::Type(concrete)) =
+                    env.generics.get(&id).cloned()
+                {
+                    let ty = self.normalize(&concrete);
+                    self.types.insert(path.span, ty.clone());
+                    return self.nominal_constructor(env, ty, args, span);
+                }
+                if let Some(inner_ty) = env
+                    .nominal_inner
+                    .as_deref()
+                    .and_then(|map| map.get(&id))
+                    .cloned()
+                {
+                    if args.len() != 1 {
+                        for arg in args {
+                            self.expr(env, arg.value, None);
+                        }
+                        self.error(Code::E0314, span, "invalid constructor payload arity");
+                    } else if let Some(arg) = args.first() {
+                        let arg_span = self.ast(env.file).expr(arg.value).span;
+                        if arg.name.is_some() {
+                            self.error(
+                                Code::E0339,
+                                arg_span,
+                                "positional constructor does not accept named arguments",
+                            );
+                        }
+                        self.expect(env, arg.value, &inner_ty);
+                    }
+                    if !env.shadow {
+                        self.static_generic_wraps.insert(
+                            span,
+                            crate::ty::staging::StaticGenericWrap {
+                                caller: env.clone(),
+                                param_id: id,
+                                span,
+                            },
+                        );
+                    }
+                    let ty = Ty::Param(id);
+                    self.types.insert(path.span, ty.clone());
+                    return ty;
+                }
+                for arg in args {
+                    self.expr(env, arg.value, None);
+                }
+                self.error(
+                    Code::E0338,
+                    span,
+                    "'::(...)' on a generic type parameter requires narrowing it with '<_::(let Inner)>'",
+                );
+                return Ty::Unknown;
             }
-            self.error(
-                Code::E0338,
-                span,
-                "'::(...)' construction is only valid for nominal or opaque wrapper types",
-            );
-            return Ty::Unknown;
+            if kind != DefinitionKind::Type {
+                for arg in args {
+                    self.expr(env, arg.value, None);
+                }
+                self.error(
+                    Code::E0338,
+                    span,
+                    "'::(...)' construction is only valid for nominal or opaque wrapper types",
+                );
+                return Ty::Unknown;
+            }
         }
         let ty = self.constructor_type(env, path, expected);
         self.types.insert(path.span, ty.clone());
         self.nominal_constructor(env, ty, args, span)
+    }
+
+    #[inline(never)]
+    pub(super) fn dynamic_member(
+        &mut self,
+        env: &mut Env,
+        path: &syntax::Path,
+        tag: ExprId,
+        args: Option<&[Argument]>,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        if !env.shadow {
+            self.static_dynamic_members.insert(
+                span,
+                crate::ty::staging::StaticDynamicMember {
+                    caller: env.clone(),
+                    path: path.clone(),
+                    tag,
+                },
+            );
+        }
+        let mut tag_env = env.clone();
+        tag_env.phase = Phase::MetaValue;
+        self.expect(&mut tag_env, tag, &Ty::Str);
+        let tag_eval = self.evaluate_static(&tag_env, tag);
+
+        // Check if `path` refers to a `sub` or `module` namespace (for `Api::[name]`).
+        let namespace_scope = match self.hir.resolve(path.span) {
+            Some(lang_hir::Resolution::Module(scope)) => Some(scope),
+            Some(lang_hir::Resolution::Definition(def_id)) => {
+                match self.hir.definition(def_id).kind {
+                    DefinitionKind::Namespace(scope) => Some(scope),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(target_scope) = namespace_scope {
+            match tag_eval {
+                Ok(crate::ty::Value::Str(member_name)) => {
+                    let found = self.hir.scope_entries(target_scope).into_iter().find_map(
+                        |(name, res, vis)| {
+                            if name == member_name {
+                                res.definition().map(|id| (id, vis))
+                            } else {
+                                None
+                            }
+                        },
+                    );
+                    if let Some((member_id, vis)) = found {
+                        if !self
+                            .hir
+                            .is_visible(target_scope, env.effective_scope(), vis)
+                        {
+                            self.error(
+                                Code::E0201,
+                                span,
+                                format!("member '{member_name}' is not visible in this scope"),
+                            );
+                            return Ty::Unknown;
+                        }
+                        if !env.shadow {
+                            self.concrete_dynamic_targets.insert(span, member_id);
+                        }
+                        let member_ty = self.def_type(env, member_id, span, args.is_some());
+                        if let Some(args) = args {
+                            return self.call_resolved_dynamic(
+                                env, member_id, &member_ty, args, expected, span,
+                            );
+                        }
+                        return member_ty;
+                    }
+                    self.error(Code::E0202, span, format!("unknown member '{member_name}'"));
+                    return Ty::Unknown;
+                }
+                Err(crate::ty::eval::Signal::Dependent(_)) => {
+                    if let Some(args) = args {
+                        for arg in args {
+                            self.expr(env, arg.value, None);
+                        }
+                    }
+                    return expected.cloned().unwrap_or(Ty::Unknown);
+                }
+                Ok(_) => {
+                    self.error(
+                        Code::E0301,
+                        span,
+                        "dynamic member selector must evaluate to str",
+                    );
+                    return Ty::Unknown;
+                }
+                Err(failure) => {
+                    self.diagnostics.push(failure.diagnostic(span));
+                    return Ty::Unknown;
+                }
+            }
+        }
+
+        // Otherwise `path` must resolve to a Sum type (concrete or generic param).
+        let target_ty = if let Some(def_id) = self.resolve(path.span)
+            && self.hir.definition(def_id).kind == DefinitionKind::Generic
+        {
+            match env.generics.get(&def_id).cloned() {
+                Some(crate::ty::GenericValue::Type(t)) => self.normalize(&t),
+                _ => Ty::Param(def_id),
+            }
+        } else {
+            self.constructor_type(env, path, expected)
+        };
+        let norm_target = self.normalize(&target_ty);
+        self.types.insert(path.span, norm_target.clone());
+
+        let tag_str = match tag_eval {
+            Ok(crate::ty::Value::Str(s)) => Some(s),
+            Err(crate::ty::eval::Signal::Dependent(_)) => None,
+            Ok(_) => {
+                self.error(
+                    Code::E0301,
+                    span,
+                    "dynamic variant selector must evaluate to str",
+                );
+                return Ty::Unknown;
+            }
+            Err(failure) => {
+                self.diagnostics.push(failure.diagnostic(span));
+                return Ty::Unknown;
+            }
+        };
+
+        let (Ty::Adt(adt), Some(tag_str)) = (&norm_target, tag_str) else {
+            if matches!(norm_target, Ty::Param(_) | Ty::Unknown | Ty::Infer(_)) {
+                if let Some(args) = args {
+                    for arg in args {
+                        self.expr(env, arg.value, None);
+                    }
+                }
+                return norm_target;
+            }
+            if !matches!(norm_target, Ty::Adt(_)) {
+                self.error(
+                    Code::E0301,
+                    span,
+                    "dynamic variant '::[...]' requires a sum type",
+                );
+                return Ty::Unknown;
+            }
+            if let Some(args) = args {
+                for arg in args {
+                    self.expr(env, arg.value, None);
+                }
+            }
+            return norm_target;
+        };
+
+        if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.effective_scope())
+        {
+            self.error(Code::E0308, span, "opaque sum variants are sealed");
+            return Ty::Unknown;
+        }
+        if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+            self.error(
+                Code::E0301,
+                span,
+                "dynamic variant '::[...]' requires a sum type",
+            );
+            return Ty::Unknown;
+        }
+        let variants = self.sum_variants(adt);
+        let Some(payloads) = variants.get(&tag_str) else {
+            self.error(Code::E0336, span, format!("unknown sum variant {tag_str}"));
+            return Ty::Unknown;
+        };
+        if !env.shadow {
+            self.concrete_dynamic_tags.insert(span, tag_str);
+        }
+        match args {
+            None => {
+                if !payloads.is_empty() {
+                    self.error(
+                        Code::E0314,
+                        span,
+                        "payload variant requires '(...)' arguments",
+                    );
+                }
+            }
+            Some([]) => {
+                if !(payloads.is_empty() || payloads.as_slice() == [Ty::Unit]) {
+                    self.error(Code::E0314, span, "invalid variant payload arity");
+                }
+            }
+            Some([single]) => {
+                if single.name.is_some() {
+                    self.error(
+                        Code::E0339,
+                        self.ast(env.file).expr(single.value).span,
+                        "variant constructor does not accept named arguments",
+                    );
+                }
+                match payloads.as_slice() {
+                    [] => {
+                        self.expect(env, single.value, &Ty::Unit);
+                    }
+                    [one] => {
+                        self.expect(env, single.value, one);
+                    }
+                    many => {
+                        let tuple_ty = Ty::Tuple(many.iter().cloned().map(Member::plain).collect());
+                        self.expect(env, single.value, &tuple_ty);
+                        if !env.shadow {
+                            self.tuple_payloads.insert(span, many.len());
+                        }
+                    }
+                }
+            }
+            Some(many) => {
+                if many.len() != payloads.len() {
+                    for arg in many {
+                        self.expr(env, arg.value, None);
+                    }
+                    self.error(Code::E0314, span, "invalid variant payload arity");
+                } else {
+                    for (arg, payload_ty) in many.iter().zip(payloads) {
+                        if arg.name.is_some() {
+                            self.error(
+                                Code::E0339,
+                                self.ast(env.file).expr(arg.value).span,
+                                "variant constructor does not accept named arguments",
+                            );
+                        }
+                        self.expect(env, arg.value, payload_ty);
+                    }
+                }
+            }
+        }
+        norm_target
+    }
+
+    fn call_resolved_dynamic(
+        &mut self,
+        env: &mut Env,
+        _member_id: lang_hir::DefinitionId,
+        member_ty: &Ty,
+        args: &[Argument],
+        _expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let norm = self.normalize(member_ty);
+        let Ty::Callable(sig) = norm else {
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            self.error(Code::E0301, span, "selected member is not callable");
+            return Ty::Unknown;
+        };
+        if args.len() != sig.parameters.len() {
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            self.error(Code::E0314, span, "wrong number of arguments");
+            return sig.result.clone();
+        }
+        for (arg, param) in args.iter().zip(&sig.parameters) {
+            self.expect(env, arg.value, &param.ty);
+        }
+        sig.result.clone()
     }
 
     fn nominal_constructor(&mut self, env: &mut Env, ty: Ty, args: &[Argument], span: Span) -> Ty {
@@ -1723,7 +2074,7 @@ impl Checker<'_> {
         ty
     }
 
-    pub(super) fn constructor_type(
+    pub(in crate::ty) fn constructor_type(
         &mut self,
         env: &mut Env,
         path: &syntax::Path,
@@ -1764,5 +2115,159 @@ impl Checker<'_> {
         self.expect(env, argument.value, &tuple);
         self.tuple_payloads.insert(span, parts.len());
         true
+    }
+
+    #[inline(never)]
+    fn check_tier2_reflect_call(
+        &mut self,
+        env: &mut Env,
+        intrinsic: lang_hir::Intrinsic,
+        args: &[Argument],
+        span: Span,
+    ) -> Ty {
+        use lang_hir::Intrinsic;
+        let expected_arity = match intrinsic {
+            Intrinsic::ReflectEffOps | Intrinsic::ReflectSubFnNames => 1,
+            Intrinsic::ReflectFnAttrs => 2,
+            Intrinsic::ReflectEffOpAttrs | Intrinsic::ReflectSubFnAttrs => 3,
+            _ => 0,
+        };
+        if args.len() != expected_arity {
+            self.error(Code::E0314, span, "wrong number of arguments");
+            return Ty::Unknown;
+        }
+        let Some(target_arg) = args.first() else {
+            return Ty::Unknown;
+        };
+        let target_span = self.ast(env.file).expr(target_arg.value).span;
+        let target_res = match &self.ast(env.file).expr(target_arg.value).value {
+            Expr::Path(path) => self.hir.resolve(path.span),
+            _ => None,
+        };
+        match intrinsic {
+            Intrinsic::ReflectFnAttrs => {
+                if !target_res
+                    .and_then(lang_hir::Resolution::definition)
+                    .is_some_and(|id| self.hir.definition(id).kind == DefinitionKind::Function)
+                {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::fn_attrs requires a named function target",
+                    );
+                }
+                let Some(attr_arg) = args.get(1) else {
+                    return Ty::Unknown;
+                };
+                let attr_ty = self.expr(env, attr_arg.value, None);
+                let elem = match self.normalize(&attr_ty) {
+                    Ty::TypeValue(Some(inner)) => *inner,
+                    _ => {
+                        self.error(
+                            Code::E0301,
+                            self.ast(env.file).expr(attr_arg.value).span,
+                            "Meta::fn_attrs requires a quoted attribute type <Attr>",
+                        );
+                        Ty::Unknown
+                    }
+                };
+                Ty::Array(Box::new(Member::plain(elem)))
+            }
+            Intrinsic::ReflectEffOps => {
+                if !target_res
+                    .and_then(lang_hir::Resolution::definition)
+                    .is_some_and(|id| {
+                        matches!(self.hir.definition(id).kind, DefinitionKind::Effect(_))
+                    })
+                {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::eff_ops requires a declared effect target",
+                    );
+                }
+                Ty::Array(Box::new(Member::plain(Ty::Str)))
+            }
+            Intrinsic::ReflectEffOpAttrs => {
+                if !target_res
+                    .and_then(lang_hir::Resolution::definition)
+                    .is_some_and(|id| {
+                        matches!(self.hir.definition(id).kind, DefinitionKind::Effect(_))
+                    })
+                {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::eff_op_attrs requires a declared effect target",
+                    );
+                }
+                let (Some(op_arg), Some(attr_arg)) = (args.get(1), args.get(2)) else {
+                    return Ty::Unknown;
+                };
+                self.expect(env, op_arg.value, &Ty::Str);
+                let attr_ty = self.expr(env, attr_arg.value, None);
+                let elem = match self.normalize(&attr_ty) {
+                    Ty::TypeValue(Some(inner)) => *inner,
+                    _ => {
+                        self.error(
+                            Code::E0301,
+                            self.ast(env.file).expr(attr_arg.value).span,
+                            "Meta::eff_op_attrs requires a quoted attribute type <Attr>",
+                        );
+                        Ty::Unknown
+                    }
+                };
+                Ty::Array(Box::new(Member::plain(elem)))
+            }
+            Intrinsic::ReflectSubFnNames => {
+                let valid_ns = matches!(target_res, Some(lang_hir::Resolution::Module(_)))
+                    || target_res
+                        .and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(self.hir.definition(id).kind, DefinitionKind::Namespace(_))
+                        });
+                if !valid_ns {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::sub_fn_names requires a sub or module namespace target",
+                    );
+                }
+                Ty::Array(Box::new(Member::plain(Ty::Str)))
+            }
+            Intrinsic::ReflectSubFnAttrs => {
+                let valid_ns = matches!(target_res, Some(lang_hir::Resolution::Module(_)))
+                    || target_res
+                        .and_then(lang_hir::Resolution::definition)
+                        .is_some_and(|id| {
+                            matches!(self.hir.definition(id).kind, DefinitionKind::Namespace(_))
+                        });
+                if !valid_ns {
+                    self.error(
+                        Code::E0301,
+                        target_span,
+                        "Meta::sub_fn_attrs requires a sub or module namespace target",
+                    );
+                }
+                let (Some(name_arg), Some(attr_arg)) = (args.get(1), args.get(2)) else {
+                    return Ty::Unknown;
+                };
+                self.expect(env, name_arg.value, &Ty::Str);
+                let attr_ty = self.expr(env, attr_arg.value, None);
+                let elem = match self.normalize(&attr_ty) {
+                    Ty::TypeValue(Some(inner)) => *inner,
+                    _ => {
+                        self.error(
+                            Code::E0301,
+                            self.ast(env.file).expr(attr_arg.value).span,
+                            "Meta::sub_fn_attrs requires a quoted attribute type <Attr>",
+                        );
+                        Ty::Unknown
+                    }
+                };
+                Ty::Array(Box::new(Member::plain(elem)))
+            }
+            _ => Ty::Unknown,
+        }
     }
 }

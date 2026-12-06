@@ -26,7 +26,8 @@ use lang_source::{diag::Diagnostic, span::Span};
 use lang_syntax::syntax::{Mode, Visibility};
 
 pub use pattern::text_slice_fragment;
-pub use value::{LiteralError, Value, arithmetic, literal, render};
+pub use staging::MappedIterationOverlay;
+pub use value::{LiteralError, Value, arithmetic, literal, render, render_preview, render_shape};
 
 pub fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, Vec<Diagnostic>> {
     check::check(hir, budget)
@@ -823,6 +824,14 @@ pub struct TypedProgram {
     static_folds: HashMap<Span, staging::StaticFold>,
     static_conditions: HashMap<Span, staging::StaticCondition>,
     static_matches: HashMap<Span, staging::StaticMatch>,
+    static_mapped: HashMap<Span, staging::StaticMapped>,
+    pub concrete_mapped: HashMap<Span, Vec<Value>>,
+    static_dynamic_members: HashMap<Span, staging::StaticDynamicMember>,
+    pub concrete_dynamic_tags: HashMap<Span, String>,
+    pub concrete_dynamic_targets: HashMap<Span, DefinitionId>,
+    static_generic_wraps: HashMap<Span, staging::StaticGenericWrap>,
+    static_sum_dispatches: HashMap<Span, staging::StaticSumDispatch>,
+    pub concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
     pub unreachable_match_arms: Vec<Span>,
@@ -1316,7 +1325,7 @@ impl fmt::Display for Display<'_> {
                         comma(f, index)?;
                         match arg {
                             GenericValue::Type(ty) => write!(f, "{}", show(ty))?,
-                            GenericValue::Data(value) => f.write_str(&render(value))?,
+                            GenericValue::Data(value) => f.write_str(&render_preview(value))?,
                             GenericValue::Effects(row) => {
                                 let mut parts = Vec::new();
                                 for eff in &row.concrete {
@@ -1438,7 +1447,7 @@ impl fmt::Display for Display<'_> {
                 Ok(())
             }
             Ty::Draft(ty) => write!(f, "Derived<{}>", show(ty)),
-            Ty::Literal(v) => write!(f, "{}", render(v)),
+            Ty::Literal(v) => write!(f, "{}", render_preview(v)),
             Ty::Refined(base, refs) => {
                 let fmt_bound = |b: &BoundExpr| -> String {
                     match b {
@@ -1516,7 +1525,7 @@ impl fmt::Display for Display<'_> {
                             f.write_str(" | ")?;
                         }
                         match m {
-                            ValueUnionMember::Literal(v) => write!(f, "{}", render(v))?,
+                            ValueUnionMember::Literal(v) => write!(f, "{}", render_preview(v))?,
                             ValueUnionMember::IntRange { lo, hi, inclusive } => {
                                 if let Some(l) = lo {
                                     write!(f, "{}", fmt_bound(l))?;

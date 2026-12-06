@@ -45,8 +45,33 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
         .min_by_key(|(span, _)| span.end.saturating_sub(span.start))
     {
         if let Some(def_id) = res.definition()
-            && let Some(markdown) = render_definition_hover(&typed, analysis.as_deref(), def_id)
+            && let Some(mut markdown) = render_definition_hover(&typed, analysis.as_deref(), def_id)
         {
+            // If hovering an inline type application (e.g. `Model |> Select<["id"]>`), show
+            // the evaluated concrete type from `typed.types` right above the symbol definition.
+            if typed.hir.definition(def_id).kind == DefinitionKind::Type
+                && let Some((eval_span, eval_ty)) = typed
+                    .types
+                    .iter()
+                    .filter(|(s, ty)| {
+                        s.file == file_id
+                            && s.start <= span.start
+                            && s.end >= span.end
+                            && !matches!(ty, Ty::Unknown | Ty::Infer(_) | Ty::TypeFn { .. })
+                    })
+                    .min_by_key(|(s, _)| s.end.saturating_sub(s.start))
+                && *eval_span != *span
+            {
+                let snippet = file
+                    .source_text()
+                    .get(eval_span.start..eval_span.end)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let evaluated = eval_ty.display(&typed.hir).to_string();
+                if !snippet.is_empty() && snippet != evaluated {
+                    markdown = format!("```ril\n{snippet} = {evaluated}\n```\n\n---\n\n{markdown}");
+                }
+            }
             let range = span_to_file_range(file.source(), *span);
             return Some(json!({
                 "contents": { "kind": "markdown", "value": markdown },
@@ -206,19 +231,44 @@ pub(crate) fn render_definition_hover(
         }
         sig
     } else if let Some(ty) = typed.bindings.get(&id) {
-        let kind_prefix = match def.kind {
-            DefinitionKind::Constant => "let ",
-            DefinitionKind::Local => "",
-            _ => "",
-        };
-        if typed.is_must_consume(ty) {
-            extra_sections.push("`must-consume`".into());
+        if def.kind == DefinitionKind::Constant
+            && def.name.span.file != FileId::BUILTIN
+            && let Some(stmt) = def.stmt
+            && let StmtKind::Resource(decl) =
+                &typed.hir.file(def.name.span.file).ast.stmt(stmt).value.kind
+        {
+            let byte_len = typed
+                .hir
+                .resource_bytes(decl.path_span)
+                .map_or(0, |b| b.len());
+            let rel_path = typed
+                .hir
+                .resource_path(decl.path_span)
+                .unwrap_or(&decl.path_raw);
+            if let Some(val) = typed.static_values.get(&decl.path_span) {
+                extra_sections.push(format!(
+                    "**Resource** `{rel_path}` ({byte_len} bytes)\n\n```ril\n{}\n```",
+                    lang_sema::ty::render_preview(val)
+                ));
+            } else {
+                extra_sections.push(format!("**Resource** `{rel_path}` ({byte_len} bytes)"));
+            }
+            format!("resource {}: {}", def.name.value, ty.display(&typed.hir))
+        } else {
+            let kind_prefix = match def.kind {
+                DefinitionKind::Constant => "let ",
+                DefinitionKind::Local => "",
+                _ => "",
+            };
+            if typed.is_must_consume(ty) {
+                extra_sections.push("`must-consume`".into());
+            }
+            format!(
+                "{kind_prefix}{}: {}",
+                def.name.value,
+                ty.display(&typed.hir)
+            )
         }
-        format!(
-            "{kind_prefix}{}: {}",
-            def.name.value,
-            ty.display(&typed.hir)
-        )
     } else if def.name.span.file != FileId::BUILTIN
         && let Some(stmt) = def.stmt
     {
@@ -244,6 +294,26 @@ pub(crate) fn render_definition_hover(
                 }
                 if matches!(decl.definition, TypeDefinition::Sum(_)) && !text.contains('}') {
                     text.push_str("\n}");
+                }
+                // For non-generic type aliases, attach the evaluated concrete type when distinct.
+                if decl.kind == lang_syntax::syntax::TypeKind::Alias
+                    && decl.generics.is_empty()
+                    && let TypeDefinition::Data(rhs_id) = decl.definition
+                {
+                    let rhs_span = file.ast.ty(rhs_id).span;
+                    if let Some(eval_ty) = typed.types.get(&rhs_span)
+                        && !matches!(eval_ty, Ty::Unknown | Ty::Infer(_) | Ty::TypeFn { .. })
+                    {
+                        let rendered = eval_ty.display(&typed.hir).to_string();
+                        let rhs_src = file
+                            .source_text()
+                            .get(rhs_span.start..rhs_span.end)
+                            .map(str::trim)
+                            .unwrap_or("");
+                        if rendered != rhs_src {
+                            extra_sections.push(format!("**Evaluated** `= {rendered}`"));
+                        }
+                    }
                 }
                 text
             }

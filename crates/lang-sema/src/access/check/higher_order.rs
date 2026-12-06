@@ -278,7 +278,7 @@ impl Analyzer<'_> {
         spans: &[Span],
         (site, _ledger): (Span, &mut Ledger),
     ) {
-        if !ctx.reachable || ctx.shadow {
+        if !ctx.reachable || ctx.probing_defer {
             return;
         }
         let offers = self.mode_offers(mode_axes(self.program, signature), (values, spans));
@@ -345,7 +345,7 @@ impl Analyzer<'_> {
     ) {
         self.record_mode_application(ctx, (callee, formals), signature, (values, spans), site);
         if !ctx.reachable
-            || ctx.shadow
+            || ctx.probing_defer
             || !signature
                 .parameters
                 .iter()

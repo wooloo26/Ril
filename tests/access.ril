@@ -2098,13 +2098,6 @@ fn checked() -> () {
     assert(newer == Ok(3))
 }
 
--- @case typeof_cannot_supply_reachable_write compile-fail E0527
-fn test(mut cell: Cell) -> int {
-    let output: typeof { cell.count += 1; 0 } = 0
-    output
-}
--- @forbid E0510
-
 -- @case new_reception_can_select_mutable_element_mode compile-pass no-prelude
 type Cell = .{ var value: int }
 fn allocate() -> new []Cell { [Cell.{ value: 1 }] }

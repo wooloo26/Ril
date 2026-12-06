@@ -511,6 +511,7 @@ fn walk_expr(
         }
         Expr::Unary { value, .. }
         | Expr::Meta(value)
+        | Expr::MetaBlock { body: value, .. }
         | Expr::Cast { value, .. }
         | Expr::Member { base: value, .. }
         | Expr::Transfer {

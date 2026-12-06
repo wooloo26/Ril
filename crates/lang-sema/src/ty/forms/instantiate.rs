@@ -558,7 +558,12 @@ impl Checker<'_> {
         {
             return;
         }
-        for check in &parameter.guards {
+        let skip = if !parameter.bound.is_empty() && matches!(value, GenericValue::Data(_)) {
+            self.count_leading_type_pipe_guards(&parameter.guards)
+        } else {
+            0
+        };
+        for check in parameter.guards.get(skip..).unwrap_or(&[]) {
             self.apply_static_check(env, check, &value, span);
         }
     }
@@ -866,6 +871,7 @@ impl Checker<'_> {
             if let Some(id) = self.resolve(first.name.span) {
                 local.generics.insert(id, input.clone());
             }
+            let mut trailing_bindings = Vec::new();
             for (index, parameter) in parameters.iter().enumerate() {
                 let value = if let Some(argument) = arguments.get(index) {
                     self.generic_argument(env, parameter, argument, span)
@@ -876,8 +882,12 @@ impl Checker<'_> {
                     return;
                 };
                 if let Some(id) = self.resolve(parameter.name.span) {
-                    local.generics.insert(id, value);
+                    local.generics.insert(id, value.clone());
                 }
+                trailing_bindings.push((parameter, value));
+            }
+            for (param, val) in trailing_bindings {
+                self.validate_static_checks(&mut local, param, &val, span);
             }
         }
         self.finish_static_check(check, &local, body, input, span, call_span);

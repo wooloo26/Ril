@@ -1385,8 +1385,30 @@ fn watch_fingerprint(path: &Path) -> Vec<(PathBuf, Option<(SystemTime, u64)>)> {
     };
     let files = lang_driver::collect_ril_files_checked(std::slice::from_ref(&root), &[])
         .unwrap_or_default();
+    let manifest_info = lang_driver::find_manifest_for(&root);
+    let res_roots = manifest_info
+        .as_ref()
+        .and_then(|(_, m)| m.resource_roots.clone())
+        .unwrap_or_else(|| vec!["assets".to_owned(), "resources".to_owned()]);
     for file in files {
         let stamp = file_stamp(&file);
+        if let Some((manifest_dir, _)) = &manifest_info
+            && let Ok(bytes) = std::fs::read(&file)
+            && let Ok(src) = lang_source::span::SourceFile::from_bytes(
+                lang_source::span::FileId::from_path(&file),
+                file.clone(),
+                &bytes,
+            )
+        {
+            let lexed = lang_syntax::lexer::lex_with_recovery(&src);
+            for raw_path in lang_driver::scan_use_resources(&src, &lexed.tokens) {
+                if let Ok(norm) = lang_driver::validate_resource_path(&raw_path, &res_roots) {
+                    let res_path = manifest_dir.join(&norm);
+                    let res_stamp = file_stamp(&res_path);
+                    watched.push((res_path, res_stamp));
+                }
+            }
+        }
         watched.push((file, stamp));
     }
     for ancestor in root.ancestors() {

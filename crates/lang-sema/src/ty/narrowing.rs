@@ -402,12 +402,17 @@ impl Checker<'_> {
         let def = self.hir.definition(id);
         let stmt = def.stmt?;
         let ast = self.ast(def.name.span.file);
-        if let StmtKind::Binding {
-            value: Some(expr), ..
-        } = &ast.stmt(stmt).value.kind
-        {
-            let span = ast.expr(*expr).span;
-            return self.static_values.get(&span);
+        match &ast.stmt(stmt).value.kind {
+            StmtKind::Binding {
+                value: Some(expr), ..
+            } => {
+                let span = ast.expr(*expr).span;
+                return self.static_values.get(&span);
+            }
+            StmtKind::Resource(decl) => {
+                return self.static_values.get(&decl.path_span);
+            }
+            _ => {}
         }
         None
     }

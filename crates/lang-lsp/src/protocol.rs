@@ -285,9 +285,10 @@ pub(crate) fn import_insert_line(text: &str) -> usize {
         if first_code_line.is_none() {
             first_code_line = Some(idx);
         }
-        let is_import = trimmed.starts_with("use ")
+        let is_import = (trimmed.starts_with("use ")
             || trimmed.starts_with("pub use ")
-            || trimmed.starts_with("pkg use ");
+            || trimmed.starts_with("pkg use "))
+            && !trimmed.contains('"');
         if is_import && trimmed.contains('/') {
             last_use_line = Some(idx);
         } else if last_use_line.is_some() {

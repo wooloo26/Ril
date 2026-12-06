@@ -1,11 +1,11 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use lang_hir::{DefinitionKind, Intrinsic, StdType};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, Mode};
 
 use crate::ty::{
-    Adt, AdtKind, Callable, GenericValue, Parameter, Ty,
+    Adt, AdtKind, Callable, GenericValue, Member, Parameter, Ty, Value,
     check::{Checker, Env, Phase, substitute, unknown_callable},
 };
 
@@ -179,6 +179,9 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
+        if intrinsic == Some(Intrinsic::MetaDispatch) {
+            return self.check_meta_dispatch(env, args, expected, span);
+        }
         if intrinsic == Some(Intrinsic::Derive)
             && let [base_arg, update] = args
         {
@@ -393,5 +396,295 @@ impl Checker<'_> {
             },
             _ => Ty::Unknown,
         }
+    }
+
+    pub(in crate::ty) fn bind_dispatch_param(
+        &mut self,
+        env: &mut Env,
+        param: &syntax::Parameter,
+        ty: &Ty,
+        static_val: Option<&Value>,
+    ) {
+        if let Some(pat) = param.pattern {
+            self.pattern(env, pat, ty);
+            if let Some(val) = static_val {
+                self.map_static_bindings(env, pat, val);
+            }
+            if param.is_meta {
+                let mut ids = Vec::new();
+                self.collect_pattern_defs(env, pat, &mut ids);
+                for id in ids {
+                    self.meta_parameters.insert(id);
+                }
+            }
+        } else if let Some(name) = &param.name {
+            self.define_name(name, ty.clone());
+            if let Some(id) = self.resolve(name.span) {
+                if param.is_meta {
+                    self.meta_parameters.insert(id);
+                }
+                if let Some(val) = static_val {
+                    env.generics.insert(id, GenericValue::Data(val.clone()));
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    fn check_meta_dispatch(
+        &mut self,
+        env: &mut Env,
+        args: &[Argument],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let [value_arg, handler_arg] = args else {
+            self.error(
+                Code::E0314,
+                span,
+                "Meta::dispatch requires 2 arguments: (value, \\meta c, payload -> ...)",
+            );
+            for arg in args {
+                self.expr(env, arg.value, None);
+            }
+            return Ty::Unknown;
+        };
+        if value_arg.mode != Mode::Plain {
+            let arg_span = self.ast(env.file).expr(value_arg.value).span;
+            self.error(
+                Code::E0406,
+                arg_span,
+                "Meta::dispatch requires a plain sum value without an access mode",
+            );
+        }
+        let val_ty = self.expr(env, value_arg.value, None);
+        let norm = self.normalize(&val_ty).erased_base();
+        let concrete_cases = match &norm {
+            Ty::Adt(adt) => {
+                if adt.kind == AdtKind::OpaqueSum
+                    && !adt.is_transparent_in(self.hir, env.effective_scope())
+                {
+                    self.error(Code::E0308, span, "opaque sum representation is sealed");
+                    return Ty::Unknown;
+                }
+                if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                    self.error(Code::E0301, span, "Meta::dispatch requires a sum type");
+                    return Ty::Unknown;
+                }
+                Some(self.sum_variants(adt))
+            }
+            Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
+            _ => {
+                self.error(Code::E0301, span, "Meta::dispatch requires a sum type");
+                return Ty::Unknown;
+            }
+        };
+
+        let handler_span = self.ast(env.file).expr(handler_arg.value).span;
+        let (params, body) = match &self.ast(env.file).expr(handler_arg.value).value {
+            Expr::Closure { params, body, .. } => (params.clone(), *body),
+            _ => {
+                self.error(
+                    Code::E0301,
+                    handler_span,
+                    "Meta::dispatch requires an inline closure handler '\\meta c, payload -> ...'",
+                );
+                let _ = self.expr(env, handler_arg.value, None);
+                return Ty::Unknown;
+            }
+        };
+        let [case_param, payload_param] = params.as_slice() else {
+            self.error(
+                Code::E0314,
+                handler_span,
+                "Meta::dispatch handler must take 2 parameters: (\\meta c, payload -> ...)",
+            );
+            return Ty::Unknown;
+        };
+        if !case_param.is_meta {
+            self.error(
+                Code::E0301,
+                handler_span,
+                "first Meta::dispatch handler parameter must be 'meta'",
+            );
+        }
+        if payload_param.is_meta {
+            self.error(
+                Code::E0301,
+                handler_span,
+                "second Meta::dispatch handler parameter cannot be 'meta'",
+            );
+        }
+        if payload_param.mode != Mode::Plain {
+            self.error(
+                Code::E0406,
+                handler_span,
+                "Meta::dispatch payload parameter cannot carry an access mode",
+            );
+        }
+
+        if !env.shadow {
+            self.static_sum_dispatches.insert(
+                span,
+                crate::ty::staging::StaticSumDispatch {
+                    caller: env.clone(),
+                    subject: value_arg.value,
+                    case_param: case_param.clone(),
+                    payload_param: payload_param.clone(),
+                    body,
+                },
+            );
+        }
+
+        let case_ty = Ty::Record(
+            BTreeMap::from([
+                ("arity".into(), Member::plain(Ty::Int)),
+                ("tag".into(), Member::plain(Ty::Str)),
+            ]),
+            false,
+        );
+        if let Some(explicit_case_ty) = case_param.ty {
+            let annotated = self.type_expr(env, explicit_case_ty);
+            self.require(env, handler_span, &case_ty, &annotated);
+        }
+
+        let mut linear_payload_ty: Option<Ty> = None;
+        let result = if let Some(cases) = concrete_cases {
+            if !env.shadow {
+                self.concrete_sum_dispatches.insert(
+                    span,
+                    cases.iter().map(|(t, ps)| (t.clone(), ps.len())).collect(),
+                );
+            }
+            let mut joined = Ty::Never;
+            let body_span = self.ast(env.file).expr(body).span;
+            for (tag, payloads) in cases {
+                let mut local = env.clone();
+                local.expected_return = expected.cloned();
+                local.inferred_return = if expected.is_none() {
+                    Some(self.implicit_exits.len())
+                } else {
+                    None
+                };
+                if local.inferred_return.is_some() {
+                    self.implicit_exits.push(Default::default());
+                }
+                local.return_scope = Some(body_span);
+                local.recur_frame = None;
+                local.checking_fn_tail = false;
+                local.active_defers.clear();
+                local.return_proofs.clear();
+                local.exit_where_proofs.clear();
+
+                let case_val = Value::Record(BTreeMap::from([
+                    ("arity".into(), Value::Int(payloads.len().into())),
+                    ("tag".into(), Value::Str(tag)),
+                ]));
+                let payload_ty = match payloads.as_slice() {
+                    [] => Ty::Unit,
+                    [one] => one.clone(),
+                    many => Ty::Tuple(many.iter().cloned().map(Member::plain).collect()),
+                };
+                if linear_payload_ty.is_none() && self.is_must_consume_ty(&local, &payload_ty) {
+                    linear_payload_ty = Some(payload_ty.clone());
+                }
+                self.bind_dispatch_param(&mut local, case_param, &case_ty, Some(&case_val));
+                if let Some(explicit_payload_ty) = payload_param.ty {
+                    let annotated = self.type_expr(&mut local, explicit_payload_ty);
+                    self.require(&local, handler_span, &payload_ty, &annotated);
+                }
+                self.bind_dispatch_param(&mut local, payload_param, &payload_ty, None);
+                let arm_body_ty = self.expr(&mut local, body, expected);
+                let mut arm_ty = arm_body_ty;
+                if let Some(exit_idx) = local.inferred_return
+                    && let Some(returns) = self
+                        .implicit_exits
+                        .get(exit_idx)
+                        .map(|exits| exits.returns.clone())
+                {
+                    for (at, ret_ty) in returns {
+                        arm_ty = self.join(&local, at, arm_ty, ret_ty);
+                    }
+                }
+                env.merge_effects_from(&local);
+                joined = self.join(env, span, joined, arm_ty);
+            }
+            joined
+        } else {
+            let mut local = env.clone();
+            local.expected_return = expected.cloned();
+            local.inferred_return = if expected.is_none() {
+                Some(self.implicit_exits.len())
+            } else {
+                None
+            };
+            if local.inferred_return.is_some() {
+                self.implicit_exits.push(Default::default());
+            }
+            local.return_scope = Some(self.ast(env.file).expr(body).span);
+            local.recur_frame = None;
+            local.checking_fn_tail = false;
+            local.active_defers.clear();
+            local.return_proofs.clear();
+            local.exit_where_proofs.clear();
+
+            self.bind_dispatch_param(&mut local, case_param, &case_ty, None);
+            let payload_ty = if let Some(explicit_payload_ty) = payload_param.ty {
+                self.type_expr(&mut local, explicit_payload_ty)
+            } else {
+                Ty::Unknown
+            };
+            self.bind_dispatch_param(&mut local, payload_param, &payload_ty, None);
+            let mut arm_ty = self.expr(&mut local, body, expected);
+            if let Some(exit_idx) = local.inferred_return
+                && let Some(returns) = self
+                    .implicit_exits
+                    .get(exit_idx)
+                    .map(|exits| exits.returns.clone())
+            {
+                for (at, ret_ty) in returns {
+                    arm_ty = self.join(&local, at, arm_ty, ret_ty);
+                }
+            }
+            env.merge_effects_from(&local);
+            arm_ty
+        };
+
+        // Ensure payload param span reflects linear status if any concrete case has a linear payload.
+        if let Some(lin_ty) = linear_payload_ty {
+            if let Some(name) = &payload_param.name {
+                self.define_name(name, lin_ty.clone());
+            }
+            if let Some(pat) = payload_param.pattern {
+                self.types
+                    .insert(self.ast(env.file).pattern(pat).span, lin_ty);
+            }
+        }
+
+        let synthetic_cb = Ty::Callable(Arc::new(Callable {
+            parameters: vec![
+                Parameter {
+                    label: None,
+                    mode: Mode::Plain,
+                    ty: case_ty,
+                    optional: false,
+                    is_meta: true,
+                },
+                Parameter {
+                    label: None,
+                    mode: Mode::Plain,
+                    ty: Ty::Unknown,
+                    optional: false,
+                    is_meta: false,
+                },
+            ],
+            result: result.clone(),
+            result_mode: Mode::Plain,
+            open_state: false,
+            open_effects: false,
+            ..unknown_callable()
+        }));
+        self.types.insert(handler_span, synthetic_cb);
+        result
     }
 }

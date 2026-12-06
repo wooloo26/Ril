@@ -397,7 +397,7 @@ impl Analyzer<'_> {
         ledger: &Ledger,
         guards: &[lang_syntax::syntax::Path],
     ) {
-        if !ctx.runtime || ctx.shadow || !ctx.reachable {
+        if !ctx.runtime || ctx.probing_defer || !ctx.reachable {
             return;
         }
         for guard in guards {
@@ -2150,6 +2150,7 @@ impl Analyzer<'_> {
                 Expr::Unary { value, .. }
                 | Expr::Cast { value, .. }
                 | Expr::Meta(value)
+                | Expr::MetaBlock { body: value, .. }
                 | Expr::Closure { body: value, .. } => walk_expr(ast, *value, holes, meta),
                 Expr::Binary { left, right, .. } => {
                     walk_expr(ast, *left, holes, meta);

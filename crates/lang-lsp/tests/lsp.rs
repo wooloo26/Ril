@@ -299,7 +299,7 @@ fn lsp_prelude_definitions_jump_to_std_prelude_ril() -> Result<(), String> {
     let source = concat!(
         "use std/panic\n",
         "type Rec(.{ a: int })\n",
-        "type S = Meta::SharedObject<Rec>\n",
+        "type S = Rec |> Meta::SharedObject\n",
         "fn check<T |> LenTarget>(via t: T, x: Option<int>, y: Result<int, Panic::Error>) -> int {\n",
         "    let _ = len(t)\n",
         "    let fallback = match y {\n",
@@ -1202,5 +1202,75 @@ let x = 42
         "stale AST tokens leaked into broken buffer: {broken_toks:?}"
     );
 
+    Ok(())
+}
+
+#[test]
+fn lsp_hover_shows_evaluated_type_alias_and_preserves_diagnostic_notes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let uri = "file:///meta_hover.ril";
+    let source = "\
+type User = .{ id: int, name: str }
+type ReadonlyUser = User |> Meta::Readonly
+fn main() -> () {
+    let u: ReadonlyUser = .{ id: 1, name: \"ok\" }
+    let _ = u.id
+}
+";
+    let mut input = Vec::new();
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": { "rootUri": null, "capabilities": {} }
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "initialized",
+        "params": {}
+    })));
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": uri,
+                "languageId": "ril",
+                "version": 1,
+                "text": source
+            }
+        }
+    })));
+    // Hover over `ReadonlyUser` on line 1 (`type ReadonlyUser = ...`)
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "textDocument/hover",
+        "params": {
+            "textDocument": { "uri": uri },
+            "position": { "line": 1, "character": 7 }
+        }
+    })));
+    input.extend(frame_lsp(
+        &json!({ "jsonrpc": "2.0", "id": 3, "method": "shutdown", "params": null }),
+    ));
+    input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
+
+    let mut output = Vec::new();
+    lang_lsp::handle_session(Cursor::new(input), &mut output)?;
+    let frames = parse_lsp_frames(&output)?;
+
+    let hover_text = frames
+        .iter()
+        .find(|f| f.get("id").and_then(Value::as_u64) == Some(2))
+        .and_then(|f| f.pointer("/result/contents/value"))
+        .and_then(Value::as_str)
+        .ok_or("missing hover contents")?;
+    assert!(
+        hover_text.contains("**Evaluated**")
+            && hover_text.contains("id: int")
+            && hover_text.contains("name: str"),
+        "expected evaluated concrete type in hover for ReadonlyUser, got:\n{hover_text}"
+    );
     Ok(())
 }

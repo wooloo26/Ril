@@ -12,7 +12,7 @@ impl Analyzer<'_> {
         var: DefinitionId,
         span: Span,
     ) {
-        if ctx.shadow || !ctx.reachable {
+        if ctx.probing_defer || !ctx.reachable {
             return;
         }
         let direct = self.program.hir.is_direct_effect_param(var);
@@ -59,7 +59,7 @@ impl Analyzer<'_> {
         direct: bool,
         span: Span,
     ) {
-        if ctx.shadow || !ctx.reachable {
+        if ctx.probing_defer || !ctx.reachable {
             return;
         }
         if !direct && ctx.no_ctl.is_some() {
@@ -156,7 +156,7 @@ impl Analyzer<'_> {
         span: Span,
         if_exercised: Option<Fact>,
     ) {
-        if ctx.shadow || !ctx.reachable {
+        if ctx.probing_defer || !ctx.reachable {
             return;
         }
         let (label, operations) = match &obligation {
@@ -307,7 +307,7 @@ impl Analyzer<'_> {
         obligation: Obligation,
         msg: &'static str,
     ) {
-        if ctx.reachable && !ctx.shadow {
+        if ctx.reachable && !ctx.probing_defer {
             self.requirements.push(Requirement {
                 fact: Fact {
                     owner: ctx.owner,

@@ -37,7 +37,7 @@ pub use package::{
     TestTarget, TestTargetKind, collect_ril_files_checked, detect_stdlib_file, discover_targets,
     discover_test_targets, find_manifest_for, find_targets_manifest, infer_unit, is_stdlib_dir,
     load_package, load_package_with_paths, load_test_target, parse_manifest,
-    resolve_lint_config_for,
+    resolve_lint_config_for, scan_use_resources, validate_resource_path,
 };
 
 /// Formats a `.ril` source file on disk, returning the formatted text.
@@ -349,6 +349,7 @@ impl Compiler {
         let behaviors = prepared.behaviors.clone();
         let must_consume = prepared.must_consume_types.clone();
         let must_consume_params = prepared.must_consume_params.clone();
+        let interface_blobs = prepared.interface_blobs.clone();
         let mut diagnostics = prepared.diagnostics.clone();
 
         let mut parsed = Vec::new();
@@ -391,9 +392,14 @@ impl Compiler {
         };
 
         let had_syntax_errors = !diagnostics.is_empty();
-        let (hir_prog, hir_diags) = hir::lower_partial(parsed, entry);
+        let (mut hir_prog, hir_diags) = hir::lower_partial(parsed, entry);
         let had_hir_errors = !hir_diags.is_empty();
         diagnostics.extend(hir_diags);
+        diagnostics.extend(attach_resources_to_hir(
+            pkg,
+            &mut hir_prog,
+            &interface_blobs,
+        ));
         let (mut typed, type_diags) = ty::check_partial(hir_prog, pkg.budget);
         let had_type_errors = !type_diags.is_empty();
         diagnostics.extend(type_diags);
@@ -711,6 +717,7 @@ struct PreparedInputs {
     behaviors: BTreeMap<String, BehaviorSummary>,
     must_consume_types: BTreeSet<String>,
     must_consume_params: BTreeMap<String, Vec<usize>>,
+    interface_blobs: BTreeMap<(String, String), Arc<[u8]>>,
     diagnostics: Vec<Diagnostic>,
     package_key: PackageKey,
     codegen_hashes: Vec<(PathBuf, String)>,
@@ -725,6 +732,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
     let mut behaviors = BTreeMap::new();
     let mut must_consume_types = BTreeSet::new();
     let mut must_consume_params = BTreeMap::new();
+    let mut interface_blobs: BTreeMap<(String, String), Arc<[u8]>> = BTreeMap::new();
     let mut fingerprints = Vec::new();
     let mut codegen_hashes = Vec::new();
     for (path, file) in &pkg.files {
@@ -784,16 +792,28 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
                 } else {
                     interface.codegen_abi_hash.clone()
                 };
+                let mount = path
+                    .iter()
+                    .next()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or("pkg")
+                    .to_owned();
+                for (digest, bytes) in &interface.blobs {
+                    interface_blobs
+                        .insert((mount.clone(), digest.clone()), Arc::from(bytes.as_slice()));
+                }
                 Ok((
                     interface.abi_hash.clone(),
+                    interface.eval_hash.clone(),
                     cg_hash,
                     source.as_bytes().to_vec(),
                 ))
             }) {
-                Ok((abi_hash, cg_hash, data)) => {
+                Ok((abi_hash, eval_hash, cg_hash, data)) => {
                     fingerprints.push(FileFingerprint::Interface {
                         path: path.clone(),
                         abi_hash,
+                        eval_hash,
                     });
                     codegen_hashes.push((path.clone(), cg_hash));
                     declarations = data;
@@ -834,6 +854,12 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
             Err(diagnostic) => diagnostics.push(*diagnostic),
         }
     }
+    for ((mount, rel_path), bytes) in &pkg.resources {
+        fingerprints.push(FileFingerprint::Resource {
+            path: PathBuf::from(mount).join(rel_path),
+            hash: sha256(bytes),
+        });
+    }
     PreparedInputs {
         sources,
         valid,
@@ -842,6 +868,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         behaviors,
         must_consume_types,
         must_consume_params,
+        interface_blobs,
         diagnostics,
         package_key: PackageKey::new(pkg.unit, pkg.entry.clone(), fingerprints),
         codegen_hashes,
@@ -880,6 +907,7 @@ fn run_frontend_full(
         behaviors,
         must_consume_types,
         must_consume_params,
+        interface_blobs,
         mut diagnostics,
         ..
     } = prepared;
@@ -965,7 +993,11 @@ fn run_frontend_full(
             format!("missing entry {}", pkg.entry.display()),
         )]);
     };
-    let program = hir::lower(parsed, entry)?;
+    let mut program = hir::lower(parsed, entry)?;
+    let resource_diags = attach_resources_to_hir(pkg, &mut program, &interface_blobs);
+    if !resource_diags.is_empty() {
+        return Err(resource_diags);
+    }
     Ok((
         sources,
         Some(program),
@@ -974,6 +1006,181 @@ fn run_frontend_full(
         must_consume_types,
         must_consume_params,
     ))
+}
+
+fn attach_resources_to_hir(
+    pkg: &VirtualPackage,
+    program: &mut Program,
+    interface_blobs: &BTreeMap<(String, String), Arc<[u8]>>,
+) -> Vec<Diagnostic> {
+    use lang_syntax::syntax::{ResourceKind, StmtId, StmtKind};
+    use std::collections::HashMap;
+
+    fn collect_decls(
+        ast: &lang_syntax::syntax::Ast,
+        items: &[StmtId],
+        out: &mut Vec<(String, Span, ResourceKind)>,
+    ) {
+        for &stmt_id in items {
+            match &ast.stmt(stmt_id).value.kind {
+                StmtKind::Resource(decl) => {
+                    out.push((decl.path_raw.clone(), decl.path_span, decl.kind));
+                }
+                StmtKind::Sub { items, .. } => collect_decls(ast, items, out),
+                _ => {}
+            }
+        }
+    }
+
+    let mut diagnostics = Vec::new();
+    let mut resources: HashMap<Span, Arc<[u8]>> = HashMap::new();
+    let mut resource_paths: HashMap<Span, String> = HashMap::new();
+    let mut dedup_sizes: BTreeMap<(String, String), usize> = BTreeMap::new();
+
+    for file in program.files() {
+        let mut decls = Vec::new();
+        collect_decls(&file.ast, &file.ast.items, &mut decls);
+        if decls.is_empty() {
+            continue;
+        }
+        let mount = file
+            .path
+            .iter()
+            .next()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("pkg")
+            .to_owned();
+        let allowed_roots: Vec<String> =
+            pkg.resource_roots.get(&mount).cloned().unwrap_or_else(|| {
+                if mount == "pkg" {
+                    package::default_root_resource_roots()
+                } else {
+                    Vec::new()
+                }
+            });
+
+        for (path_raw, path_span, kind) in decls {
+            if file.kind == FileKind::Interface {
+                let Some(digest) = path_raw.strip_prefix("blob:") else {
+                    diagnostics.push(Diagnostic::error(
+                        Code::E0208,
+                        path_span,
+                        format!("interface resource '{path_raw}' must reference a .rili blob"),
+                    ));
+                    continue;
+                };
+                let bytes = interface_blobs
+                    .get(&(mount.clone(), digest.to_owned()))
+                    .or_else(|| {
+                        pkg.resources
+                            .get(&(mount.clone(), PathBuf::from(&path_raw)))
+                    });
+                let Some(bytes) = bytes else {
+                    diagnostics.push(Diagnostic::error(
+                        Code::E0208,
+                        path_span,
+                        format!("missing .rili resource blob '{digest}'"),
+                    ));
+                    continue;
+                };
+                resources.insert(path_span, Arc::clone(bytes));
+                resource_paths.insert(path_span, path_raw);
+                continue;
+            }
+
+            if !pkg.allow_resources {
+                diagnostics.push(Diagnostic::error(
+                    Code::E0208,
+                    path_span,
+                    "declarative resource embedding requires a package with ril.toml",
+                ));
+                continue;
+            }
+
+            if let Some(err) = pkg.resource_errors.get(&(mount.clone(), path_raw.clone())) {
+                let code = if err.contains("limit") {
+                    Code::E0815
+                } else {
+                    Code::E0208
+                };
+                diagnostics.push(Diagnostic::error(code, path_span, err.clone()));
+                continue;
+            }
+
+            let normalized = match package::validate_resource_path(&path_raw, &allowed_roots) {
+                Ok(n) => n,
+                Err(msg) => {
+                    diagnostics.push(Diagnostic::error(Code::E0208, path_span, msg));
+                    continue;
+                }
+            };
+
+            let Some(raw_bytes) = pkg
+                .resources
+                .get(&(mount.clone(), PathBuf::from(&normalized)))
+            else {
+                diagnostics.push(Diagnostic::error(
+                    Code::E0208,
+                    path_span,
+                    format!("missing embedded resource '{normalized}'"),
+                ));
+                continue;
+            };
+
+            if raw_bytes.len() > package::MAX_RESOURCE_FILE_BYTES {
+                diagnostics.push(Diagnostic::error(
+                    Code::E0815,
+                    path_span,
+                    format!(
+                        "resource '{normalized}' exceeds single-file limit of {} bytes ({} bytes)",
+                        package::MAX_RESOURCE_FILE_BYTES,
+                        raw_bytes.len()
+                    ),
+                ));
+                continue;
+            }
+            dedup_sizes.insert((mount.clone(), normalized.clone()), raw_bytes.len());
+            let total: usize = dedup_sizes.values().sum();
+            if total > package::MAX_PACKAGE_RESOURCE_BYTES {
+                diagnostics.push(Diagnostic::error(
+                    Code::E0815,
+                    path_span,
+                    format!(
+                        "package embedded resources exceed total limit of {} bytes",
+                        package::MAX_PACKAGE_RESOURCE_BYTES
+                    ),
+                ));
+                continue;
+            }
+
+            let final_bytes: Arc<[u8]> = match kind {
+                ResourceKind::Bytes => Arc::clone(raw_bytes),
+                ResourceKind::Str => match std::str::from_utf8(raw_bytes) {
+                    Ok(text) => {
+                        if text.contains("\r\n") {
+                            Arc::from(text.replace("\r\n", "\n").into_bytes())
+                        } else {
+                            Arc::clone(raw_bytes)
+                        }
+                    }
+                    Err(err) => {
+                        diagnostics.push(Diagnostic::error(
+                            Code::E0815,
+                            path_span,
+                            format!("resource '{normalized}' is not valid UTF-8: {err}"),
+                        ));
+                        continue;
+                    }
+                },
+            };
+
+            resources.insert(path_span, final_bytes);
+            resource_paths.insert(path_span, normalized);
+        }
+    }
+
+    program.set_resources(resources, resource_paths);
+    diagnostics
 }
 
 impl TestDriver for Compiler {

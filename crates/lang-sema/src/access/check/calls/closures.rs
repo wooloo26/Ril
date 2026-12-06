@@ -180,7 +180,7 @@ impl Analyzer<'_> {
         inner.set_caller_storage(ledger);
         inner.expected = Mode::Infer;
         inner.runtime = ctx.runtime;
-        inner.shadow = ctx.shadow;
+        inner.probing_defer = ctx.probing_defer;
         inner.reachable = ctx.reachable;
         inner.via.clone_from(&ctx.via);
         inner.member_via = ctx.member_via;

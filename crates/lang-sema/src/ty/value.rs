@@ -203,6 +203,137 @@ pub fn render(value: &Value) -> String {
     }
 }
 
+pub fn render_preview(value: &Value) -> String {
+    const MAX_PREVIEW_BYTES: usize = 64;
+    match value {
+        Value::Str(text) if text.len() > MAX_PREVIEW_BYTES => {
+            let mut end = MAX_PREVIEW_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let preview = inspect_string(&text[..end]);
+            format!(
+                "{}... ({} bytes)\"",
+                &preview[..preview.len() - 1],
+                text.len()
+            )
+        }
+        Value::Bytes(bytes) if bytes.len() > MAX_PREVIEW_BYTES => {
+            let preview = inspect_bytes(bytes.get(..MAX_PREVIEW_BYTES).unwrap_or(bytes));
+            format!(
+                "{}... ({} bytes)\"",
+                preview.strip_suffix('"').unwrap_or(&preview),
+                bytes.len()
+            )
+        }
+        Value::Tuple(values) => format!(
+            "({})",
+            values
+                .iter()
+                .map(render_preview)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(render_preview)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Record(fields) => format!(
+            ".{{ {} }}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", render_preview(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Map(entries) => format!(
+            "[{}]",
+            entries
+                .iter()
+                .map(|(k, v)| format!("{}: {}", render_preview(k), render_preview(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Tag(name, values) if !values.is_empty() => format!(
+            "{name}({})",
+            values
+                .iter()
+                .map(render_preview)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => render(value),
+    }
+}
+
+pub fn render_shape(value: &Value) -> String {
+    const MAX_INLINE_SHAPE_BYTES: usize = 256;
+    use sha2::{Digest as _, Sha256};
+    match value {
+        Value::Str(text) if text.len() > MAX_INLINE_SHAPE_BYTES => {
+            let digest = Sha256::digest(text.as_bytes());
+            let mut hex = String::with_capacity(16);
+            for b in digest.iter().take(8) {
+                let _ = write!(hex, "{b:02x}");
+            }
+            format!("str_blob:{hex}:{}", text.len())
+        }
+        Value::Bytes(bytes) if bytes.len() > MAX_INLINE_SHAPE_BYTES => {
+            let digest = Sha256::digest(bytes);
+            let mut hex = String::with_capacity(16);
+            for b in digest.iter().take(8) {
+                let _ = write!(hex, "{b:02x}");
+            }
+            format!("bytes_blob:{hex}:{}", bytes.len())
+        }
+        Value::Tuple(values) => format!(
+            "({})",
+            values
+                .iter()
+                .map(render_shape)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Array(values) => format!(
+            "[{}]",
+            values
+                .iter()
+                .map(render_shape)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Record(fields) => format!(
+            ".{{ {} }}",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", render_shape(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Map(entries) => format!(
+            "[{}]",
+            entries
+                .iter()
+                .map(|(k, v)| format!("{}: {}", render_shape(k), render_shape(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Value::Tag(name, values) if !values.is_empty() => format!(
+            "{name}({})",
+            values
+                .iter()
+                .map(render_shape)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => render(value),
+    }
+}
+
 fn inspect_string(text: &str) -> String {
     let mut out = String::from("\"");
     for ch in text.chars() {

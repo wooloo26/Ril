@@ -300,7 +300,7 @@ impl Analyzer<'_> {
                     self.discard(ledger, &value);
                 }
             }
-            if parameter.is_some_and(|p| p.is_meta) && !ctx.shadow {
+            if parameter.is_some_and(|p| p.is_meta) && !ctx.probing_defer {
                 ledger.inspect(&value);
             }
             for (_, _, previous) in &values {
@@ -386,7 +386,7 @@ impl Analyzer<'_> {
                     false
                 }
             });
-        if may_perform_unhandled_effect && ctx.reachable && !ctx.shadow {
+        if may_perform_unhandled_effect && ctx.reachable && !ctx.probing_defer {
             for ((_, mode, value), &argument_span) in values.iter().zip(&value_spans) {
                 if matches!(mode, Mode::Mut | Mode::Ref)
                     && value.roots.iter().any(|root| root.mode == Access::Shared)
@@ -713,7 +713,7 @@ impl Analyzer<'_> {
         {
             self.charge_call_effects(ctx, ledger, sig, None, true, span);
             if sig.open_effects
-                && !ctx.shadow
+                && !ctx.probing_defer
                 && let Ty::Callable(actual) = self.ty(callee.span)
             {
                 for effect in &actual.effects {

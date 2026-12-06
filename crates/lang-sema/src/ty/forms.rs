@@ -950,6 +950,238 @@ impl Checker<'_> {
         }
     }
 
+    pub(in crate::ty) fn is_type_transformer(&mut self, tf_id: DefinitionId) -> bool {
+        self.ensure_type_fn_checked(tf_id);
+        self.is_type_transformer_readonly(tf_id)
+    }
+
+    pub(in crate::ty) fn is_type_transformer_readonly(&self, tf_id: DefinitionId) -> bool {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return false;
+        };
+        let TypeDefinition::Function(params, body) = &decl.definition else {
+            return false;
+        };
+        if partition_type_fn_params(params).1.is_some() || params.is_empty() {
+            return false;
+        }
+        let body_span = self.ast(file).expr(*body).span;
+        if let Some(ty) = self.types.get(&body_span) {
+            return matches!(self.normalize(ty), Ty::TypeValue(_));
+        }
+        self.expr_returns_quote(file, *body)
+    }
+
+    pub(in crate::ty) fn apply_type_transformer_pipe(
+        &mut self,
+        env: &mut Env,
+        tf_id: DefinitionId,
+        path: &syntax::Path,
+        lhs_ty: Ty,
+    ) -> Ty {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else {
+            return Ty::Unknown;
+        };
+        let def_file = def.name.span.file;
+        let def_scope = def.scope;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Ty::Unknown;
+        };
+        let TypeDefinition::Function(params, body) = &decl.definition else {
+            return Ty::Unknown;
+        };
+        let params = params.clone();
+        let body = *body;
+        let Some((first_param, rest_params)) = params.split_first() else {
+            self.error(
+                Code::E0340,
+                path.span,
+                "type transformer requires at least one parameter",
+            );
+            return Ty::Unknown;
+        };
+        let angle_args: Vec<GenericArg> = path
+            .segments
+            .last()
+            .map(|s| s.arguments.clone())
+            .unwrap_or_default();
+        if angle_args.len() > rest_params.len() {
+            self.error(
+                Code::E0340,
+                path.span,
+                "too many arguments for piped type function",
+            );
+            return Ty::Unknown;
+        }
+        let mut local = Env::new(def_file, def_scope);
+        local.phase = Phase::TypeEval;
+        local.caller_scope = Some(env.effective_scope());
+        local.error_span = Some(env.error_span.unwrap_or(path.span));
+        local.domains = env.domains.clone();
+        let mut arguments = Vec::with_capacity(params.len());
+        let first_val = GenericValue::Type(lhs_ty);
+        if let Some(pid) = self.resolve(first_param.name.span) {
+            local.generics.insert(pid, first_val.clone());
+        }
+        arguments.push(first_val);
+        for (idx, param) in rest_params.iter().enumerate() {
+            let val = if let Some(arg) = angle_args.get(idx) {
+                self.generic_argument(env, param, arg, path.span)
+            } else if let Some(default) = &param.default {
+                self.generic_argument(&mut local, param, default, path.span)
+            } else {
+                self.error(
+                    Code::E0340,
+                    path.span,
+                    "missing argument for piped type function",
+                );
+                return Ty::Unknown;
+            };
+            if let Some(pid) = self.resolve(param.name.span) {
+                local.generics.insert(pid, val.clone());
+            }
+            arguments.push(val);
+        }
+        if arguments.iter().any(|v| {
+            matches!(
+                v,
+                GenericValue::Type(Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+            )
+        }) {
+            return Ty::Unknown;
+        }
+        for (param, val) in params.iter().zip(&arguments) {
+            self.validate_static_checks(&mut local, param, val, path.span);
+        }
+        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+            self.error(
+                Code::E0811,
+                path.span,
+                "type application exceeded the static step budget",
+            );
+            return Ty::Unknown;
+        }
+        let call_span = env.error_span.unwrap_or(path.span);
+        let has_unresolved = arguments
+            .iter()
+            .any(|v| matches!(v, GenericValue::Type(ty) if ty.has_unresolved_static_type()));
+        self.stack.push(tf_id);
+        let value = if local.shadow {
+            None
+        } else {
+            match self.evaluate_static(&local, body) {
+                Err(crate::ty::eval::Signal::Dependent(_)) if has_unresolved => None,
+                other => self.finish_eval_unrecorded(call_span, other, true),
+            }
+        };
+        self.stack.pop();
+        match value {
+            Some(Value::Type(ty)) => {
+                if matches!(*ty, Ty::Domain(_)) && !env.allow_domain {
+                    self.error(
+                        Code::E0318,
+                        path.span,
+                        "closed type set is only valid as a generic domain bound or compile-time type value",
+                    );
+                    Ty::Unknown
+                } else {
+                    *ty
+                }
+            }
+            Some(_) => {
+                self.error(
+                    Code::E0306,
+                    path.span,
+                    "type function must produce a type value",
+                );
+                Ty::Unknown
+            }
+            None => Ty::Unknown,
+        }
+    }
+
+    pub(in crate::ty) fn apply_type_pipe_guards(
+        &mut self,
+        env: &mut Env,
+        mut cur: Ty,
+        guards: &[syntax::Path],
+    ) -> (Ty, usize) {
+        let mut consumed = 0usize;
+        for path in guards {
+            let Some(tf_id) = self.resolve(path.span) else {
+                break;
+            };
+            if self.hir.definition(tf_id).kind != lang_hir::DefinitionKind::Type {
+                break;
+            }
+            if self.is_type_transformer(tf_id) {
+                cur = self.apply_type_transformer_pipe(env, tf_id, path, cur);
+                consumed += 1;
+            } else if self.is_type_guard(tf_id) {
+                if !matches!(cur, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
+                    && !cur.has_unresolved_static_type()
+                {
+                    self.apply_static_check(env, path, &GenericValue::Type(cur.clone()), path.span);
+                }
+                consumed += 1;
+            } else {
+                break;
+            }
+        }
+        (cur, consumed)
+    }
+
+    pub(in crate::ty) fn count_leading_type_pipe_guards(&self, guards: &[syntax::Path]) -> usize {
+        let mut consumed = 0usize;
+        for path in guards {
+            let Some(tf_id) = self.resolve(path.span) else {
+                break;
+            };
+            if self.hir.definition(tf_id).kind != lang_hir::DefinitionKind::Type {
+                break;
+            }
+            if self.is_type_transformer_readonly(tf_id) || self.is_type_guard_readonly(tf_id) {
+                consumed += 1;
+            } else {
+                break;
+            }
+        }
+        consumed
+    }
+
+    pub(in crate::ty) fn is_type_guard(&mut self, tf_id: DefinitionId) -> bool {
+        self.ensure_type_fn_checked(tf_id);
+        self.is_type_guard_readonly(tf_id)
+    }
+
+    pub(in crate::ty) fn is_type_guard_readonly(&self, tf_id: DefinitionId) -> bool {
+        let def = self.hir.definition(tf_id);
+        let Some(stmt) = def.stmt else {
+            return false;
+        };
+        let file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(file).stmt(stmt).value.kind else {
+            return false;
+        };
+        let TypeDefinition::Function(params, body) = &decl.definition else {
+            return false;
+        };
+        if partition_type_fn_params(params).1.is_some() {
+            return false;
+        }
+        let body_span = self.ast(file).expr(*body).span;
+        if let Some(ty) = self.types.get(&body_span) {
+            return matches!(self.normalize(ty), Ty::Bool);
+        }
+        !self.expr_returns_quote(file, *body)
+    }
+
     pub(in crate::ty) fn is_value_type_fn_readonly(&self, tf_id: DefinitionId) -> bool {
         let def = self.hir.definition(tf_id);
         let Some(stmt) = def.stmt else {
@@ -971,18 +1203,22 @@ impl Checker<'_> {
             }
             TypeDefinition::BuiltinFunction(_, _) => true,
             TypeDefinition::Function(params, body) => {
+                if partition_type_fn_params(params).1.is_none() {
+                    return false;
+                }
                 let body_span = self.ast(file).expr(*body).span;
                 if let Some(ty) = self.types.get(&body_span) {
                     let norm = self.normalize(ty);
-                    return match norm {
-                        Ty::Bool | Ty::Int | Ty::Str | Ty::Bytes => true,
-                        Ty::TypeValue(_) => false,
-                        Ty::Never => partition_type_fn_params(params).1.is_some(),
-                        _ => false,
-                    };
-                }
-                if partition_type_fn_params(params).1.is_none() {
-                    return false;
+                    return matches!(
+                        norm,
+                        Ty::Bool
+                            | Ty::Int
+                            | Ty::F64
+                            | Ty::Str
+                            | Ty::Bytes
+                            | Ty::TypeFn { .. }
+                            | Ty::Never
+                    );
                 }
                 !self.expr_returns_quote(file, *body)
             }
@@ -1021,18 +1257,12 @@ impl Checker<'_> {
                         && p.segments.first().is_some_and(|s| s.name.value == "bool")
             ),
             TypeDefinition::Function(params, body) => {
-                let body_span = self.ast(file).expr(*body).span;
-                if let Some(ty) = self.types.get(&body_span) {
-                    let norm = self.normalize(ty);
-                    return match norm {
-                        Ty::Bool => true,
-                        Ty::TypeValue(_) => false,
-                        Ty::Never => partition_type_fn_params(params).1.is_some(),
-                        _ => false,
-                    };
-                }
                 if partition_type_fn_params(params).1.is_none() {
                     return false;
+                }
+                let body_span = self.ast(file).expr(*body).span;
+                if let Some(ty) = self.types.get(&body_span) {
+                    return matches!(self.normalize(ty), Ty::Bool | Ty::Never);
                 }
                 !self.expr_returns_quote(file, *body)
             }
@@ -1286,7 +1516,8 @@ impl Checker<'_> {
                 continue;
             }
             if let Some(&ty_id) = param.bound.first() {
-                let ty = self.type_expr(env, ty_id);
+                let base = self.type_expr(env, ty_id);
+                let (ty, _) = self.apply_type_pipe_guards(env, base, &param.guards);
                 if let Some(id) = self.resolve(param.name.span) {
                     self.bindings.insert(id, ty);
                 }
@@ -1378,7 +1609,8 @@ impl Checker<'_> {
                 }
                 let prev_open = env.allow_open_record;
                 env.allow_open_record = named;
-                let resolved = self.type_expr(env, ty_id);
+                let base_resolved = self.type_expr(env, ty_id);
+                let (resolved, _) = self.apply_type_pipe_guards(env, base_resolved, &param.guards);
                 env.allow_open_record = prev_open;
                 if let Some(name) = &param.name
                     && let Some(pid) = self.resolve(name.span)
@@ -1532,9 +1764,12 @@ impl Checker<'_> {
                 }
             })
             .collect();
-        let result = match signature.result {
-            Some(ty) => self.type_expr(env, ty),
-            None => {
+        let (result, ret_consumed) = match signature.result {
+            Some(ty) => {
+                let base = self.type_expr(env, ty);
+                self.apply_type_pipe_guards(env, base, &signature.guards)
+            }
+            None => (
                 if let Some(guard) = signature.guards.first() {
                     self.guard_return(env, guard)
                 } else {
@@ -1544,8 +1779,9 @@ impl Checker<'_> {
                         "return type requires a type or leading static proof",
                     );
                     Ty::Unknown
-                }
-            }
+                },
+                0,
+            ),
         };
         if !named {
             let result_norm = self.normalize(&result);
@@ -1557,7 +1793,7 @@ impl Checker<'_> {
             } else {
                 result_norm
             };
-            for guard in &signature.guards {
+            for guard in signature.guards.get(ret_consumed..).unwrap_or(&[]) {
                 self.check_guard(env, guard, &check_subject);
             }
             for wp in &signature.where_proofs {
@@ -1655,7 +1891,9 @@ impl Checker<'_> {
         param: &GenericParam,
     ) -> Option<Ty> {
         if let Some(&ty_id) = param.bound.first() {
-            return Some(self.type_expr(env, ty_id));
+            let base = self.type_expr(env, ty_id);
+            let (resolved, _) = self.apply_type_pipe_guards(env, base, &param.guards);
+            return Some(resolved);
         }
         let guard = param.guards.first()?;
         let id = self.hir.resolve_static_proof_guard(guard)?;

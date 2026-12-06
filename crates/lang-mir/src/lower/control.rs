@@ -378,24 +378,18 @@ impl Builder<'_, '_> {
         span: Span,
     ) -> Result<Register> {
         if is_meta {
-            let decision = self
-                .global
-                .typed
-                .meta_if_decisions
-                .get(&span)
-                .copied()
-                .or_else(|| {
-                    condition.as_single_expr().and_then(|test| {
-                        let test_span = self.ast().expr(test).span;
-                        self.global
-                            .typed
-                            .static_condition(test_span, &self.statics, &self.types)
-                            .or_else(|| match self.static_expr(test) {
-                                Some(Value::Bool(v)) => Some(v),
-                                _ => None,
-                            })
-                    })
-                });
+            let decision = self.lookup_meta_if(span).or_else(|| {
+                condition.as_single_expr().and_then(|test| {
+                    let test_span = self.ast().expr(test).span;
+                    self.global
+                        .typed
+                        .static_condition(test_span, &self.statics, &self.types)
+                        .or_else(|| match self.static_expr(test) {
+                            Some(Value::Bool(v)) => Some(v),
+                            _ => None,
+                        })
+                })
+            });
             if let Some(value) = decision {
                 return if value {
                     let prior = self.locals.clone();
@@ -470,7 +464,7 @@ impl Builder<'_, '_> {
         }
     }
 
-    fn join_with(
+    pub(super) fn join_with(
         &mut self,
         block: BlockId,
         names: &[lang_sema::hir::DefinitionId],
@@ -991,11 +985,8 @@ impl Builder<'_, '_> {
     ) -> Result<Register> {
         if is_meta {
             let chosen = self
-                .global
-                .typed
-                .meta_match_decisions
-                .get(&span)
-                .map(|&idx| (idx, std::collections::BTreeMap::new(), None))
+                .lookup_meta_match(span)
+                .map(|idx| (idx, std::collections::BTreeMap::new(), None))
                 .or_else(|| {
                     self.global
                         .typed
@@ -1462,6 +1453,11 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn return_value(&mut self, value: Register) -> Result<()> {
+        if let Some((target, base_scopes, names)) = self.inline_return.clone() {
+            self.unwind_scopes_to(base_scopes);
+            self.join_with(target, &names, value);
+            return Ok(());
+        }
         self.unwind_scopes_to(0);
         self.terminate(Terminator::Return(value));
         Ok(())

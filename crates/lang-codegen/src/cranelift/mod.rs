@@ -9,7 +9,7 @@ use cranelift_codegen::{
     isa,
     settings::{self, Configurable as _},
 };
-use cranelift_module::{DataId, FuncId, Linkage, Module, default_libcall_names};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use lang_source::diag::Diagnostic;
 
@@ -223,6 +223,7 @@ struct MirToClifTranslator<'a, M> {
     module: &'a mut M,
     functions: Vec<FuncId>,
     data_pool: HashMap<Box<[u8]>, DataId>,
+    rodata_ids: Vec<(DataId, usize)>,
     emit_text: bool,
 }
 
@@ -266,8 +267,52 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             module,
             functions: Vec::new(),
             data_pool: HashMap::new(),
+            rodata_ids: Vec::with_capacity(program.rodata.len()),
             emit_text,
         };
+        for blob in &program.rodata {
+            let shared_cgu = cgu_partition.map(|(_, cgu)| cgu);
+            let id = if let Some(cgu) = shared_cgu
+                && blob.bytes.len() >= 256
+            {
+                let sym = format!("__ril_rodata_{}", blob.hex16());
+                let linkage = if cgu == 0 {
+                    Linkage::Export
+                } else {
+                    Linkage::Import
+                };
+                let id = compiler
+                    .module
+                    .declare_data(&sym, linkage, false, false)
+                    .map_err(diagnostic)?;
+                if cgu == 0 {
+                    let mut description = DataDescription::new();
+                    description.define(blob.bytes.as_ref().into());
+                    compiler
+                        .module
+                        .define_data(id, &description)
+                        .map_err(diagnostic)?;
+                }
+                id
+            } else {
+                let id = compiler
+                    .module
+                    .declare_anonymous_data(false, false)
+                    .map_err(diagnostic)?;
+                let mut description = DataDescription::new();
+                description.define(if blob.bytes.is_empty() {
+                    Box::new([0])
+                } else {
+                    blob.bytes.as_ref().into()
+                });
+                compiler
+                    .module
+                    .define_data(id, &description)
+                    .map_err(diagnostic)?;
+                id
+            };
+            compiler.rodata_ids.push((id, blob.bytes.len()));
+        }
         let owned = |index: usize| {
             cgu_partition.is_none_or(|(owners, cgu)| owners.get(index).copied() == Some(cgu))
         };

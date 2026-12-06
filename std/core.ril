@@ -43,19 +43,16 @@ pkg meta fn compile_error_code(code: str, message: str) -> never
 -- Static check accepting types that support `len`: `str`, `bytes`, `Set<T>`, arrays, maps,
 -- and `Derived<T>` wrapping any of them.
 pub type LenTarget = \T -> match <T> {
-    <Derived<let Payload>> -> {
-        let _ = <LenTarget<Payload>>
-        <T>
-    }
-    <str> | <bytes> | <Set<_>> -> <T>
-    <[]_> -> <T>
-    <[_: _]> -> <T>
+    <Derived<let Payload>> -> LenTarget<Payload>
+    <str> | <bytes> | <Set<_>> -> true
+    <[]_> -> true
+    <[_: _]> -> true
     _ -> compile_error_code("E0301", "len requires text, bytes, or a collection")
 }
 
 -- Static type function extracting the key/element type of a map, `Set<T>`, or `Derived<T>`.
 pub type KeyType = \C -> match <C> {
-    <Derived<let Payload>> -> <KeyType<Payload>>
+    <Derived<let Payload>> -> <Payload |> KeyType>
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
     _ -> compile_error_code("E0301", "In requires a map or Set")
@@ -68,13 +65,13 @@ pub type Len<xs: T, T |> LenTarget> -> int
 pub type Pre<x: T, T> -> T
 
 -- Erased static-layer membership primitive asserting `key` is a present member of map or `Set<T>` `c`.
-pkg type KeyIn<key: KeyType<C>, c: C, C> -> bool
+pkg type KeyIn<key: C |> KeyType, c: C, C> -> bool
 
 -- Static type function extracting the element or key type of an `In` target:
 -- unary predicate type function (`type(Elem) -> bool`), range, map, `Set<T>`, or `Derived<T>`.
 pub type InElem = \Target -> match <Target> {
     <type(let Elem) -> bool> -> <Elem>
-    <Derived<let Payload>> -> <InElem<Payload>>
+    <Derived<let Payload>> -> <Payload |> InElem>
     <[let Key: _]> -> <Key>
     <Set<let Elem>> -> <Elem>
     _ -> compile_error_code("E0301", "In requires a predicate type function, range, map, or Set")
@@ -83,7 +80,7 @@ pub type InElem = \Target -> match <Target> {
 -- Erased static-layer membership predicate accepting any unary predicate type function
 -- (including static ranges `lo..hi` / `lo..=hi` and named predicates like `Nat` or `Even`),
 -- or a map / `Set<T>` / `Derived<T>` container.
-pub type In = \x: InElem<Target>, target: Target, Target -> match <Target> {
+pub type In = \x: Target |> InElem, target: Target, Target -> match <Target> {
     <type(_) -> bool> -> target<x>
     _ -> KeyIn<x, target>
 }
@@ -98,7 +95,7 @@ pub type And = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> && q<x>
 pub type Or = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> || q<x>
 
 -- Bi-conditional membership postcondition on a `bool` result: `ok == KeyIn<k, c>`.
-pub type IffIn = \ok: bool, k: KeyType<C>, c: C, C -> if ok { KeyIn<k, c> } else { !KeyIn<k, c> }
+pub type IffIn = \ok: bool, k: C |> KeyType, c: C, C -> if ok { KeyIn<k, c> } else { !KeyIn<k, c> }
 
 -- Static predicate that `n != 0`.
 pub type NonZero = \n: int -> n != 0

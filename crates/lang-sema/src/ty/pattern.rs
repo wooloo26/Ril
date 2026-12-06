@@ -599,15 +599,12 @@ impl Checker<'_> {
     ) -> Ty {
         let normalized_input = self.normalize(input);
         if is_meta {
-            if env.phase != super::check::Phase::Runtime {
-                self.error(
-                    Code::E0810,
-                    span,
-                    "'meta match' is only allowed in runtime functions; compile-time code uses plain 'match'",
-                );
-            }
             let mut concrete = env.clone();
-            concrete.phase = super::check::Phase::MetaValue;
+            concrete.phase = if env.phase == super::check::Phase::Runtime {
+                super::check::Phase::MetaValue
+            } else {
+                env.phase
+            };
             concrete.require_concrete_types = true;
             match self.evaluate_static(&concrete, value) {
                 Ok(val) => {
@@ -635,7 +632,11 @@ impl Checker<'_> {
                         }
                         if let Some(guard) = &arm.guard {
                             let mut guard_eval = local.clone();
-                            guard_eval.phase = super::check::Phase::MetaValue;
+                            guard_eval.phase = if env.phase == super::check::Phase::Runtime {
+                                super::check::Phase::MetaValue
+                            } else {
+                                env.phase
+                            };
                             match self.evaluate_condition_with_bindings(
                                 &mut guard_eval,
                                 guard,
@@ -980,7 +981,7 @@ impl Checker<'_> {
         }
     }
 
-    fn irrefutable(&self, env: &Env, pattern: PatternId) -> bool {
+    pub(super) fn irrefutable(&self, env: &Env, pattern: PatternId) -> bool {
         match &self.ast(env.file).pattern(pattern).value {
             Pattern::Wildcard | Pattern::Binding(..) | Pattern::Unit => true,
             Pattern::Tuple(items) | Pattern::Wrap(_, items) => {
@@ -1056,6 +1057,22 @@ impl Checker<'_> {
                         params: refined_params,
                         result: Box::new(refined_res),
                     }]
+                } else if let Type::NominalPattern { payload, .. } = ast.ty(*ty_id).value.clone() {
+                    let inner_ty = match &self.ast(local.file).ty(payload).value {
+                        Type::PatternWildcard => Ty::Unknown,
+                        Type::PatternBinding(name) => {
+                            self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
+                        }
+                        _ if !self.is_pattern_only_type(local, payload) => {
+                            self.type_expr(local, payload)
+                        }
+                        _ => Ty::Unknown,
+                    };
+                    local
+                        .nominal_inner
+                        .get_or_insert_with(Box::default)
+                        .insert(parameter, inner_ty);
+                    Vec::new()
                 } else {
                     Vec::new()
                 }
