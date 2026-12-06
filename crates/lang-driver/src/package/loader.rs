@@ -1,0 +1,736 @@
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+use lang_access::iface::Interface;
+use lang_source::span::{FileId, SourceFile};
+use lang_syntax::lexer;
+use lang_test::{Unit, VirtualPackage};
+
+use super::{
+    MAX_PACKAGE_RESOURCE_BYTES, MAX_RESOURCE_FILE_BYTES, MountInfo, PackageManifest,
+    default_root_resource_roots,
+    manifest::{canonicalize_existing_prefix, find_package_manifest, parse_manifest},
+    resolve_dep_mount, scan_use_imports, scan_use_resources, validate_resource_path,
+    verify_case_sensitive_path,
+};
+
+fn is_excluded(path: &Path, excludes: &[PathBuf]) -> bool {
+    excludes.iter().any(|ex| path.starts_with(ex))
+}
+
+pub(super) fn is_declaration_file(path: &Path) -> bool {
+    path.file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|n| n.ends_with(".d.ril"))
+}
+
+/// Expands configured or CLI-provided root paths into a deterministic, deduplicated
+/// list of package directories and standalone `.ril` files.
+pub fn discover_targets(roots: &[PathBuf], excludes: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let canon_excludes: Vec<PathBuf> = excludes
+        .iter()
+        .map(|p| canonicalize_existing_prefix(p))
+        .collect();
+    let mut package_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut visited_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+
+    fn walk_dir(
+        dir: &Path,
+        excludes: &[PathBuf],
+        visited_dirs: &mut BTreeSet<PathBuf>,
+        package_dirs: &mut BTreeSet<PathBuf>,
+        files: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), String> {
+        let canon = dir
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+        if is_excluded(&canon, excludes) || !visited_dirs.insert(canon.clone()) {
+            return Ok(());
+        }
+        if is_stdlib_dir(&canon) {
+            package_dirs.insert(canon);
+            return Ok(());
+        }
+        let manifest_path = canon.join("ril.toml");
+        if manifest_path.is_file() {
+            let text = fs::read_to_string(&manifest_path)
+                .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            let manifest =
+                parse_manifest(&text).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            if manifest.is_package() {
+                package_dirs.insert(canon);
+                return Ok(());
+            }
+        }
+        let mut children: Vec<PathBuf> = fs::read_dir(&canon)
+            .map_err(|e| format!("{}: {e}", canon.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("{}: {e}", canon.display()))?
+            .into_iter()
+            .map(|e| e.path())
+            .collect();
+        children.sort();
+        for child in children {
+            if child.is_dir() {
+                if child
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(lang_source::is_ignored_dir_name)
+                {
+                    continue;
+                }
+                walk_dir(&child, excludes, visited_dirs, package_dirs, files)?;
+            } else if child.extension().is_some_and(|ext| ext == "ril")
+                && !is_declaration_file(&child)
+            {
+                let canon_file = child
+                    .canonicalize()
+                    .map_err(|e| format!("{}: {e}", child.display()))?;
+                if is_excluded(&canon_file, excludes) {
+                    continue;
+                }
+                if let Ok(text) = fs::read_to_string(&canon_file)
+                    && lang_syntax::directive::is_suite_file(&text)
+                {
+                    continue;
+                }
+                files.insert(canon_file);
+            }
+        }
+        Ok(())
+    }
+
+    for root in roots {
+        let canon = root
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", root.display()))?;
+        if is_excluded(&canon, &canon_excludes) {
+            continue;
+        }
+        if canon.is_dir() {
+            walk_dir(
+                &canon,
+                &canon_excludes,
+                &mut visited_dirs,
+                &mut package_dirs,
+                &mut files,
+            )?;
+        } else if canon.file_name().is_some_and(|n| n == "ril.toml") {
+            let parent = canon
+                .parent()
+                .ok_or_else(|| format!("{}: ril.toml needs a parent directory", canon.display()))?;
+            walk_dir(
+                parent,
+                &canon_excludes,
+                &mut visited_dirs,
+                &mut package_dirs,
+                &mut files,
+            )?;
+        } else if !is_declaration_file(&canon) {
+            files.insert(canon);
+        }
+    }
+
+    // Drop any standalone file already covered by a discovered package root.
+    let mut targets: Vec<PathBuf> = package_dirs.iter().cloned().collect();
+    for file in files {
+        if !package_dirs.iter().any(|pkg| file.starts_with(pkg)) {
+            targets.push(file);
+        }
+    }
+    targets.sort();
+    Ok(targets)
+}
+
+/// Collects all `.ril` source files under `roots` (excluding `excludes`, ignored directories,
+/// and symlink cycles) in deterministic sorted order. Used by `ril fmt`.
+pub fn collect_ril_files_checked(
+    roots: &[PathBuf],
+    excludes: &[PathBuf],
+) -> Result<Vec<PathBuf>, String> {
+    let canon_excludes: Vec<PathBuf> = excludes
+        .iter()
+        .map(|p| canonicalize_existing_prefix(p))
+        .collect();
+    let mut visited_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut files: BTreeSet<PathBuf> = BTreeSet::new();
+
+    fn walk(
+        path: &Path,
+        excludes: &[PathBuf],
+        visited_dirs: &mut BTreeSet<PathBuf>,
+        files: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), String> {
+        let canon = path
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if is_excluded(&canon, excludes) {
+            return Ok(());
+        }
+        if canon.is_dir() {
+            if !visited_dirs.insert(canon.clone()) {
+                return Ok(());
+            }
+            let mut children: Vec<PathBuf> = fs::read_dir(&canon)
+                .map_err(|e| format!("{}: {e}", canon.display()))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("{}: {e}", canon.display()))?
+                .into_iter()
+                .map(|e| e.path())
+                .collect();
+            children.sort();
+            for child in children {
+                if child.is_dir()
+                    && child
+                        .file_name()
+                        .and_then(std::ffi::OsStr::to_str)
+                        .is_some_and(lang_source::is_ignored_dir_name)
+                {
+                    continue;
+                }
+                walk(&child, excludes, visited_dirs, files)?;
+            }
+        } else if canon.extension().is_some_and(|ext| ext == "ril") {
+            files.insert(canon);
+        }
+        Ok(())
+    }
+
+    for root in roots {
+        walk(root, &canon_excludes, &mut visited_dirs, &mut files)?;
+    }
+    Ok(files.into_iter().collect())
+}
+
+pub(super) fn resolve_dep_root(base_dir: &Path, raw: &Path) -> PathBuf {
+    let joined = base_dir.join(raw);
+    let resolved = joined.canonicalize().unwrap_or(joined);
+    let pkg_sub = resolved.join("pkg");
+    if pkg_sub.is_dir() {
+        return pkg_sub;
+    }
+    let src_sub = resolved.join("src");
+    if src_sub.is_dir() {
+        return src_sub;
+    }
+    resolved
+}
+
+pub(super) fn check_manifest_cycles(
+    root_dir: &Path,
+    root_manifest: &PackageManifest,
+) -> Result<(), String> {
+    fn dfs(
+        dir: &Path,
+        manifest: &PackageManifest,
+        visiting: &mut Vec<PathBuf>,
+        visited: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), String> {
+        let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        visiting.push(canonical.clone());
+        for (dep_name, dep_path) in &manifest.dependencies {
+            let joined = dir.join(dep_path);
+            let dep_dir = joined.canonicalize().unwrap_or(joined);
+            if visiting.contains(&dep_dir) {
+                return Err(format!(
+                    "cyclic package dependency in ril.toml involving `{dep_name}` ({})",
+                    dep_dir.display()
+                ));
+            }
+            if !visited.contains(&dep_dir) {
+                let toml_path = dep_dir.join("ril.toml");
+                if toml_path.is_file() {
+                    let text = fs::read_to_string(&toml_path)
+                        .map_err(|err| format!("{}: {err}", toml_path.display()))?;
+                    let dep_manifest = parse_manifest(&text)?;
+                    dfs(&dep_dir, &dep_manifest, visiting, visited)?;
+                }
+            }
+        }
+        visiting.pop();
+        visited.insert(canonical);
+        Ok(())
+    }
+
+    let mut visiting = Vec::new();
+    let mut visited = BTreeSet::new();
+    dfs(root_dir, root_manifest, &mut visiting, &mut visited)
+}
+
+/// Reports whether `dir` is a Ril standard-library package directory
+/// (contains `prelude.ril` and a `ril.toml` declaring `stdlib = true` under `[package]`).
+pub fn is_stdlib_dir(dir: &Path) -> bool {
+    if !dir.join("prelude.ril").is_file() {
+        return false;
+    }
+    fs::read_to_string(dir.join("ril.toml"))
+        .ok()
+        .and_then(|text| parse_manifest(&text).ok())
+        .is_some_and(|m| m.is_stdlib)
+}
+
+/// Detects whether `fs_path` is a Ril standard-library module file (`<std_dir>/<stem>.ril`),
+/// returning `(std_dir, stem)`.
+pub fn detect_stdlib_file(fs_path: &Path) -> Option<(PathBuf, &'static str)> {
+    let stem_raw = fs_path.file_name()?.to_str()?.strip_suffix(".ril")?;
+    let (stem, _) = lang_hir::stdlib_module_specs().find(|&(s, _)| s == stem_raw)?;
+    let parent = fs_path.parent()?;
+    is_stdlib_dir(parent).then(|| (parent.to_path_buf(), stem))
+}
+
+pub(super) fn load_stdlib_package(
+    std_dir: &Path,
+    single_stem: Option<&str>,
+) -> Result<(VirtualPackage, BTreeMap<PathBuf, PathBuf>), String> {
+    let mut package = VirtualPackage::new(Unit::Lib);
+    let mut disk_paths = BTreeMap::new();
+    if let Some(stem) = single_stem {
+        let logical = PathBuf::from(format!("std/{stem}.ril"));
+        let disk = std_dir.join(format!("{stem}.ril"));
+        let data = fs::read(&disk).map_err(|err| format!("{}: {err}", disk.display()))?;
+        package.entry = logical.clone();
+        package.insert(logical.clone(), data);
+        disk_paths.insert(logical, disk);
+        return Ok((package, disk_paths));
+    }
+    package.entry = PathBuf::from("std/prelude.ril");
+    for (stem, _) in lang_hir::stdlib_module_specs() {
+        let disk = std_dir.join(format!("{stem}.ril"));
+        let data = fs::read(&disk).map_err(|err| format!("{}: {err}", disk.display()))?;
+        let logical = PathBuf::from(format!("std/{stem}.ril"));
+        package.insert(logical.clone(), data);
+        disk_paths.insert(logical, disk);
+    }
+    Ok((package, disk_paths))
+}
+
+pub fn load_package(entry: &Path, unit: Unit) -> Result<VirtualPackage, String> {
+    load_package_with_paths(entry, unit).map(|(pkg, _)| pkg)
+}
+
+pub fn load_package_with_paths(
+    entry: &Path,
+    unit: Unit,
+) -> Result<(VirtualPackage, BTreeMap<PathBuf, PathBuf>), String> {
+    let mut entry = entry
+        .canonicalize()
+        .map_err(|err| format!("{}: {err}", entry.display()))?;
+    if entry.is_dir() && is_stdlib_dir(&entry) {
+        return load_stdlib_package(&entry, None);
+    }
+    if entry.file_name().is_some_and(|name| name == "ril.toml")
+        && let Some(parent) = entry.parent()
+        && is_stdlib_dir(parent)
+    {
+        return load_stdlib_package(parent, None);
+    }
+    if entry.extension().is_some_and(|ext| ext == "ril")
+        && let Some(parent) = entry.parent()
+        && is_stdlib_dir(parent)
+        && let Some(stem) = entry.file_stem().and_then(std::ffi::OsStr::to_str)
+        && lang_hir::stdlib_module_specs().any(|(s, _)| s == stem)
+    {
+        return load_stdlib_package(parent, Some(stem));
+    }
+    let mut manifest_info: Option<(PathBuf, PackageManifest)> = None;
+    if entry.is_dir() {
+        let toml_path = entry.join("ril.toml");
+        let text = fs::read_to_string(&toml_path)
+            .map_err(|err| format!("{}: {err}", toml_path.display()))?;
+        let manifest = parse_manifest(&text)?;
+        if !manifest.is_package() {
+            return Err(format!(
+                "{}: ril.toml has no `[package]` section (cannot load as a single package)",
+                toml_path.display()
+            ));
+        }
+        let rel = manifest
+            .entry
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("src/main.ril"));
+        let dir = entry;
+        entry = dir
+            .join(&rel)
+            .canonicalize()
+            .map_err(|err| format!("{}: {err}", dir.join(&rel).display()))?;
+        manifest_info = Some((dir, manifest));
+    } else if entry.file_name().is_some_and(|name| name == "ril.toml") {
+        let dir = entry
+            .parent()
+            .ok_or("ril.toml needs a parent directory")?
+            .to_owned();
+        let text =
+            fs::read_to_string(&entry).map_err(|err| format!("{}: {err}", entry.display()))?;
+        let manifest = parse_manifest(&text)?;
+        if !manifest.is_package() {
+            return Err(format!(
+                "{}: ril.toml has no `[package]` section (cannot load as a single package)",
+                entry.display()
+            ));
+        }
+        let rel = manifest
+            .entry
+            .clone()
+            .unwrap_or_else(|| PathBuf::from("src/main.ril"));
+        entry = dir
+            .join(&rel)
+            .canonicalize()
+            .map_err(|err| format!("{}: {err}", dir.join(&rel).display()))?;
+        manifest_info = Some((dir, manifest));
+    } else if let Some(parent) = entry.parent() {
+        manifest_info = find_package_manifest(parent);
+    }
+
+    let entry_is_test = lang_hir::is_test_module_path(&entry);
+    let in_manifest_tests = manifest_info
+        .as_ref()
+        .is_some_and(|(dir, _)| entry.starts_with(dir.join("tests")));
+    let in_stdlib_internal = manifest_info.as_ref().is_some_and(|(dir, m)| {
+        m.is_stdlib && entry.starts_with(dir.join("tests").join("internal"))
+    });
+
+    let package_dir: PathBuf = entry
+        .ancestors()
+        .skip(1)
+        .find(|parent| parent.file_name().is_some_and(|name| name == "pkg"))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            manifest_info.as_ref().and_then(|(dir, _)| {
+                let tests = dir.join("tests");
+                if entry.starts_with(&tests) {
+                    return Some(tests);
+                }
+                let src = dir.join("src");
+                entry.starts_with(&src).then_some(src)
+            })
+        })
+        .or_else(|| entry.parent().map(Path::to_path_buf))
+        .ok_or("source path needs a parent directory")?;
+    let local = entry
+        .strip_prefix(&package_dir)
+        .map_err(|err| err.to_string())?;
+    let mut package = VirtualPackage::new(unit);
+    package.allow_resources = manifest_info.is_some();
+    let entry_mount = if in_stdlib_internal { "std" } else { "pkg" };
+    package.entry = if in_stdlib_internal {
+        Path::new("std").join("tests_internal").join(
+            entry
+                .strip_prefix(package_dir.join("internal"))
+                .unwrap_or(local),
+        )
+    } else {
+        Path::new(entry_mount).join(local)
+    };
+    let root_resource_roots = manifest_info
+        .as_ref()
+        .and_then(|(_, m)| m.resource_roots.clone())
+        .unwrap_or_else(default_root_resource_roots);
+    let root_pkg_dir = manifest_info.as_ref().map(|(dir, _)| dir.clone());
+    package
+        .resource_roots
+        .insert(entry_mount.to_owned(), root_resource_roots.clone());
+    let mut mounts = BTreeMap::from([(
+        entry_mount.to_owned(),
+        MountInfo {
+            source_root: package_dir.clone(),
+            package_root: root_pkg_dir.clone(),
+            resource_roots: root_resource_roots.clone(),
+        },
+    )]);
+    let mut pending = vec![(package.entry.clone(), entry.clone())];
+    if let Some((manifest_dir, manifest)) = &manifest_info {
+        check_manifest_cycles(manifest_dir, manifest)?;
+        for (dep_name, dep_path) in &manifest.dependencies {
+            let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
+            package
+                .resource_roots
+                .insert(dep_name.clone(), dep_mount.resource_roots.clone());
+            mounts.insert(dep_name.clone(), dep_mount);
+        }
+        if entry_is_test {
+            for (dep_name, dep_path) in &manifest.dev_dependencies {
+                let dep_mount = resolve_dep_mount(manifest_dir, dep_path);
+                package
+                    .resource_roots
+                    .insert(dep_name.clone(), dep_mount.resource_roots.clone());
+                mounts.insert(dep_name.clone(), dep_mount);
+            }
+        }
+        if in_manifest_tests
+            && !manifest.is_stdlib
+            && let Some(pkg_name) = &manifest.name
+        {
+            let src = manifest_dir.join("src");
+            let target_root = if src.is_dir() {
+                src
+            } else {
+                manifest_dir.clone()
+            };
+            package
+                .resource_roots
+                .insert(pkg_name.clone(), root_resource_roots.clone());
+            mounts.insert(
+                pkg_name.clone(),
+                MountInfo {
+                    source_root: target_root,
+                    package_root: Some(manifest_dir.clone()),
+                    resource_roots: root_resource_roots.clone(),
+                },
+            );
+        }
+        if manifest.is_stdlib && in_manifest_tests {
+            queue_stdlib_overlays(manifest_dir, &mut pending);
+        }
+    }
+    let mut bundled = BTreeMap::new();
+    let parent = package_dir.parent().unwrap_or(&package_dir).to_owned();
+    let mut visited = BTreeSet::new();
+    let mut disk_paths = BTreeMap::new();
+    load_pending_files(
+        &mut package,
+        &mut mounts,
+        &parent,
+        &mut bundled,
+        &mut pending,
+        &mut visited,
+        &mut disk_paths,
+    )?;
+    Ok((package, disk_paths))
+}
+
+pub(super) fn queue_stdlib_overlays(std_dir: &Path, pending: &mut Vec<(PathBuf, PathBuf)>) {
+    for (stem, _) in lang_hir::stdlib_module_specs() {
+        let on_disk = std_dir.join(format!("{stem}.ril"));
+        if on_disk.is_file() {
+            let logical = PathBuf::from(format!("std/{stem}.ril"));
+            pending.push((logical, on_disk));
+        }
+    }
+}
+
+pub(super) fn load_pending_files(
+    package: &mut VirtualPackage,
+    mounts: &mut BTreeMap<String, MountInfo>,
+    parent: &Path,
+    bundled: &mut BTreeMap<PathBuf, PathBuf>,
+    pending: &mut Vec<(PathBuf, PathBuf)>,
+    visited: &mut BTreeSet<PathBuf>,
+    disk_paths: &mut BTreeMap<PathBuf, PathBuf>,
+) -> Result<(), String> {
+    let mut loaded_canonical_resources: BTreeMap<PathBuf, std::sync::Arc<[u8]>> = BTreeMap::new();
+    let mut total_resource_bytes: usize = 0;
+    while let Some((path, source_path)) = pending.pop() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        disk_paths.insert(path.clone(), source_path.clone());
+        let data =
+            fs::read(&source_path).map_err(|err| format!("{}: {err}", source_path.display()))?;
+        let mut module = path.clone();
+        let current_mount = path
+            .iter()
+            .next()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("pkg");
+        let interface = if path
+            .extension()
+            .is_some_and(|extension| extension == "rili")
+        {
+            module.set_extension("ril");
+            let interface = Interface::decode(&data)
+                .map_err(|error| format!("{}: {error}", source_path.display()))?;
+            for (digest, bytes) in &interface.blobs {
+                package.insert_resource(
+                    current_mount,
+                    PathBuf::from(format!("blob:{digest}")),
+                    bytes.clone(),
+                );
+            }
+            for name in interface.modules.keys() {
+                let Ok(relative) = Path::new(name).strip_prefix("pkg") else {
+                    continue;
+                };
+                let mut logical = Path::new(current_mount).join(relative);
+                logical.set_extension("rili");
+                bundled
+                    .entry(logical)
+                    .or_insert_with(|| source_path.clone());
+            }
+            Some(interface)
+        } else {
+            None
+        };
+        let declaration = if let Some(interface) = &interface {
+            interface
+                .module(&module)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: no declarations for {}",
+                        source_path.display(),
+                        module.display()
+                    )
+                })?
+                .1
+                .as_bytes()
+        } else {
+            &data
+        };
+        if let Ok(src) = SourceFile::from_bytes(FileId::from_path(&module), module, declaration) {
+            let lexed = lexer::lex_with_recovery(&src);
+            if interface.is_none() {
+                let resource_refs = scan_use_resources(&src, &lexed.tokens);
+                for raw_path in resource_refs {
+                    let Some(mount_info) = mounts.get(current_mount).cloned() else {
+                        continue;
+                    };
+                    let Some(pkg_root) = mount_info.package_root else {
+                        continue;
+                    };
+                    let normalized =
+                        match validate_resource_path(&raw_path, &mount_info.resource_roots) {
+                            Ok(n) => n,
+                            Err(msg) => {
+                                package
+                                    .resource_errors
+                                    .insert((current_mount.to_owned(), raw_path), msg);
+                                continue;
+                            }
+                        };
+                    let key = (current_mount.to_owned(), PathBuf::from(&normalized));
+                    if package.resources.contains_key(&key) {
+                        continue;
+                    }
+                    let disk_target = pkg_root.join(&normalized);
+                    let Ok(canon_root) = pkg_root.canonicalize() else {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!("failed to canonicalize package root {}", pkg_root.display()),
+                        );
+                        continue;
+                    };
+                    let canon_target = match disk_target.canonicalize() {
+                        Ok(c) => c,
+                        Err(err) => {
+                            package.resource_errors.insert(
+                                (current_mount.to_owned(), raw_path),
+                                format!("missing embedded resource '{normalized}': {err}"),
+                            );
+                            continue;
+                        }
+                    };
+                    if !canon_target.starts_with(&canon_root) {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!(
+                                "resource path '{normalized}' escapes package root via symlink"
+                            ),
+                        );
+                        continue;
+                    }
+                    if !canon_target.is_file() {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!("resource path '{normalized}' is not a regular file"),
+                        );
+                        continue;
+                    }
+                    if let Err(msg) = verify_case_sensitive_path(&canon_root, &normalized) {
+                        package
+                            .resource_errors
+                            .insert((current_mount.to_owned(), raw_path), msg);
+                        continue;
+                    }
+                    if let Some(shared) = loaded_canonical_resources.get(&canon_target) {
+                        package.resources.insert(key, std::sync::Arc::clone(shared));
+                        continue;
+                    }
+                    let bytes = match fs::read(&canon_target) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            package.resource_errors.insert(
+                                (current_mount.to_owned(), raw_path),
+                                format!("failed to read resource '{normalized}': {err}"),
+                            );
+                            continue;
+                        }
+                    };
+                    if bytes.len() > MAX_RESOURCE_FILE_BYTES {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!(
+                                "resource '{normalized}' exceeds single-file limit of {} bytes ({} bytes)",
+                                MAX_RESOURCE_FILE_BYTES,
+                                bytes.len()
+                            ),
+                        );
+                        continue;
+                    }
+                    total_resource_bytes = total_resource_bytes.saturating_add(bytes.len());
+                    if total_resource_bytes > MAX_PACKAGE_RESOURCE_BYTES {
+                        package.resource_errors.insert(
+                            (current_mount.to_owned(), raw_path),
+                            format!(
+                                "package embedded resources exceed total limit of {} bytes",
+                                MAX_PACKAGE_RESOURCE_BYTES
+                            ),
+                        );
+                        continue;
+                    }
+                    let shared: std::sync::Arc<[u8]> = std::sync::Arc::from(bytes);
+                    loaded_canonical_resources.insert(canon_target, std::sync::Arc::clone(&shared));
+                    package.resources.insert(key, shared);
+                }
+            }
+            let imports = scan_use_imports(&src, &lexed.tokens);
+            for parts in imports {
+                let Some(anchor) = parts.first() else {
+                    continue;
+                };
+                if anchor == "std" {
+                    continue;
+                }
+                let anchor = if anchor == "pkg" {
+                    current_mount
+                } else {
+                    anchor
+                };
+                let mount = mounts
+                    .entry(anchor.to_owned())
+                    .or_insert_with(|| MountInfo {
+                        source_root: parent.join(anchor),
+                        package_root: None,
+                        resource_roots: Vec::new(),
+                    });
+                let tail: PathBuf = parts.iter().skip(1).collect();
+                let mut source_available = false;
+                for extension in ["ril", "d.ril"] {
+                    let mut candidate = mount.source_root.join(&tail);
+                    candidate.set_extension(extension);
+                    if candidate.is_file() {
+                        source_available = true;
+                        let mut vpath = Path::new(anchor).join(&tail);
+                        vpath.set_extension(extension);
+                        pending.push((vpath, candidate));
+                    }
+                }
+                if !source_available {
+                    let mut candidate = mount.source_root.join(&tail);
+                    candidate.set_extension("rili");
+                    let mut vpath = Path::new(anchor).join(&tail);
+                    vpath.set_extension("rili");
+                    if candidate.is_file() {
+                        pending.push((vpath, candidate));
+                    } else if let Some(artifact) = bundled.get(&vpath) {
+                        pending.push((vpath, artifact.clone()));
+                    }
+                }
+            }
+        }
+        package.insert(path, data);
+    }
+    Ok(())
+}

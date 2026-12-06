@@ -386,4 +386,32 @@ impl<'src> TokenIndex<'src> {
             .get(span.start..span.end)
             .unwrap_or_default()
     }
+
+    /// Returns the start byte offset of the `where` keyword immediately preceding
+    /// `first_item_start`, if present.
+    pub(super) fn prev_where_keyword_start(&self, first_item_start: usize) -> Option<usize> {
+        let idx = self.last_ending_at_or_before(first_item_start)?;
+        let tok = self.code_tokens.get(idx)?;
+        if tok.kind == Kind::Keyword(Kw::Where) {
+            Some(tok.span.start)
+        } else {
+            None
+        }
+    }
+
+    /// Returns the start byte offset of `_` in a `_ -> expr` guard arm.
+    pub(super) fn wildcard_arm_start(&self, body_start: usize) -> usize {
+        if let Some(arrow_idx) = self.last_ending_at_or_before(body_start)
+            && self
+                .code_tokens
+                .get(arrow_idx)
+                .is_some_and(|t| t.kind == Kind::Arrow)
+            && arrow_idx > 0
+            && let Some(under) = self.code_tokens.get(arrow_idx - 1)
+            && self.raw_slice(under.span) == "_"
+        {
+            return under.span.start;
+        }
+        body_start
+    }
 }

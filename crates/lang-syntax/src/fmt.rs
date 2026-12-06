@@ -413,6 +413,38 @@ mod tests {
     }
 
     #[test]
+    fn format_preserves_comments_in_loop_spec_and_guard_match_where() {
+        let input = concat!(
+            "fn demo(n: 0..) -> int {\n",
+            "    recur 0 as i\n",
+            "    where\n",
+            "        -- loop invariant comment\n",
+            "        (i >= 0) -- trailing invariant comment\n",
+            "        -- loop helper comment\n",
+            "        type NonNeg = 0..\n",
+            "        -- dangling loop where comment\n",
+            "    {\n",
+            "        match {\n",
+            "            -- guard arm comment\n",
+            "            i < n -> recur(i + 1) -- trailing arm comment\n",
+            "            -- fallback arm comment\n",
+            "            _ -> finish(i)\n",
+            "        where\n",
+            "            -- guard helper comment\n",
+            "            fn finish(k: int) -> int {\n",
+            "                k\n",
+            "            }\n",
+            "            -- dangling guard where comment\n",
+            "        }\n",
+            "    }\n",
+            "}\n",
+        );
+        let once = fmt(input);
+        assert_eq!(once, input, "got:\n{once}");
+        assert_eq!(fmt(&once), once);
+    }
+
+    #[test]
     fn unified_diff_reports_hunks() {
         let diff = unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n");
         assert!(diff.contains("--- a/pkg/a.ril"));
