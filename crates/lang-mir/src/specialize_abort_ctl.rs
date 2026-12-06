@@ -53,7 +53,10 @@ fn compute_transitive_ctl_performs(program: &Program) -> Vec<Option<BTreeSet<u64
                 continue;
             };
             match target {
-                Target::Runtime("lrt_perform_ctl") => {
+                Target::Runtime(
+                    "lrt_perform_ctl" | "lrt_perform_ctl0" | "lrt_perform_ctl1"
+                    | "lrt_perform_ctl2",
+                ) => {
                     if let Some(op_reg) = arguments.first()
                         && let Some(&op_id) = int_consts.get(op_reg)
                     {
@@ -318,6 +321,17 @@ fn body_is_specializable(
             continue;
         };
         match target {
+            Target::Runtime("lrt_perform_ctl0" | "lrt_perform_ctl1" | "lrt_perform_ctl2") => {
+                let Some(op_r) = arguments.first() else {
+                    return false;
+                };
+                let Some(op_id) = body_consts.get(op_r) else {
+                    return false;
+                };
+                if handled_ops.contains(op_id) {
+                    return false;
+                }
+            }
             Target::Runtime("lrt_perform_ctl") => {
                 let Some(op_r) = arguments.first() else {
                     return false;

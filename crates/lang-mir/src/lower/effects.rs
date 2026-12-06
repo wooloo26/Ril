@@ -201,22 +201,31 @@ impl<'a> Builder<'_, 'a> {
                 } else {
                     self.expr(handler.value)?
                 };
-                let kind_tag = if tail_k.is_some() {
-                    self.integer("2")
-                } else if abort_k_first {
-                    self.integer("3")
+                if tail_k.is_some() && op_arity <= 2 {
+                    let direct_tag = match op_arity {
+                        0 => "4",
+                        1 => "5",
+                        _ => "6",
+                    };
+                    (self.integer(direct_tag), value)
                 } else {
-                    needs_coro_stack = true;
-                    self.integer("1")
-                };
-                let env = self.runtime("lrt_tuple", Vec::new());
-                self.runtime("lrt_append", vec![env, value]);
-                let adapter_fn = self.global.queue(Work::CtlArmAdapter {
-                    op_arity,
-                    abort_k_first,
-                    omit_k,
-                });
-                (kind_tag, self.box_closure(adapter_fn, 2, env))
+                    let kind_tag = if tail_k.is_some() {
+                        self.integer("2")
+                    } else if abort_k_first {
+                        self.integer("3")
+                    } else {
+                        needs_coro_stack = true;
+                        self.integer("1")
+                    };
+                    let env = self.runtime("lrt_tuple", Vec::new());
+                    self.runtime("lrt_append", vec![env, value]);
+                    let adapter_fn = self.global.queue(Work::CtlArmAdapter {
+                        op_arity,
+                        abort_k_first,
+                        omit_k,
+                    });
+                    (kind_tag, self.box_closure(adapter_fn, 2, env))
+                }
             } else {
                 let value = self.expr(handler.value)?;
                 (self.integer("0"), value)

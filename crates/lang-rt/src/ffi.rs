@@ -1017,6 +1017,15 @@ runtime_functions! {
         crate::ctl::leave_fn_handler(rt);
         Value::UNIT
     }
+    fn lrt_call_fn_handler0(rt, op: u64) -> Value {
+        crate::ctl::call_fn_handler0(rt, op)
+    }
+    fn lrt_call_fn_handler1(rt, op: u64, a0: Value) -> Value {
+        crate::ctl::call_fn_handler1(rt, op, a0)
+    }
+    fn lrt_call_fn_handler2(rt, op: u64, a0: Value, a1: Value) -> Value {
+        crate::ctl::call_fn_handler2(rt, op, a0, a1)
+    }
     fn lrt_with_ctl(rt, entries: Value, body_thunk: Value) -> Value {
         crate::ctl::with_ctl(rt, entries, body_thunk)
     }
@@ -1025,6 +1034,15 @@ runtime_functions! {
     }
     fn lrt_perform_ctl(rt, op: u64, args: Value) -> Value {
         crate::ctl::perform_ctl(rt, op, args)
+    }
+    fn lrt_perform_ctl0(rt, op: u64) -> Value {
+        crate::ctl::perform_ctl0(rt, op)
+    }
+    fn lrt_perform_ctl1(rt, op: u64, a0: Value) -> Value {
+        crate::ctl::perform_ctl1(rt, op, a0)
+    }
+    fn lrt_perform_ctl2(rt, op: u64, a0: Value, a1: Value) -> Value {
+        crate::ctl::perform_ctl2(rt, op, a0, a1)
     }
     fn lrt_resume_ctl(rt, k: Value, arg: Value) -> Value {
         crate::ctl::resume_ctl(rt, k, arg)

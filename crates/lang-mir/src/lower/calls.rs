@@ -110,6 +110,16 @@ impl Builder<'_, '_> {
             let op_id = self.global.effect_op_id(&label);
             let key = self.instruction(Instruction::RawU64(op_id));
             if self.global.typed.hir.is_ctl_operation(id) {
+                if !self.global.typed.hir.is_abort_only_ctl_operation(id) {
+                    match args.as_slice() {
+                        [] => return Ok(self.runtime("lrt_perform_ctl0", vec![key])),
+                        [a0] => return Ok(self.runtime("lrt_perform_ctl1", vec![key, *a0])),
+                        [a0, a1] => {
+                            return Ok(self.runtime("lrt_perform_ctl2", vec![key, *a0, *a1]));
+                        }
+                        _ => {}
+                    }
+                }
                 let packed = if args.is_empty() {
                     self.unit()
                 } else {
@@ -120,6 +130,12 @@ impl Builder<'_, '_> {
                     tuple
                 };
                 return Ok(self.runtime("lrt_perform_ctl", vec![key, packed]));
+            }
+            match args.as_slice() {
+                [] => return Ok(self.runtime("lrt_call_fn_handler0", vec![key])),
+                [a0] => return Ok(self.runtime("lrt_call_fn_handler1", vec![key, *a0])),
+                [a0, a1] => return Ok(self.runtime("lrt_call_fn_handler2", vec![key, *a0, *a1])),
+                _ => {}
             }
             let handler = self.runtime("lrt_handler_enter_fn", vec![key]);
             self.scopes.push(super::ScopeAction::LeaveFnHandler);
