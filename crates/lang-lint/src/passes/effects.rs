@@ -24,7 +24,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id).to_owned();
+        let src = ctx.source_text(file_id);
 
         let mut ctl_handlers: HashMap<DefinitionId, Vec<ExprId>> = HashMap::new();
         if ctx.may_fire(&registry::UNNECESSARY_CTL_OP) {
@@ -39,7 +39,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 typed,
                 file_id,
                 &ast,
-                &src,
+                src,
                 stmt_id,
                 false,
                 false,
@@ -249,9 +249,9 @@ fn walk_expr_for_nested_decls(
                             ctl_handlers,
                         );
                     }
-                    StmtKind::Binding {
-                        value, fallback, ..
-                    } => {
+                    StmtKind::Binding(binding) => {
+                        let value = &binding.value;
+                        let fallback = &binding.fallback;
                         if let Some(v) = value {
                             walk_expr_for_nested_decls(
                                 ctx,
@@ -714,14 +714,12 @@ fn count_computation_nodes(ast: &Ast, expr_id: ExprId, has_recur: &mut bool, bra
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {
                         count_computation_nodes(ast, *e, has_recur, branches);
                     }
-                    StmtKind::Binding {
-                        value, fallback, ..
-                    } => {
-                        if let Some(v) = value {
-                            count_computation_nodes(ast, *v, has_recur, branches);
+                    StmtKind::Binding(binding) => {
+                        if let Some(v) = binding.value {
+                            count_computation_nodes(ast, v, has_recur, branches);
                         }
-                        if let Some(f) = fallback {
-                            count_computation_nodes(ast, *f, has_recur, branches);
+                        if let Some(f) = binding.fallback {
+                            count_computation_nodes(ast, f, has_recur, branches);
                         }
                     }
                     StmtKind::With(h) => count_computation_nodes(ast, h.value, has_recur, branches),
@@ -772,14 +770,12 @@ fn collect_ctl_handlers_stmt(
             collect_ctl_handlers_expr(typed, ast, h.value, out);
         }
         StmtKind::WithExpr { expr, .. } => collect_ctl_handlers_expr(typed, ast, *expr, out),
-        StmtKind::Binding {
-            value, fallback, ..
-        } => {
-            if let Some(v) = value {
-                collect_ctl_handlers_expr(typed, ast, *v, out);
+        StmtKind::Binding(binding) => {
+            if let Some(v) = binding.value {
+                collect_ctl_handlers_expr(typed, ast, v, out);
             }
-            if let Some(f) = fallback {
-                collect_ctl_handlers_expr(typed, ast, *f, out);
+            if let Some(f) = binding.fallback {
+                collect_ctl_handlers_expr(typed, ast, f, out);
             }
         }
         StmtKind::Defer(e) | StmtKind::Expr(e) => collect_ctl_handlers_expr(typed, ast, *e, out),
@@ -1007,14 +1003,9 @@ fn expr_is_strictly_tail_resumptive(
                 let stmt = ast.stmt(stmt_id);
                 if matches!(
                     stmt.value.kind,
-                    StmtKind::Defer(_)
-                        | StmtKind::With(_)
-                        | StmtKind::WithExpr { .. }
-                        | StmtKind::Binding {
-                            fallback: Some(_),
-                            ..
-                        }
-                ) {
+                    StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::WithExpr { .. }
+                ) || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.fallback.is_some())
+                {
                     return false;
                 }
                 if !span_free_of(typed, stmt.span, k_id) {

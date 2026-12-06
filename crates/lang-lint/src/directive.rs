@@ -130,7 +130,7 @@ impl FileDirectives {
                 out.issues.push(DirectiveIssue {
                     rule: &registry::MALFORMED_LINT_DIRECTIVE,
                     span: triv.span,
-                    message: "expected `allow(...)` or `expect(...)` after `ril:`".to_owned(),
+                    message: "expected `allow(...)` or `expect(...)` after `lint:`".to_owned(),
                     help: Some("example: `-- lint: allow(unused_binding) -- reason`".to_owned()),
                 });
                 continue;

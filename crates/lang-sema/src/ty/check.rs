@@ -2715,8 +2715,9 @@ impl Checker<'_> {
                             queue.push_back((target_stmt.span, origin_span));
                         }
                     }
-                    StmtKind::Binding { is_meta: true, .. }
-                        if target_def.visibility != syntax::Visibility::Public
+                    StmtKind::Binding(binding)
+                        if binding.is_meta
+                            && target_def.visibility != syntax::Visibility::Public
                             && visited.insert(target_id) =>
                     {
                         queue.push_back((target_stmt.span, origin_span));

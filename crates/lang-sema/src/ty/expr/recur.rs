@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::{diag::Code, span::Span};
-use lang_syntax::syntax::{self, Condition, Expr, ExprId, Mode, StmtKind};
+use lang_syntax::syntax::{self, Expr, ExprId, Mode, StmtKind};
 
 use crate::ty::{
     Ty,
@@ -1183,164 +1183,84 @@ impl Checker<'_> {
         file: lang_source::span::FileId,
         expr: ExprId,
     ) -> Vec<DefinitionId> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        self.walk_popped_containers(file, expr, &mut seen, &mut out);
-        out
-    }
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
 
-    fn walk_popped_containers(
-        &self,
-        file: lang_source::span::FileId,
-        expr: ExprId,
-        seen: &mut HashSet<DefinitionId>,
-        out: &mut Vec<DefinitionId>,
-    ) {
-        let ast = self.ast(file);
-        let record_call = |callee: ExprId,
-                           first_arg: Option<ExprId>,
-                           seen: &mut HashSet<DefinitionId>,
-                           out: &mut Vec<DefinitionId>| {
-            if let Expr::Path(p) = &ast.expr(callee).value
-                && let Some(def_id) = self.resolve(p.span)
-                && matches!(
-                    self.hir.intrinsic(def_id),
-                    Some(
-                        Intrinsic::ArrayPop
-                            | Intrinsic::ArrayRemove
-                            | Intrinsic::MapPopEntry
-                            | Intrinsic::MapRemove,
+        struct PoppedCollector<'a> {
+            checker: &'a Checker<'a>,
+            seen: HashSet<DefinitionId>,
+            out: Vec<DefinitionId>,
+        }
+
+        impl PoppedCollector<'_> {
+            fn record_call(
+                &mut self,
+                ast: &syntax::Ast,
+                callee: ExprId,
+                first_arg: Option<ExprId>,
+            ) {
+                if let Expr::Path(p) = &ast.expr(callee).value
+                    && let Some(def_id) = self.checker.resolve(p.span)
+                    && matches!(
+                        self.checker.hir.intrinsic(def_id),
+                        Some(
+                            Intrinsic::ArrayPop
+                                | Intrinsic::ArrayRemove
+                                | Intrinsic::MapPopEntry
+                                | Intrinsic::MapRemove,
+                        )
                     )
-                )
-                && let Some(arg0) = first_arg
-                && let Expr::Path(ap) = &ast.expr(arg0).value
-                && let Some(root) = self.resolve(ap.span)
-                && seen.insert(root)
-            {
-                out.push(root);
-            }
-        };
-        match &ast.expr(expr).value {
-            Expr::Call { callee, args } => {
-                record_call(*callee, args.first().map(|a| a.value), seen, out);
-                self.walk_popped_containers(file, *callee, seen, out);
-                for arg in args {
-                    self.walk_popped_containers(file, arg.value, seen, out);
+                    && let Some(arg0) = first_arg
+                    && let Expr::Path(ap) = &ast.expr(arg0).value
+                    && let Some(root) = self.checker.resolve(ap.span)
+                    && self.seen.insert(root)
+                {
+                    self.out.push(root);
                 }
             }
-            Expr::Pipeline { value, target, .. } => {
-                self.walk_popped_containers(file, *value, seen, out);
-                match &ast.expr(*target).value {
-                    Expr::Call { callee, args } => {
-                        record_call(*callee, Some(*value), seen, out);
-                        for arg in args {
-                            self.walk_popped_containers(file, arg.value, seen, out);
-                        }
-                    }
-                    _ => {
-                        record_call(*target, Some(*value), seen, out);
-                    }
-                }
-            }
-            Expr::Block { statements, .. } | Expr::With { statements, .. } => {
-                for &stmt_id in statements {
-                    match &ast.stmt(stmt_id).value.kind {
-                        StmtKind::Binding {
-                            value, fallback, ..
-                        } => {
-                            if let Some(v) = value {
-                                self.walk_popped_containers(file, *v, seen, out);
-                            }
-                            if let Some(f) = fallback {
-                                self.walk_popped_containers(file, *f, seen, out);
-                            }
-                        }
-                        StmtKind::Expr(e) | StmtKind::Defer(e) => {
-                            self.walk_popped_containers(file, *e, seen, out);
-                        }
-                        StmtKind::WithExpr { desugared, .. } => {
-                            self.walk_popped_containers(file, *desugared, seen, out);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                self.walk_popped_cond(file, condition, seen, out);
-                self.walk_popped_containers(file, *yes, seen, out);
-                if let Some(n) = no {
-                    self.walk_popped_containers(file, *n, seen, out);
-                }
-            }
-            Expr::Match { value, arms, .. } => {
-                self.walk_popped_containers(file, *value, seen, out);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.walk_popped_cond(file, g, seen, out);
-                    }
-                    self.walk_popped_containers(file, arm.body, seen, out);
-                }
-            }
-            Expr::GuardMatch { arms, .. } => {
-                for arm in arms {
-                    match arm {
-                        syntax::GuardArm::Wildcard(b) => {
-                            self.walk_popped_containers(file, *b, seen, out);
-                        }
-                        syntax::GuardArm::Cond { condition, body } => {
-                            self.walk_popped_cond(file, condition, seen, out);
-                            self.walk_popped_containers(file, *body, seen, out);
-                        }
-                    }
-                }
-            }
-            Expr::Unary { value, .. } | Expr::Cast { value, .. } | Expr::Raw(value) => {
-                self.walk_popped_containers(file, *value, seen, out);
-            }
-            Expr::Binary { left, right, .. } => {
-                self.walk_popped_containers(file, *left, seen, out);
-                self.walk_popped_containers(file, *right, seen, out);
-            }
-            Expr::Transfer { value: Some(v), .. } => {
-                self.walk_popped_containers(file, *v, seen, out);
-            }
-            Expr::RecurLoop {
-                inits, body, exit, ..
-            } => {
-                for init in inits {
-                    self.walk_popped_containers(file, init.value, seen, out);
-                }
-                self.walk_popped_containers(file, *body, seen, out);
-                if let Some(ex) = exit {
-                    self.walk_popped_containers(file, *ex, seen, out);
-                }
-            }
-            Expr::RecurJump { args } => {
-                for a in args {
-                    self.walk_popped_containers(file, a.value, seen, out);
-                }
-            }
-            _ => {}
         }
-    }
 
-    fn walk_popped_cond(
-        &self,
-        file: lang_source::span::FileId,
-        condition: &Condition,
-        seen: &mut HashSet<DefinitionId>,
-        out: &mut Vec<DefinitionId>,
-    ) {
-        for item in &condition.items {
-            match item {
-                syntax::ConditionItem::Expr(e) | syntax::ConditionItem::Let { value: e, .. } => {
-                    self.walk_popped_containers(file, *e, seen, out);
+        impl<'ast> AstVisitor<'ast> for PoppedCollector<'_> {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
+
+            fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
+                match &ast.expr(id).value {
+                    Expr::Call { callee, args } => {
+                        self.record_call(ast, *callee, args.first().map(|a| a.value));
+                        walk_expr(self, ast, id);
+                    }
+                    Expr::Pipeline { value, target, .. } => {
+                        self.visit_expr(ast, *value);
+                        match &ast.expr(*target).value {
+                            Expr::Call { callee, args } => {
+                                self.record_call(ast, *callee, Some(*value));
+                                self.visit_expr(ast, *callee);
+                                for arg in args {
+                                    self.visit_expr(ast, arg.value);
+                                }
+                            }
+                            _ => {
+                                self.record_call(ast, *target, Some(*value));
+                                self.visit_expr(ast, *target);
+                            }
+                        }
+                    }
+                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    _ => walk_expr(self, ast, id),
                 }
             }
         }
+
+        let mut collector = PoppedCollector {
+            checker: self,
+            seen: HashSet::new(),
+            out: Vec::new(),
+        };
+        collector.visit_expr(self.ast(file), expr);
+        collector.out
     }
 
     fn recur_slot_only_nonneg_steps(
@@ -1407,146 +1327,47 @@ impl Checker<'_> {
         expr: ExprId,
         out: &mut Vec<&'a [syntax::RecurArg]>,
     ) {
-        let ast = self.ast(file);
-        match &ast.expr(expr).value {
-            Expr::RecurLoop { .. } | Expr::Closure { .. } => {}
-            Expr::RecurJump { args } => out.push(args.as_slice()),
-            Expr::Block { statements, .. } => {
-                for &s in statements {
-                    self.collect_direct_recur_jumps_stmt(file, s, out);
-                }
-            }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                for h in handlers {
-                    self.collect_direct_recur_jumps(file, h.value, out);
-                }
-                for &s in statements {
-                    self.collect_direct_recur_jumps_stmt(file, s, out);
-                }
-            }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                for item in &condition.items {
-                    match item {
-                        syntax::ConditionItem::Expr(e)
-                        | syntax::ConditionItem::Let { value: e, .. } => {
-                            self.collect_direct_recur_jumps(file, *e, out);
-                        }
-                    }
-                }
-                self.collect_direct_recur_jumps(file, *yes, out);
-                if let Some(n) = no {
-                    self.collect_direct_recur_jumps(file, *n, out);
-                }
-            }
-            Expr::Match { value, arms, .. } => {
-                self.collect_direct_recur_jumps(file, *value, out);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        for item in &g.items {
-                            match item {
-                                syntax::ConditionItem::Expr(e)
-                                | syntax::ConditionItem::Let { value: e, .. } => {
-                                    self.collect_direct_recur_jumps(file, *e, out);
-                                }
-                            }
-                        }
-                    }
-                    self.collect_direct_recur_jumps(file, arm.body, out);
-                }
-            }
-            Expr::GuardMatch { arms, .. } => {
-                for arm in arms {
-                    match arm {
-                        syntax::GuardArm::Wildcard(b) => {
-                            self.collect_direct_recur_jumps(file, *b, out);
-                        }
-                        syntax::GuardArm::Cond { condition, body } => {
-                            for item in &condition.items {
-                                match item {
-                                    syntax::ConditionItem::Expr(e)
-                                    | syntax::ConditionItem::Let { value: e, .. } => {
-                                        self.collect_direct_recur_jumps(file, *e, out);
-                                    }
-                                }
-                            }
-                            self.collect_direct_recur_jumps(file, *body, out);
-                        }
-                    }
-                }
-            }
-            Expr::Binary { left, right, .. } => {
-                self.collect_direct_recur_jumps(file, *left, out);
-                self.collect_direct_recur_jumps(file, *right, out);
-            }
-            Expr::Unary { value, .. }
-            | Expr::Cast { value, .. }
-            | Expr::Member { base: value, .. } => {
-                self.collect_direct_recur_jumps(file, *value, out);
-            }
-            Expr::Meta(v) => {
-                self.collect_direct_recur_jumps(file, *v, out);
-            }
-            Expr::Index { base, index, .. } => {
-                self.collect_direct_recur_jumps(file, *base, out);
-                self.collect_direct_recur_jumps(file, *index, out);
-            }
-            Expr::Call { callee, args } => {
-                self.collect_direct_recur_jumps(file, *callee, out);
-                for a in args {
-                    self.collect_direct_recur_jumps(file, a.value, out);
-                }
-            }
-            Expr::Wrap { args, .. } => {
-                for a in args {
-                    self.collect_direct_recur_jumps(file, a.value, out);
-                }
-            }
-            Expr::Pipeline { value, target, .. } => {
-                self.collect_direct_recur_jumps(file, *value, out);
-                self.collect_direct_recur_jumps(file, *target, out);
-            }
-            Expr::Tuple(xs) | Expr::Array(xs) => {
-                for &x in xs {
-                    self.collect_direct_recur_jumps(file, x, out);
-                }
-            }
-            Expr::Transfer { value: Some(v), .. } => {
-                self.collect_direct_recur_jumps(file, *v, out);
-            }
-            _ => {}
-        }
-    }
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
 
-    fn collect_direct_recur_jumps_stmt<'a>(
-        &'a self,
-        file: lang_source::span::FileId,
-        stmt_id: syntax::StmtId,
-        out: &mut Vec<&'a [syntax::RecurArg]>,
-    ) {
-        match &self.ast(file).stmt(stmt_id).value.kind {
-            syntax::StmtKind::Binding {
-                value, fallback, ..
-            } => {
-                if let Some(v) = value {
-                    self.collect_direct_recur_jumps(file, *v, out);
-                }
-                if let Some(e) = fallback {
-                    self.collect_direct_recur_jumps(file, *e, out);
-                }
-            }
-            syntax::StmtKind::Expr(value) => {
-                self.collect_direct_recur_jumps(file, *value, out);
-            }
-            syntax::StmtKind::WithExpr { desugared, .. } => {
-                self.collect_direct_recur_jumps(file, *desugared, out);
-            }
-            _ => {}
+        struct DirectRecurCollector<'a, 'b> {
+            out: &'b mut Vec<&'a [syntax::RecurArg]>,
         }
+
+        impl<'ast> AstVisitor<'ast> for DirectRecurCollector<'ast, '_> {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
+            fn visit_pattern(&mut self, _ast: &'ast syntax::Ast, _id: syntax::PatternId) {}
+
+            fn visit_stmt(&mut self, ast: &'ast syntax::Ast, id: syntax::StmtId) {
+                match &ast.stmt(id).value.kind {
+                    StmtKind::Function(_) | StmtKind::Defer(_) => {}
+                    _ => lang_syntax::visit::walk_stmt(self, ast, id),
+                }
+            }
+
+            fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: ExprId) {
+                match &ast.expr(id).value {
+                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    Expr::RecurLoop { inits, exit, .. } => {
+                        for init in inits {
+                            self.visit_expr(ast, init.value);
+                        }
+                        if let Some(exit) = exit {
+                            self.visit_expr(ast, *exit);
+                        }
+                    }
+                    Expr::RecurJump { args } => {
+                        self.out.push(args.as_slice());
+                    }
+                    _ => walk_expr(self, ast, id),
+                }
+            }
+        }
+
+        let mut collector = DirectRecurCollector { out };
+        collector.visit_expr(self.ast(file), expr);
     }
 }

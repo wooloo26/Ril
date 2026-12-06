@@ -11,7 +11,9 @@ use num_traits::ToPrimitive;
 use crate::ty::{
     GenericValue, ProofAstArg, Ty, Value,
     check::{Checker, Env, Phase},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofAtom, ProofPlace, ProofPred},
+    dbm::{
+        Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred,
+    },
     forms::partition_type_fn_params,
 };
 
@@ -1933,9 +1935,10 @@ impl Checker<'_> {
                         self.lower_expr_to_pred(env, dbm, projected)
                     }
                     ProofArgVal::TupleExprs(items) => {
-                        let (first_seg, rest) = pp.path.split_first()?;
-                        let idx: usize = first_seg.parse().ok()?;
-                        let item = *items.get(idx)?;
+                        let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                            return None;
+                        };
+                        let item = *items.get(*idx)?;
                         if rest.is_empty() {
                             return self.lower_expr_to_pred(env, dbm, item);
                         }
@@ -2416,9 +2419,10 @@ impl Checker<'_> {
                         self.key_expr_to_atom(env, dbm, projected)
                     }
                     ProofArgVal::TupleExprs(items) => {
-                        let (first_seg, rest) = pp.path.split_first()?;
-                        let idx: usize = first_seg.parse().ok()?;
-                        let item = *items.get(idx)?;
+                        let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                            return None;
+                        };
+                        let item = *items.get(*idx)?;
                         if let Some(p) = self.project_expr_to_place(env, item, rest) {
                             return Some(Atom::Val(p));
                         }
@@ -2505,9 +2509,10 @@ impl Checker<'_> {
                 Some(t)
             }
             ProofArgVal::TupleExprs(items) => {
-                let (first_seg, rest) = pp.path.split_first()?;
-                let idx: usize = first_seg.parse().ok()?;
-                let item = *items.get(idx)?;
+                let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                    return None;
+                };
+                let item = *items.get(*idx)?;
                 if let Some(p) = self.project_expr_to_place(env, item, rest) {
                     dbm.ensure_atom(Atom::Val(p.clone()));
                     return Some(Atom::Val(p));
@@ -2607,9 +2612,10 @@ impl Checker<'_> {
                 Some(t)
             }
             ProofArgVal::TupleExprs(items) => {
-                let (first_seg, rest) = pp.path.split_first()?;
-                let idx: usize = first_seg.parse().ok()?;
-                let item = *items.get(idx)?;
+                let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                    return None;
+                };
+                let item = *items.get(*idx)?;
                 if let Some(p) = self.project_expr_to_place(env, item, rest) {
                     dbm.ensure_atom(Atom::Len(p.clone()));
                     return Some(Atom::Len(p));
@@ -2633,7 +2639,7 @@ impl Checker<'_> {
         &self,
         env: &Env,
         expr: ExprId,
-        path: &[String],
+        path: &[PathStep],
     ) -> Option<Place> {
         if let Some(mut base) = self.resolve_place(env, expr) {
             base.path.extend(path.iter().cloned());
@@ -2643,7 +2649,10 @@ impl Checker<'_> {
         let ast = self.ast(env.file);
         match &ast.expr(expr).value {
             Expr::Record { fields, .. } => {
-                let field = fields.iter().find(|f| f.name.value == *first_seg)?;
+                let PathStep::Field(name) = first_seg else {
+                    return None;
+                };
+                let field = fields.iter().find(|f| f.name.value == *name)?;
                 if let Some(val) = field.value {
                     self.project_expr_to_place(env, val, rest_path)
                 } else {
@@ -2657,7 +2666,7 @@ impl Checker<'_> {
                 let [only] = args.as_slice() else {
                     return None;
                 };
-                let rest = if first_seg == "#inner" {
+                let rest = if *first_seg == PathStep::Inner {
                     rest_path
                 } else {
                     path
@@ -2665,8 +2674,10 @@ impl Checker<'_> {
                 self.project_expr_to_place(env, only.value, rest)
             }
             Expr::Tuple(items) => {
-                let idx: usize = first_seg.parse().ok()?;
-                self.project_expr_to_place(env, *items.get(idx)?, rest_path)
+                let PathStep::Tuple(idx) = first_seg else {
+                    return None;
+                };
+                self.project_expr_to_place(env, *items.get(*idx)?, rest_path)
             }
             Expr::Block { statements, .. } => {
                 if let Some(&last) = statements.last()
@@ -2688,7 +2699,7 @@ impl Checker<'_> {
         &self,
         env: &Env,
         mut expr: ExprId,
-        path: &[String],
+        path: &[PathStep],
     ) -> Option<ExprId> {
         let ast = self.ast(env.file);
         for seg in path {
@@ -2709,7 +2720,7 @@ impl Checker<'_> {
                     _ => break,
                 }
             }
-            if seg == "#inner" {
+            if *seg == PathStep::Inner {
                 match &ast.expr(expr).value {
                     Expr::Wrap { args, .. } => {
                         let [only] = args.as_slice() else {
@@ -2736,12 +2747,17 @@ impl Checker<'_> {
                     return None;
                 }
                 Expr::Record { fields, .. } => {
-                    let field = fields.iter().find(|f| f.name.value == *seg)?;
+                    let PathStep::Field(name) = seg else {
+                        return None;
+                    };
+                    let field = fields.iter().find(|f| f.name.value == *name)?;
                     expr = field.value?;
                 }
                 Expr::Tuple(items) => {
-                    let idx: usize = seg.parse().ok()?;
-                    expr = *items.get(idx)?;
+                    let PathStep::Tuple(idx) = seg else {
+                        return None;
+                    };
+                    expr = *items.get(*idx)?;
                 }
                 _ => return None,
             }
@@ -2853,7 +2869,8 @@ impl Checker<'_> {
                     formal_to_caller,
                 )?;
                 let seg = match member {
-                    Member::Name(n) | Member::Index(n) => n.value.clone(),
+                    Member::Name(n) => PathStep::Field(n.value.clone()),
+                    Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
                     Member::Computed(_) => return None,
                 };
                 match base_val {
@@ -2984,7 +3001,8 @@ impl Checker<'_> {
                     formal_to_local,
                 )?;
                 let seg = match member {
-                    Member::Name(n) | Member::Index(n) => n.value.clone(),
+                    Member::Name(n) => PathStep::Field(n.value.clone()),
+                    Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
                     Member::Computed(_) => return None,
                 };
                 match base_val {
@@ -3406,7 +3424,8 @@ impl Checker<'_> {
                     formal_to_caller,
                 )?;
                 let seg = match member {
-                    Member::Name(n) | Member::Index(n) => n.value.clone(),
+                    Member::Name(n) => PathStep::Field(n.value.clone()),
+                    Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
                     Member::Computed(_) => return None,
                 };
                 match base_ref {

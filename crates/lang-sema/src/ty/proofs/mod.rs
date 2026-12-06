@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use super::{
     ProofAstArg,
     dbm::{
-        Atom, Dbm, FloatConstraint, KeyConst, Place, ProofAtom, ProofPlace, ProofPred, preds_entail,
+        Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred,
+        preds_entail,
     },
 };
 
@@ -196,8 +197,8 @@ pub(super) struct LowerError {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(super) enum ReturnAtom {
     /// Refers to the call's return value (or its `Some`/`Ok` payload when `is_payload` is true).
-    SubjectVal(Vec<String>),
-    SubjectLen(Vec<String>),
+    SubjectVal(Vec<PathStep>),
+    SubjectLen(Vec<PathStep>),
     /// Refers to an already-resolved caller DBM atom (e.g., `xs` in `SameLen(xs)`).
     Caller(Atom),
 }

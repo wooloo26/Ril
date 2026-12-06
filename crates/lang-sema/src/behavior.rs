@@ -917,12 +917,10 @@ impl<'a> Collector<'a> {
                 StmtKind::Sub { items, .. } => {
                     self.walk_items(ctx.file, items, ctx.user_file, None, all_fns);
                 }
-                StmtKind::Binding {
-                    pattern,
-                    value,
-                    fallback,
-                    ..
-                } => {
+                StmtKind::Binding(binding) => {
+                    let pattern = &binding.pattern;
+                    let value = &binding.value;
+                    let fallback = &binding.fallback;
                     if let Some(expr) = value {
                         self.walk_expr(ctx, *expr, all_fns);
                         if let Pattern::Binding(_, name) =

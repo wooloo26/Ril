@@ -47,7 +47,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id).to_owned();
+        let src = ctx.source_text(file_id);
         let is_executable = file.kind == lang_syntax::parser::FileKind::Executable;
 
         check_imports_in_block(
@@ -55,7 +55,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             hir,
             file_id,
             &ast,
-            &src,
+            src,
             &ast.items,
             &referenced_defs,
             &referenced_scopes,
@@ -69,7 +69,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 hir,
                 file_id,
                 &ast,
-                &src,
+                src,
                 stmt_id,
                 is_executable,
                 false,
@@ -523,13 +523,14 @@ fn walk_stmt(
                 );
             }
         }
-        StmtKind::Binding {
-            storage,
-            pattern,
-            value,
-            fallback,
-            ..
-        } => {
+        StmtKind::Binding(binding) => {
+            let lang_syntax::syntax::Binding {
+                storage,
+                pattern,
+                value,
+                fallback,
+                ..
+            } = binding.as_ref();
             if let Some(v) = value {
                 walk_expr(ctx, hir, file_id, ast, src, *v, referenced_defs, outer_live);
             }

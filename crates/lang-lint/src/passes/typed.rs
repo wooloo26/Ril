@@ -54,7 +54,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id).to_owned();
+        let src = ctx.source_text(file_id);
         let file_path = file.path.to_string_lossy().replace('\\', "/");
         if ctx.may_fire(&registry::UNREACHABLE_MATCH_ARM) {
             for &arm_span in &typed.unreachable_match_arms {
@@ -77,9 +77,9 @@ pub fn run(ctx: &mut LintContext<'_>) {
             suppress_checked_index_span: None,
         };
         for &stmt_id in &ast.items {
-            walk_stmt(ctx, typed, file_id, &ast, &src, stmt_id, root_flags);
+            walk_stmt(ctx, typed, file_id, &ast, src, stmt_id, root_flags);
         }
-        check_prefer_type_pipelines(ctx, typed, file_id, &ast, &src);
+        check_prefer_type_pipelines(ctx, typed, file_id, &ast, src);
     }
 }
 
@@ -159,14 +159,15 @@ fn walk_stmt(
                 walk_stmt(ctx, typed, file_id, ast, src, item, sub_flags);
             }
         }
-        StmtKind::Binding {
-            pattern,
-            ty,
-            guards,
-            value: Some(val_id),
-            fallback,
-            ..
-        } => {
+        StmtKind::Binding(binding) if let Some(val_id) = binding.value => {
+            let lang_syntax::syntax::Binding {
+                pattern,
+                ty,
+                guards,
+                fallback,
+                ..
+            } = binding.as_ref();
+            let val_id = &val_id;
             check_redundant_binding_proof_base_type(
                 ctx, typed, file_id, ast, src, *pattern, *ty, guards,
             );
@@ -2056,13 +2057,15 @@ fn contains_control_transfer(ast: &Ast, id: ExprId) -> bool {
             |p| matches!(p, StringPart::Interpolation(e) if contains_control_transfer(ast, *e)),
         ),
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
-            statements.iter().any(|&s| match ast.stmt(s).value.kind {
-                StmtKind::Expr(e) | StmtKind::Defer(e) => contains_control_transfer(ast, e),
-                StmtKind::Binding {
-                    value, fallback, ..
-                } => {
-                    value.is_some_and(|e| contains_control_transfer(ast, e))
-                        || fallback.is_some_and(|e| contains_control_transfer(ast, e))
+            statements.iter().any(|&s| match &ast.stmt(s).value.kind {
+                StmtKind::Expr(e) | StmtKind::Defer(e) => contains_control_transfer(ast, *e),
+                StmtKind::Binding(binding) => {
+                    binding
+                        .value
+                        .is_some_and(|e| contains_control_transfer(ast, e))
+                        || binding
+                            .fallback
+                            .is_some_and(|e| contains_control_transfer(ast, e))
                 }
                 _ => false,
             })
@@ -3024,10 +3027,8 @@ fn check_recur_lints(
     ) {
         match &ast.stmt(id).value.kind {
             StmtKind::Expr(e) => collect_jumps(typed, ast, *e, out),
-            StmtKind::Binding {
-                fallback: Some(fb), ..
-            } => {
-                collect_jumps(typed, ast, *fb, out);
+            StmtKind::Binding(binding) if let Some(fb) = binding.fallback => {
+                collect_jumps(typed, ast, fb, out);
             }
             _ => {}
         }
@@ -4100,14 +4101,12 @@ fn collect_direct_recur_jumps(ast: &Ast, expr_id: ExprId, out: &mut Vec<ExprId>)
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {
                         collect_direct_recur_jumps(ast, *e, out);
                     }
-                    StmtKind::Binding {
-                        value, fallback, ..
-                    } => {
-                        if let Some(v) = value {
-                            collect_direct_recur_jumps(ast, *v, out);
+                    StmtKind::Binding(binding) => {
+                        if let Some(v) = binding.value {
+                            collect_direct_recur_jumps(ast, v, out);
                         }
-                        if let Some(f) = fallback {
-                            collect_direct_recur_jumps(ast, *f, out);
+                        if let Some(f) = binding.fallback {
+                            collect_direct_recur_jumps(ast, f, out);
                         }
                     }
                     _ => {}
@@ -4156,11 +4155,13 @@ fn contains_nested_control_flow(ast: &Ast, expr_id: ExprId) -> bool {
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             statements.iter().any(|&s| match &ast.stmt(s).value.kind {
                 StmtKind::Expr(e) | StmtKind::Defer(e) => contains_nested_control_flow(ast, *e),
-                StmtKind::Binding {
-                    value, fallback, ..
-                } => {
-                    value.is_some_and(|v| contains_nested_control_flow(ast, v))
-                        || fallback.is_some_and(|f| contains_nested_control_flow(ast, f))
+                StmtKind::Binding(binding) => {
+                    binding
+                        .value
+                        .is_some_and(|v| contains_nested_control_flow(ast, v))
+                        || binding
+                            .fallback
+                            .is_some_and(|f| contains_nested_control_flow(ast, f))
                 }
                 _ => false,
             })
@@ -4175,8 +4176,8 @@ fn collect_stmts_binding_names(
     out: &mut std::collections::HashSet<String>,
 ) {
     for &s in stmts {
-        if let StmtKind::Binding { pattern, .. } = &ast.stmt(s).value.kind {
-            collect_pattern_binding_names(ast, *pattern, out);
+        if let StmtKind::Binding(binding) = &ast.stmt(s).value.kind {
+            collect_pattern_binding_names(ast, binding.pattern, out);
         }
     }
 }
@@ -4184,7 +4185,7 @@ fn collect_stmts_binding_names(
 fn block_has_scoped_effects_or_mut(ast: &Ast, stmts: &[StmtId]) -> bool {
     stmts.iter().any(|&s| match &ast.stmt(s).value.kind {
         StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::WithExpr { .. } => true,
-        StmtKind::Binding { storage, .. } => storage.mode != Mode::Plain,
+        StmtKind::Binding(binding) => binding.storage.mode != Mode::Plain,
         _ => false,
     })
 }

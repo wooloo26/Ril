@@ -21,10 +21,8 @@ impl Checker<'_> {
         let stmt = def.stmt?;
         let ast = self.ast(def.name.span.file);
         match &ast.stmt(stmt).value.kind {
-            StmtKind::Binding {
-                value: Some(expr), ..
-            } => {
-                let span = ast.expr(*expr).span;
+            StmtKind::Binding(binding) if let Some(expr) = binding.value => {
+                let span = ast.expr(expr).span;
                 return self.static_values.get(&span);
             }
             StmtKind::Resource(decl) => {

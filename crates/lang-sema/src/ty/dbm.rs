@@ -14,11 +14,45 @@ const MAX_CLAUSES: usize = 24;
 const MAX_CLAUSE_WIDTH: usize = 4;
 const MAX_FLOAT_RELS: usize = 128;
 
+/// A typed projection step inside a statically tracked [`Place`] or [`ProofPlace`].
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+pub enum PathStep {
+    Field(String),
+    Tuple(usize),
+    Index(i128),
+    Key(String),
+    Inner,
+    TupleCall,
+}
+
+impl PathStep {
+    pub fn append_display(&self, out: &mut String) {
+        use std::fmt::Write;
+        match self {
+            Self::Field(name) => {
+                out.push('.');
+                out.push_str(name);
+            }
+            Self::Tuple(idx) => {
+                let _ = write!(out, ".{idx}");
+            }
+            Self::Index(idx) => {
+                let _ = write!(out, "[{idx}]");
+            }
+            Self::Key(key) => {
+                let _ = write!(out, "[{key:?}]");
+            }
+            Self::Inner => out.push_str("::_"),
+            Self::TupleCall => {}
+        }
+    }
+}
+
 /// A statically tracked variable or nested field/tuple/inner path.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct Place {
     pub root: DefinitionId,
-    pub path: Vec<String>,
+    pub path: Vec<PathStep>,
 }
 
 impl Place {
@@ -32,6 +66,14 @@ impl Place {
     pub(super) fn extends(&self, prefix: &Place) -> bool {
         self.root == prefix.root && self.path.starts_with(&prefix.path)
     }
+
+    pub(super) fn format_with(&self, root_name: &str) -> String {
+        let mut out = root_name.to_owned();
+        for step in &self.path {
+            step.append_display(&mut out);
+        }
+        out
+    }
 }
 
 /// Positional parameter path used in lowered Type-Function predicates and `.rili` interfaces.
@@ -40,7 +82,7 @@ impl Place {
 pub(crate) struct ProofPlace {
     pub(crate) param_idx: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) path: Vec<String>,
+    pub(crate) path: Vec<PathStep>,
     /// True when referring to call-entry state via `pre(place)` in a postcondition.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) is_entry: bool,
@@ -942,7 +984,7 @@ impl Dbm {
                 | Atom::PopPreLen(_)
         );
         let inner_len_parent = match &atom {
-            Atom::Len(p) if p.path.last().is_some_and(|s| s == "#inner") => {
+            Atom::Len(p) if matches!(p.path.last(), Some(PathStep::Inner)) => {
                 let mut parent = p.clone();
                 parent.path.pop();
                 Some(Atom::Len(parent))
@@ -2099,11 +2141,9 @@ impl Dbm {
         if a == b {
             return true;
         }
-        fn strip_inner(p: &Place) -> (DefinitionId, &[String]) {
+        fn strip_inner(p: &Place) -> (DefinitionId, &[PathStep]) {
             let mut path = p.path.as_slice();
-            while let Some((last, rest)) = path.split_last()
-                && last == "#inner"
-            {
+            while let Some((PathStep::Inner, rest)) = path.split_last() {
                 path = rest;
             }
             (p.root, path)

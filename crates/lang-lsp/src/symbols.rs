@@ -118,15 +118,13 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                     "children": children
                 }));
             }
-            StmtKind::Binding {
-                pattern, is_meta, ..
-            } => {
-                if let Pattern::Binding(_, name) = &file.ast.pattern(*pattern).value {
+            StmtKind::Binding(binding) => {
+                if let Pattern::Binding(_, name) = &file.ast.pattern(binding.pattern).value {
                     let sel = span_to_file_range(file.source(), name.span)
                         .unwrap_or_else(|| full_range.clone());
                     out.push(json!({
                         "name": name.value,
-                        "detail": if *is_meta { "meta let" } else { "let" },
+                        "detail": if binding.is_meta { "meta let" } else { "let" },
                         "kind": 14, // Constant
                         "range": full_range,
                         "selectionRange": sel

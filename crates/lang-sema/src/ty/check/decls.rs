@@ -337,8 +337,7 @@ impl Checker<'_> {
         self.collect_export_proofs(local.file, id, fun);
         if let Some(body) = fun.body {
             let prev_captured = std::mem::take(&mut self.captured_locals);
-            self.collect_captured_locals(local.file, body);
-            self.collect_captured_block(local.file, &[], &fun.helpers);
+            self.collect_captured_locals(local.file, body, &fun.helpers);
             local.return_scope = Some(self.ast(local.file).expr(body).span);
             let result_has_refinement = matches!(
                 self.normalize(&call.result),
@@ -353,287 +352,74 @@ impl Checker<'_> {
         }
     }
 
-    fn collect_captured_locals(&mut self, file: lang_source::span::FileId, expr: syntax::ExprId) {
-        let ast = self.ast(file);
-        match &ast.expr(expr).value {
-            syntax::Expr::Closure { body, .. } => {
-                let span = ast.expr(*body).span;
-                for (_, id) in self.hir.references_within(span) {
-                    let def_span = self.hir.definition(id).name.span;
-                    if !(def_span.file == span.file
-                        && def_span.start >= span.start
-                        && def_span.end <= span.end)
-                    {
-                        self.captured_locals.insert(id);
-                    }
-                }
-                self.collect_captured_locals(file, *body);
-            }
-            syntax::Expr::Block {
-                statements,
-                helpers,
-            } => {
-                self.collect_captured_block(file, statements, helpers);
-            }
-            syntax::Expr::If {
-                condition, yes, no, ..
-            } => {
-                for item in &condition.items {
-                    match item {
-                        syntax::ConditionItem::Expr(e) => {
-                            self.collect_captured_locals(file, *e);
-                        }
-                        syntax::ConditionItem::Let {
-                            pattern, value: e, ..
-                        } => {
-                            self.collect_captured_locals(file, *e);
-                            self.collect_captured_pattern_locals(file, *pattern);
-                        }
-                    }
-                }
-                self.collect_captured_locals(file, *yes);
-                if let Some(n) = no {
-                    self.collect_captured_locals(file, *n);
-                }
-            }
-            syntax::Expr::RecurLoop {
-                inits,
-                spec,
-                body,
-                exit,
-            } => {
-                for init in inits {
-                    self.collect_captured_locals(file, init.value);
-                }
-                self.collect_captured_block(file, &[], &spec.helpers);
-                self.collect_captured_locals(file, *body);
-                if let Some(exit) = exit {
-                    self.collect_captured_locals(file, *exit);
-                }
-            }
-            syntax::Expr::RecurJump { args } => {
-                for arg in args {
-                    self.collect_captured_locals(file, arg.value);
-                }
-            }
-            syntax::Expr::Match { value, arms, .. } => {
-                self.collect_captured_locals(file, *value);
-                for arm in arms {
-                    self.collect_captured_pattern_locals(file, arm.pattern);
-                    if let Some(g) = &arm.guard {
-                        for item in &g.items {
-                            match item {
-                                syntax::ConditionItem::Expr(e) => {
-                                    self.collect_captured_locals(file, *e);
-                                }
-                                syntax::ConditionItem::Let {
-                                    pattern, value: e, ..
-                                } => {
-                                    self.collect_captured_locals(file, *e);
-                                    self.collect_captured_pattern_locals(file, *pattern);
-                                }
-                            }
-                        }
-                    }
-                    self.collect_captured_locals(file, arm.body);
-                }
-            }
-            syntax::Expr::GuardMatch { arms, helpers, .. } => {
-                self.collect_captured_block(file, &[], helpers);
-                for arm in arms {
-                    match arm {
-                        syntax::GuardArm::Wildcard(b) => self.collect_captured_locals(file, *b),
-                        syntax::GuardArm::Cond { condition, body } => {
-                            for item in &condition.items {
-                                match item {
-                                    syntax::ConditionItem::Expr(e) => {
-                                        self.collect_captured_locals(file, *e);
-                                    }
-                                    syntax::ConditionItem::Let {
-                                        pattern, value: e, ..
-                                    } => {
-                                        self.collect_captured_locals(file, *e);
-                                        self.collect_captured_pattern_locals(file, *pattern);
-                                    }
-                                }
-                            }
-                            self.collect_captured_locals(file, *body);
-                        }
-                    }
-                }
-            }
-            syntax::Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                for h in handlers {
-                    let span = ast.expr(h.value).span;
-                    for (_, id) in self.hir.references_within(span) {
-                        self.captured_locals.insert(id);
-                    }
-                }
-                self.collect_captured_block(file, statements, helpers);
-            }
-            syntax::Expr::Call { callee, args } => {
-                self.collect_captured_locals(file, *callee);
-                for arg in args {
-                    self.collect_captured_locals(file, arg.value);
-                }
-            }
-            syntax::Expr::Pipeline { value, target, .. } => {
-                self.collect_captured_locals(file, *value);
-                self.collect_captured_locals(file, *target);
-            }
-            syntax::Expr::Binary { left, right, .. } => {
-                self.collect_captured_locals(file, *left);
-                self.collect_captured_locals(file, *right);
-            }
-            syntax::Expr::In { value, target, .. } => {
-                self.collect_captured_locals(file, *value);
-                match target {
-                    syntax::InTarget::Range { start, end, .. } => {
-                        for &b in start.iter().chain(end) {
-                            self.collect_captured_locals(file, b);
-                        }
-                    }
-                    syntax::InTarget::Expr(t) => {
-                        self.collect_captured_locals(file, *t);
-                    }
-                }
-            }
-            syntax::Expr::Unary { value, .. } | syntax::Expr::Cast { value, .. } => {
-                self.collect_captured_locals(file, *value);
-            }
-            syntax::Expr::Transfer { value: Some(v), .. } => {
-                self.collect_captured_locals(file, *v);
-            }
-            syntax::Expr::Array(items) | syntax::Expr::Tuple(items) => {
-                for &item in items {
-                    self.collect_captured_locals(file, item);
-                }
-            }
-            syntax::Expr::Record { fields, .. } => {
-                for field in fields {
-                    if let Some(v) = field.value {
-                        self.collect_captured_locals(file, v);
-                    }
-                }
-            }
-            syntax::Expr::Map(entries) => {
-                for (k, v) in entries {
-                    self.collect_captured_locals(file, *k);
-                    self.collect_captured_locals(file, *v);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn collect_captured_pattern_locals(
+    fn collect_captured_locals(
         &mut self,
         file: lang_source::span::FileId,
-        pat: syntax::PatternId,
-    ) {
-        let ast = self.ast(file);
-        match &ast.pattern(pat).value {
-            syntax::Pattern::Range { start, end, .. } => {
-                for &b in start.iter().chain(end) {
-                    self.collect_captured_locals(file, b);
-                }
-            }
-            syntax::Pattern::Tuple(items)
-            | syntax::Pattern::Or(items)
-            | syntax::Pattern::Wrap(_, items)
-            | syntax::Pattern::Slice {
-                elements: items, ..
-            } => {
-                for &item in items {
-                    self.collect_captured_pattern_locals(file, item);
-                }
-            }
-            syntax::Pattern::Constructor(_, Some(items)) => {
-                for &item in items {
-                    self.collect_captured_pattern_locals(file, item);
-                }
-            }
-            syntax::Pattern::Record { fields, .. } => {
-                for field in fields {
-                    if let Some(p) = field.pattern {
-                        self.collect_captured_pattern_locals(file, p);
-                    }
-                }
-            }
-            syntax::Pattern::Subset { binding, .. }
-            | syntax::Pattern::Typed {
-                pattern: binding, ..
-            } => {
-                self.collect_captured_pattern_locals(file, *binding);
-            }
-            _ => {}
-        }
-    }
-
-    fn collect_captured_block(
-        &mut self,
-        file: lang_source::span::FileId,
-        statements: &[StmtId],
+        expr: syntax::ExprId,
         helpers: &[StmtId],
     ) {
-        let ast = self.ast(file);
-        for &stmt_id in statements {
-            let stmt = ast.stmt(stmt_id);
-            match &stmt.value.kind {
-                syntax::StmtKind::Binding {
-                    pattern,
-                    value,
-                    fallback,
-                    ..
-                } => {
-                    self.collect_captured_pattern_locals(file, *pattern);
-                    if let Some(v) = value {
-                        self.collect_captured_locals(file, *v);
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
+
+        struct CapturedLocalsCollector<'a> {
+            hir: &'a lang_hir::Program,
+            captured: &'a mut HashSet<DefinitionId>,
+        }
+
+        impl<'ast> AstVisitor<'ast> for CapturedLocalsCollector<'_> {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(&mut self, _ast: &'ast syntax::Ast, _id: syntax::TypeId) {}
+
+            fn visit_handler(&mut self, ast: &'ast syntax::Ast, handler: &'ast syntax::Handler) {
+                let span = ast.expr(handler.value).span;
+                for (_, id) in self.hir.references_within(span) {
+                    self.captured.insert(id);
+                }
+            }
+
+            fn visit_stmt(&mut self, ast: &'ast syntax::Ast, id: StmtId) {
+                match &ast.stmt(id).value.kind {
+                    StmtKind::Function(nested) => {
+                        if let Some(b) = nested.body {
+                            let span = ast.expr(b).span;
+                            for (_, ref_id) in self.hir.references_within(span) {
+                                self.captured.insert(ref_id);
+                            }
+                        }
+                        self.visit_stmt_list(ast, &nested.helpers);
                     }
-                    if let Some(f) = fallback {
-                        self.collect_captured_locals(file, *f);
-                    }
+                    _ => walk_stmt(self, ast, id),
                 }
-                syntax::StmtKind::Expr(e) | syntax::StmtKind::Defer(e) => {
-                    self.collect_captured_locals(file, *e);
-                }
-                syntax::StmtKind::With(h) => {
-                    let span = ast.expr(h.value).span;
-                    for (_, id) in self.hir.references_within(span) {
-                        self.captured_locals.insert(id);
-                    }
-                }
-                syntax::StmtKind::WithExpr { desugared, .. } => {
-                    self.collect_captured_locals(file, *desugared);
-                    break;
-                }
-                syntax::StmtKind::Function(nested) => {
-                    if let Some(b) = nested.body {
-                        let span = ast.expr(b).span;
-                        for (_, id) in self.hir.references_within(span) {
-                            self.captured_locals.insert(id);
+            }
+
+            fn visit_expr(&mut self, ast: &'ast syntax::Ast, id: syntax::ExprId) {
+                if let syntax::Expr::Closure { body, .. } = &ast.expr(id).value {
+                    let span = ast.expr(*body).span;
+                    for (_, ref_id) in self.hir.references_within(span) {
+                        let def_span = self.hir.definition(ref_id).name.span;
+                        if !(def_span.file == span.file
+                            && def_span.start >= span.start
+                            && def_span.end <= span.end)
+                        {
+                            self.captured.insert(ref_id);
                         }
                     }
-                    self.collect_captured_block(file, &[], &nested.helpers);
+                    self.visit_expr(ast, *body);
+                    return;
                 }
-                _ => {}
+                walk_expr(self, ast, id);
             }
         }
-        for &helper_id in helpers {
-            if let syntax::StmtKind::Function(nested) = &ast.stmt(helper_id).value.kind {
-                if let Some(b) = nested.body {
-                    let span = ast.expr(b).span;
-                    for (_, id) in self.hir.references_within(span) {
-                        self.captured_locals.insert(id);
-                    }
-                }
-                self.collect_captured_block(file, &[], &nested.helpers);
-            }
-        }
+
+        let ast = self.ast(file);
+        let mut collector = CapturedLocalsCollector {
+            hir: self.hir,
+            captured: &mut self.captured_locals,
+        };
+        collector.visit_expr(ast, expr);
+        collector.visit_stmt_list(ast, helpers);
     }
 
     pub(in crate::ty) fn statement(&mut self, env: &mut Env, item: StmtId, _tail: bool) -> Ty {
@@ -654,15 +440,16 @@ impl Checker<'_> {
             self.check_attr_specs(env, &node.value.attrs, target_tag);
         }
         match &node.value.kind {
-            StmtKind::Binding {
-                pattern,
-                ty,
-                guards,
-                value,
-                fallback,
-                is_meta,
-                storage,
-            } => {
+            StmtKind::Binding(binding) => {
+                let syntax::Binding {
+                    pattern,
+                    ty,
+                    guards,
+                    value,
+                    fallback,
+                    is_meta,
+                    storage,
+                } = binding.as_ref();
                 let mut env_meta;
                 let local = if *is_meta {
                     env_meta = env.clone();

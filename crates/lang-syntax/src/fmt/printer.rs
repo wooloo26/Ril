@@ -203,18 +203,8 @@ impl<'src, 'a> Printer<'src, 'a> {
                 let d = self.arena.concat(&segs);
                 parts.push(d);
             }
-            StmtKind::Binding {
-                storage,
-                pattern,
-                ty,
-                guards,
-                value,
-                fallback,
-                is_meta,
-            } => {
-                let d = self.print_binding(
-                    vis, &storage, pattern, ty, &guards, value, fallback, is_meta, stmt_span,
-                );
+            StmtKind::Binding(binding) => {
+                let d = self.print_binding(vis, &binding);
                 parts.push(d);
             }
             StmtKind::Defer(expr_id) => {
@@ -1332,34 +1322,22 @@ impl<'src, 'a> Printer<'src, 'a> {
         self.arena.concat(&parts)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn print_binding(
-        &mut self,
-        vis: DocId,
-        storage: &Storage,
-        pattern: PatternId,
-        ty: Option<TypeId>,
-        guards: &[Path],
-        value: Option<ExprId>,
-        fallback: Option<ExprId>,
-        is_meta: bool,
-        _stmt_span: Span,
-    ) -> DocId {
+    fn print_binding(&mut self, vis: DocId, binding: &crate::syntax::Binding) -> DocId {
         let mut parts = vec![vis];
-        if is_meta {
+        if binding.is_meta {
             parts.push(self.arena.text("meta "));
         }
-        if storage.variable {
+        if binding.storage.variable {
             parts.push(self.arena.text("var "));
         } else {
             parts.push(self.arena.text("let "));
         }
-        if let Some(m) = storage.mode.as_str() {
+        if let Some(m) = binding.storage.mode.as_str() {
             parts.push(self.arena.text(m));
             parts.push(self.arena.text(" "));
         }
-        parts.push(self.print_pattern(pattern));
-        if let Some(ty_id) = ty {
+        parts.push(self.print_pattern(binding.pattern));
+        if let Some(ty_id) = binding.ty {
             if matches!(self.ast.ty(ty_id).value, Type::Refined(None, _)) {
                 parts.push(self.arena.text(" "));
             } else {
@@ -1367,15 +1345,15 @@ impl<'src, 'a> Printer<'src, 'a> {
             }
             parts.push(self.print_type(ty_id));
         }
-        for guard in guards {
+        for guard in &binding.guards {
             parts.push(self.arena.text(" |> "));
             parts.push(self.print_path(guard));
         }
-        if let Some(val_id) = value {
+        if let Some(val_id) = binding.value {
             parts.push(self.arena.text(" = "));
             parts.push(self.print_expr(val_id));
         }
-        if let Some(fb_id) = fallback {
+        if let Some(fb_id) = binding.fallback {
             parts.push(self.arena.text(" else "));
             parts.push(self.print_block(fb_id, false));
         }

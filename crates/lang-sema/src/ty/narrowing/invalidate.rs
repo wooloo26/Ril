@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::{diag::Code, span::Span};
-use lang_syntax::syntax::{Condition, Expr, ExprId, Mode, StmtId, StmtKind};
+use lang_syntax::syntax::{Expr, ExprId, Mode, StmtId, StmtKind};
 
 use crate::ty::{
     NarrowDrop, NarrowDropCause, Ty,
@@ -19,24 +19,6 @@ impl Checker<'_> {
 
     pub(in crate::ty) fn invalidate_loop_mutations(&self, env: &mut Env, body: ExprId) {
         env.refinements.dbm = self.loop_fallback_dbm(env, &env.refinements.dbm, body);
-    }
-
-    pub(in crate::ty) fn collect_condition_mutations(
-        &self,
-        env: &Env,
-        condition: &Condition,
-        mutated_vars: &mut HashSet<DefinitionId>,
-        resized_colls: &mut HashSet<DefinitionId>,
-        has_open: &mut bool,
-    ) {
-        for item in &condition.items {
-            match item {
-                lang_syntax::syntax::ConditionItem::Expr(e)
-                | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
-                    self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
-                }
-            }
-        }
     }
 
     pub(super) fn collect_call_mutations(
@@ -110,321 +92,132 @@ impl Checker<'_> {
         resized_colls: &mut HashSet<DefinitionId>,
         has_open: &mut bool,
     ) {
-        let ast = self.ast(env.file);
-        match &ast.expr(expr).value {
-            Expr::Binary { op, left, right } => {
-                if matches!(
-                    op.value.as_str(),
-                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
-                ) {
-                    if op.value == "="
-                        && let Some((base, _)) = self.is_map_indexed_write(env, *left)
-                    {
-                        if let Some(p) = self.resolve_place(env, base) {
-                            mutated_vars.insert(p.root);
-                            resized_colls.insert(p.root);
-                        } else {
-                            *has_open = true;
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt};
+
+        struct LoopMutationCollector<'a> {
+            checker: &'a Checker<'a>,
+            env: &'a Env,
+            mutated_vars: &'a mut HashSet<DefinitionId>,
+            resized_colls: &'a mut HashSet<DefinitionId>,
+            has_open: &'a mut bool,
+        }
+
+        impl<'ast> AstVisitor<'ast> for LoopMutationCollector<'_> {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(
+                &mut self,
+                _ast: &'ast lang_syntax::syntax::Ast,
+                _id: lang_syntax::syntax::TypeId,
+            ) {
+            }
+
+            fn visit_stmt(&mut self, ast: &'ast lang_syntax::syntax::Ast, id: StmtId) {
+                match &ast.stmt(id).value.kind {
+                    StmtKind::Function(_)
+                    | StmtKind::Type(_)
+                    | StmtKind::Effect { .. }
+                    | StmtKind::Sub { .. }
+                    | StmtKind::Import(_)
+                    | StmtKind::Resource(_)
+                    | StmtKind::Error => {}
+                    _ => walk_stmt(self, ast, id),
+                }
+            }
+
+            fn visit_expr(&mut self, ast: &'ast lang_syntax::syntax::Ast, id: ExprId) {
+                match &ast.expr(id).value {
+                    Expr::Binary { op, left, right } => {
+                        if matches!(
+                            op.value.as_str(),
+                            "=" | "+="
+                                | "-="
+                                | "*="
+                                | "/="
+                                | "%="
+                                | "<<="
+                                | ">>="
+                                | "&="
+                                | "|="
+                                | "^="
+                        ) {
+                            if op.value == "="
+                                && let Some((base, _)) =
+                                    self.checker.is_map_indexed_write(self.env, *left)
+                            {
+                                if let Some(p) = self.checker.resolve_place(self.env, base) {
+                                    self.mutated_vars.insert(p.root);
+                                    self.resized_colls.insert(p.root);
+                                } else {
+                                    *self.has_open = true;
+                                }
+                            } else if let Some(p) = self.checker.place(self.env, *left) {
+                                self.mutated_vars.insert(p.root);
+                                if !self.checker.is_indexed_subplace(self.env, *left) {
+                                    self.resized_colls.insert(p.root);
+                                }
+                            } else if !self.checker.is_indexed_subplace(self.env, *left) {
+                                *self.has_open = true;
+                            }
                         }
-                    } else if let Some(p) = self.place(env, *left) {
-                        mutated_vars.insert(p.root);
-                        if !self.is_indexed_subplace(env, *left) {
-                            resized_colls.insert(p.root);
-                        }
-                    } else if !self.is_indexed_subplace(env, *left) {
-                        *has_open = true;
+                        self.visit_expr(ast, *left);
+                        self.visit_expr(ast, *right);
                     }
-                }
-                self.collect_loop_mutations(env, *left, mutated_vars, resized_colls, has_open);
-                self.collect_loop_mutations(env, *right, mutated_vars, resized_colls, has_open);
-            }
-            Expr::Call { callee, args } => {
-                self.collect_call_mutations(
-                    env,
-                    *callee,
-                    args.iter().map(|a| (a.mode, a.value)),
-                    mutated_vars,
-                    resized_colls,
-                    has_open,
-                );
-            }
-            Expr::Pipeline {
-                value,
-                mode,
-                target,
-                ..
-            } => match &ast.expr(*target).value {
-                Expr::Call { callee, args } => {
-                    let extra = std::iter::once((*mode, *value))
-                        .chain(args.iter().map(|a| (a.mode, a.value)));
-                    self.collect_call_mutations(
-                        env,
-                        *callee,
-                        extra,
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-                _ => {
-                    self.collect_call_mutations(
-                        env,
-                        *target,
-                        std::iter::once((*mode, *value)),
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-            },
-            Expr::Block { statements, .. } => {
-                for &stmt in statements {
-                    let is_with_expr =
-                        matches!(ast.stmt(stmt).value.kind, StmtKind::WithExpr { .. });
-                    self.collect_stmt_mutations(env, stmt, mutated_vars, resized_colls, has_open);
-                    if is_with_expr {
-                        break;
-                    }
-                }
-            }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                self.collect_condition_mutations(
-                    env,
-                    condition,
-                    mutated_vars,
-                    resized_colls,
-                    has_open,
-                );
-                self.collect_loop_mutations(env, *yes, mutated_vars, resized_colls, has_open);
-                if let Some(no) = no {
-                    self.collect_loop_mutations(env, *no, mutated_vars, resized_colls, has_open);
-                }
-            }
-            Expr::RecurLoop {
-                inits,
-                spec,
-                body,
-                exit,
-            } => {
-                for init in inits {
-                    self.collect_loop_mutations(
-                        env,
-                        init.value,
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-                for &h in &spec.helpers {
-                    self.collect_stmt_mutations(env, h, mutated_vars, resized_colls, has_open);
-                }
-                self.collect_loop_mutations(env, *body, mutated_vars, resized_colls, has_open);
-                if let Some(exit) = exit {
-                    self.collect_loop_mutations(env, *exit, mutated_vars, resized_colls, has_open);
-                }
-            }
-            Expr::RecurJump { args } => {
-                for arg in args {
-                    self.collect_loop_mutations(
-                        env,
-                        arg.value,
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-            }
-            Expr::Match { value, arms, .. } => {
-                self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.collect_condition_mutations(
-                            env,
-                            g,
-                            mutated_vars,
-                            resized_colls,
-                            has_open,
+                    Expr::Call { callee, args } => {
+                        self.checker.collect_call_mutations(
+                            self.env,
+                            *callee,
+                            args.iter().map(|a| (a.mode, a.value)),
+                            self.mutated_vars,
+                            self.resized_colls,
+                            self.has_open,
                         );
                     }
-                    self.collect_loop_mutations(
-                        env,
-                        arm.body,
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-            }
-            Expr::GuardMatch { arms, .. } => {
-                for arm in arms {
-                    match arm {
-                        lang_syntax::syntax::GuardArm::Wildcard(b) => {
-                            self.collect_loop_mutations(
-                                env,
-                                *b,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
+                    Expr::Pipeline {
+                        value,
+                        mode,
+                        target,
+                        ..
+                    } => match &ast.expr(*target).value {
+                        Expr::Call { callee, args } => {
+                            let extra = std::iter::once((*mode, *value))
+                                .chain(args.iter().map(|a| (a.mode, a.value)));
+                            self.checker.collect_call_mutations(
+                                self.env,
+                                *callee,
+                                extra,
+                                self.mutated_vars,
+                                self.resized_colls,
+                                self.has_open,
                             );
                         }
-                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.collect_condition_mutations(
-                                env,
-                                condition,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
-                            );
-                            self.collect_loop_mutations(
-                                env,
-                                *body,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
+                        _ => {
+                            self.checker.collect_call_mutations(
+                                self.env,
+                                *target,
+                                std::iter::once((*mode, *value)),
+                                self.mutated_vars,
+                                self.resized_colls,
+                                self.has_open,
                             );
                         }
-                    }
+                    },
+                    Expr::Closure { .. } | Expr::Meta(_) | Expr::MetaBlock { .. } => {}
+                    _ => walk_expr(self, ast, id),
                 }
             }
-            Expr::Unary { value, .. }
-            | Expr::Cast { value, .. }
-            | Expr::Member { base: value, .. }
-            | Expr::Transfer {
-                value: Some(value), ..
-            } => {
-                self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
-            }
-            Expr::Index { base, index, .. } => {
-                self.collect_loop_mutations(env, *base, mutated_vars, resized_colls, has_open);
-                self.collect_loop_mutations(env, *index, mutated_vars, resized_colls, has_open);
-            }
-            Expr::Range { start, end, .. } => {
-                if let Some(s) = start {
-                    self.collect_loop_mutations(env, *s, mutated_vars, resized_colls, has_open);
-                }
-                if let Some(e) = end {
-                    self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
-                }
-            }
-            Expr::In { value, target, .. } => {
-                self.collect_loop_mutations(env, *value, mutated_vars, resized_colls, has_open);
-                match target {
-                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
-                        if let Some(s) = start {
-                            self.collect_loop_mutations(
-                                env,
-                                *s,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
-                            );
-                        }
-                        if let Some(e) = end {
-                            self.collect_loop_mutations(
-                                env,
-                                *e,
-                                mutated_vars,
-                                resized_colls,
-                                has_open,
-                            );
-                        }
-                    }
-                    lang_syntax::syntax::InTarget::Expr(t) => {
-                        self.collect_loop_mutations(env, *t, mutated_vars, resized_colls, has_open);
-                    }
-                }
-            }
-            Expr::With {
-                handlers,
-                statements,
-                ..
-            } => {
-                for h in handlers {
-                    self.collect_loop_mutations(
-                        env,
-                        h.value,
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-                for &stmt in statements {
-                    self.collect_stmt_mutations(env, stmt, mutated_vars, resized_colls, has_open);
-                }
-            }
-            Expr::Array(items) | Expr::Tuple(items) => {
-                for &item in items {
-                    self.collect_loop_mutations(env, item, mutated_vars, resized_colls, has_open);
-                }
-            }
-            Expr::Wrap { args, .. } => {
-                for arg in args {
-                    self.collect_loop_mutations(
-                        env,
-                        arg.value,
-                        mutated_vars,
-                        resized_colls,
-                        has_open,
-                    );
-                }
-            }
-            Expr::Record { fields, .. } => {
-                for f in fields {
-                    if let Some(v) = f.value {
-                        self.collect_loop_mutations(env, v, mutated_vars, resized_colls, has_open);
-                    }
-                }
-            }
-            Expr::Map(entries) => {
-                for &(k, v) in entries {
-                    self.collect_loop_mutations(env, k, mutated_vars, resized_colls, has_open);
-                    self.collect_loop_mutations(env, v, mutated_vars, resized_colls, has_open);
-                }
-            }
-            Expr::Interpolated(parts) => {
-                for part in parts {
-                    if let lang_syntax::syntax::StringPart::Interpolation(e) = part {
-                        self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
-                    }
-                }
-            }
-            _ => {}
         }
-    }
 
-    pub(super) fn collect_stmt_mutations(
-        &self,
-        env: &Env,
-        stmt: StmtId,
-        mutated_vars: &mut HashSet<DefinitionId>,
-        resized_colls: &mut HashSet<DefinitionId>,
-        has_open: &mut bool,
-    ) {
-        let ast = self.ast(env.file);
-        match &ast.stmt(stmt).value.kind {
-            StmtKind::Expr(e) | StmtKind::Defer(e) => {
-                self.collect_loop_mutations(env, *e, mutated_vars, resized_colls, has_open);
-            }
-            StmtKind::Binding {
-                value, fallback, ..
-            } => {
-                if let Some(v) = value {
-                    self.collect_loop_mutations(env, *v, mutated_vars, resized_colls, has_open);
-                }
-                if let Some(f) = fallback {
-                    self.collect_loop_mutations(env, *f, mutated_vars, resized_colls, has_open);
-                }
-            }
-            StmtKind::With(h) => {
-                self.collect_loop_mutations(env, h.value, mutated_vars, resized_colls, has_open);
-            }
-            StmtKind::WithExpr { desugared, .. } => {
-                self.collect_loop_mutations(env, *desugared, mutated_vars, resized_colls, has_open);
-            }
-            _ => {}
-        }
+        let mut collector = LoopMutationCollector {
+            checker: self,
+            env,
+            mutated_vars,
+            resized_colls,
+            has_open,
+        };
+        collector.visit_expr(self.ast(env.file), expr);
     }
 
     pub(in crate::ty) fn note_array_push(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
@@ -860,12 +653,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn format_place(&self, place: &Place) -> String {
-        let mut out = self.hir.definition(place.root).name.value.clone();
-        for seg in &place.path {
-            out.push('.');
-            out.push_str(seg);
-        }
-        out
+        place.format_with(&self.hir.definition(place.root).name.value)
     }
 
     pub(in crate::ty) fn merge_refinements(

@@ -10,7 +10,7 @@ use lang_syntax::syntax::{self, Expr, ExprId, StmtKind, Type};
 use crate::ty::{
     ProofAstArg, Ty,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, Place, ProofAtom, ProofPlace, ProofPred},
+    dbm::{Atom, Dbm, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{CallReturnProof, ExportProof, ProofArgVal, ReturnAtom, TfLocal, ast_arg_to_proof_val};
@@ -341,7 +341,7 @@ impl Checker<'_> {
                         Some(Ty::Record(..) | Ty::Tuple(_))
                     );
                     let mut inner_place = place.clone();
-                    inner_place.path.push("#inner".to_owned());
+                    inner_place.path.push(PathStep::Inner);
                     let targets: Vec<Place> = if is_composite_rep {
                         vec![place.clone(), inner_place.clone()]
                     } else {
@@ -409,25 +409,25 @@ impl Checker<'_> {
                         Ty::Record(fields, _) => {
                             for (fname, m) in fields {
                                 let mut sub = place.clone();
-                                sub.path.push(fname.clone());
+                                sub.path.push(PathStep::Field(fname.clone()));
                                 self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                             }
                         }
                         Ty::Tuple(items) => {
                             for (i, m) in items.iter().enumerate() {
                                 let mut sub = place.clone();
-                                sub.path.push(i.to_string());
+                                sub.path.push(PathStep::Tuple(i));
                                 self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                             }
                         }
                         Ty::Adt(_) => {
                             let mut sub = place.clone();
-                            sub.path.push("#inner".to_owned());
+                            sub.path.push(PathStep::Inner);
                             self.seed_type_invariants_rec(env, &sub, &rep_norm, depth + 1, seen);
                         }
                         Ty::Refined(..) | Ty::Literal(_) => {
                             let mut sub = place.clone();
-                            sub.path.push("#inner".to_owned());
+                            sub.path.push(PathStep::Inner);
                             self.seed_ty_refinements(env, &sub, &rep_norm);
                         }
                         _ => {}
@@ -445,14 +445,14 @@ impl Checker<'_> {
             Ty::Record(fields, _) => {
                 for (fname, m) in fields {
                     let mut sub = place.clone();
-                    sub.path.push(fname);
+                    sub.path.push(PathStep::Field(fname));
                     self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                 }
             }
             Ty::Tuple(items) => {
                 for (i, m) in items.into_iter().enumerate() {
                     let mut sub = place.clone();
-                    sub.path.push(i.to_string());
+                    sub.path.push(PathStep::Tuple(i));
                     self.seed_type_invariants_rec(env, &sub, &m.ty, depth + 1, seen);
                 }
             }
@@ -904,18 +904,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn format_dbm_atom(&self, atom: &Atom) -> Option<String> {
-        let fmt_place = |p: &Place| -> String {
-            let mut out = self.hir.definition(p.root).name.value.clone();
-            for seg in &p.path {
-                if seg == "#inner" {
-                    out.push_str("::_");
-                } else {
-                    out.push('.');
-                    out.push_str(seg);
-                }
-            }
-            out
-        };
+        let fmt_place = |p: &Place| p.format_with(&self.hir.definition(p.root).name.value);
         match atom {
             Atom::Val(p) => Some(fmt_place(p)),
             Atom::Len(p) => Some(format!("len({})", fmt_place(p))),

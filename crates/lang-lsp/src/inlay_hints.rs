@@ -33,16 +33,14 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
             continue;
         }
         match &stmt.value.kind {
-            StmtKind::Binding {
-                pattern,
-                ty: None,
-                value: Some(val_id),
-                ..
-            } => {
-                if matches!(file.ast.expr(*val_id).value, Expr::Literal(_) | Expr::Unit) {
+            StmtKind::Binding(binding)
+                if binding.ty.is_none()
+                    && let Some(val_id) = binding.value =>
+            {
+                if matches!(file.ast.expr(val_id).value, Expr::Literal(_) | Expr::Unit) {
                     continue;
                 }
-                if let Pattern::Binding(_, name) = &file.ast.pattern(*pattern).value
+                if let Pattern::Binding(_, name) = &file.ast.pattern(binding.pattern).value
                     && name.value != "_"
                     && let Some(def_id) = typed.hir.resolve(name.span).and_then(|r| r.definition())
                     && let Some(inferred) = typed.bindings.get(&def_id)

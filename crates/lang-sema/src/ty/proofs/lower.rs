@@ -8,7 +8,7 @@ use num_traits::ToPrimitive;
 use crate::ty::{
     Ty, Value,
     check::{Checker, Env, Phase},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, ProofAtom, ProofPlace, ProofPred},
+    dbm::{Atom, Dbm, FloatConstraint, KeyConst, PathStep, ProofAtom, ProofPlace, ProofPred},
     forms::partition_type_fn_params,
 };
 
@@ -70,8 +70,8 @@ impl Checker<'_> {
             Expr::Block { statements, .. } => {
                 statements.iter().any(|&s| match &ast.stmt(s).value.kind {
                     StmtKind::Expr(e) => self.expr_needs_tf_specialization(file, *e),
-                    StmtKind::Binding { value: Some(e), .. } => {
-                        self.expr_needs_tf_specialization(file, *e)
+                    StmtKind::Binding(binding) if let Some(e) = binding.value => {
+                        self.expr_needs_tf_specialization(file, e)
                     }
                     _ => false,
                 })
@@ -776,18 +776,16 @@ impl Checker<'_> {
                     let is_last = idx + 1 == statements.len();
                     let stmt = self.ast(file).stmt(stmt_id);
                     match &stmt.value.kind {
-                        StmtKind::Binding {
-                            pattern,
-                            value: Some(rhs),
-                            fallback: None,
-                            storage,
-                            ..
-                        } if !storage.variable => {
-                            let pat = self.ast(file).pattern(*pattern).value.clone();
+                        StmtKind::Binding(binding)
+                            if !binding.storage.variable
+                                && binding.fallback.is_none()
+                                && let Some(rhs) = binding.value =>
+                        {
+                            let pat = self.ast(file).pattern(binding.pattern).value.clone();
                             self.bind_tf_pattern(
                                 file,
                                 &pat,
-                                *rhs,
+                                rhs,
                                 &mut local_env,
                                 type_bindings,
                                 stack,
@@ -1848,7 +1846,8 @@ impl Checker<'_> {
             } => {
                 let mut p = self.lower_tf_place(file, *base, locals)?;
                 match member {
-                    Member::Name(n) | Member::Index(n) => p.path.push(n.value.clone()),
+                    Member::Name(n) => p.path.push(PathStep::Field(n.value.clone())),
+                    Member::Index(n) => p.path.push(PathStep::Tuple(n.value.parse().ok()?)),
                     Member::Computed(_) => return None,
                 }
                 Some(p)
@@ -1867,7 +1866,7 @@ impl Checker<'_> {
             }
             Expr::Raw(base) => {
                 let mut p = self.lower_tf_place(file, *base, locals)?;
-                p.path.push("#inner".to_owned());
+                p.path.push(PathStep::Inner);
                 Some(p)
             }
             _ => None,

@@ -1512,14 +1512,14 @@ impl Builder<'_, '_> {
                 let def = self.global.typed.hir.definition(id);
                 let decl = def.stmt?;
                 let ast = &self.global.typed.hir.file(def.name.span.file).ast;
-                let lang_sema::syntax::StmtKind::Binding {
-                    value: Some(value),
-                    is_meta: true,
-                    ..
-                } = ast.stmt(decl).value.kind
+                let lang_sema::syntax::StmtKind::Binding(binding) = &ast.stmt(decl).value.kind
                 else {
                     return None;
                 };
+                if !binding.is_meta {
+                    return None;
+                }
+                let value = binding.value?;
                 self.global
                     .typed
                     .static_values

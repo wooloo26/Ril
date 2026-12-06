@@ -37,6 +37,7 @@ fn lower_impl(files: Vec<File>, entry: FileId, partial: bool) -> (Program, Vec<D
         roots: BTreeMap::new(),
         scopes: Vec::new(),
         definitions: Vec::new(),
+        defs_by_name_span: HashMap::new(),
         resolutions: HashMap::new(),
         resolutions_by_file: HashMap::new(),
         namespace_owner: HashMap::new(),
@@ -345,13 +346,11 @@ impl Program {
                     self.collect(namespace, &items, imports, errors);
                     result
                 }
-                StmtKind::Binding {
-                    pattern,
-                    storage,
-                    is_meta,
-                    value,
-                    ..
-                } => {
+                StmtKind::Binding(binding) => {
+                    let pattern = binding.pattern;
+                    let storage = &binding.storage;
+                    let is_meta = binding.is_meta;
+                    let value = binding.value;
                     if let Pattern::Binding(_, name) = &self.file(file).ast.pattern(pattern).value {
                         let source = self.file(file);
                         let kind = if source.kind == FileKind::Snippet

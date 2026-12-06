@@ -2477,21 +2477,18 @@ impl Checker<'_> {
                     env.merge_effects_from(&next_remaining);
                     env.merge_effects_from(&arm_env);
                     for &helper in helpers {
-                        if let StmtKind::Binding {
-                            storage,
-                            pattern,
-                            value: Some(val_expr),
-                            ..
-                        } = &self.ast(env.file).stmt(helper).value.kind
-                            && !storage.variable
-                            && storage.mode == Mode::Plain
+                        if let StmtKind::Binding(binding) =
+                            &self.ast(env.file).stmt(helper).value.kind
+                            && let Some(val_expr) = binding.value
+                            && !binding.storage.variable
+                            && binding.storage.mode == Mode::Plain
                             && let syntax::Pattern::Binding(_, name) =
-                                &self.ast(env.file).pattern(*pattern).value
+                                &self.ast(env.file).pattern(binding.pattern).value
                             && let Some(def_id) = self.resolve(name.span)
                         {
                             let atom = super::dbm::Atom::Val(super::dbm::Place::local(def_id));
                             let mut d = next_remaining.refinements.dbm.clone();
-                            self.constrain_expr(&next_remaining, &mut d, &atom, *val_expr);
+                            self.constrain_expr(&next_remaining, &mut d, &atom, val_expr);
                             next_remaining.refinements.dbm = d;
                         }
                     }

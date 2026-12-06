@@ -311,6 +311,7 @@ pub struct Program {
     roots: BTreeMap<usize, ScopeId>,
     scopes: Vec<Scope>,
     definitions: Vec<Definition>,
+    defs_by_name_span: HashMap<Span, DefinitionId>,
     resolutions: HashMap<Span, Resolution>,
     resolutions_by_file: HashMap<FileId, Vec<(Span, DefinitionId)>>,
     namespace_owner: HashMap<ScopeId, DefinitionId>,
@@ -335,6 +336,10 @@ pub struct Program {
 }
 
 impl Program {
+    pub fn def_by_name_span(&self, span: Span) -> Option<DefinitionId> {
+        self.defs_by_name_span.get(&span).copied()
+    }
+
     pub fn is_erased_index(&self, id: DefinitionId) -> bool {
         self.erased_indices.contains(&id)
     }
@@ -825,6 +830,9 @@ impl Program {
                 self.effect_owner.insert(child_scope, id);
             }
             _ => {}
+        }
+        if name.span.file != FileId::BUILTIN {
+            self.defs_by_name_span.entry(name.span).or_insert(id);
         }
         self.definitions.push(Definition {
             name,

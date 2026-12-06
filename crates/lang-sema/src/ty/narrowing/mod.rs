@@ -7,11 +7,12 @@ use std::collections::{HashMap, HashSet};
 use lang_hir::DefinitionId;
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{Condition, Expr, ExprId, Member, Pattern, PatternId};
+use num_traits::ToPrimitive;
 
 use super::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, Place},
+    dbm::{Atom, Dbm, PathStep, Place},
     proofs::CallReturnProof,
 };
 
@@ -53,17 +54,18 @@ impl Checker<'_> {
                 safe: false,
             } => {
                 let mut place = self.place(env, *base)?;
-                let suffix = match member {
-                    Member::Name(name) | Member::Index(name) => name.value.clone(),
+                let step = match member {
+                    Member::Name(name) => PathStep::Field(name.value.clone()),
+                    Member::Index(name) => PathStep::Tuple(name.value.parse::<usize>().ok()?),
                     Member::Computed(expr) => {
                         match self.static_values.get(&ast.expr(*expr).span)? {
-                            Value::Int(v) => v.to_string(),
-                            Value::Str(v) => v.clone(),
+                            Value::Int(v) => PathStep::Tuple(usize::try_from(v.to_i128()?).ok()?),
+                            Value::Str(v) => PathStep::Field(v.clone()),
                             _ => return None,
                         }
                     }
                 };
-                place.path.push(suffix);
+                place.path.push(step);
                 Some(place)
             }
             Expr::Index {
@@ -75,17 +77,17 @@ impl Checker<'_> {
                 let Expr::Literal(value) = &ast.expr(*index).value else {
                     return None;
                 };
-                let key = match super::literal(value).ok()? {
-                    Value::Int(v) => v.to_string(),
-                    Value::Str(v) => v,
+                let step = match super::literal(value).ok()? {
+                    Value::Int(v) => PathStep::Index(v.to_i128()?),
+                    Value::Str(v) => PathStep::Key(v),
                     _ => return None,
                 };
-                place.path.push(key);
+                place.path.push(step);
                 Some(place)
             }
             Expr::Raw(base) => {
                 let mut place = self.resolve_place(env, *base)?;
-                place.path.push("#inner".to_owned());
+                place.path.push(PathStep::Inner);
                 Some(place)
             }
             _ => None,

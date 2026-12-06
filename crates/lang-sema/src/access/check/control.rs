@@ -1580,11 +1580,13 @@ impl Analyzer<'_> {
                 StmtKind::Expr(e) => expr_has_transfer_or_recur(ast, *e),
                 StmtKind::With(handler) => expr_has_transfer_or_recur(ast, handler.value),
                 StmtKind::WithExpr { desugared, .. } => expr_has_transfer_or_recur(ast, *desugared),
-                StmtKind::Binding {
-                    value, fallback, ..
-                } => {
-                    value.is_some_and(|v| expr_has_transfer_or_recur(ast, v))
-                        || fallback.is_some_and(|f| expr_has_transfer_or_recur(ast, f))
+                StmtKind::Binding(binding) => {
+                    binding
+                        .value
+                        .is_some_and(|v| expr_has_transfer_or_recur(ast, v))
+                        || binding
+                            .fallback
+                            .is_some_and(|f| expr_has_transfer_or_recur(ast, f))
                 }
                 StmtKind::Function(_)
                 | StmtKind::Type(_)

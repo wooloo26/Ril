@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 use crate::ty::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place},
+    dbm::{Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place},
     proofs::LinExpr,
 };
 
@@ -266,7 +266,7 @@ impl Checker<'_> {
                 } else if let [inner_pat] = items.as_slice()
                     && let Some(mut p) = self.resolve_place(env, value_expr)
                 {
-                    p.path.push("#inner".to_owned());
+                    p.path.push(PathStep::Inner);
                     if let Pattern::Binding(_, name) = &ast.pattern(*inner_pat).value
                         && let Some(id) = self.resolve(name.span)
                     {
@@ -293,7 +293,7 @@ impl Checker<'_> {
                             && let Some(id) = self.resolve(name.span)
                         {
                             let mut sub = base.clone();
-                            sub.path.push(i.to_string());
+                            sub.path.push(PathStep::Tuple(i));
                             let dst = Place::local(id);
                             env.refinements
                                 .dbm
@@ -325,7 +325,7 @@ impl Checker<'_> {
                     {
                         let synth = Place {
                             root: anchor_id,
-                            path: vec!["#tuple_call".to_owned()],
+                            path: vec![PathStep::TupleCall],
                         };
                         self.apply_call_proof_to_place(env, &synth, value_expr, false);
                         if let Some(inner) = propagated_inner {
@@ -337,7 +337,7 @@ impl Checker<'_> {
                                 && let Some(id) = self.resolve(name.span)
                             {
                                 let mut sub = synth.clone();
-                                sub.path.push(i.to_string());
+                                sub.path.push(PathStep::Tuple(i));
                                 let dst = Place::local(id);
                                 env.refinements
                                     .dbm
@@ -350,7 +350,7 @@ impl Checker<'_> {
                         env.refinements.dbm.project_out(|a| match a {
                             Atom::Val(p) | Atom::Len(p) => {
                                 p.root == anchor_id
-                                    && p.path.first().is_some_and(|s| s == "#tuple_call")
+                                    && matches!(p.path.first(), Some(PathStep::TupleCall))
                             }
                             _ => false,
                         });
@@ -371,7 +371,7 @@ impl Checker<'_> {
                         };
                         if let Some(id) = target_id {
                             let mut sub = base.clone();
-                            sub.path.push(field.name.value.clone());
+                            sub.path.push(PathStep::Field(field.name.value.clone()));
                             let dst = Place::local(id);
                             env.refinements
                                 .dbm
@@ -926,14 +926,14 @@ impl Checker<'_> {
             Expr::Tuple(items) => {
                 for (i, &item) in items.iter().enumerate() {
                     let mut sub = prefix.clone();
-                    sub.path.push(i.to_string());
+                    sub.path.push(PathStep::Tuple(i));
                     self.seed_place_from_expr(env, &sub, item);
                 }
             }
             Expr::Record { fields, .. } => {
                 for f in fields {
                     let mut sub = prefix.clone();
-                    sub.path.push(f.name.value.clone());
+                    sub.path.push(PathStep::Field(f.name.value.clone()));
                     if let Some(v) = f.value {
                         self.seed_place_from_expr(env, &sub, v);
                     } else if let Some(src) = self.resolve(f.name.span) {
@@ -950,7 +950,7 @@ impl Checker<'_> {
             Expr::Wrap { args, .. } => {
                 if let [only] = args.as_slice() {
                     let mut sub = prefix.clone();
-                    sub.path.push("#inner".to_owned());
+                    sub.path.push(PathStep::Inner);
                     self.seed_place_from_expr(env, &sub, only.value);
                 }
             }
@@ -1201,11 +1201,13 @@ impl Checker<'_> {
         target: DefinitionId,
     ) -> bool {
         match &self.ast(env.file).stmt(stmt_id).value.kind {
-            StmtKind::Binding {
-                value, fallback, ..
-            } => {
-                value.is_none_or(|v| self.var_only_nonneg_literal_adds(env, v, target))
-                    && fallback.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            StmtKind::Binding(binding) => {
+                binding
+                    .value
+                    .is_none_or(|v| self.var_only_nonneg_literal_adds(env, v, target))
+                    && binding
+                        .fallback
+                        .is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
             }
             StmtKind::Expr(value) | StmtKind::Defer(value) => {
                 self.var_only_nonneg_literal_adds(env, *value, target)

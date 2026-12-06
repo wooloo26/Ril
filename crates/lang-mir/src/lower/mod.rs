@@ -1674,14 +1674,11 @@ impl<'a> Builder<'_, 'a> {
                 for &stmt_id in init {
                     let stmt = ast.stmt(stmt_id);
                     if matches!(
-                        stmt.value.kind,
-                        StmtKind::Defer(_)
-                            | StmtKind::With(_)
-                            | StmtKind::WithExpr { .. }
-                            | StmtKind::Binding {
-                                fallback: Some(_),
-                                ..
-                            }
+                        &stmt.value.kind,
+                        StmtKind::Defer(_) | StmtKind::With(_) | StmtKind::WithExpr { .. }
+                    ) || matches!(
+                        &stmt.value.kind,
+                        StmtKind::Binding(b) if b.fallback.is_some()
                     ) {
                         return false;
                     }
@@ -1830,31 +1827,28 @@ impl<'a> Builder<'_, 'a> {
         let node = self.ast().stmt(id);
         match &node.value.kind {
             StmtKind::Expr(id) => self.expr(*id),
-            StmtKind::Binding {
-                pattern,
-                value: Some(expr),
-                fallback,
-                is_meta,
-                ..
-            } => {
-                if *is_meta {
+            StmtKind::Binding(binding) if binding.value.is_some() => {
+                if binding.is_meta {
                     return Ok(self.unit());
                 }
-                let value = self.expr(*expr)?;
-                if let Some(fallback) = fallback {
+                let expr = binding
+                    .value
+                    .unwrap_or_else(|| lang_source::ice!("checked binding value"));
+                let value = self.expr(expr)?;
+                if let Some(fallback) = binding.fallback {
                     let good = self.block(0);
                     let bad = self.block(0);
-                    self.test_pattern(*pattern, value, good, bad)?;
+                    self.test_pattern(binding.pattern, value, good, bad)?;
                     let prior = self.locals.clone();
                     let scopes = self.scopes.clone();
                     self.current = Some(bad);
-                    self.expr(*fallback)?;
+                    self.expr(fallback)?;
                     self.terminate(Terminator::Unreachable);
                     self.locals = prior;
                     self.scopes = scopes;
                     self.current = Some(good);
                 }
-                self.bind(*pattern, value)?;
+                self.bind(binding.pattern, value)?;
                 Ok(self.unit())
             }
             StmtKind::Defer(defer_expr) => {
@@ -2029,9 +2023,12 @@ impl<'a> Builder<'_, 'a> {
                 let prev_file = self.file;
                 self.file = def.name.span.file;
                 let result = match def.stmt.map(|stmt| &self.ast().stmt(stmt).value.kind) {
-                    Some(StmtKind::Binding {
-                        value: Some(expr), ..
-                    }) => self.expr(*expr),
+                    Some(StmtKind::Binding(binding)) if binding.value.is_some() => {
+                        let expr = binding
+                            .value
+                            .unwrap_or_else(|| lang_source::ice!("checked constant value"));
+                        self.expr(expr)
+                    }
                     Some(StmtKind::Resource(decl)) => {
                         let path_span = decl.path_span;
                         let kind = decl.kind;

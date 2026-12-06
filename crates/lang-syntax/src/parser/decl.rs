@@ -318,7 +318,7 @@ impl Parser<'_> {
         if !attrs.is_empty()
             && (matches!(
                 kind,
-                StmtKind::Binding { .. }
+                StmtKind::Binding(_)
                     | StmtKind::Import(_)
                     | StmtKind::Resource(_)
                     | StmtKind::Defer(_)
@@ -1303,7 +1303,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        Ok(StmtKind::Binding {
+        Ok(StmtKind::Binding(Box::new(crate::syntax::Binding {
             storage: Storage {
                 variable,
                 mode,
@@ -1317,7 +1317,7 @@ impl Parser<'_> {
             value,
             fallback,
             is_meta,
-        })
+        })))
     }
 
     pub(super) fn handler(&mut self) -> Result<Handler> {

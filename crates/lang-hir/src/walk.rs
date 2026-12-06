@@ -332,28 +332,21 @@ impl Walk<'_> {
                     self.scope = previous;
                 }
             }
-            StmtKind::Binding {
-                pattern,
-                ty,
-                guards,
-                value,
-                fallback,
-                ..
-            } => {
-                if let Some(ty) = ty {
-                    self.ty(*ty);
+            StmtKind::Binding(binding) => {
+                if let Some(ty) = binding.ty {
+                    self.ty(ty);
                 }
-                for guard in guards {
+                for guard in &binding.guards {
                     self.path(guard);
                 }
                 self.exposure = Visibility::Private;
-                if let Some(value) = value {
-                    self.expr(*value);
+                if let Some(value) = binding.value {
+                    self.expr(value);
                 }
-                if let Some(fallback) = fallback {
-                    self.expr(*fallback);
+                if let Some(fallback) = binding.fallback {
+                    self.expr(fallback);
                 }
-                self.bind_pattern(*pattern, false);
+                self.bind_pattern(binding.pattern, false);
             }
             StmtKind::Defer(expr) => {
                 let prev_funcs = std::mem::take(&mut self.funcs);
@@ -652,8 +645,8 @@ impl Walk<'_> {
             if matches!(self.ast.stmt(item).value.kind, StmtKind::WithExpr { .. }) {
                 break;
             }
-            if let StmtKind::Binding { pattern, .. } = self.ast.stmt(item).value.kind {
-                self.reserve_pattern(pattern);
+            if let StmtKind::Binding(binding) = &self.ast.stmt(item).value.kind {
+                self.reserve_pattern(binding.pattern);
             }
         }
         if !helpers.is_empty() {
@@ -1121,269 +1114,214 @@ impl Walk<'_> {
         }
     }
 
-    fn check_recur_tail_block(&mut self, statements: &[StmtId], helpers: &[StmtId], in_tail: bool) {
-        let mut ctl_active = false;
-        let last_idx = statements.len().saturating_sub(1);
-        for (idx, &stmt_id) in statements.iter().enumerate() {
-            let is_last = idx == last_idx;
-            let tail_here = in_tail && !ctl_active;
-            match &self.ast.stmt(stmt_id).value.kind {
-                StmtKind::With(handler) => {
-                    self.check_recur_tail(handler.value, false);
-                    if handler.is_ctl {
-                        ctl_active = true;
-                    }
-                }
-                StmtKind::WithExpr { desugared, .. } => {
-                    self.check_recur_tail(*desugared, false);
-                    break;
-                }
-                StmtKind::Defer(expr) => {
-                    // `defer` is already a barrier (`recurs == 0` emitted E0707), don't double-report.
-                    let _ = expr;
-                }
-                StmtKind::Binding {
-                    value, fallback, ..
-                } => {
-                    if let Some(v) = value {
-                        self.check_recur_tail(*v, false);
-                    }
-                    if let Some(fb) = fallback {
-                        self.check_recur_tail(*fb, tail_here);
-                    }
-                }
-                StmtKind::Expr(expr) => {
-                    if is_last {
-                        self.check_recur_tail(*expr, tail_here);
-                    } else if tail_here
-                        && let Expr::If {
-                            condition,
-                            yes,
-                            no: None,
-                            ..
-                        } = &self.ast.expr(*expr).value
-                    {
-                        self.check_recur_tail_condition(condition);
-                        self.check_recur_tail(*yes, true);
-                    } else {
-                        self.check_recur_tail(*expr, false);
-                    }
-                }
-                StmtKind::Function(_)
-                | StmtKind::Type(_)
-                | StmtKind::Effect { .. }
-                | StmtKind::Sub { .. }
-                | StmtKind::Import(_)
-                | StmtKind::Resource(_)
-                | StmtKind::Error => {}
-            }
-        }
-        for &helper in helpers {
-            if let StmtKind::Binding {
-                value, fallback, ..
-            } = &self.ast.stmt(helper).value.kind
-            {
-                if let Some(v) = value {
-                    self.check_recur_tail(*v, false);
-                }
-                if let Some(fb) = fallback {
-                    self.check_recur_tail(*fb, false);
-                }
-            }
-        }
-    }
-
     fn recur_arg_expr(&mut self, id: ExprId) {
         self.expr(id);
     }
 
     fn check_recur_tail(&mut self, id: ExprId, in_tail: bool) {
-        let node = self.ast.expr(id);
-        match &node.value {
-            Expr::RecurJump { args } => {
-                if !in_tail {
-                    self.report(
-                        Code::E0707,
-                        node.span,
-                        "recur(...) is only allowed in tail position of its enclosing recur loop",
-                    );
-                }
-                for arg in args {
-                    self.check_recur_tail(arg.value, false);
-                }
-            }
-            Expr::RecurLoop { inits, exit, .. } => {
-                for init in inits {
-                    self.check_recur_tail(init.value, false);
-                }
-                if let Some(exit) = exit {
-                    self.check_recur_tail(*exit, in_tail);
-                }
-                // Inner `RecurLoop` validates its own body.
-            }
-            Expr::Block {
-                statements,
-                helpers,
-            } => self.check_recur_tail_block(statements, helpers, in_tail),
-            Expr::With {
-                handlers,
-                statements,
-                helpers,
-            } => {
-                let has_ctl = handlers.iter().any(|h| h.is_ctl);
-                for h in handlers {
-                    self.check_recur_tail(h.value, false);
-                }
-                if !has_ctl {
-                    self.check_recur_tail_block(statements, helpers, in_tail);
-                }
-            }
-            Expr::If {
-                condition, yes, no, ..
-            } => {
-                self.check_recur_tail_condition(condition);
-                self.check_recur_tail(*yes, in_tail);
-                if let Some(no) = no {
-                    self.check_recur_tail(*no, in_tail);
-                }
-            }
-            Expr::Match { value, arms, .. } => {
-                self.check_recur_tail(*value, false);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.check_recur_tail_condition(g);
-                    }
-                    self.check_recur_tail(arm.body, in_tail);
-                }
-            }
-            Expr::GuardMatch { arms, helpers, .. } => {
-                self.check_recur_tail_block(&[], helpers, false);
-                for arm in arms {
-                    match arm {
-                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                            self.check_recur_tail(*body, in_tail);
-                        }
-                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                            self.check_recur_tail_condition(condition);
-                            self.check_recur_tail(*body, in_tail);
-                        }
-                    }
-                }
-            }
-            Expr::Unary { value, .. }
-            | Expr::Raw(value)
-            | Expr::Cast { value, .. }
-            | Expr::Member { base: value, .. } => self.check_recur_tail(*value, false),
-            Expr::Binary { left, right, .. } => {
-                self.check_recur_tail(*left, false);
-                self.check_recur_tail(*right, false);
-            }
-            Expr::Pipeline { value, target, .. } => {
-                self.check_recur_tail(*value, false);
-                self.check_recur_tail(*target, false);
-            }
-            Expr::Index { base, index, .. } => {
-                self.check_recur_tail(*base, false);
-                self.check_recur_tail(*index, false);
-            }
-            Expr::Range { start, end, .. } => {
-                if let Some(s) = start {
-                    self.check_recur_tail(*s, false);
-                }
-                if let Some(e) = end {
-                    self.check_recur_tail(*e, false);
-                }
-            }
-            Expr::In { value, target, .. } => {
-                self.check_recur_tail(*value, false);
-                match target {
-                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
-                        if let Some(s) = start {
-                            self.check_recur_tail(*s, false);
-                        }
-                        if let Some(e) = end {
-                            self.check_recur_tail(*e, false);
-                        }
-                    }
-                    lang_syntax::syntax::InTarget::Expr(e) => {
-                        self.check_recur_tail(*e, false);
-                    }
-                }
-            }
-            Expr::Call { callee, args } => {
-                self.check_recur_tail(*callee, false);
-                for arg in args {
-                    self.check_recur_tail(arg.value, false);
-                }
-            }
-            Expr::Wrap { args, .. } => {
-                for arg in args {
-                    self.check_recur_tail(arg.value, false);
-                }
-            }
-            Expr::DynamicMember { member, args, .. } => {
-                self.check_recur_tail(*member, false);
-                for arg in args.iter().flatten() {
-                    self.check_recur_tail(arg.value, false);
-                }
-            }
-            Expr::MappedRecord {
-                iterable, value, ..
-            }
-            | Expr::MappedTuple {
-                iterable, value, ..
-            } => {
-                self.check_recur_tail(*iterable, false);
-                self.check_recur_tail(*value, false);
-            }
-            Expr::Record { fields, .. } => {
-                for f in fields {
-                    if let Some(v) = f.value {
-                        self.check_recur_tail(v, false);
-                    }
-                }
-            }
-            Expr::Array(items) | Expr::Tuple(items) => {
-                for &e in items {
-                    self.check_recur_tail(e, false);
-                }
-            }
-            Expr::Map(entries) => {
-                for &(k, v) in entries {
-                    self.check_recur_tail(k, false);
-                    self.check_recur_tail(v, false);
-                }
-            }
-            Expr::Interpolated(parts) => {
-                for p in parts {
-                    if let StringPart::Interpolation(e) = p {
-                        self.check_recur_tail(*e, false);
-                    }
-                }
-            }
-            Expr::Transfer { value: Some(v), .. } => self.check_recur_tail(*v, false),
-            Expr::Closure { .. }
-            | Expr::Meta(_)
-            | Expr::MetaBlock { .. }
-            | Expr::Path(_)
-            | Expr::Quote(_)
-            | Expr::Accessor(_)
-            | Expr::Transfer { value: None, .. }
-            | Expr::Literal(_)
-            | Expr::Unit
-            | Expr::Hole => {}
-        }
-    }
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
 
-    fn check_recur_tail_condition(&mut self, condition: &Condition) {
-        for item in &condition.items {
-            match item {
-                lang_syntax::syntax::ConditionItem::Expr(expr)
-                | lang_syntax::syntax::ConditionItem::Let { value: expr, .. } => {
-                    self.check_recur_tail(*expr, false);
+        struct RecurTailChecker<'a> {
+            errors: &'a mut Vec<Diagnostic>,
+            in_tail: bool,
+        }
+
+        impl<'ast> AstVisitor<'ast> for RecurTailChecker<'_> {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(&mut self, _ast: &'ast Ast, _id: TypeId) {}
+            fn visit_pattern(&mut self, _ast: &'ast Ast, _id: PatternId) {}
+
+            fn visit_stmt_list(&mut self, ast: &'ast Ast, stmts: &'ast [StmtId]) {
+                let mut ctl_active = false;
+                let last_idx = stmts.len().saturating_sub(1);
+                for (idx, &stmt_id) in stmts.iter().enumerate() {
+                    let is_last = idx == last_idx;
+                    let tail_here = self.in_tail && !ctl_active;
+                    match &ast.stmt(stmt_id).value.kind {
+                        StmtKind::With(handler) => {
+                            self.visit_non_tail(ast, handler.value);
+                            if handler.is_ctl {
+                                ctl_active = true;
+                            }
+                        }
+                        StmtKind::WithExpr { desugared, .. } => {
+                            self.visit_non_tail(ast, *desugared);
+                            break;
+                        }
+                        StmtKind::Defer(_) => {
+                            // `defer` is already a barrier (`recurs == 0` emitted E0707), don't double-report.
+                        }
+                        StmtKind::Binding(binding) => {
+                            if let Some(v) = binding.value {
+                                self.visit_non_tail(ast, v);
+                            }
+                            if let Some(fb) = binding.fallback {
+                                self.visit_with_tail(ast, fb, tail_here);
+                            }
+                        }
+                        StmtKind::Expr(expr) => {
+                            if is_last {
+                                self.visit_with_tail(ast, *expr, tail_here);
+                            } else if tail_here
+                                && let Expr::If {
+                                    condition,
+                                    yes,
+                                    no: None,
+                                    ..
+                                } = &ast.expr(*expr).value
+                            {
+                                self.visit_condition_non_tail(ast, condition);
+                                self.visit_with_tail(ast, *yes, true);
+                            } else {
+                                self.visit_non_tail(ast, *expr);
+                            }
+                        }
+                        StmtKind::Function(_)
+                        | StmtKind::Type(_)
+                        | StmtKind::Effect { .. }
+                        | StmtKind::Sub { .. }
+                        | StmtKind::Import(_)
+                        | StmtKind::Resource(_)
+                        | StmtKind::Error => {}
+                    }
+                }
+            }
+
+            fn visit_expr(&mut self, ast: &'ast Ast, id: ExprId) {
+                let node = ast.expr(id);
+                let tail = self.in_tail;
+                match &node.value {
+                    Expr::RecurJump { args } => {
+                        if !tail {
+                            self.errors.push(Diagnostic::error(
+                                Code::E0707,
+                                node.span,
+                                "recur(...) is only allowed in tail position of its enclosing recur loop",
+                            ));
+                        }
+                        for arg in args {
+                            self.visit_non_tail(ast, arg.value);
+                        }
+                    }
+                    Expr::RecurLoop { inits, exit, .. } => {
+                        for init in inits {
+                            self.visit_non_tail(ast, init.value);
+                        }
+                        if let Some(exit) = exit {
+                            self.visit_with_tail(ast, *exit, tail);
+                        }
+                        // Inner `RecurLoop` validates its own body.
+                    }
+                    Expr::Block {
+                        statements,
+                        helpers,
+                    } => {
+                        self.visit_stmt_list(ast, statements);
+                        self.visit_helpers_non_tail(ast, helpers);
+                    }
+                    Expr::With {
+                        handlers,
+                        statements,
+                        helpers,
+                    } => {
+                        let has_ctl = handlers.iter().any(|h| h.is_ctl);
+                        for h in handlers {
+                            self.visit_non_tail(ast, h.value);
+                        }
+                        if !has_ctl {
+                            self.visit_stmt_list(ast, statements);
+                            self.visit_helpers_non_tail(ast, helpers);
+                        }
+                    }
+                    Expr::If {
+                        condition, yes, no, ..
+                    } => {
+                        self.visit_condition_non_tail(ast, condition);
+                        self.visit_with_tail(ast, *yes, tail);
+                        if let Some(no) = no {
+                            self.visit_with_tail(ast, *no, tail);
+                        }
+                    }
+                    Expr::Match { value, arms, .. } => {
+                        self.visit_non_tail(ast, *value);
+                        for arm in arms {
+                            if let Some(g) = &arm.guard {
+                                self.visit_condition_non_tail(ast, g);
+                            }
+                            self.visit_with_tail(ast, arm.body, tail);
+                        }
+                    }
+                    Expr::GuardMatch { arms, helpers, .. } => {
+                        self.visit_helpers_non_tail(ast, helpers);
+                        for arm in arms {
+                            match arm {
+                                lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                                    self.visit_with_tail(ast, *body, tail);
+                                }
+                                lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                                    self.visit_condition_non_tail(ast, condition);
+                                    self.visit_with_tail(ast, *body, tail);
+                                }
+                            }
+                        }
+                    }
+                    Expr::Closure { .. }
+                    | Expr::Meta(_)
+                    | Expr::MetaBlock { .. }
+                    | Expr::Quote(_) => {}
+                    _ => {
+                        let prev = std::mem::replace(&mut self.in_tail, false);
+                        walk_expr(self, ast, id);
+                        self.in_tail = prev;
+                    }
                 }
             }
         }
+
+        impl RecurTailChecker<'_> {
+            fn visit_with_tail(&mut self, ast: &Ast, id: ExprId, tail: bool) {
+                let prev = std::mem::replace(&mut self.in_tail, tail);
+                self.visit_expr(ast, id);
+                self.in_tail = prev;
+            }
+
+            fn visit_non_tail(&mut self, ast: &Ast, id: ExprId) {
+                self.visit_with_tail(ast, id, false);
+            }
+
+            fn visit_condition_non_tail(&mut self, ast: &Ast, cond: &Condition) {
+                for item in &cond.items {
+                    match item {
+                        lang_syntax::syntax::ConditionItem::Expr(expr)
+                        | lang_syntax::syntax::ConditionItem::Let { value: expr, .. } => {
+                            self.visit_non_tail(ast, *expr);
+                        }
+                    }
+                }
+            }
+
+            fn visit_helpers_non_tail(&mut self, ast: &Ast, helpers: &[StmtId]) {
+                for &helper in helpers {
+                    if let StmtKind::Binding(binding) = &ast.stmt(helper).value.kind {
+                        if let Some(v) = binding.value {
+                            self.visit_non_tail(ast, v);
+                        }
+                        if let Some(fb) = binding.fallback {
+                            self.visit_non_tail(ast, fb);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut checker = RecurTailChecker {
+            errors: self.errors,
+            in_tail,
+        };
+        checker.visit_expr(self.ast, id);
     }
 
     fn condition_items(&mut self, condition: &Condition) {

@@ -11,7 +11,7 @@ use num_traits::ToPrimitive;
 use crate::ty::{
     GenericValue, ProofAstArg, Ty, Value,
     check::{Checker, Env, Phase},
-    dbm::{Atom, Dbm, KeyConst, Place, ProofAtom, ProofPlace, ProofPred},
+    dbm::{Atom, Dbm, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
 };
 
 use super::{
@@ -163,7 +163,7 @@ impl Checker<'_> {
                 };
                 for (i, sub_pat_id) in elems.iter().enumerate() {
                     let mut elem_place = base_place.clone();
-                    elem_place.path.push(i.to_string());
+                    elem_place.path.push(PathStep::Tuple(i));
                     self.bind_tf_place_pattern(file, *sub_pat_id, elem_place, locals, span)?;
                 }
                 Ok(())
@@ -211,7 +211,7 @@ impl Checker<'_> {
                 };
                 for f in fields {
                     let mut field_place = base_place.clone();
-                    field_place.path.push(f.name.value.clone());
+                    field_place.path.push(PathStep::Field(f.name.value.clone()));
                     if let Some(sub_pat_id) = f.pattern {
                         self.bind_tf_place_pattern(file, sub_pat_id, field_place, locals, span)?;
                     } else if let Some(id) = self.resolve(f.name.span) {
@@ -246,7 +246,7 @@ impl Checker<'_> {
             Pattern::Tuple(elems) => {
                 for (i, &sub) in elems.iter().enumerate() {
                     let mut sub_place = place.clone();
-                    sub_place.path.push(i.to_string());
+                    sub_place.path.push(PathStep::Tuple(i));
                     self.bind_tf_place_pattern(file, sub, sub_place, locals, span)?;
                 }
                 Ok(())
@@ -254,7 +254,7 @@ impl Checker<'_> {
             Pattern::Record { fields, .. } => {
                 for f in fields {
                     let mut sub_place = place.clone();
-                    sub_place.path.push(f.name.value.clone());
+                    sub_place.path.push(PathStep::Field(f.name.value.clone()));
                     if let Some(sub_pat) = f.pattern {
                         self.bind_tf_place_pattern(file, sub_pat, sub_place, locals, span)?;
                     } else if let Some(id) = self.resolve(f.name.span) {
@@ -839,7 +839,7 @@ impl Checker<'_> {
                 for (idx, member) in items.iter().enumerate() {
                     if Self::ty_contains_refinement(&member.ty) {
                         let mut sub = place.clone();
-                        sub.path.push(idx.to_string());
+                        sub.path.push(PathStep::Tuple(idx));
                         self.seed_ty_refinements(env, &sub, &member.ty);
                     }
                 }
@@ -848,7 +848,7 @@ impl Checker<'_> {
                 for (name, member) in fields {
                     if Self::ty_contains_refinement(&member.ty) {
                         let mut sub = place.clone();
-                        sub.path.push(name.clone());
+                        sub.path.push(PathStep::Field(name.clone()));
                         self.seed_ty_refinements(env, &sub, &member.ty);
                     }
                 }
@@ -2426,8 +2426,12 @@ impl Checker<'_> {
             return true;
         };
         match &self.ast(def.name.span.file).stmt(stmt).value.kind {
-            StmtKind::Binding { storage, .. } => {
-                storage.variable || matches!(storage.mode, syntax::Mode::Mut | syntax::Mode::Shared)
+            StmtKind::Binding(binding) => {
+                binding.storage.variable
+                    || matches!(
+                        binding.storage.mode,
+                        syntax::Mode::Mut | syntax::Mode::Shared
+                    )
             }
             StmtKind::Function(fun) => fun.signature.params.iter().any(|p| {
                 p.name.as_ref().is_some_and(|n| n.span == def.name.span)

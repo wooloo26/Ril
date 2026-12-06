@@ -149,23 +149,17 @@ impl Checker<'_> {
                 for &stmt in statements {
                     let node = ast.stmt(stmt);
                     result = match &node.value.kind {
-                        StmtKind::Binding {
-                            pattern,
-                            storage,
-                            value: Some(value),
-                            fallback,
-                            ..
-                        } => {
-                            let subject = self.pattern_subject(env, slots, *value, fuel)?;
+                        StmtKind::Binding(binding) if let Some(value) = binding.value => {
+                            let subject = self.pattern_subject(env, slots, value, fuel)?;
                             if !self.bind_pattern_value(
                                 env,
                                 slots,
-                                *pattern,
+                                binding.pattern,
                                 &subject,
-                                storage.mode,
+                                binding.storage.mode,
                             )? {
-                                if let Some(fallback) = fallback {
-                                    self.evaluate(env, slots, *fallback, fuel)?;
+                                if let Some(fallback) = binding.fallback {
+                                    self.evaluate(env, slots, fallback, fuel)?;
                                 } else {
                                     return Err(defect(
                                         node.span,
@@ -468,16 +462,17 @@ impl Checker<'_> {
             }
             Expr::GuardMatch { arms, helpers, .. } => {
                 for &stmt in helpers {
-                    if let StmtKind::Binding {
-                        pattern,
-                        storage,
-                        value: Some(value),
-                        ..
-                    } = &ast.stmt(stmt).value.kind
+                    if let StmtKind::Binding(binding) = &ast.stmt(stmt).value.kind
+                        && let Some(value) = binding.value
                     {
-                        let subject = self.pattern_subject(env, slots, *value, fuel)?;
-                        let _ =
-                            self.bind_pattern_value(env, slots, *pattern, &subject, storage.mode)?;
+                        let subject = self.pattern_subject(env, slots, value, fuel)?;
+                        let _ = self.bind_pattern_value(
+                            env,
+                            slots,
+                            binding.pattern,
+                            &subject,
+                            binding.storage.mode,
+                        )?;
                     }
                 }
                 for arm in arms {
@@ -1288,14 +1283,13 @@ impl Checker<'_> {
                     }
                     return Err(nonstatic(span));
                 }
-                let StmtKind::Binding {
-                    value: Some(value),
-                    is_meta,
-                    ..
-                } = self.ast(local.file).stmt(stmt).value.kind
-                else {
+                let StmtKind::Binding(binding) = &self.ast(local.file).stmt(stmt).value.kind else {
                     return Err(nonstatic(span));
                 };
+                let Some(value) = binding.value else {
+                    return Err(nonstatic(span));
+                };
+                let is_meta = binding.is_meta;
                 if !is_meta && env.phase == crate::ty::check::Phase::Runtime {
                     return Err(nonstatic(span));
                 }

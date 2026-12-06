@@ -1004,18 +1004,15 @@ impl Analyzer<'_> {
                         let is_tail = i + 1 == statements.len();
                         let stmt = ast.stmt(stmt_id);
                         match &stmt.value.kind {
-                            StmtKind::Binding {
-                                pattern,
-                                value: Some(expr),
-                                fallback,
-                                ..
-                            } => {
+                            StmtKind::Binding(binding) if let Some(expr) = binding.value => {
+                                let pattern = &binding.pattern;
+                                let fallback = &binding.fallback;
                                 merge_sum(
                                     &mut reads,
                                     walk_expr(
                                         this,
                                         ast,
-                                        *expr,
+                                        expr,
                                         mark_ty,
                                         forbids_drop,
                                         forbids_dup,
@@ -1371,13 +1368,10 @@ impl Analyzer<'_> {
                 }
                 Expr::GuardMatch { arms, helpers, .. } => {
                     for &h in helpers {
-                        if let StmtKind::Binding {
-                            pattern,
-                            value,
-                            fallback,
-                            ..
-                        } = &ast.stmt(h).value.kind
-                        {
+                        if let StmtKind::Binding(binding) = &ast.stmt(h).value.kind {
+                            let pattern = &binding.pattern;
+                            let value = &binding.value;
+                            let fallback = &binding.fallback;
                             walk_pattern(
                                 this,
                                 ast,
@@ -2083,223 +2077,39 @@ impl Analyzer<'_> {
     }
 
     fn scan_body_flags(&self, file: FileId, body: ExprId) -> (bool, bool) {
-        fn walk_stmt(ast: &Ast, id: StmtId, holes: &mut bool, meta: &mut bool) {
-            match &ast.stmt(id).value.kind {
-                StmtKind::Binding {
-                    value, fallback, ..
-                } => {
-                    if let Some(v) = value {
-                        walk_expr(ast, *v, holes, meta);
+        use lang_syntax::visit::{AstVisitor, WithExprMode, walk_expr};
+
+        struct BodyFlagsScanner {
+            holes: bool,
+            meta: bool,
+        }
+
+        impl<'ast> AstVisitor<'ast> for BodyFlagsScanner {
+            fn with_expr_mode(&self) -> WithExprMode {
+                WithExprMode::Desugared
+            }
+
+            fn visit_ty(&mut self, _ast: &'ast Ast, _id: lang_syntax::syntax::TypeId) {}
+
+            fn visit_expr(&mut self, ast: &'ast Ast, id: ExprId) {
+                match &ast.expr(id).value {
+                    Expr::Hole => self.holes = true,
+                    Expr::If { is_meta: true, .. }
+                    | Expr::Match { is_meta: true, .. }
+                    | Expr::GuardMatch { is_meta: true, .. } => {
+                        self.meta = true;
+                        walk_expr(self, ast, id);
                     }
-                    if let Some(f) = fallback {
-                        walk_expr(ast, *f, holes, meta);
-                    }
+                    _ => walk_expr(self, ast, id),
                 }
-                StmtKind::Defer(e) | StmtKind::Expr(e) => walk_expr(ast, *e, holes, meta),
-                StmtKind::With(h) => walk_expr(ast, h.value, holes, meta),
-                StmtKind::WithExpr { desugared, .. } => walk_expr(ast, *desugared, holes, meta),
-                StmtKind::Function(f) => {
-                    if let Some(b) = f.body {
-                        walk_expr(ast, b, holes, meta);
-                    }
-                }
-                _ => {}
             }
         }
-        fn walk_expr(ast: &Ast, id: ExprId, holes: &mut bool, meta: &mut bool) {
-            match &ast.expr(id).value {
-                Expr::Hole => *holes = true,
-                Expr::Block {
-                    statements,
-                    helpers,
-                } => {
-                    for &s in statements.iter().chain(helpers) {
-                        walk_stmt(ast, s, holes, meta);
-                    }
-                }
-                Expr::With {
-                    handlers,
-                    statements,
-                    helpers,
-                } => {
-                    for h in handlers {
-                        walk_expr(ast, h.value, holes, meta);
-                    }
-                    for &s in statements.iter().chain(helpers) {
-                        walk_stmt(ast, s, holes, meta);
-                    }
-                }
-                Expr::If {
-                    is_meta,
-                    condition,
-                    yes,
-                    no,
-                } => {
-                    if *is_meta {
-                        *meta = true;
-                    }
-                    for item in &condition.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(e)
-                            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
-                                walk_expr(ast, *e, holes, meta);
-                            }
-                        }
-                    }
-                    walk_expr(ast, *yes, holes, meta);
-                    if let Some(n) = no {
-                        walk_expr(ast, *n, holes, meta);
-                    }
-                }
-                Expr::Match {
-                    is_meta,
-                    value,
-                    arms,
-                    ..
-                } => {
-                    if *is_meta {
-                        *meta = true;
-                    }
-                    walk_expr(ast, *value, holes, meta);
-                    for arm in arms {
-                        if let Some(g) = &arm.guard {
-                            for item in &g.items {
-                                match item {
-                                    lang_syntax::syntax::ConditionItem::Expr(e)
-                                    | lang_syntax::syntax::ConditionItem::Let {
-                                        value: e, ..
-                                    } => {
-                                        walk_expr(ast, *e, holes, meta);
-                                    }
-                                }
-                            }
-                        }
-                        walk_expr(ast, arm.body, holes, meta);
-                    }
-                }
-                Expr::GuardMatch {
-                    is_meta,
-                    arms,
-                    helpers,
-                } => {
-                    if *is_meta {
-                        *meta = true;
-                    }
-                    for &h in helpers {
-                        walk_stmt(ast, h, holes, meta);
-                    }
-                    for arm in arms {
-                        match arm {
-                            lang_syntax::syntax::GuardArm::Wildcard(b) => {
-                                walk_expr(ast, *b, holes, meta);
-                            }
-                            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                                for item in &condition.items {
-                                    match item {
-                                        lang_syntax::syntax::ConditionItem::Expr(e)
-                                        | lang_syntax::syntax::ConditionItem::Let {
-                                            value: e,
-                                            ..
-                                        } => {
-                                            walk_expr(ast, *e, holes, meta);
-                                        }
-                                    }
-                                }
-                                walk_expr(ast, *body, holes, meta);
-                            }
-                        }
-                    }
-                }
-                Expr::RecurLoop {
-                    inits, body, exit, ..
-                } => {
-                    for init in inits {
-                        walk_expr(ast, init.value, holes, meta);
-                    }
-                    walk_expr(ast, *body, holes, meta);
-                    if let Some(exit) = exit {
-                        walk_expr(ast, *exit, holes, meta);
-                    }
-                }
-                Expr::RecurJump { args } => {
-                    for arg in args {
-                        walk_expr(ast, arg.value, holes, meta);
-                    }
-                }
-                Expr::Unary { value, .. }
-                | Expr::Cast { value, .. }
-                | Expr::Meta(value)
-                | Expr::MetaBlock { body: value, .. }
-                | Expr::Closure { body: value, .. } => walk_expr(ast, *value, holes, meta),
-                Expr::Binary { left, right, .. } => {
-                    walk_expr(ast, *left, holes, meta);
-                    walk_expr(ast, *right, holes, meta);
-                }
-                Expr::Pipeline { value, target, .. } => {
-                    walk_expr(ast, *value, holes, meta);
-                    walk_expr(ast, *target, holes, meta);
-                }
-                Expr::Member { base, member, .. } => {
-                    walk_expr(ast, *base, holes, meta);
-                    if let Member::Computed(e) = member {
-                        walk_expr(ast, *e, holes, meta);
-                    }
-                }
-                Expr::Index { base, index, .. } => {
-                    walk_expr(ast, *base, holes, meta);
-                    walk_expr(ast, *index, holes, meta);
-                }
-                Expr::Range { start, end, .. } => {
-                    if let Some(s) = start {
-                        walk_expr(ast, *s, holes, meta);
-                    }
-                    if let Some(e) = end {
-                        walk_expr(ast, *e, holes, meta);
-                    }
-                }
-                Expr::Call { callee, args } => {
-                    walk_expr(ast, *callee, holes, meta);
-                    for a in args {
-                        walk_expr(ast, a.value, holes, meta);
-                    }
-                }
-                Expr::Wrap { args, .. } => {
-                    for a in args {
-                        walk_expr(ast, a.value, holes, meta);
-                    }
-                }
-                Expr::Record { fields, .. } => {
-                    for f in fields {
-                        if let Some(v) = f.value {
-                            walk_expr(ast, v, holes, meta);
-                        }
-                    }
-                }
-                Expr::Array(items) | Expr::Tuple(items) => {
-                    for &e in items {
-                        walk_expr(ast, e, holes, meta);
-                    }
-                }
-                Expr::Map(entries) => {
-                    for &(k, v) in entries {
-                        walk_expr(ast, k, holes, meta);
-                        walk_expr(ast, v, holes, meta);
-                    }
-                }
-                Expr::Interpolated(parts) => {
-                    for p in parts {
-                        if let lang_syntax::syntax::StringPart::Interpolation(e) = p {
-                            walk_expr(ast, *e, holes, meta);
-                        }
-                    }
-                }
-                Expr::Transfer { value: Some(v), .. } => walk_expr(ast, *v, holes, meta),
-                _ => {}
-            }
-        }
-        let mut holes = false;
-        let mut meta = false;
-        walk_expr(self.ast(file), body, &mut holes, &mut meta);
-        (holes, meta)
+
+        let mut scanner = BodyFlagsScanner {
+            holes: false,
+            meta: false,
+        };
+        scanner.visit_expr(self.ast(file), body);
+        (scanner.holes, scanner.meta)
     }
 }

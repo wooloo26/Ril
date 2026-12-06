@@ -14,7 +14,10 @@ pub mod passes;
 pub mod registry;
 mod render;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use lang_hir as hir;
 use lang_sema::{access::Analysis, ty::TypedProgram};
@@ -69,7 +72,7 @@ impl LintReport {
 
 pub struct SyntaxFileData {
     pub lexed: LexOutput,
-    pub ast: Ast,
+    pub ast: Arc<Ast>,
 }
 
 struct RawFinding {
@@ -91,6 +94,7 @@ pub struct LintContext<'a> {
     pub hir: Option<&'a hir::Program>,
     pub typed: Option<&'a TypedProgram>,
     pub analysis: Option<&'a Analysis>,
+    pruned_meta_spans: BTreeMap<FileId, Vec<Span>>,
     directives: BTreeMap<FileId, directive::FileDirectives>,
     raw_findings: Vec<RawFinding>,
 }
@@ -146,74 +150,12 @@ impl<'a> LintContext<'a> {
     /// True if `span` lies strictly inside an untaken branch of a statically evaluated `meta if`
     /// or `meta match` in `typed`.
     pub fn is_in_pruned_meta_branch(&self, span: Span) -> bool {
-        let Some(typed) = self.typed else {
+        let Some(spans) = self.pruned_meta_spans.get(&span.file) else {
             return false;
         };
-        let file = typed.hir.file(span.file);
-        for (&if_span, &taken_yes) in &typed.meta_if_decisions {
-            if if_span.file != span.file || span.start < if_span.start || span.end > if_span.end {
-                continue;
-            }
-            for node in file.ast.expressions() {
-                if node.span == if_span
-                    && let lang_syntax::syntax::Expr::If { yes, no, .. } = node.value
-                {
-                    let pruned = if taken_yes {
-                        no.map(|n| file.ast.expr(n).span)
-                    } else {
-                        Some(file.ast.expr(yes).span)
-                    };
-                    if let Some(ps) = pruned
-                        && span.start >= ps.start
-                        && span.end <= ps.end
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        for (&match_span, &taken_idx) in &typed.meta_match_decisions {
-            if match_span.file != span.file
-                || span.start < match_span.start
-                || span.end > match_span.end
-            {
-                continue;
-            }
-            for node in file.ast.expressions() {
-                if node.span == match_span {
-                    match &node.value {
-                        lang_syntax::syntax::Expr::Match { arms, .. } => {
-                            for (idx, arm) in arms.iter().enumerate() {
-                                if idx == taken_idx {
-                                    continue;
-                                }
-                                let body_span = file.ast.expr(arm.body).span;
-                                if span.start >= body_span.start && span.end <= body_span.end {
-                                    return true;
-                                }
-                            }
-                        }
-                        lang_syntax::syntax::Expr::GuardMatch { arms, .. } => {
-                            for (idx, arm) in arms.iter().enumerate() {
-                                if idx == taken_idx {
-                                    continue;
-                                }
-                                let body = match arm {
-                                    lang_syntax::syntax::GuardArm::Wildcard(b)
-                                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
-                                };
-                                let body_span = file.ast.expr(body).span;
-                                if span.start >= body_span.start && span.end <= body_span.end {
-                                    return true;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        false
+        spans
+            .iter()
+            .any(|ps| span.start >= ps.start && span.end <= ps.end)
     }
 
     fn finalize(mut self) -> LintReport {
@@ -372,6 +314,62 @@ impl FindingBuilder<'_, '_> {
     }
 }
 
+fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>> {
+    let mut out: BTreeMap<FileId, Vec<Span>> = BTreeMap::new();
+    if typed.meta_if_decisions.is_empty() && typed.meta_match_decisions.is_empty() {
+        return out;
+    }
+    let mut files_needed: BTreeSet<FileId> = BTreeSet::new();
+    for s in typed.meta_if_decisions.keys() {
+        files_needed.insert(s.file);
+    }
+    for s in typed.meta_match_decisions.keys() {
+        files_needed.insert(s.file);
+    }
+    for file_id in files_needed {
+        let file = typed.hir.file(file_id);
+        let entry = out.entry(file_id).or_default();
+        for node in file.ast.expressions() {
+            if let Some(&taken_yes) = typed.meta_if_decisions.get(&node.span)
+                && let lang_syntax::syntax::Expr::If { yes, no, .. } = node.value
+            {
+                let pruned = if taken_yes {
+                    no.map(|n| file.ast.expr(n).span)
+                } else {
+                    Some(file.ast.expr(yes).span)
+                };
+                if let Some(ps) = pruned {
+                    entry.push(ps);
+                }
+            }
+            if let Some(&taken_idx) = typed.meta_match_decisions.get(&node.span) {
+                match &node.value {
+                    lang_syntax::syntax::Expr::Match { arms, .. } => {
+                        for (idx, arm) in arms.iter().enumerate() {
+                            if idx != taken_idx {
+                                entry.push(file.ast.expr(arm.body).span);
+                            }
+                        }
+                    }
+                    lang_syntax::syntax::Expr::GuardMatch { arms, .. } => {
+                        for (idx, arm) in arms.iter().enumerate() {
+                            if idx != taken_idx {
+                                let body = match arm {
+                                    lang_syntax::syntax::GuardArm::Wildcard(b)
+                                    | lang_syntax::syntax::GuardArm::Cond { body: b, .. } => *b,
+                                };
+                                entry.push(file.ast.expr(body).span);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Runs all applicable lint passes up to the highest available analysis stage.
 pub fn run_partial(
     sources: &SourceMap,
@@ -391,10 +389,10 @@ pub fn run_partial(
         let ast = if let Some(typed) = typed
             && let Some(hir_file) = typed.hir.files().find(|f| f.id == file_id)
         {
-            (*hir_file.ast).clone()
+            Arc::clone(&hir_file.ast)
         } else {
             let kind = parser::infer_file_kind(source, &lexed.tokens);
-            parser::parse_with_recovery(source, &lexed.tokens, kind).ast
+            Arc::new(parser::parse_with_recovery(source, &lexed.tokens, kind).ast)
         };
         let parsed_dirs =
             directive::FileDirectives::parse(source, &lexed.tokens, &lexed.trivia, &ast);
@@ -402,6 +400,7 @@ pub fn run_partial(
         syntax_files.insert(file_id, SyntaxFileData { lexed, ast });
     }
 
+    let pruned_meta_spans = typed.map_or_else(BTreeMap::new, collect_pruned_meta_spans);
     let hir = typed.map(|t| &t.hir);
     let mut ctx = LintContext {
         sources,
@@ -411,6 +410,7 @@ pub fn run_partial(
         hir,
         typed,
         analysis,
+        pruned_meta_spans,
         directives,
         raw_findings: Vec::new(),
     };

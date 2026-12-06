@@ -549,3 +549,11 @@ pub fn f() -> () {
     let _ = meta Meta::fields(<int>)
     -- ^ E0358
 }
+
+-- @case e0323_map_inner_key_no_wrapper_collision compile-fail E0323 unit=lib
+pub fn f(m: [str: []int]) -> () {
+    if "#inner" |> in(m) {
+        let _: []int |> SameLen<m> = m["#inner"]
+        -- ^ E0323
+    }
+}

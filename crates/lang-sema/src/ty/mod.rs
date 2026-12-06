@@ -1502,11 +1502,7 @@ impl fmt::Display for Display<'_> {
                     match b {
                         BoundExpr::Const(c) => c.to_string(),
                         BoundExpr::Place(p, off) => {
-                            let mut s = self.hir.definition(p.root).name.value.clone();
-                            for seg in &p.path {
-                                s.push('.');
-                                s.push_str(seg);
-                            }
+                            let s = p.format_with(&self.hir.definition(p.root).name.value);
                             if *off > 0 {
                                 format!("{s} + {off}")
                             } else if *off < 0 {
@@ -1549,12 +1545,7 @@ impl fmt::Display for Display<'_> {
                         match b {
                             FloatBound::Const(bits) => render(&Value::F64(*bits)),
                             FloatBound::Place(p) => {
-                                let mut s = self.hir.definition(p.root).name.value.clone();
-                                for seg in &p.path {
-                                    s.push('.');
-                                    s.push_str(seg);
-                                }
-                                s
+                                p.format_with(&self.hir.definition(p.root).name.value)
                             }
                             FloatBound::Expr(..) => "...".to_owned(),
                         }

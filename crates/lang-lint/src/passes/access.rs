@@ -175,10 +175,10 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id).to_owned();
+        let src = ctx.source_text(file_id);
         for &stmt_id in &ast.items {
             walk_stmt(
-                ctx, typed, analysis, file_id, &ast, &src, stmt_id, false, false,
+                ctx, typed, analysis, file_id, &ast, src, stmt_id, false, false,
             );
         }
     }
@@ -215,17 +215,14 @@ fn walk_stmt(
                 walk_stmt(ctx, typed, analysis, file_id, ast, src, item, false, false);
             }
         }
-        StmtKind::Binding {
-            storage,
-            value: Some(val_id),
-            fallback,
-            ..
-        } => {
+        StmtKind::Binding(binding) if let Some(val_id) = binding.value => {
+            let storage = &binding.storage;
+            let fallback = &binding.fallback;
             // `redundant_clone`: `let x = clone(snap)` where binding is plain immutable
             // AND `snap` is already a deeply immutable snapshot (not `ref`/`mut`/`^mut`).
             let needs_new = storage.mode == Mode::Mut || storage.mode == Mode::Shared;
             if !needs_new && ctx.may_fire(&registry::REDUNDANT_CLONE) {
-                check_redundant_clone(ctx, typed, analysis, file_id, ast, src, *val_id);
+                check_redundant_clone(ctx, typed, analysis, file_id, ast, src, val_id);
             }
             walk_expr(
                 ctx,
@@ -234,7 +231,7 @@ fn walk_stmt(
                 file_id,
                 ast,
                 src,
-                *val_id,
+                val_id,
                 in_loop,
                 in_new_fn || needs_new,
             );

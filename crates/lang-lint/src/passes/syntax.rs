@@ -22,12 +22,12 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = data.ast.clone();
-        let tokens = data.lexed.tokens.clone();
-        let src = ctx.source_text(file_id).to_owned();
+        let tokens = &data.lexed.tokens;
+        let src = ctx.source_text(file_id);
 
-        check_import_order(ctx, file_id, &ast, &src);
+        check_import_order(ctx, file_id, &ast, src);
         for &item in &ast.items {
-            walk_stmt(ctx, file_id, &ast, &tokens, &src, item, true, 0);
+            walk_stmt(ctx, file_id, &ast, tokens, src, item, true, 0);
         }
     }
 }
@@ -352,15 +352,16 @@ fn walk_stmt(
             }
         }
         StmtKind::Resource(_) => {}
-        StmtKind::Binding {
-            pattern,
-            ty,
-            guards,
-            value,
-            fallback,
-            is_meta,
-            ..
-        } => {
+        StmtKind::Binding(binding) => {
+            let lang_syntax::syntax::Binding {
+                pattern,
+                ty,
+                guards,
+                value,
+                fallback,
+                is_meta,
+                ..
+            } = binding.as_ref();
             if *is_meta {
                 if let Pattern::Binding(_, name) = &ast.pattern(*pattern).value {
                     check_decl_name(ctx, name, Word::Constant);
@@ -1426,14 +1427,12 @@ fn check_deep_nesting_expr(
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
-                    StmtKind::Binding {
-                        value, fallback, ..
-                    } => {
-                        if let Some(v) = value {
-                            check_deep_nesting_expr(ctx, ast, *v, depth, stack);
+                    StmtKind::Binding(binding) => {
+                        if let Some(v) = binding.value {
+                            check_deep_nesting_expr(ctx, ast, v, depth, stack);
                         }
-                        if let Some(fb) = fallback {
-                            check_deep_nesting_expr(ctx, ast, *fb, depth + 1, stack);
+                        if let Some(fb) = binding.fallback {
+                            check_deep_nesting_expr(ctx, ast, fb, depth + 1, stack);
                         }
                     }
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {
@@ -1546,11 +1545,13 @@ fn peak_nesting_depth(ast: &Ast, expr_id: ExprId, current: usize) -> usize {
         Expr::Block { statements, .. } | Expr::With { statements, .. } => statements
             .iter()
             .map(|&s| match &ast.stmt(s).value.kind {
-                StmtKind::Binding {
-                    value, fallback, ..
-                } => {
-                    let v = value.map_or(current, |e| peak_nesting_depth(ast, e, current));
-                    let f = fallback.map_or(current, |e| peak_nesting_depth(ast, e, current + 1));
+                StmtKind::Binding(binding) => {
+                    let v = binding
+                        .value
+                        .map_or(current, |e| peak_nesting_depth(ast, e, current));
+                    let f = binding
+                        .fallback
+                        .map_or(current, |e| peak_nesting_depth(ast, e, current + 1));
                     v.max(f)
                 }
                 StmtKind::Expr(e) | StmtKind::Defer(e) => peak_nesting_depth(ast, *e, current),
@@ -1753,15 +1754,13 @@ fn collect_cognitive(
         Expr::Block { statements, .. } | Expr::With { statements, .. } => {
             for &s in statements {
                 match &ast.stmt(s).value.kind {
-                    StmtKind::Binding {
-                        value, fallback, ..
-                    } => {
-                        if let Some(v) = value {
-                            collect_cognitive(ast, src, *v, nesting, total, hotspots);
+                    StmtKind::Binding(binding) => {
+                        if let Some(v) = binding.value {
+                            collect_cognitive(ast, src, v, nesting, total, hotspots);
                         }
-                        if let Some(fb) = fallback {
+                        if let Some(fb) = binding.fallback {
                             *total += 1;
-                            collect_cognitive(ast, src, *fb, nesting + 1, total, hotspots);
+                            collect_cognitive(ast, src, fb, nesting + 1, total, hotspots);
                         }
                     }
                     StmtKind::Expr(e) | StmtKind::Defer(e) => {

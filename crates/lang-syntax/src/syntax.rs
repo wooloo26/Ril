@@ -464,6 +464,17 @@ pub struct ResourceDecl {
 }
 
 #[derive(Clone, Debug)]
+pub struct Binding {
+    pub storage: Storage,
+    pub pattern: PatternId,
+    pub ty: Option<TypeId>,
+    pub guards: Vec<Path>,
+    pub value: Option<ExprId>,
+    pub fallback: Option<ExprId>,
+    pub is_meta: bool,
+}
+
+#[derive(Clone, Debug)]
 pub enum StmtKind {
     Function(Box<Function>),
     Type(Box<TypeDecl>),
@@ -479,15 +490,7 @@ pub enum StmtKind {
     },
     Import(Import),
     Resource(ResourceDecl),
-    Binding {
-        storage: Storage,
-        pattern: PatternId,
-        ty: Option<TypeId>,
-        guards: Vec<Path>,
-        value: Option<ExprId>,
-        fallback: Option<ExprId>,
-        is_meta: bool,
-    },
+    Binding(Box<Binding>),
     Defer(ExprId),
     With(Box<Handler>),
     WithExpr {

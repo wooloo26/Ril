@@ -359,11 +359,12 @@ impl Interface {
                                 Vec::new(),
                             )
                         }
-                        (StmtKind::Binding { is_meta, value, .. }, DefinitionKind::Constant) => {
+                        (StmtKind::Binding(binding), DefinitionKind::Constant) => {
                             let ty = program.bindings.get(&id)?;
                             let mut shape = ty.qualified_display(&program.hir).to_string();
-                            if *is_meta
-                                && let Some(value) = value
+                            if binding.is_meta
+                                && let Some(value) = binding
+                                    .value
                                     .and_then(|id| program.static_values.get(&ast.expr(id).span))
                             {
                                 shape =
@@ -883,7 +884,7 @@ fn collect_eval_items(
             &stmt.value.kind,
             StmtKind::Type(d) if d.kind != TypeKind::Opaque
         ) || matches!(&stmt.value.kind, StmtKind::Resource(_))
-            || matches!(&stmt.value.kind, StmtKind::Binding { is_meta: true, .. });
+            || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.is_meta);
         if !is_static_entry {
             continue;
         }

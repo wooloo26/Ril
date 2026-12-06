@@ -71,7 +71,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
             continue;
         };
         let ast = file.ast.clone();
-        let src = ctx.source_text(file_id).to_owned();
+        let src = ctx.source_text(file_id);
         let is_executable = file.kind == lang_syntax::parser::FileKind::Executable;
         let index = FileIndex::build(&typed.hir, file_id);
 
@@ -125,7 +125,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                     &index,
                     file_id,
                     &ast,
-                    &src,
+                    src,
                     &helper_groups,
                     &binding_info,
                     &call_sites,
@@ -503,15 +503,13 @@ fn collect_local_binding_info(
     let mut info = BTreeMap::new();
     for spanned in ast.statements() {
         match &spanned.value.kind {
-            StmtKind::Binding {
-                storage, pattern, ..
-            } => {
+            StmtKind::Binding(binding) => {
                 collect_pattern_binding_info(
                     index,
                     ast,
-                    *pattern,
-                    storage.variable,
-                    storage.mode,
+                    binding.pattern,
+                    binding.storage.variable,
+                    binding.storage.mode,
                     &mut info,
                 );
             }
@@ -660,12 +658,10 @@ fn collect_where_helper_groups(
                 let empty = BTreeSet::new();
                 collect_where_helper_groups(index, ast, items, &empty, out);
             }
-            StmtKind::Binding {
-                pattern,
-                value,
-                fallback,
-                ..
-            } => {
+            StmtKind::Binding(binding) => {
+                let pattern = &binding.pattern;
+                let value = &binding.value;
+                let fallback = &binding.fallback;
                 if let Some(v) = value {
                     collect_where_helper_groups_expr(index, ast, *v, &cur_locals, out);
                 }
@@ -710,8 +706,8 @@ fn collect_where_helper_groups_expr(
                 if matches!(ast.stmt(s).value.kind, StmtKind::WithExpr { .. }) {
                     break;
                 }
-                if let StmtKind::Binding { pattern, .. } = ast.stmt(s).value.kind {
-                    collect_pattern_def_ids(index, ast, pattern, &mut block_locals);
+                if let StmtKind::Binding(binding) = &ast.stmt(s).value.kind {
+                    collect_pattern_def_ids(index, ast, binding.pattern, &mut block_locals);
                 }
             }
             if !helpers.is_empty() {
@@ -733,8 +729,8 @@ fn collect_where_helper_groups_expr(
                 if matches!(ast.stmt(s).value.kind, StmtKind::WithExpr { .. }) {
                     break;
                 }
-                if let StmtKind::Binding { pattern, .. } = ast.stmt(s).value.kind {
-                    collect_pattern_def_ids(index, ast, pattern, &mut block_locals);
+                if let StmtKind::Binding(binding) = &ast.stmt(s).value.kind {
+                    collect_pattern_def_ids(index, ast, binding.pattern, &mut block_locals);
                 }
             }
             if !helpers.is_empty() {
@@ -951,14 +947,12 @@ fn collect_calls_stmt(
                 collect_calls_stmt(hir, index, ast, it, false, out);
             }
         }
-        StmtKind::Binding {
-            value, fallback, ..
-        } => {
-            if let Some(v) = value {
-                collect_calls_expr(hir, index, ast, *v, in_closure_or_ctl, out);
+        StmtKind::Binding(binding) => {
+            if let Some(v) = binding.value {
+                collect_calls_expr(hir, index, ast, v, in_closure_or_ctl, out);
             }
-            if let Some(f) = fallback {
-                collect_calls_expr(hir, index, ast, *f, in_closure_or_ctl, out);
+            if let Some(f) = binding.fallback {
+                collect_calls_expr(hir, index, ast, f, in_closure_or_ctl, out);
             }
         }
         StmtKind::Expr(e) | StmtKind::Defer(e) => {
@@ -1479,8 +1473,8 @@ fn body_shadows_name(ast: &Ast, body: ExprId, target: &str) -> bool {
         {
             continue;
         }
-        if let StmtKind::Binding { pattern, .. } = &spanned.value.kind
-            && pattern_binds_name(ast, *pattern, target)
+        if let StmtKind::Binding(binding) = &spanned.value.kind
+            && pattern_binds_name(ast, binding.pattern, target)
         {
             return true;
         }

@@ -17,13 +17,14 @@ impl Analyzer<'_> {
                     self.statement(ctx, ledger, item, false);
                 }
             }
-            StmtKind::Binding {
-                pattern,
-                storage,
-                value,
-                fallback,
-                ..
-            } => {
+            StmtKind::Binding(binding) => {
+                let lang_syntax::syntax::Binding {
+                    pattern,
+                    storage,
+                    value,
+                    fallback,
+                    ..
+                } = binding.as_ref();
                 let Some(value_id) = value else {
                     return Datum::default();
                 };
