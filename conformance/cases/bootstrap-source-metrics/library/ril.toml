@@ -1,3 +1,0 @@
-[package]
-name = "metrics_lib"
-entry = "src/metrics.ril"

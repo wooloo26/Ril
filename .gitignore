@@ -1,3 +1,4 @@
 /.local/
 /.ril-cache/
 /target/
+/fuzz/target/

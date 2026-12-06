@@ -1,7 +1,7 @@
 use lang_source::diag::Code;
 
 use crate::{
-    lexer::{Kind, Word},
+    lexer::{IdentKind, Kind, Kw, Word},
     syntax::{Expr, Literal, LiteralKind, Pattern, PatternField, PatternId, Storage},
 };
 
@@ -32,74 +32,79 @@ impl Parser<'_> {
     }
 
     pub(super) fn lookahead_is_range_pattern(&self) -> bool {
-        let mut idx = self.pos;
-        while let Some(tok) = self.tokens.get(idx) {
-            if tok.kind == Kind::Newline {
-                idx += 1;
-            } else {
-                break;
-            }
-        }
-        let Some(first) = self.tokens.get(idx) else {
+        let mut look = self.lookahead();
+        look.skip_newlines();
+        let Some(first) = look.current() else {
             return false;
         };
-        let first_text = first.text(self.file);
-        if matches!(first_text, ".." | "..=") {
+        if matches!(first.kind, Kind::DotDot | Kind::DotDotEq) {
             // Prefix half-open range pattern (`..hi`, `..=hi`), disallowing bare `..`
-            let mut next = idx + 1;
-            while let Some(t) = self.tokens.get(next) {
-                if t.kind == Kind::Newline {
-                    next += 1;
-                } else {
-                    break;
-                }
-            }
-            return self.tokens.get(next).is_some_and(|t| {
-                if first_text == ".."
-                    && t.kind == Kind::Word(Word::Pascal)
-                    && !self
-                        .tokens
-                        .get(next + 1)
-                        .is_some_and(|n| n.text(self.file) == "::")
+            look.advance();
+            look.skip_newlines();
+            return look.current().is_some_and(|t| {
+                if first.kind == Kind::DotDot
+                    && t.kind == Kind::Ident(IdentKind::Pascal)
+                    && look.peek_kind(1) != Some(Kind::ColonColon)
                 {
                     return false;
                 }
                 !matches!(
-                    t.text(self.file),
-                    "|" | "->" | "if" | "=" | "," | ";" | ")" | "]" | "}" | "|>" | ":" | ""
+                    t.kind,
+                    Kind::Pipe
+                        | Kind::Arrow
+                        | Kind::Keyword(Kw::If)
+                        | Kind::Eq
+                        | Kind::Comma
+                        | Kind::Semi
+                        | Kind::RParen
+                        | Kind::RBracket
+                        | Kind::RBrace
+                        | Kind::PipeGt
+                        | Kind::Colon
+                        | Kind::Eof
                 )
             });
         }
         if matches!(
-            first_text,
-            "_" | "<" | "[" | ".{" | "var" | "mut" | "^mut" | "ref" | "via" | "let"
-        ) {
+            first.kind,
+            Kind::Ident(IdentKind::Wildcard)
+                | Kind::Lt
+                | Kind::LBracket
+                | Kind::DotLBrace
+                | Kind::Keyword(Kw::Var | Kw::Mut | Kw::Ref | Kw::Via | Kw::Let)
+        ) || look.at_glue(Kind::Caret, Kind::Keyword(Kw::Mut))
+        {
             return false;
         }
         let mut depth: usize = 0;
-        let mut cur = idx;
-        while let Some(tok) = self.tokens.get(cur) {
-            let text = tok.text(self.file);
+        while let Some(tok) = look.current() {
             match tok.kind {
                 Kind::Eof => return false,
                 Kind::Newline if depth == 0 => return false,
-                _ => {}
-            }
-            match text {
-                "(" | "[" | ".{" => depth += 1,
-                ")" | "]" | "}" => {
+                Kind::LParen | Kind::LBracket | Kind::DotLBrace => depth += 1,
+                Kind::RParen | Kind::RBracket | Kind::RBrace => {
                     if depth == 0 {
                         return false;
                     }
                     depth -= 1;
                 }
-                ".." | "..=" if depth == 0 => return true,
-                "|" | "->" | "if" | "=" | "," | ";" | "|>" | ":" | "as" | "{" if depth == 0 => {
+                Kind::DotDot | Kind::DotDotEq if depth == 0 => return true,
+                Kind::Pipe
+                | Kind::Arrow
+                | Kind::Keyword(Kw::If | Kw::As)
+                | Kind::Eq
+                | Kind::Comma
+                | Kind::Semi
+                | Kind::PipeGt
+                | Kind::Colon
+                | Kind::LBrace
+                    if depth == 0 =>
+                {
                     return false;
                 }
                 _ => {}
             }
-            cur += 1;
+            look.advance();
         }
         false
     }
@@ -231,7 +236,7 @@ impl Parser<'_> {
                 let elements = self.list("]", |p| {
                     if p.eat("..") {
                         let start = p.last;
-                        let name = (p.current().kind == Kind::Word(Word::Value))
+                        let name = (p.current().kind == Kind::Ident(IdentKind::Value))
                             .then(|| p.name(Some(Word::Value), false))
                             .transpose()?;
                         Ok(p.ast.add_pattern(start.join(p.last), Pattern::Rest(name)))
@@ -242,12 +247,17 @@ impl Parser<'_> {
                 Pattern::Slice { text, elements }
             }
             ".{" => self.record_pattern()?,
-            "var" | "mut" | "^mut" | "ref" | "via" if modified => {
+            _ if modified
+                && (matches!(
+                    self.current().kind,
+                    Kind::Keyword(Kw::Var | Kw::Mut | Kw::Ref | Kw::Via)
+                ) || self.at_shared_mut()) =>
+            {
                 let storage = self.storage(false)?;
                 Pattern::Binding(storage, self.name(Some(Word::Value), false)?)
             }
             _ => match self.current().kind {
-                Kind::Word(Word::Pascal) => {
+                Kind::Ident(IdentKind::Pascal) => {
                     let path = self.path(Angle::Type, false)?;
                     if self.is("::") && self.next_text() == "(" {
                         if !self.tight("::") {
@@ -284,14 +294,14 @@ impl Parser<'_> {
                         Pattern::Constructor(path, None)
                     }
                 }
-                Kind::Word(Word::Constant) => {
+                Kind::Ident(IdentKind::Constant) => {
                     return Err(self.error(
                         Code::E0103,
                         start,
                         "uppercase constant cannot bind in a pattern",
                     ));
                 }
-                Kind::Word(Word::Value) => {
+                Kind::Ident(IdentKind::Value) => {
                     let first = self.name(Some(Word::Value), false)?;
                     if ctx.allow_range_bind && matches!(self.text(), ".." | "..=") {
                         let inclusive = self.bump().text(self.file) == "..=";
@@ -331,7 +341,7 @@ impl Parser<'_> {
                 {
                     Pattern::Literal(self.pattern_literal()?)
                 }
-                Kind::Word(Word::Keyword | Word::Primitive) => {
+                Kind::Keyword(_) | Kind::Primitive(_) => {
                     self.name(Some(Word::Value), false)?;
                     lang_source::ice!("accepted a reserved binding name");
                 }

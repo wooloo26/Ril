@@ -91,7 +91,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
         }
     }
 
-    // 3. Fallback: smallest expression span containing the offset in `typed.types`.
+    // 3. Fallback: smallest non-synthetic expression span containing the offset in `typed.types`.
     let (span, ty) = typed
         .types
         .iter()
@@ -100,6 +100,7 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
                 && !matches!(ty, Ty::Unknown | Ty::Infer(_))
                 && offset >= span.start
                 && offset <= span.end
+                && !file.ast.is_synthetic_span(**span)
         })
         .min_by_key(|(span, _)| span.end.saturating_sub(span.start))?;
     let rendered = ty.display(&typed.hir).to_string();

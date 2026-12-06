@@ -4,7 +4,10 @@ use lang_hir::{DefinitionId, DefinitionKind, Program};
 use lang_sema::ty::TypedProgram;
 use lang_source::span::{FileId, SourceFile, Span};
 use lang_syntax::{
-    lexer::{self, Kind, Token, Trivia, TriviaKind, Word},
+    lexer::{
+        self, ContextualTypeModifier, IdentKind, Kind, KwSemanticRole, SigilModifier, Token,
+        Trivia, TriviaKind, contextual_type_modifier_at, sigil_modifier_at,
+    },
     syntax::{Expr, Member, Pattern, StmtKind, Type},
 };
 use serde_json::{Value, json};
@@ -227,35 +230,34 @@ fn collect_lexical_tokens(
             Kind::Bool => {
                 insert_token(tokens_by_start, text, tok.span, TT_KEYWORD, MOD_READONLY);
             }
-            Kind::Word(Word::Keyword) => {
-                let (tt, mods) = match tok_txt {
-                    "let" | "var" | "fn" | "ctl" | "type" | "eff" | "sub" => {
-                        (TT_KEYWORD, MOD_DECLARATION)
-                    }
-                    "pub" | "pkg" | "meta" | "mut" | "ref" | "new" | "via" | "infer" => {
-                        (TT_MODIFIER, 0)
-                    }
-                    _ => (TT_KEYWORD, 0),
+            Kind::Keyword(kw) => {
+                let (tt, mods) = match kw.semantic_role() {
+                    KwSemanticRole::Declaration => (TT_KEYWORD, MOD_DECLARATION),
+                    KwSemanticRole::Modifier => (TT_MODIFIER, 0),
+                    KwSemanticRole::Keyword => (TT_KEYWORD, 0),
                 };
                 insert_token(tokens_by_start, text, tok.span, tt, mods);
             }
-            Kind::Word(Word::Primitive) => {
+            Kind::Primitive(_) => {
                 insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
             }
-            Kind::Word(Word::Value) => {
-                // Contextual `opaque` / `linear` modifiers before `type` (e.g. `opaque linear type`).
-                if is_contextual_type_modifier(text, tokens, i) {
+            Kind::Ident(IdentKind::Value) => {
+                // Contextual `opaque` / `linear` modifiers before `type` (e.g. `opaque(pkg) linear type`).
+                if matches!(
+                    contextual_type_modifier_at(tokens, text, i),
+                    Some(ContextualTypeModifier::Opaque | ContextualTypeModifier::Linear)
+                ) {
                     insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
                 }
             }
-            Kind::Word(Word::Pascal) => {
+            Kind::Ident(IdentKind::Pascal) => {
                 if tok_txt == "Type" {
                     insert_token(tokens_by_start, text, tok.span, TT_TYPE, MOD_DEFAULT_LIB);
                 } else if tok_txt == "Super" {
                     insert_token(tokens_by_start, text, tok.span, TT_NAMESPACE, 0);
                 }
             }
-            Kind::Int | Kind::Float | Kind::TupleIndex => {
+            Kind::Int | Kind::Float => {
                 insert_token(tokens_by_start, text, tok.span, TT_NUMBER, 0);
             }
             Kind::StringStart => {
@@ -297,51 +299,38 @@ fn collect_lexical_tokens(
             Kind::InterpolationStart | Kind::InterpolationEnd => {
                 insert_token(tokens_by_start, text, tok.span, TT_OPERATOR, 0);
             }
-            Kind::Punctuation => {
-                if tok_txt == "^mut" {
-                    insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
-                } else if tok_txt == "@" {
-                    if let Some(next) = tokens.get(i + 1)
-                        && next.tight_left
-                    {
-                        let next_txt = text.get(next.span.start..next.span.end).unwrap_or("");
-                        if matches!(next_txt, "io" | "fn") {
-                            let merged = Span::new(tok.span.file, tok.span.start, next.span.end);
-                            insert_token(tokens_by_start, text, merged, TT_MACRO, MOD_DEFAULT_LIB);
-                            i += 2;
-                            continue;
-                        }
-                        if next_txt == "&" {
-                            insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
-                            insert_token(tokens_by_start, text, next.span, TT_MODIFIER, 0);
-                            i += 2;
-                            continue;
-                        }
-                    }
-                    // For `@Eff` / `@Mod::Eff` / bare `@`, color `@` alone as `macro` so HIR
-                    // colors `Mod` as `namespace` and `Eff` as `macro` with zero span overlap.
-                    insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
-                } else if tok_txt == "&" {
-                    if let Some(next) = tokens.get(i + 1)
-                        && next.tight_left
-                    {
-                        let next_txt = text.get(next.span.start..next.span.end).unwrap_or("");
-                        if matches!(next_txt, "^mut" | "capture" | "up" | "return") {
-                            let merged = Span::new(tok.span.file, tok.span.start, next.span.end);
+            kind if kind.is_punctuation() => {
+                if let Some((sigil, count)) = sigil_modifier_at(tokens, text, i) {
+                    let last = tokens.get(i + count - 1).copied().unwrap_or(*tok);
+                    let merged = Span::new(tok.span.file, tok.span.start, last.span.end);
+                    match sigil {
+                        SigilModifier::SharedMut
+                        | SigilModifier::StateSharedMut
+                        | SigilModifier::StateCapture
+                        | SigilModifier::StateUp
+                        | SigilModifier::StateReturn => {
                             insert_token(tokens_by_start, text, merged, TT_MODIFIER, 0);
-                            i += 2;
-                            continue;
+                        }
+                        SigilModifier::EffectIo | SigilModifier::EffectFn => {
+                            insert_token(tokens_by_start, text, merged, TT_MACRO, MOD_DEFAULT_LIB);
+                        }
+                        SigilModifier::EffectAndState => {
+                            insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
+                            insert_token(tokens_by_start, text, last.span, TT_MODIFIER, 0);
                         }
                     }
-                    insert_token(tokens_by_start, text, tok.span, TT_OPERATOR, 0);
-                } else if is_operator_punctuation(tok_txt) {
+                    i += count;
+                    continue;
+                }
+                if kind == Kind::At {
+                    // For `@Eff` / `@Mod::Eff` / `@&^mut` / bare `@`, color `@` alone as `macro`
+                    // so HIR colors `Mod` as `namespace` and `Eff` as `macro` with zero span overlap.
+                    insert_token(tokens_by_start, text, tok.span, TT_MACRO, 0);
+                } else if kind.is_operator_highlight() {
                     insert_token(tokens_by_start, text, tok.span, TT_OPERATOR, 0);
                 }
             }
-            Kind::Word(Word::Constant | Word::Wildcard)
-            | Kind::Newline
-            | Kind::Unknown
-            | Kind::Eof => {}
+            _ => {}
         }
         i += 1;
     }
@@ -396,39 +385,6 @@ fn collect_comment_tokens(
             );
         }
     }
-}
-
-fn is_contextual_type_modifier(text: &str, tokens: &[Token], idx: usize) -> bool {
-    let Some(tok) = tokens.get(idx) else {
-        return false;
-    };
-    let tok_txt = text.get(tok.span.start..tok.span.end).unwrap_or("");
-    if !matches!(tok_txt, "opaque" | "linear") {
-        return false;
-    }
-    let next_word = |offset: usize| -> Option<&str> {
-        let mut cursor = idx + 1;
-        let mut seen = 0usize;
-        while let Some(t) = tokens.get(cursor) {
-            if t.kind == Kind::Newline {
-                return None;
-            }
-            if seen == offset {
-                return text.get(t.span.start..t.span.end);
-            }
-            seen += 1;
-            cursor += 1;
-        }
-        None
-    };
-    matches!(next_word(0), Some("type"))
-        || (matches!(next_word(0), Some("linear" | "opaque"))
-            && matches!(next_word(1), Some("type")))
-}
-
-fn is_operator_punctuation(tok: &str) -> bool {
-    // Exclude pure structural brackets & separators so VS Code's Bracket Pair Colorization works cleanly.
-    !matches!(tok, "(" | ")" | "[" | "]" | "{" | "}" | ".{" | "," | ";")
 }
 
 fn collect_ast_roles(
@@ -949,5 +905,45 @@ mod tests {
                 "lexer primitive `{prim}` missing from slim ril.tmLanguage.json #keywords fallback"
             );
         }
+    }
+
+    #[test]
+    fn shared_lexer_helpers_highlight_opaque_pkg_linear_and_at_amp_shared_mut() {
+        let text = concat!(
+            "opaque(pkg) linear type Handle(int)\n",
+            "linear opaque type Bad(int)\n",
+            "type Cb = fn() @&^mut -> ()\n",
+        );
+        let src = SourceFile::from_bytes(FileId(99), PathBuf::from("pkg/mod.ril"), text.as_bytes())
+            .expect("source");
+        let data = compute_lexical_tokens_only(&src);
+        let decoded = decode(text, &data);
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 0 && t.3 == TT_MODIFIER && t.5 == "opaque")
+        );
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 0 && t.3 == TT_MODIFIER && t.5 == "linear")
+        );
+        // Invalid `linear opaque type` must not highlight `linear` as a valid modifier.
+        assert!(
+            !decoded
+                .iter()
+                .any(|t| t.0 == 1 && t.3 == TT_MODIFIER && t.5 == "linear")
+        );
+        // `@&^mut` highlights `@` as macro and `&^mut` as a single merged modifier.
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 2 && t.3 == TT_MACRO && t.5 == "@")
+        );
+        assert!(
+            decoded
+                .iter()
+                .any(|t| t.0 == 2 && t.3 == TT_MODIFIER && t.5 == "&^mut")
+        );
     }
 }

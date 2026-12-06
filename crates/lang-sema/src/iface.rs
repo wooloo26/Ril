@@ -698,6 +698,7 @@ fn declaration_source(
 
 fn seal_opaque_representations(path: &str, text: &str) -> String {
     fn collect_opaque_rhs(
+        src_text: &str,
         ast: &Ast,
         items: &[StmtId],
         replacements: &mut Vec<(Span, &'static str)>,
@@ -712,25 +713,28 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
                 StmtKind::Type(decl) if decl.kind == TypeKind::Opaque => {
                     if let TypeDefinition::Data(ty) = decl.definition {
                         let ty_span = ast.ty(ty).span;
-                        replacements.push((ty_span, "sealed"));
-                        if let Some(last_guard) = decl.guards.last() {
-                            let stmt_span = ast.stmt(item).span;
-                            let guard_end = last_guard.span.end.min(stmt_span.end);
-                            // Strip trailing `|> ...` guards after the closing `)` of `opaque type Name(T)`.
-                            if guard_end > ty_span.end {
-                                replacements.push((
-                                    Span {
-                                        file: ty_span.file,
-                                        start: ty_span.end,
-                                        end: guard_end,
-                                    },
-                                    ")",
-                                ));
-                            }
-                        }
+                        let stmt_span = ast.stmt(item).span;
+                        let prefix = src_text.get(..ty_span.start).unwrap_or_default();
+                        let open_paren = if src_text.as_bytes().get(ty_span.start) == Some(&b'(')
+                            && !prefix.trim_end().ends_with('(')
+                        {
+                            ty_span.start
+                        } else {
+                            prefix.rfind('(').unwrap_or(ty_span.start)
+                        };
+                        replacements.push((
+                            Span {
+                                file: ty_span.file,
+                                start: open_paren,
+                                end: stmt_span.end,
+                            },
+                            "(sealed)",
+                        ));
                     }
                 }
-                StmtKind::Sub { items, .. } => collect_opaque_rhs(ast, items, replacements),
+                StmtKind::Sub { items, .. } => {
+                    collect_opaque_rhs(src_text, ast, items, replacements);
+                }
                 _ => {}
             }
         }
@@ -748,7 +752,12 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
     }
     let parsed = parser::parse_with_recovery(&src, &lexed.tokens, FileKind::Interface);
     let mut replacements = Vec::new();
-    collect_opaque_rhs(&parsed.ast, &parsed.ast.items, &mut replacements);
+    collect_opaque_rhs(
+        src.text(),
+        &parsed.ast,
+        &parsed.ast.items,
+        &mut replacements,
+    );
     if replacements.is_empty() {
         return text.to_owned();
     }

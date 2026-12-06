@@ -1,6 +1,0 @@
-[package]
-name = "consumer"
-entry = "src/main.ril"
-
-[dependencies]
-provider = { path = "../provider" }

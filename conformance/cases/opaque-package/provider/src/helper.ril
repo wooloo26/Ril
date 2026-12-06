@@ -1,6 +1,0 @@
-use pkg/token
-
--- Same package can inspect opaque(pkg) representation.
-pub fn read_id(t: Token::Token) -> int {
-    t.id
-}

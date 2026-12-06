@@ -289,3 +289,94 @@ fn bisimulation_invariant_map_hash_and_slab_recycling() {
     gc.collect(Vec::new());
     assert_eq!(gc.live_objects(), 0);
 }
+
+#[test]
+fn ctl_fn_handler_stack_and_frame_decoding_under_miri() {
+    let mut rt = crate::Runtime::new_captured(true);
+    let h1 = rt.gc.alloc(Object::Str("handler1".into()));
+    let h2 = rt.gc.alloc(Object::Str("handler2".into()));
+
+    // Single-op push, lookup, temporary detach on enter, and restore on leave.
+    crate::ctl::push_fn_handler(&mut rt, 10, h1);
+    crate::ctl::push_fn_handler(&mut rt, 10, h2);
+    assert_eq!(crate::ctl::enter_fn_handler(&mut rt, 10), h2);
+    // While inside h2, looking up op 10 dispatches to outer h1 (dynamic scoping).
+    assert_eq!(crate::ctl::enter_fn_handler(&mut rt, 10), h1);
+    crate::ctl::leave_fn_handler(&mut rt);
+    crate::ctl::leave_fn_handler(&mut rt);
+    crate::ctl::pop_handler_frame(&mut rt);
+    assert_eq!(crate::ctl::enter_fn_handler(&mut rt, 10), h1);
+    crate::ctl::leave_fn_handler(&mut rt);
+    crate::ctl::pop_handler_frame(&mut rt);
+
+    // Multi-arm frame decode (`[op, kind, handler, ...]`).
+    let h3 = rt.gc.alloc(Object::Str("handler3".into()));
+    let entries = rt.gc.alloc(Object::Array(vec![
+        Value::from_small_int(42).expect("small int"),
+        Value::FALSE,
+        h3,
+    ]));
+    crate::ctl::push_fn_frame(&mut rt, entries);
+    assert_eq!(crate::ctl::enter_fn_handler(&mut rt, 42), h3);
+    crate::ctl::leave_fn_handler(&mut rt);
+    crate::ctl::pop_handler_frame(&mut rt);
+
+    // Malformed frame descriptor (length not multiple of 3) raises a clean panic.
+    let bad = rt.gc.alloc(Object::Array(vec![Value::UNIT]));
+    crate::ctl::push_fn_frame(&mut rt, bad);
+    assert_eq!(
+        rt.take_panic().as_deref(),
+        Some("invalid handler frame descriptor")
+    );
+
+    // Missing dynamic handler raises a clean panic.
+    let _ = crate::ctl::enter_fn_handler(&mut rt, 999);
+    assert_eq!(
+        rt.take_panic().as_deref(),
+        Some("missing dynamic fn effect handler")
+    );
+
+    // Unpinned handlers are reclaimed cleanly after frames pop.
+    rt.gc.collect(Vec::new());
+    assert_eq!(rt.gc.live_objects(), 0);
+}
+
+#[test]
+fn deterministic_prng_gc_and_bigint_property_check() {
+    struct SplitMix64(u64);
+    impl SplitMix64 {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    let mut rng = SplitMix64(0x5249_4c5f_5445_5354);
+    let mut gc = GcRuntime::new(false);
+    let mut pinned = Vec::new();
+    for step in 0..64 {
+        let a = (rng.next() as i64) >> 1;
+        let b = (rng.next() as i64) >> 1;
+        let va = gc.int_i64(a);
+        let vb = gc.int_i64(b);
+        let sum = gc.binary("+", va, vb).expect("add");
+        let diff = gc.binary("-", sum, vb).expect("sub");
+        assert_eq!(gc.equal(diff, va), Ok(true), "step {step}: (a+b)-b == a");
+        if step % 3 == 0 {
+            let arr = gc.alloc(Object::Array(vec![va, vb, sum]));
+            gc.pin(arr);
+            pinned.push(arr);
+        }
+        if step % 8 == 0 {
+            gc.collect(Vec::new());
+        }
+    }
+    for v in pinned {
+        gc.unpin(v);
+    }
+    gc.collect(Vec::new());
+    assert_eq!(gc.live_objects(), 0);
+}

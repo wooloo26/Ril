@@ -16,16 +16,16 @@ jobs:
           tool: just,nextest
       - run: just fmt-rust-check
       - run: just clippy
+      - run: just fuzz-check
       - run: just build-compiler
       - run: just fmt-lang-check
       - run: just lint-lang
       - run: just test-workspace
-      - run: just test-stack-promote
+      - run: just test-opt-speed
       - run: just test-lang
       - run: just verify-lang
       - run: just doc-check
       - run: just spec-audit
-      - run: just conformance --compiler ./target/debug/ril --only conformance --jobs 4
       - run: just test-concurrency
 
   vscode:

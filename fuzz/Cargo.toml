@@ -14,7 +14,7 @@ lang-syntax = { path = "../crates/lang-syntax" }
 lang-hir = { path = "../crates/lang-hir" }
 lang-sema = { path = "../crates/lang-sema" }
 lang-mir = { path = "../crates/lang-mir" }
-lang-codegen = { path = "../crates/lang-codegen" }
+lang-codegen = { path = "../crates/lang-codegen", features = ["native-runtime"] }
 lang-driver = { path = "../crates/lang-driver" }
 lang-rt = { path = "../crates/lang-rt" }
 lang-test = { path = "../crates/lang-test" }

@@ -1,3 +1,0 @@
-[package]
-name = "commit_msg"
-entry = "src/main.ril"

@@ -519,3 +519,33 @@ fn check(o: Ordering, s: Meta::Slot, a: Meta::Access) -> bool {
     }
     ok_ord && ok_slot && ok_acc
 }
+
+-- @case e0311_impossible_narrowing compile-fail E0311 unit=lib
+pub fn f(x: ?int) -> () {
+    if x == None {
+        if x != None {
+        -- ^ E0311
+            ()
+        }
+    }
+}
+
+-- @case e0340_wrong_generic_arity compile-fail E0340 unit=lib
+pub fn f(x: Option<int, str>) -> () {
+-- ^ E0340
+    let _ = x
+}
+
+-- @case e0352_direct_string_indexing compile-fail E0352 unit=lib
+pub fn f() -> () {
+    let _ = "abc"[0]
+    -- ^ E0352
+}
+
+-- @case e0358_invalid_meta_type_kind compile-fail E0358 unit=lib
+use std/meta
+
+pub fn f() -> () {
+    let _ = meta Meta::fields(<int>)
+    -- ^ E0358
+}

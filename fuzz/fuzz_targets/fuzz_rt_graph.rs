@@ -1,27 +1,38 @@
 #![no_main]
 
-use lang_rt::{
-    Runtime,
-    ffi::{lrt_array, lrt_clone, lrt_equal, lrt_map_new, lrt_map_set},
-    gc::Value,
-};
+use lang_rt::{GcRuntime, Object, RtMap, Value};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let mut rt = Runtime::new();
-    let ptr = &raw mut rt;
-    let map = unsafe { lrt_map_new(ptr) };
+    let mut gc = GcRuntime::new(false);
+    let mut map = RtMap::new();
     let mut items = Vec::new();
     for chunk in data.chunks(2).take(64) {
-        let k = Value::from_small_int(i64::from(*chunk.first().unwrap_or(&0))).raw();
-        let v = Value::from_small_int(i64::from(*chunk.get(1).unwrap_or(&0))).raw();
-        unsafe {
-            let _ = lrt_map_set(ptr, map, k, v);
+        let Some(k) = Value::from_small_int(i64::from(*chunk.first().unwrap_or(&0))) else {
+            continue;
+        };
+        let Some(v) = Value::from_small_int(i64::from(*chunk.get(1).unwrap_or(&0))) else {
+            continue;
+        };
+        let hash = gc.bisim_hash(k);
+        if let Some(idx) = map.find_index(hash, |existing| existing == k) {
+            if let Some(slot) = map.value_mut(idx) {
+                *slot = v;
+            }
+        } else {
+            map.push_new(hash, k, v);
         }
         items.push(v);
     }
-    let arr = unsafe { lrt_array(ptr, items.as_ptr(), items.len()) };
-    let cloned = unsafe { lrt_clone(ptr, arr) };
-    let eq = unsafe { lrt_equal(ptr, arr, cloned) };
-    assert_eq!(eq, Value::TRUE.raw());
+    let map_val = gc.alloc(Object::Map(map));
+    items.push(map_val);
+    let arr = gc.alloc(Object::Array(items));
+    gc.collect(vec![arr]);
+    if let Ok(cloned) = gc.clone_graph(arr) {
+        assert_eq!(gc.equal(arr, cloned).ok(), Some(true));
+        assert_eq!(gc.bisim_hash(arr), gc.bisim_hash(cloned));
+        gc.collect(vec![arr, cloned]);
+    }
+    gc.collect(Vec::new());
+    assert_eq!(gc.live_objects(), 0);
 });

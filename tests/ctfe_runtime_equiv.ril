@@ -1,0 +1,308 @@
+-- @suite ctfe_runtime_equiv
+-- @default_stage run
+
+-- @case ctfe_runtime_int_arithmetic_and_bigint run-pass backend=both
+meta fn calc_arith_m(a: int, b: int) -> int {
+    let sum = a + b
+    let diff = a - b
+    let prod = sum * diff
+    let quot = prod / 7
+    let rem = prod % 7
+    quot * 7 + rem - prod + (a + b) * 3
+}
+
+fn calc_arith_r(a: int, b: int) -> int {
+    let sum = a + b
+    let diff = a - b
+    let prod = sum * diff
+    let quot = prod / 7
+    let rem = prod % 7
+    quot * 7 + rem - prod + (a + b) * 3
+}
+
+meta fn calc_bigint_m(n: int) -> int {
+    let big = 1_000_000_000_000_000_000_000_000_000
+    (big + n) * 2 - big - big
+}
+
+fn calc_bigint_r(n: int) -> int {
+    let big = 1_000_000_000_000_000_000_000_000_000
+    (big + n) * 2 - big - big
+}
+
+fn main() -> () {
+    assert(meta calc_arith_m(19, 5) == calc_arith_r(19, 5))
+    assert(meta calc_arith_m(-13, 4) == calc_arith_r(-13, 4))
+    assert(meta calc_bigint_m(42) == calc_bigint_r(42))
+    assert(meta calc_bigint_m(-99) == calc_bigint_r(-99))
+}
+
+-- @case ctfe_runtime_bitwise_and_shifts run-pass backend=both
+meta fn bits_m(x: int, y: int) -> int {
+    let a = (x & y) | (x ^ y)
+    let b = (a << 3) >> 1
+    b ^ (~x & 0xFF)
+}
+
+fn bits_r(x: int, y: int) -> int {
+    let a = (x & y) | (x ^ y)
+    let b = (a << 3) >> 1
+    b ^ (~x & 0xFF)
+}
+
+fn main() -> () {
+    assert(meta bits_m(0xAB, 0x3C) == bits_r(0xAB, 0x3C))
+    assert(meta bits_m(0, 255) == bits_r(0, 255))
+    assert(meta bits_m(12345, 6789) == bits_r(12345, 6789))
+}
+
+-- @case ctfe_runtime_f64_math run-pass backend=both
+meta fn poly_m(x: f64) -> f64 {
+    x * x * 1.5 - x * 2.25 + 3.5
+}
+
+fn poly_r(x: f64) -> f64 {
+    x * x * 1.5 - x * 2.25 + 3.5
+}
+
+fn main() -> () {
+    assert(meta poly_m(2.0) == poly_r(2.0))
+    assert(meta poly_m(-0.5) == poly_r(-0.5))
+    assert(meta poly_m(0.0) == poly_r(0.0))
+}
+
+-- @case ctfe_runtime_recur_loops_and_recursion run-pass backend=both
+meta fn fib_m(n: int) -> int {
+    recur 0 as i, 0 as a, 1 as b {
+        if i >= n {
+            a
+        } else {
+            recur(i + 1, b, a + b)
+        }
+    }
+}
+
+fn fib_r(n: int) -> int {
+    recur 0 as i, 0 as a, 1 as b {
+        if i >= n {
+            a
+        } else {
+            recur(i + 1, b, a + b)
+        }
+    }
+}
+
+meta fn gcd_m(a: int, b: int) -> int {
+    if b == 0 {
+        a
+    } else {
+        gcd_m(b, a % b)
+    }
+}
+
+fn gcd_r(a: int, b: int) -> int {
+    if b == 0 {
+        a
+    } else {
+        gcd_r(b, a % b)
+    }
+}
+
+fn main() -> () {
+    assert(meta fib_m(0) == fib_r(0))
+    assert(meta fib_m(12) == fib_r(12))
+    assert(meta fib_m(25) == fib_r(25))
+    assert(meta gcd_m(1071, 462) == gcd_r(1071, 462))
+}
+
+-- @case ctfe_runtime_records_tuples_and_derive run-pass backend=both
+type Point = .{ x: int, y: int }
+
+meta fn transform_m(p: Point, dx: int) -> (int, int) {
+    let moved = derive(p) \mut d -> {
+        d.x += dx
+        d.y *= 2
+    }
+    (moved.x + p.x, moved.y - p.y)
+}
+
+fn transform_r(p: Point, dx: int) -> new (int, int) {
+    let moved = derive(p) \mut d -> {
+        d.x += dx
+        d.y *= 2
+    }
+    (moved.x + p.x, moved.y - p.y)
+}
+
+fn main() -> () {
+    let p = Point.{ x: 3, y: 7 }
+    assert(meta transform_m(Point.{ x: 3, y: 7 }, 5) == transform_r(p, 5))
+    assert(meta transform_m(Point.{ x: -4, y: 9 }, 2) == transform_r(Point.{ x: -4, y: 9 }, 2))
+}
+
+-- @case ctfe_runtime_arrays_slices_and_maps run-pass backend=both
+meta fn sum_squares_m(n: int) -> int {
+    let mut xs: []int = []
+    recur 1 as i {
+        if i <= n {
+            Array::push(mut xs, i * i)
+            recur(i + 1)
+        }
+    }
+    let slice = xs?[1..n] ?? []
+    recur 0 as idx, 0 as acc {
+        if idx >= len(slice) {
+            acc
+        } else {
+            recur(idx + 1, acc + (slice?[idx] ?? 0))
+        }
+    }
+}
+
+fn sum_squares_r(n: int) -> int {
+    let mut xs: []int = []
+    recur 1 as i {
+        if i <= n {
+            Array::push(mut xs, i * i)
+            recur(i + 1)
+        }
+    }
+    let slice = xs?[1..n] ?? []
+    recur 0 as idx, 0 as acc {
+        if idx >= len(slice) {
+            acc
+        } else {
+            recur(idx + 1, acc + (slice?[idx] ?? 0))
+        }
+    }
+}
+
+meta fn count_buckets_m() -> int {
+    let mut m: [str: int] = [:]
+    m["a"] = 10
+    m["b"] = 25
+    m["a"] = (m?["a"] ?? 0) + 5
+    (m?["a"] ?? 0) + (m?["b"] ?? 0) + (m?["c"] ?? 1)
+}
+
+fn count_buckets_r() -> int {
+    let mut m: [str: int] = [:]
+    m["a"] = 10
+    m["b"] = 25
+    m["a"] = (m?["a"] ?? 0) + 5
+    (m?["a"] ?? 0) + (m?["b"] ?? 0) + (m?["c"] ?? 1)
+}
+
+fn main() -> () {
+    assert(meta sum_squares_m(6) == sum_squares_r(6))
+    assert(meta sum_squares_m(1) == sum_squares_r(1))
+    assert(meta count_buckets_m() == count_buckets_r())
+}
+
+-- @case ctfe_runtime_sums_options_results_and_ranges run-pass backend=both
+type Expr {
+    Lit(int)
+    Add(Expr, Expr)
+    Neg(Expr)
+}
+
+meta fn eval_expr_m(e: Expr) -> int {
+    match e {
+        Expr::Lit(n) -> n
+        Expr::Add(a, b) -> eval_expr_m(a) + eval_expr_m(b)
+        Expr::Neg(x) -> -eval_expr_m(x)
+    }
+}
+
+fn eval_expr_r(e: Expr) -> int {
+    match e {
+        Expr::Lit(n) -> n
+        Expr::Add(a, b) -> eval_expr_r(a) + eval_expr_r(b)
+        Expr::Neg(x) -> -eval_expr_r(x)
+    }
+}
+
+meta fn classify_m(n: int) -> str {
+    match n {
+        ..0 -> "neg"
+        0 -> "zero"
+        1..=10 -> "small"
+        _ -> "big"
+    }
+}
+
+fn classify_r(n: int) -> str {
+    match n {
+        ..0 -> "neg"
+        0 -> "zero"
+        1..=10 -> "small"
+        _ -> "big"
+    }
+}
+
+meta fn checked_div_m(a: int, b: int) -> !<int, str> {
+    if b == 0 {
+        Err("zero")
+    } else {
+        Ok(a / b)
+    }
+}
+
+fn checked_div_r(a: int, b: int) -> new !<int, str> {
+    if b == 0 {
+        Err("zero")
+    } else {
+        Ok(a / b)
+    }
+}
+
+meta fn run_all_m(n: int) -> (int, str, bool) {
+    let tree = Expr::Add(Expr::Lit(n), Expr::Neg(Expr::Lit(3)))
+    let ok = match checked_div_m(n, 2) {
+        Ok(v) -> v > 0
+        Err(_) -> false
+    }
+    (eval_expr_m(tree), classify_m(n), ok)
+}
+
+fn run_all_r(n: int) -> new (int, str, bool) {
+    let tree = Expr::Add(Expr::Lit(n), Expr::Neg(Expr::Lit(3)))
+    let ok = match checked_div_r(n, 2) {
+        Ok(v) -> v > 0
+        Err(_) -> false
+    }
+    (eval_expr_r(tree), classify_r(n), ok)
+}
+
+fn main() -> () {
+    assert(meta run_all_m(-2) == run_all_r(-2))
+    assert(meta run_all_m(0) == run_all_r(0))
+    assert(meta run_all_m(7) == run_all_r(7))
+    assert(meta run_all_m(42) == run_all_r(42))
+}
+
+-- @case ctfe_runtime_strings_and_closures run-pass backend=both
+meta fn apply_twice_m(f: fn(int) -> int, x: int) -> int {
+    f(f(x))
+}
+
+fn apply_twice_r(f: fn(int) -> int, x: int) -> int {
+    f(f(x))
+}
+
+meta fn build_label_m(prefix: str, n: int) -> str {
+    let base = 3
+    let v = apply_twice_m(\k -> k * 2 + base, n)
+    "{prefix}:{v}"
+}
+
+fn build_label_r(prefix: str, n: int) -> str {
+    let base = 3
+    let v = apply_twice_r(\k -> k * 2 + base, n)
+    "{prefix}:{v}"
+}
+
+fn main() -> () {
+    assert(meta build_label_m("ok", 4) == build_label_r("ok", 4))
+    assert(meta build_label_m("z", 0) == build_label_r("z", 0))
+}

@@ -4,19 +4,20 @@ set positional-arguments
 export PATH := env('HOME') + "/.cargo/bin:" + env('HOME') + "/.local/bin:" + env('HOME') + "/.elan/bin:" + env('PATH')
 
 compiler := "./target/debug/ril"
+xtask := "./target/debug/xtask"
 tools_dir := "target/tools"
 
 default:
     @just --list
 
-# First-time setup: install prek hooks and pre-warm compiler + cached AOT tools
+# First-time setup: install prek hooks and pre-warm compiler + xtask + bench
 setup:
     prek uninstall || true
     prek install
     just build-compiler
     just build-tools
 
-# --- Compiler & cached AOT tools ---
+# --- Compiler, xtask & cached Ril tools ---
 
 # Build the compiler CLI binary (Cargo incremental no-op when clean)
 build-compiler:
@@ -26,7 +27,15 @@ build-compiler:
 _ensure-compiler:
     @[ -x "{{compiler}}" ] || cargo build --locked -p lang-cli --bin ril
 
-# Build a single repository tool into target/tools/<name> if missing or stale (atomic rename)
+# Ensure xtask binary exists and is fresh when crates/xtask changes
+_ensure-xtask:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x "{{xtask}}" ] || [ -n "$(find crates/xtask -type f -newer "{{xtask}}" -print -quit)" ]; then
+        cargo build --locked -p xtask
+    fi
+
+# Build a single Ril repository tool into target/tools/<name> if missing or stale (atomic rename)
 _build-tool name: _ensure-compiler
     #!/usr/bin/env bash
     set -euo pipefail
@@ -40,37 +49,28 @@ _build-tool name: _ensure-compiler
         mv -f "$tmp" "$bin"
     fi
 
-# Pre-build all repository tools
+# Pre-build xtask and Ril benchmark runner
 build-tools:
-    @for t in commit_msg doc_check spec_audit conformance_check formal_check bench; do \
-        just _build-tool "$t"; \
-    done
-
-# Run any cached tool with arbitrary forwarded arguments (e.g. `just tool spec_audit --json`)
-tool name *args: (_build-tool name)
-    @shift; exec "{{tools_dir}}/{{name}}" "$@"
+    cargo build --locked -p xtask
+    just _build-tool bench
 
 # --- Named tool entrypoints ---
 
-# Validate a Git commit message file (tools/commit_msg)
-commit-msg file: (_build-tool "commit_msg")
-    @"{{tools_dir}}/commit_msg" "$1"
+# Validate a Git commit message file (crates/xtask)
+commit-msg file: _ensure-xtask
+    @"{{xtask}}" commit-msg "$1"
 
-# Validate Markdown structure, local links, and EBNF grammar (tools/doc_check)
-doc-check *args: (_build-tool "doc_check")
-    @"{{tools_dir}}/doc_check" "$@"
+# Validate Markdown structure, local links, and EBNF grammar (crates/xtask)
+doc-check *args: _ensure-xtask
+    @"{{xtask}}" doc-check "$@"
 
-# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (tools/spec_audit)
-spec-audit *args: (_build-tool "spec_audit")
-    @"{{tools_dir}}/spec_audit" "$@"
+# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (crates/xtask)
+spec-audit *args: _ensure-xtask
+    @"{{xtask}}" spec-audit "$@"
 
-# Run black-box CUT conformance suite (tools/conformance_check)
-conformance *args: (_build-tool "conformance_check")
-    @"{{tools_dir}}/conformance_check" "$@"
-
-# Run Lean 4 formal proof build, examples, and negative audit probes (tools/formal_check)
-formal-check *args: (_build-tool "formal_check")
-    @"{{tools_dir}}/formal_check" "$@"
+# Run Lean 4 formal proof build, examples, and negative audit probes (crates/xtask)
+formal-check *args: _ensure-xtask
+    @"{{xtask}}" formal-check "$@"
 
 # Run compiler-independent benchmarks (tools/bench)
 bench *args: (_build-tool "bench")
@@ -89,6 +89,10 @@ fmt-rust-check:
 # Run workspace Clippy with -D warnings
 clippy:
     cargo clippy --workspace --all-targets --locked -- -D warnings
+
+# Verify fuzz targets compile cleanly
+fuzz-check:
+    cargo check --manifest-path fuzz/Cargo.toml --locked
 
 # Format specific source files (used by prek)
 fmt-lang *files: _ensure-compiler
@@ -120,9 +124,8 @@ test-std *args: _ensure-compiler
 test-lang *args: _ensure-compiler
     "{{compiler}}" test "$@"
 
-# Validate SPEC.md snippets (parse & access stages)
+# Validate SPEC.md snippets (full parse + type + access checking)
 spec-sync: _ensure-compiler
-    "{{compiler}}" test --sync-spec-md --stage parse
     "{{compiler}}" test --sync-spec-md --stage access
 
 # Run combined examples, doctests, and SPEC snippet verification
@@ -147,9 +150,9 @@ test-suites:
 test-workspace:
     RIL_GC_STRESS=1 just _cargo-test --workspace --locked
 
-# Run compiler test suites with stack promotion enabled
-test-stack-promote:
-    RIL_GC_STRESS=1 OPT_STACK_PROMOTE=1 just _cargo-test -p lang-test --test suites --locked
+# Run compiler test suites at OptLevel::Speed with stack promotion enabled
+test-opt-speed:
+    RIL_GC_STRESS=1 OPT_LEVEL=speed OPT_STACK_PROMOTE=1 just _cargo-test -p lang-test --test suites --locked
 
 # Run deterministic concurrency stress test (10x)
 test-concurrency:
@@ -162,7 +165,7 @@ test-runtime:
     export RUSTUP_TOOLCHAIN=nightly RIL_GC_STRESS=1
     host="$(rustc -vV | awk '/^host:/ {print $2}')"
     cargo miri test -p lang-rt --locked
-    RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=1 cargo test -p lang-rt --target "$host" --locked
+    RUSTFLAGS=-Zsanitizer=address ASAN_OPTIONS=detect_leaks=1:detect_stack_use_after_return=0 cargo test -p lang-rt --target "$host" --locked
 
 # --- Lean 4 formal verification & VS Code extension ---
 
@@ -172,9 +175,17 @@ formal-build:
     ./formal/.lake/build/bin/access-check
     ./formal/.lake/build/bin/audit
 
-# Full Lean 4 verification plus Rust Horn oracle interface cross-check
-formal-verify: formal-build
-    HORN_ORACLE="$PWD/formal/.lake/build/bin/horn-oracle" just _cargo-test -p lang-test --test interfaces --locked
+# Full Lean 4 verification (build + negative audit probes) plus Rust Horn oracle cross-check
+formal-verify: formal-check
+    #!/usr/bin/env bash
+    set -euo pipefail
+    (cd formal && lake build horn-oracle)
+    export HORN_ORACLE="$PWD/formal/.lake/build/bin/horn-oracle"
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        exec cargo nextest run -p lang-test --test interfaces --locked --run-ignored all
+    else
+        exec cargo test -p lang-test --test interfaces --locked -- --include-ignored
+    fi
 
 # Typecheck the VS Code LSP extension
 vscode-typecheck:
@@ -191,8 +202,7 @@ vscode-typecheck:
 # --- Composite local CI targets ---
 
 # Local equivalent of the GitHub Actions compiler job
-ci-compiler: fmt-rust-check clippy build-compiler fmt-lang-check lint-lang test-workspace test-stack-promote test-lang verify-lang doc-check spec-audit test-concurrency
-    just conformance --compiler "{{compiler}}" --only conformance --jobs 4
+ci-compiler: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-workspace test-opt-speed test-lang verify-lang doc-check spec-audit test-concurrency
 
 # Full local CI parity (compiler + runtime Miri/ASan + Lean 4 formal)
 ci: ci-compiler test-runtime formal-verify

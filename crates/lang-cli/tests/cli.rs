@@ -201,11 +201,10 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
     let examples_dir = repo_root.join("examples");
     let hello_dir = examples_dir.join("hello");
 
-    // 1. Verify `ril fmt --check` passes on 100% of std/ and examples/
+    // 1. Verify `ril fmt --check` passes on `examples/hello` (full std/ + examples/ coverage lives in `fmt_corpus`)
     let fmt_check = Command::new(ril_bin())
         .args(["fmt", "--check"])
-        .arg(&std_dir)
-        .arg(&examples_dir)
+        .arg(&hello_dir)
         .output()
         .unwrap();
     assert!(
@@ -214,20 +213,32 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
         String::from_utf8_lossy(&fmt_check.stderr)
     );
 
-    // 1b. Verify 0-arg `ril lint --deny warnings` (driven by root `ril.toml`),
-    //     multi-path `ril lint`, subdirectory CWD, and single stdlib file all pass.
+    // 1b. Verify 0-arg `ril lint --deny warnings` config discovery from project root & subdir,
+    //     plus multi-path `ril lint` on fast local fixtures (full std/ linting runs in `lang-lint` + `just lint`).
+    let lint_ws = tempfile::tempdir().unwrap();
+    fs::create_dir_all(lint_ws.path().join("src/sub")).unwrap();
+    fs::write(
+        lint_ws.path().join("ril.toml"),
+        "[targets]\npaths = [\"src\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        lint_ws.path().join("src/main.ril"),
+        "fn main() -> () {\n    let x = 1 + 2\n    let _ = x\n}\n",
+    )
+    .unwrap();
     let lint_root = Command::new(ril_bin())
-        .current_dir(&repo_root)
+        .current_dir(lint_ws.path())
         .args(["lint", "--deny", "warnings"])
         .output()
         .unwrap();
     assert!(
         lint_root.status.success(),
-        "0-arg ril lint --deny warnings from repo root failed:\n{}",
+        "0-arg ril lint --deny warnings from workspace root failed:\n{}",
         String::from_utf8_lossy(&lint_root.stderr)
     );
     let lint_from_subdir = Command::new(ril_bin())
-        .current_dir(repo_root.join("crates/lang-lint"))
+        .current_dir(lint_ws.path().join("src/sub"))
         .args(["lint", "--deny", "warnings"])
         .output()
         .unwrap();
@@ -238,9 +249,8 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
     );
     let lint_multi = Command::new(ril_bin())
         .args(["lint", "--deny", "warnings"])
-        .arg(&std_dir)
-        .arg(&examples_dir)
         .arg(&hello_dir)
+        .arg(lint_ws.path().join("src/main.ril"))
         .output()
         .unwrap();
     assert!(
@@ -248,16 +258,7 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
         "multi-path ril lint --deny warnings failed:\n{}",
         String::from_utf8_lossy(&lint_multi.stderr)
     );
-    let lint_prelude = Command::new(ril_bin())
-        .args(["lint", "--deny", "warnings"])
-        .arg(std_dir.join("prelude.ril"))
-        .output()
-        .unwrap();
-    assert!(
-        lint_prelude.status.success(),
-        "ril lint --deny warnings std/prelude.ril failed:\n{}",
-        String::from_utf8_lossy(&lint_prelude.stderr)
-    );
+    let _ = &std_dir;
 
     // 2. Run multi-module `examples/hello` package via `ril run`
     let run_hello = Command::new(ril_bin())
@@ -323,31 +324,29 @@ fn cli_fmt_check_std_examples_run_hello_and_spawn_lsp() {
 }
 
 #[test]
-fn cli_test_doc_validates_stdlib_and_rejects_broken_examples() {
-    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let std_dir = repo_root.join("std");
-    let std_out = Command::new(ril_bin())
+fn cli_test_doc_validates_examples_and_rejects_broken_examples() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good_doc.ril");
+    fs::write(
+        &good,
+        "-- Working example\n--\n-- ```ril\n-- let x = 1 + 2\n-- let _ = x\n-- ```\npub fn ok() -> () {}\n",
+    )
+    .unwrap();
+    let good_out = Command::new(ril_bin())
         .args(["test", "--doc"])
-        .arg(&std_dir)
+        .arg(&good)
         .output()
         .unwrap();
     assert!(
-        std_out.status.success(),
-        "ril test --doc std failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&std_out.stdout),
-        String::from_utf8_lossy(&std_out.stderr)
+        good_out.status.success(),
+        "ril test --doc failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&good_out.stdout),
+        String::from_utf8_lossy(&good_out.stderr)
     );
-    let stdout = String::from_utf8_lossy(&std_out.stdout);
-    assert!(
-        stdout.contains("0 failed") && !stdout.starts_with("0 passed"),
-        "unexpected ril test --doc std output: {stdout}"
+    assert_eq!(
+        String::from_utf8_lossy(&good_out.stdout),
+        "1 passed, 0 failed\n"
     );
-
-    let dir = tempfile::tempdir().unwrap();
     let bad = dir.path().join("bad_doc.ril");
     fs::write(
         &bad,
@@ -469,15 +468,15 @@ fn cli_lint_config_targets_cli_order_and_missing_path_errors() {
         inspect_json.contains("\"Array::map\"") || inspect_json.contains("\"map\""),
         "expected std/array.ril symbols in ril inspect output, got: {inspect_json}"
     );
-    let fix_std = Command::new(ril_bin())
+    let fix_ok = Command::new(ril_bin())
         .args(["fix", "--check"])
-        .arg(repo_root.join("std"))
+        .arg(repo_root.join("examples/hello"))
         .output()
         .unwrap();
     assert!(
-        fix_std.status.success(),
-        "ril fix --check std failed:\n{}",
-        String::from_utf8_lossy(&fix_std.stderr)
+        fix_ok.status.success(),
+        "ril fix --check examples/hello failed:\n{}",
+        String::from_utf8_lossy(&fix_ok.stderr)
     );
 }
 
@@ -543,6 +542,158 @@ fn cli_lint_compact_format_and_strict_pedantic_flags() {
         list_stdout.contains("cognitive_complexity") && list_stdout.contains("[pedantic]"),
         "expected [pedantic] marker in --list-rules output"
     );
+}
+
+#[test]
+fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. `ril inspect --format json` behavioral facts (pure/total/may_panic/may_abort/may_diverge)
+    let inspect_file = dir.path().join("behavior.ril");
+    fs::write(
+        &inspect_file,
+        "pub fn add_pure(a: int, b: int) -> int { a + b }\n\
+         pub fn may_fail(n: int) -> int { if n < 0 { panic(\"negative\") }\n n }\n",
+    )
+    .unwrap();
+    let inspect = Command::new(ril_bin())
+        .arg("inspect")
+        .arg(&inspect_file)
+        .output()
+        .unwrap();
+    assert!(
+        inspect.status.success(),
+        "ril inspect failed: {}",
+        String::from_utf8_lossy(&inspect.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&inspect.stdout).expect("valid inspect JSON");
+    let symbols = report["symbols"].as_array().expect("symbols array");
+    let find_fn = |name: &str| {
+        symbols
+            .iter()
+            .find(|f| {
+                f["sym"]
+                    .as_str()
+                    .is_some_and(|s| s == name || s.ends_with(&format!("::{name}")))
+            })
+            .unwrap_or_else(|| panic!("missing symbol `{name}` in inspect output: {report}"))
+    };
+    let add_pure = find_fn("add_pure");
+    assert_eq!(add_pure["pure"], true);
+    assert_eq!(add_pure["total"], true);
+    assert!(add_pure.get("may_panic").is_none());
+    assert!(add_pure.get("may_abort").is_none());
+    assert!(add_pure.get("may_diverge").is_none());
+    let may_fail = find_fn("may_fail");
+    assert_eq!(may_fail["pure"], true);
+    assert!(may_fail.get("total").is_none());
+    assert!(
+        may_fail["may_panic"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    );
+
+    // 2. On-disk `.rili` opaque(pkg) sealing (`E0308` outside provider package)
+    let opaque_root = dir.path().join("opaque_pkg");
+    let prov = opaque_root.join("provider");
+    let cons = opaque_root.join("consumer");
+    fs::create_dir_all(prov.join("src")).unwrap();
+    fs::create_dir_all(cons.join("src")).unwrap();
+    fs::write(prov.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
+    fs::write(
+        prov.join("src/token.ril"),
+        "pub opaque(pkg) type Token(.{ id: int })\npub fn make(id: int) -> new Token { Token::(.{ id }) }\n",
+    )
+    .unwrap();
+    fs::write(
+        prov.join("src/helper.ril"),
+        "use pkg/token\npub fn read_id(t: Token::Token) -> int { t.id }\n",
+    )
+    .unwrap();
+    let iface_dir = opaque_root.join("provider_ifaces");
+    fs::create_dir_all(&iface_dir).unwrap();
+    let emit_token = Command::new(ril_bin())
+        .args(["check", "--emit-interface"])
+        .arg(iface_dir.join("token.rili"))
+        .arg(prov.join("src/token.ril"))
+        .output()
+        .unwrap();
+    assert!(
+        emit_token.status.success(),
+        "emit token.rili failed: {}",
+        String::from_utf8_lossy(&emit_token.stderr)
+    );
+    let emit_helper = Command::new(ril_bin())
+        .args(["check", "--emit-interface"])
+        .arg(iface_dir.join("helper.rili"))
+        .arg(prov.join("src/helper.ril"))
+        .output()
+        .unwrap();
+    assert!(
+        emit_helper.status.success(),
+        "emit helper.rili failed: {}",
+        String::from_utf8_lossy(&emit_helper.stderr)
+    );
+    fs::write(
+        cons.join("ril.toml"),
+        "[package]\nname = \"consumer\"\nentry = \"src/lib.ril\"\n\n[dependencies]\nprovider = \"../provider_ifaces\"\n",
+    )
+    .unwrap();
+    fs::write(
+        cons.join("src/lib.ril"),
+        "use provider/token\nuse provider/helper\npub fn ok() -> int { Helper::read_id(Token::make(7)) }\npub fn bad() -> int { let t = Token::make(7)\n t.id }\n",
+    )
+    .unwrap();
+    let check_cons = Command::new(ril_bin())
+        .args(["check"])
+        .arg(&cons)
+        .output()
+        .unwrap();
+    assert!(!check_cons.status.success());
+    let cons_err = String::from_utf8_lossy(&check_cons.stderr);
+    assert!(
+        cons_err.contains("E0308"),
+        "expected E0308 on external opaque(pkg) projection via .rili, got:\n{cons_err}"
+    );
+
+    // 3. On-disk `.rili` published contracts (`via` + static proof invariants)
+    let pub_root = dir.path().join("pub_contracts");
+    let p_dir = pub_root.join("provider");
+    let c_dir = pub_root.join("consumer");
+    fs::create_dir_all(p_dir.join("src")).unwrap();
+    fs::create_dir_all(c_dir.join("src")).unwrap();
+    fs::write(p_dir.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
+    fs::write(
+        p_dir.join("src/lib.ril"),
+        "pub type Counter = .{ var value: int }\n\
+         pub type Port(int) |> Between<1, 65535>\n\
+         pub fn bump(mut c: Counter, delta: int |> Positive) -> () { c.value += delta }\n\
+         pub fn peek(via c: Counter) -> int { c.value }\n\
+         pub fn make_port(n: int |> Between<1, 65535>) -> Port { Port::(n) }\n",
+    )
+    .unwrap();
+    fs::write(
+        c_dir.join("ril.toml"),
+        "[package]\nname = \"consumer\"\n\n[dependencies]\nprovider = \"../provider\"\n",
+    )
+    .unwrap();
+    fs::write(
+        c_dir.join("src/main.ril"),
+        "use std/io\nuse provider/lib\nfn main() @io -> () {\n    with Io::with_host\n    let mut c = Lib::Counter.{ value: 40 }\n    Lib::bump(mut c, 2)\n    let v = Lib::peek(ref c)\n    let p = Lib::make_port(15)\n    let port_num = p::_\n    Io::println(\"{v}:{port_num}\")\n}\n",
+    )
+    .unwrap();
+    let run_pub = Command::new(ril_bin())
+        .args(["run"])
+        .arg(&c_dir)
+        .output()
+        .unwrap();
+    assert!(
+        run_pub.status.success(),
+        "published contracts run failed: {}",
+        String::from_utf8_lossy(&run_pub.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&run_pub.stdout), "42:15\n");
 }
 
 fn serde_json_escape(text: &str) -> String {

@@ -6,7 +6,7 @@ use std::{
 
 use lang_sema::iface::Interface;
 use lang_source::span::{FileId, SourceFile};
-use lang_syntax::lexer::{self, Kind, Token};
+use lang_syntax::lexer::{self, Kind, Kw, Token};
 use lang_test::{Unit, VirtualPackage};
 
 /// Lightweight token-stream check for a top-level `fn main` without constructing an AST.
@@ -94,25 +94,30 @@ pub fn scan_use_resources(source: &SourceFile, tokens: &[Token]) -> Vec<String> 
     let mut brace_kinds: Vec<bool> = Vec::new(); // true = `sub { ... }`, false = non-sub block
     let mut expect_sub_brace = false;
     while let Some(tok) = tokens.get(i) {
-        let text = tok.text(source);
-        if text == "sub" && brace_kinds.iter().all(|&is_sub| is_sub) {
+        if tok.kind == Kind::Keyword(Kw::Sub) && brace_kinds.iter().all(|&is_sub| is_sub) {
             expect_sub_brace = true;
             i += 1;
             continue;
         }
-        if text == "{" {
+        if tok.kind == Kind::LBrace {
             brace_kinds.push(expect_sub_brace);
             expect_sub_brace = false;
             i += 1;
             continue;
         }
-        if text == "}" {
+        if tok.kind == Kind::DotLBrace {
+            brace_kinds.push(false);
+            expect_sub_brace = false;
+            i += 1;
+            continue;
+        }
+        if tok.kind == Kind::RBrace {
             brace_kinds.pop();
             expect_sub_brace = false;
             i += 1;
             continue;
         }
-        if text == "use"
+        if tok.kind == Kind::Keyword(Kw::Use)
             && brace_kinds.iter().all(|&is_sub| is_sub)
             && let Some(next) = tokens.get(i + 1)
             && next.kind == Kind::StringStart
@@ -206,21 +211,21 @@ fn scan_use_imports(source: &SourceFile, tokens: &[Token]) -> Vec<Vec<String>> {
     let mut out = Vec::new();
     let mut i = 0;
     while let Some(tok) = tokens.get(i) {
-        if tok.text(source) == "use" {
+        if tok.kind == Kind::Keyword(Kw::Use) {
             let mut j = i + 1;
             // Collect `use a/b/c` import paths (`/` immediately after the first segment).
             let mut parts = Vec::new();
             if let Some(first) = tokens.get(j)
-                && matches!(first.kind, Kind::Word(_))
+                && first.kind.word().is_some()
             {
                 let first_text = first.text(source);
-                if tokens.get(j + 1).is_some_and(|t| t.text(source) == "/") {
+                if tokens.get(j + 1).is_some_and(|t| t.kind == Kind::Slash) {
                     parts.push(first_text.to_owned());
                     j += 1;
-                    while tokens.get(j).is_some_and(|t| t.text(source) == "/") {
+                    while tokens.get(j).is_some_and(|t| t.kind == Kind::Slash) {
                         j += 1;
                         if let Some(seg) = tokens.get(j)
-                            && matches!(seg.kind, Kind::Word(_))
+                            && seg.kind.word().is_some()
                         {
                             parts.push(seg.text(source).to_owned());
                             j += 1;

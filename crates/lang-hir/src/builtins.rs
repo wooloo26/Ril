@@ -815,9 +815,7 @@ fn signature(
         {
             continue;
         }
-        if token == ">>" {
-            tokens.extend([">".into(), ">".into()]);
-        } else if let Some(index) = parameters
+        if let Some(index) = parameters
             .iter()
             .position(|param| param.name.value == token)
         {

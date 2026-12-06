@@ -343,6 +343,22 @@ impl Compiler {
         mode: access::AnalysisMode,
     ) -> PartialAnalysis {
         let prepared = prepare_inputs(pkg, self.cache());
+        let mode_code = match mode {
+            access::AnalysisMode::Check => 0u8,
+            access::AnalysisMode::Fix => 1u8,
+        };
+        let partial_key = (
+            TypeKey {
+                package: prepared.package_key.clone(),
+                budget: pkg.budget,
+            },
+            mode_code,
+        );
+        if let Some(cache) = self.cache()
+            && let Some(hit) = cache.get_partial(&partial_key)
+        {
+            return hit;
+        }
         let sources = prepared.sources.clone();
         let entry = prepared.entry;
         let imports = prepared.imports.clone();
@@ -459,13 +475,17 @@ impl Compiler {
         } else {
             (None, "type")
         };
-        PartialAnalysis {
+        let result = PartialAnalysis {
             sources,
             typed: Some(Arc::new(typed)),
             analysis,
             stage,
             diagnostics,
+        };
+        if let Some(cache) = self.cache() {
+            cache.put_partial(partial_key, result.clone());
         }
+        result
     }
 
     pub(crate) fn analyze_arc(&self, pkg: &VirtualPackage) -> Result<AnalyzedArc, Vec<Diagnostic>> {
@@ -594,6 +614,7 @@ pub struct Checked {
     pub result: CheckResult,
 }
 
+#[derive(Clone)]
 pub struct PartialAnalysis {
     pub sources: SourceMap,
     pub typed: Option<Arc<TypedProgram>>,
@@ -1205,6 +1226,10 @@ impl TestDriver for Compiler {
         self.execute_jit(package)
     }
 
+    fn run_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
+        self.execute_jit_isolated(package)
+    }
+
     fn build_aot(
         &self,
         package: &VirtualPackage,
@@ -1228,6 +1253,11 @@ impl TestDriver for Driver {
     fn run_jit(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
         self.with_options(CompileOptions::default())
             .run_jit(package)
+    }
+
+    fn run_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
+        self.with_options(CompileOptions::default())
+            .run_jit_isolated(package)
     }
 
     fn build_aot(

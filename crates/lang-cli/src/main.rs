@@ -1536,24 +1536,65 @@ fn test(args: TestCliArgs) -> Result<ExitCode, String> {
         } else {
             lang_test::discover(&args.path.unwrap_or_else(|| PathBuf::from("tests")))?
         };
-        let mut failed = 0;
-        let mut passed = 0;
-        for suite in suites {
-            for case in suite.cases {
-                if let Err(error) = lang_test::run_case(&case, &compiler) {
-                    eprintln!(
-                        "{}:{} {}::{}\n{error}",
-                        suite.path.display(),
-                        case.line,
-                        suite.name,
-                        case.id
-                    );
-                    failed += 1;
-                } else {
-                    passed += 1;
-                }
+        let work: Vec<_> = suites
+            .into_iter()
+            .flat_map(|suite| {
+                let path = suite.path;
+                let name = suite.name;
+                suite
+                    .cases
+                    .into_iter()
+                    .map(move |case| (path.clone(), name.clone(), case))
+            })
+            .collect();
+        let workers = args
+            .jobs
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(std::num::NonZeroUsize::get)
+                    .unwrap_or(1)
+            })
+            .clamp(1, work.len().max(1));
+        let shared = lang_driver::Compiler::incremental(compiler.options());
+        let cursor = std::sync::atomic::AtomicUsize::new(0);
+        let failures = std::sync::Mutex::new(Vec::<(usize, String)>::new());
+        let passed = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let idx = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some((path, suite_name, case)) = work.get(idx) else {
+                            break;
+                        };
+                        if let Err(error) = lang_test::run_case(case, &shared) {
+                            let msg = format!(
+                                "{}:{} {}::{}\n{error}",
+                                path.display(),
+                                case.line,
+                                suite_name,
+                                case.id
+                            );
+                            if let Ok(mut guard) = failures.lock() {
+                                guard.push((idx, msg));
+                            }
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        } else {
+                            passed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        if let Ok(mut guard) = failures.lock() {
+            guard.sort_by_key(|(idx, _)| *idx);
+            for (_, msg) in guard.iter() {
+                eprintln!("{msg}");
             }
         }
+        let passed = passed.load(std::sync::atomic::Ordering::Relaxed);
+        let failed = failed.load(std::sync::atomic::Ordering::Relaxed);
         println!("{passed} passed, {failed} failed");
         return Ok(if failed == 0 {
             ExitCode::SUCCESS

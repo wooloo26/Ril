@@ -29,10 +29,16 @@ macro_rules! arenas {
             #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
             pub struct $id(usize);
         )*
+        #[derive(Clone, Copy, Debug)]
+        pub(crate) struct AstLen {
+            $( $field: usize, )*
+        }
+
         #[derive(Clone, Debug, Default)]
         pub struct Ast {
             $( $field: Vec<Spanned<$node>>, )*
             grouped: HashSet<ExprId>,
+            synthetic: HashSet<ExprId>,
             pub items: Vec<StmtId>,
         }
 
@@ -48,6 +54,18 @@ macro_rules! arenas {
                     self.$field.get(id.0).unwrap_or_else(|| lang_source::ice!("invalid syntax node {:?}", id))
                 }
             )*
+
+            pub(crate) fn snapshot_len(&self) -> AstLen {
+                AstLen {
+                    $( $field: self.$field.len(), )*
+                }
+            }
+
+            pub(crate) fn truncate(&mut self, len: AstLen) {
+                $( self.$field.truncate(len.$field); )*
+                self.grouped.retain(|id| id.0 < len.exprs);
+                self.synthetic.retain(|id| id.0 < len.exprs);
+            }
         }
     };
 }
@@ -74,6 +92,18 @@ impl Ast {
 
     pub fn is_grouped(&self, id: ExprId) -> bool {
         self.grouped.contains(&id)
+    }
+
+    pub(crate) fn mark_synthetic(&mut self, id: ExprId) {
+        self.synthetic.insert(id);
+    }
+
+    pub fn is_synthetic(&self, id: ExprId) -> bool {
+        self.synthetic.contains(&id)
+    }
+
+    pub fn is_synthetic_span(&self, span: Span) -> bool {
+        self.synthetic.iter().any(|&id| self.expr(id).span == span)
     }
 
     pub fn navigation_chain(&self, root: ExprId) -> Option<(ExprId, Vec<ExprId>)> {

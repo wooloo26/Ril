@@ -51,8 +51,7 @@ fn check_impl(
     partial: bool,
     prune_unreachable_stdlib: bool,
 ) -> (TypedProgram, Vec<Diagnostic>) {
-    let reachable_stdlib = (prune_unreachable_stdlib && hir.all_stdlib_embedded())
-        .then(|| hir.reachable_stdlib_defs());
+    let reachable_stdlib = prune_unreachable_stdlib.then(|| hir.reachable_stdlib_defs());
     let mut ck = Checker::new(&hir, budget);
     for (id, def) in hir.definitions() {
         if def.kind == DefinitionKind::Function && def.stmt.is_some() {
@@ -60,7 +59,7 @@ fn check_impl(
         }
     }
     for file in hir.files() {
-        let is_pruned_stdlib = reachable_stdlib.is_some() && hir.is_stdlib_file(file.id);
+        let is_pruned_stdlib = reachable_stdlib.is_some() && hir.is_embedded_stdlib_file(file.id);
         let scope = hir.module_scope(file.id);
         let mut env = Env::new(file.id, scope);
         for &item in &file.ast.items {

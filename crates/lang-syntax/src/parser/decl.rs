@@ -1,7 +1,7 @@
 use lang_source::diag::Code;
 
 use crate::{
-    lexer::{Kind, Word},
+    lexer::{ContextualTypeModifier, IdentKind, Kind, Kw, Word, contextual_type_modifier_at},
     syntax::{
         ExprId, Function, Handler, Import, ImportTarget, LoopSpec, Mode, Obligations, Parameter,
         Signature, StateClause, StateKind, Stmt, StmtId, StmtKind, Storage, TypeDecl,
@@ -153,28 +153,12 @@ impl Parser<'_> {
         if meta {
             self.bump();
         }
-        let peek = |offset: usize| {
-            self.tokens
-                .get(self.pos + offset)
-                .map_or("", |tok| tok.text(self.file))
-        };
-        let opaque_modifier_end = if self.is("opaque") {
-            if peek(1) == "(" && peek(3) == ")" {
-                Some(4)
-            } else {
-                Some(1)
-            }
-        } else {
-            None
-        };
-        let is_opaque_type = opaque_modifier_end.is_some_and(|after| {
-            peek(after) == "type" || (peek(after) == "linear" && peek(after + 1) == "type")
-        });
-        let is_linear_type = self.is("linear")
-            && (peek(1) == "type"
-                || (peek(1) == "opaque"
-                    && (peek(2) == "type"
-                        || (peek(2) == "(" && peek(4) == ")" && peek(5) == "type"))));
+        let type_modifier = contextual_type_modifier_at(self.tokens, self.file.text(), self.pos);
+        let is_opaque_type = type_modifier == Some(ContextualTypeModifier::Opaque);
+        let is_linear_type = matches!(
+            type_modifier,
+            Some(ContextualTypeModifier::Linear | ContextualTypeModifier::InvalidLinearOpaque)
+        );
         let declaration = matches!(self.text(), "fn" | "type" | "eff" | "sub")
             || is_opaque_type
             || is_linear_type;
@@ -242,6 +226,7 @@ impl Parser<'_> {
                         ));
                     }
                     self.open("(", ")", Layout::List)?;
+                    self.skip_lines();
                     if !self.eat("pkg") {
                         return Err(self.error(
                             Code::E0120,
@@ -249,6 +234,7 @@ impl Parser<'_> {
                             "opaque scope modifier only supports 'opaque(pkg)'",
                         ));
                     }
+                    self.skip_lines();
                     self.close(")")?;
                     true
                 } else {
@@ -305,7 +291,14 @@ impl Parser<'_> {
                 };
                 StmtKind::Defer(body)
             }
-            "with" if !top && self.next_text() != "{" => {
+            "with"
+                if !top && {
+                    let mut look = self.lookahead();
+                    look.advance();
+                    look.skip_newlines();
+                    look.kind() != Some(Kind::LBrace)
+                } =>
+            {
                 self.bump();
                 if self.is_handler_arm() {
                     StmtKind::With(Box::new(self.handler()?))
@@ -348,38 +341,26 @@ impl Parser<'_> {
     }
 
     pub(super) fn meta_paren_followed_by_brace(&self, lparen_pos: usize) -> bool {
-        let mut idx = lparen_pos;
-        if !self
-            .tokens
-            .get(idx)
-            .is_some_and(|t| t.text(self.file) == "(")
-        {
+        let mut look = super::Lookahead::new(self.tokens, lparen_pos);
+        if look.kind() != Some(Kind::LParen) {
             return false;
         }
         let mut depth = 0usize;
-        while let Some(tok) = self.tokens.get(idx) {
-            match tok.text(self.file) {
-                "(" => depth += 1,
-                ")" => {
+        while let Some(tok) = look.current() {
+            match tok.kind {
+                Kind::LParen => depth += 1,
+                Kind::RParen => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        idx += 1;
-                        while self
-                            .tokens
-                            .get(idx)
-                            .is_some_and(|t| t.kind == Kind::Newline)
-                        {
-                            idx += 1;
-                        }
-                        return self
-                            .tokens
-                            .get(idx)
-                            .is_some_and(|t| t.text(self.file) == "{");
+                        look.advance();
+                        look.skip_newlines();
+                        return look.kind() == Some(Kind::LBrace);
                     }
                 }
+                Kind::Eof => return false,
                 _ => {}
             }
-            idx += 1;
+            look.advance();
         }
         false
     }
@@ -424,7 +405,12 @@ impl Parser<'_> {
         let name = self.name(Some(Word::Value), false)?;
         let generics = self.generics()?;
         let mut signature = self.signature(true, operation, is_ctl)?;
-        self.continue_lines(|tok| matches!(tok, "where" | "{"));
+        self.continue_lines(|rest| {
+            matches!(
+                rest.first().map(|t| t.kind),
+                Some(Kind::Keyword(Kw::Where) | Kind::LBrace)
+            )
+        });
         let (helpers, where_proofs) = if self.eat("where") {
             self.signature_where(operation)?
         } else {
@@ -462,7 +448,7 @@ impl Parser<'_> {
 
     pub(super) fn loop_spec(&mut self) -> Result<LoopSpec> {
         let mut spec = LoopSpec::default();
-        while matches!(self.current().kind, Kind::Word(Word::Pascal)) {
+        while matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) {
             let start = self.current().span;
             let path = self.path(Angle::Type, false)?;
             let span = start.join(path.span);
@@ -472,7 +458,12 @@ impl Parser<'_> {
                 span,
             });
         }
-        self.continue_lines(|tok| matches!(tok, "where" | "{"));
+        self.continue_lines(|rest| {
+            matches!(
+                rest.first().map(|t| t.kind),
+                Some(Kind::Keyword(Kw::Where) | Kind::LBrace)
+            )
+        });
         if self.eat("where") {
             if self.is("{") {
                 return Err(self.error(
@@ -483,7 +474,7 @@ impl Parser<'_> {
             }
             self.separators();
             while self.current().kind != Kind::Eof && !self.is("{") {
-                if matches!(self.current().kind, Kind::Word(Word::Pascal)) || self.is("(") {
+                if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) || self.is("(") {
                     let start = self.current().span;
                     let pred = self.refinement_pred()?;
                     let span = start.join(self.last);
@@ -521,7 +512,7 @@ impl Parser<'_> {
         while self.current().kind != Kind::Eof && !self.is("{") {
             let is_proof = self.is("->")
                 || self.is("(")
-                || matches!(self.current().kind, Kind::Word(Word::Pascal));
+                || matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
             if operation && !is_proof {
                 break;
             }
@@ -549,7 +540,7 @@ impl Parser<'_> {
                 let had_sep = self.separators();
                 let next_is_proof = self.is("->")
                     || self.is("(")
-                    || matches!(self.current().kind, Kind::Word(Word::Pascal));
+                    || matches!(self.current().kind, Kind::Ident(IdentKind::Pascal));
                 let stops_bodyless = if operation {
                     !next_is_proof
                 } else {
@@ -618,7 +609,7 @@ impl Parser<'_> {
         let params = self.list(")", |p| p.parameter(named, parameter_types))?;
         let params_close_span = self.last;
         let obligations = self.obligations()?;
-        self.continue_lines(|tok| tok == "->");
+        self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         let arrow_span = self.require("->")?.span;
         self.skip_lines();
         let (result_mode, result_mode_start) =
@@ -680,7 +671,7 @@ impl Parser<'_> {
             || self.next_text() == ":"
             || (matches!(
                 self.current().kind,
-                Kind::Word(Word::Value | Word::Wildcard)
+                Kind::Ident(IdentKind::Value | IdentKind::Wildcard)
             ) && self.next_text() == "|>")
         {
             Some(self.name(Some(Word::Value), true)?)
@@ -695,7 +686,7 @@ impl Parser<'_> {
         } else if named
             && matches!(
                 self.current().kind,
-                Kind::Word(Word::Primitive | Word::Pascal)
+                Kind::Primitive(_) | Kind::Ident(IdentKind::Pascal)
             )
         {
             self.require(":")?;
@@ -723,7 +714,9 @@ impl Parser<'_> {
     pub(super) fn obligations(&mut self) -> Result<Obligations> {
         let mut obligations = Obligations::default();
         loop {
-            self.continue_lines(|tok| matches!(tok, "@" | "&"));
+            self.continue_lines(|rest| {
+                matches!(rest.first().map(|t| t.kind), Some(Kind::At | Kind::Amp))
+            });
             if self.eat("@") {
                 let at_span = self.last;
                 if self.text() == "fn" && self.current().tight_left {
@@ -738,7 +731,8 @@ impl Parser<'_> {
                 }
                 let effect = matches!(
                     self.current().kind,
-                    Kind::Word(Word::Value | Word::Pascal | Word::Constant | Word::Primitive)
+                    Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
+                        | Kind::Primitive(_)
                 );
                 if effect && self.current().tight_left {
                     let path = self.path(Angle::Type, true)?;
@@ -749,25 +743,36 @@ impl Parser<'_> {
                 }
             } else if self.eat("&") {
                 let start = self.last;
-                let kind = match self.text() {
-                    "mut" if self.current().tight_left => {
-                        return Err(self.error(
-                            Code::E0120,
-                            start.join(self.current().span),
-                            "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
-                        ));
+                let kind = if self.tight_kind(Kind::Keyword(Kw::Mut)) {
+                    return Err(self.error(
+                        Code::E0120,
+                        start.join(self.current().span),
+                        "invalid state clause `&mut`; expected `&^mut`, `&capture`, `&up`, or `&return`",
+                    ));
+                } else if self.current().tight_left && self.at_shared_mut() {
+                    self.eat_shared_mut();
+                    Some(StateKind::Share)
+                } else if self.current().tight_left {
+                    let k = match self.current().kind {
+                        Kind::Keyword(Kw::Return) => Some(StateKind::Return),
+                        Kind::Ident(IdentKind::Value) => match self.text() {
+                            "capture" => Some(StateKind::Capture),
+                            "up" => Some(StateKind::Environment),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if k.is_some() {
+                        self.bump();
                     }
-                    "^mut" => Some(StateKind::Share),
-                    "capture" => Some(StateKind::Capture),
-                    "up" => Some(StateKind::Environment),
-                    "return" => Some(StateKind::Return),
-                    _ => None,
+                    k
+                } else {
+                    None
                 };
-                let Some(kind) = kind.filter(|_| self.current().tight_left) else {
+                let Some(kind) = kind else {
                     obligations.open_state = true;
                     continue;
                 };
-                self.bump();
                 let bindings = if matches!(kind, StateKind::Environment | StateKind::Return)
                     && self.tight("(")
                 {
@@ -1209,7 +1214,7 @@ impl Parser<'_> {
         let pattern = if variable || is_meta {
             let name = if is_meta {
                 let role = match self.current().kind {
-                    Kind::Word(Word::Value) => Some(Word::Value),
+                    Kind::Ident(IdentKind::Value) => Some(Word::Value),
                     _ => Some(Word::Constant),
                 };
                 self.name(role, true)?
@@ -1223,7 +1228,7 @@ impl Parser<'_> {
             };
             self.ast.add_pattern(name.span, kind)
         } else {
-            if matches!(self.current().kind, Kind::Word(Word::Constant))
+            if matches!(self.current().kind, Kind::Ident(IdentKind::Constant))
                 && !self.lookahead_is_range_pattern()
             {
                 return Err(self.error(
@@ -1264,7 +1269,10 @@ impl Parser<'_> {
         self.require("=")?;
         self.skip_lines();
         let value = Some(self.expr()?);
-        self.continue_lines(|tok| tok == "else");
+        self.continue_lines(|rest| {
+            rest.first()
+                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Else))
+        });
         let fallback = if self.eat("else") {
             if variable || is_meta {
                 return Err(self.error(
@@ -1328,59 +1336,47 @@ impl Parser<'_> {
     }
 
     pub(super) fn is_handler_arm(&self) -> bool {
-        if self.is("ctl") {
+        if self.at_kind(Kind::Keyword(Kw::Ctl)) {
             return true;
         }
-        let mut idx = self.pos;
-        let tok_text = |i: usize| self.tokens.get(i).map(|t| t.text(self.file));
-        let tok_kind = |i: usize| self.tokens.get(i).map(|t| t.kind);
+        let mut look = self.lookahead();
         let mut seen_sep = false;
         loop {
-            match tok_kind(idx) {
-                Some(Kind::Word(Word::Pascal)) => {
-                    idx += 1;
-                    if tok_text(idx) == Some("<") {
+            match look.kind() {
+                Some(Kind::Ident(IdentKind::Pascal)) => {
+                    look.advance();
+                    if look.kind() == Some(Kind::Lt) {
                         let mut depth = 0usize;
-                        while let Some(text) = tok_text(idx) {
-                            match text {
-                                "<" | "!<" => depth += 1,
-                                ">" => {
+                        while let Some(tok) = look.current() {
+                            match tok.kind {
+                                Kind::Lt => depth += 1,
+                                Kind::Gt => {
                                     depth -= 1;
-                                    idx += 1;
+                                    look.advance();
                                     if depth == 0 {
                                         break;
                                     }
                                     continue;
                                 }
-                                ">>" => {
-                                    if depth < 2 {
-                                        return false;
-                                    }
-                                    depth -= 2;
-                                    idx += 1;
-                                    if depth == 0 {
-                                        break;
-                                    }
-                                    continue;
-                                }
+                                Kind::Eof => return false,
                                 _ => {}
                             }
-                            idx += 1;
+                            look.advance();
                         }
                         if depth != 0 {
                             return false;
                         }
                     }
-                    if tok_text(idx) == Some("::") {
+                    if look.kind() == Some(Kind::ColonColon) {
                         seen_sep = true;
-                        idx += 1;
+                        look.advance();
                     } else {
                         return false;
                     }
                 }
-                Some(Kind::Word(Word::Value)) if seen_sep => {
-                    idx += 1;
-                    return tok_text(idx) == Some("=");
+                Some(Kind::Ident(IdentKind::Value)) if seen_sep => {
+                    look.advance();
+                    return look.kind() == Some(Kind::Eq);
                 }
                 _ => return false,
             }
@@ -1401,7 +1397,7 @@ impl Parser<'_> {
             let mut segments = vec![root];
             while self.eat("/") {
                 let token = self.current();
-                if matches!(token.kind, Kind::Word(Word::Primitive | Word::Keyword)) {
+                if matches!(token.kind, Kind::Primitive(_) | Kind::Keyword(_)) {
                     self.bump();
                     segments.push(self.owned(token));
                 } else {

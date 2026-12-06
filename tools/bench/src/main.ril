@@ -1,4 +1,4 @@
--- Pure-Ril compiler-independent benchmark runner over `conformance/benches/*.ril`.
+-- Pure-Ril compiler-independent benchmark runner over `benches/*.ril`.
 
 use std/array
 use std/cli
@@ -199,7 +199,7 @@ fn main() @io -> () {
         None -> [:]
     }
 
-    let bench_dir = Path::join(root, "conformance/benches")
+    let bench_dir = Path::join(root, "benches")
     let entries = match Fs::read_dir(bench_dir) {
         Ok(xs) -> xs
         Err(e) -> {

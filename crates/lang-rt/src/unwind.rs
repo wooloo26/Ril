@@ -32,6 +32,8 @@ pub struct Runtime {
     pub(crate) ctl: crate::ctl::State,
     clock_origin: Option<std::time::Instant>,
     pub(crate) procs: crate::sys::ProcTable,
+    pub(crate) stdout_capture: Option<Vec<u8>>,
+    pub(crate) stderr_capture: Option<Vec<u8>>,
 }
 
 const _: () = {
@@ -56,6 +58,15 @@ impl Runtime {
     pub fn new_with_stress(gc_stress: bool) -> Self {
         Self {
             gc: GcRuntime::new(gc_stress),
+            ..Self::default()
+        }
+    }
+
+    pub fn new_captured(gc_stress: bool) -> Self {
+        Self {
+            gc: GcRuntime::new(gc_stress),
+            stdout_capture: Some(Vec::new()),
+            stderr_capture: Some(Vec::new()),
             ..Self::default()
         }
     }
@@ -227,6 +238,30 @@ impl Runtime {
                 1
             }
         }
+    }
+
+    pub fn finish_captured(mut self, value: Value) -> (i32, Vec<u8>, Vec<u8>) {
+        let code = match self.finish_outcome(value) {
+            FinishOutcome::Ok => 0,
+            FinishOutcome::Panic(message) => {
+                if let Some(buf) = &mut self.stderr_capture {
+                    buf.extend_from_slice(format!("[RT_PANIC] {message}\n").as_bytes());
+                }
+                1
+            }
+            FinishOutcome::Exit(code) => code,
+            FinishOutcome::Err(message) => {
+                if let Some(buf) = &mut self.stderr_capture {
+                    buf.extend_from_slice(format!("{message}\n").as_bytes());
+                }
+                1
+            }
+        };
+        (
+            code,
+            self.stdout_capture.unwrap_or_default(),
+            self.stderr_capture.unwrap_or_default(),
+        )
     }
 
     pub(crate) fn checked(&mut self, result: Result<Value, &'static str>) -> Value {

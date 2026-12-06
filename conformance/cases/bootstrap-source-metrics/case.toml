@@ -1,7 +1,0 @@
-id = "bootstrap-source-metrics"
-tier = "T7"
-kind = "run-pass"
-entry = "app"
-spec = ["modules-and-compilation-units", "static-proofs"]
-features = ["bootstrap", "packages", "strings"]
-expect_stdout = "lines=6 comments=2 code=3 blank=1 directives=1\n"

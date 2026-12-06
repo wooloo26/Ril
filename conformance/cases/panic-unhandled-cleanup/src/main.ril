@@ -1,8 +1,0 @@
-use std/io
-
-fn main() @io -> () {
-    with Io::with_host
-    defer Io::println("cleanup-1")
-    defer Io::println("cleanup-2")
-    panic("unhandled-boom")
-}

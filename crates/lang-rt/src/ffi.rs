@@ -637,10 +637,14 @@ fn unary(rt: &mut Runtime, op: &str, a: Value) -> Value {
 
 fn print(rt: &mut Runtime, value: Value) -> Value {
     if let Ok(text) = read_text(rt, value) {
-        let mut stdout = std::io::stdout().lock();
-        let _ = stdout
-            .write_all(text.as_bytes())
-            .and_then(|()| stdout.flush());
+        if let Some(buf) = &mut rt.stdout_capture {
+            buf.extend_from_slice(text.as_bytes());
+        } else {
+            let mut stdout = std::io::stdout().lock();
+            let _ = stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush());
+        }
     }
     Value::UNIT
 }

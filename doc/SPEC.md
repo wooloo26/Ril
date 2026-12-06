@@ -274,7 +274,7 @@ fn connect_port(raw: str) -> new !<int, str> {
 
 ### Character Set and Encoding
 
-Source files must be valid UTF-8 (`E0104` on ill-formed UTF-8 or BOM). Disallowed control characters (U+0000..U+001F except Tab U+0009, LF U+000A, CR U+000D; plus U+007F and bidirectional override controls U+202A..U+202E, U+2066..U+2069) outside literals/comments are rejected with `E0105`. CRLF (`\r\n`) normalizes to LF (`\n`).
+Source files must be valid UTF-8 (`E0104` on ill-formed UTF-8 or BOM). CRLF (`\r\n`) normalizes to LF (`\n`). Disallowed control characters (U+0000..U+001F except Tab U+0009 and LF U+000A, including standalone CR U+000D; plus U+007F and bidirectional override controls U+202A..U+202E, U+2066..U+2069) outside literals/comments are rejected with `E0105`.
 
 ### Comments
 
@@ -321,12 +321,12 @@ fn read_label(raw: str) -> new !<str, str> {
   - inside unclosed `( ... )`, `[ ... ]`, `.{ ... }`, or committed `< ... >` / `!< ... >`;
   - the next line starts with `.field` (not `.{`), `?.field`, `|>`, `as`, `??`, `else`, `@`, `&`, `->`, or signature `where` (`use`, `with`, and `defer` never continue a preceding line; inside `{ ... }`, `where` opens `BlockWhereClause`).
 - **Tight lexical attachment** (no intervening whitespace or newline):
-  - Calls/constructors `f(x)`, `Ok(42)`, `Circle(f64)`; indexing `xs[i]`, `xs?[i]`; string slice patterns `str[...]`; named records `User.{ id: 1 }`; result types `!<T, E>`.
+  - Calls/constructors `f(x)`, `Ok(42)`, `Circle(f64)`; indexing `xs[i]`, `xs?[i]`; nominal unwrap `x::_`; postfix propagation `x?`; string slice patterns `str[...]`; named records `User.{ id: 1 }`; result types `!<T, E>`.
   - Raw string/byte prefixes `#"`, `bytes"`, `bytes#"`.
   - Effect/state annotations `@io`, `@Clock`, `&^mut`, `&capture`, `&up`, `&up(`, `&return(` (`@&` only when `&` is not followed by a state keyword).
 - **Committed `< ... >`**:
-  - `<` commits as a delimiter in type/pattern/effect positions, at the start of an expression operand (`<TypeExpression>`), and when tightly attached after an identifier (`f<T>(x)`, `State<int>::get()`) with a matching `>` at the same delimiter depth.
-  - Spaced `a < b` lexes as relational `<`. Closing a committed `< ... >` or `!< ... >` consumes one `>` character.
+  - `<` commits as a delimiter in type/pattern/effect positions, at the start of an expression operand (`<TypeExpression>`), and when tightly attached after an identifier (`f<T>(x)`, `State<int>::get()`) with a matching `>` at the same delimiter depth not immediately followed by an operand start, a non-tight delimiter, or glued `=` (`>=`).
+  - Spaced `a < b` (and tight comparisons such as `a<b && c>d` or `a<b && c>=d`) parses as relational `<`. Closing a committed `< ... >` or `!< ... >` consumes one `>` character.
 
 ### Syntactic Diagnostic Conditions
 
@@ -376,9 +376,9 @@ meta let MAX_RETRY = 3                 -- OK: SCREAMING_SNAKE_CASE constant
 
 | Casing | Syntax & roles |
 | :--- | :--- |
-| `PascalCase` | Single `[A-Z]` (`T`, `M`) or `[A-Z]` with at least one lowercase letter (`UserId`, `HttpServer`, `Sha256`; canonical title-cased `_`-free style checked by `naming_convention` lint). Used for types, variants, nominal constructors, `eff`, `sub`/modules, and type/mode/tail generic parameters |
+| `PascalCase` | Single `[A-Z]` (`T`, `M`), `[A-Z]` followed only by digits (`T1`, `V2`), or `[A-Z]` with at least one lowercase letter (`UserId`, `HttpServer`, `Sha256`, `V2Beta`; canonical title-cased `_`-free style checked by `naming_convention` lint). Used for types, variants, nominal constructors, `eff`, `sub`/modules, and type/mode/tail generic parameters |
 | `ValueName` (`SnakeCase` / `UnderscoreName`) | Lowercase `_`-separated (`local_port`, `_unused`). Used for locals, parameters, `fn`, `meta fn`, fields, effect ops, static value parameters, and file path segments |
-| `ScreamingSnakeCase` | Uppercase with `_` or $\ge 2$ chars (`PI`, `UTF8`, `N_MAX`). Reserved exclusively for `meta let` constants (`E0101` on `let`/other declarations; `E0103` in patterns) |
+| `ScreamingSnakeCase` | Uppercase starting with `[A-Z]` and containing `_` or $\ge 2$ uppercase letters (`PI`, `UTF8`, `N_MAX`, `V1_0`). Reserved exclusively for `meta let` constants (`E0101` on `let`/other declarations; `E0103` in patterns) |
 | `Wildcard` (`_`) | Discard binding/pattern only (`E0322` if read as an expression) |
 
 - **Name resolution (`E0203`, `E0204`, `E0206`)**: Duplicate same-scope declarations fail `E0203`. Only inner-block local variable bindings (`let`/`var`, pattern binders, `recur` state binders, closure parameters) may shadow outer local variables (including function parameters); all other shadowing — module/`sub` top-level declarations or `use` imports shadowing Prelude bindings, `where` local declarations or block-local `use` shadowing outer/module/Prelude names, and local variables shadowing module declarations, imports, or Prelude bindings — fails `E0203`. `Type` and `Super` cannot be redeclared or shadowed (`E0203`). Unresolved names fail `E0204`. Sum variants live only in their defining sum's namespace (`Sum::Variant`) unless explicitly imported via `use` (at module or block scope); colliding imports fail `E0203` / `E0206`.
@@ -386,10 +386,10 @@ meta let MAX_RETRY = 3                 -- OK: SCREAMING_SNAKE_CASE constant
 ```ebnf
 Identifier         ::= PascalCase | ValueName | ScreamingSnakeCase
 ValueName          ::= SnakeCase | UnderscoreName
-PascalCase         ::= [A-Z]
+PascalCase         ::= [A-Z] { [0-9] }
                      | [A-Z] [a-z0-9]* [a-z] [a-z0-9]* { [A-Z] [a-z0-9]+ } [ [A-Z] ]
 SnakeCase          ::= [a-z] { [a-z0-9] } { "_" [a-z0-9]+ }
-ScreamingSnakeCase ::= [A-Z] [A-Z0-9]+ { "_" [A-Z0-9]+ }
+ScreamingSnakeCase ::= [A-Z] { [0-9] } [A-Z] { [A-Z0-9] } { "_" [A-Z0-9]+ }
                      | [A-Z] { [A-Z0-9] } "_" [A-Z0-9]+ { "_" [A-Z0-9]+ }
 UnderscoreName     ::= "_" [a-z] { [a-z0-9] } { "_" [a-z0-9]+ }
 Wildcard           ::= "_"
@@ -441,7 +441,7 @@ let ratio = 3.14159e-2
 ```
 
 - Malformed digits, trailing `_`, or invalid suffixes fail `E0111`; `f64` overflow beyond finite binary64 fails `E0326`.
-- Immediately after `.` or `?.`, decimal digits lex as individual `TupleIndex` tokens rather than `FloatLiteral` (`nested.0.1`).
+- Numeric literals lex uniformly as `IntLiteral` or `FloatLiteral`. In member-access position (after `.` or `?.`), plain decimal integer tokens (`0`, `1`) and two-part plain decimal floats (`0.1`, split into chained `.0` then `.1`, with `?.` applying only to the first step) parse as tuple indices; radix prefixes, `_` separators, and exponents are rejected with `E0120`.
 
 ```ebnf
 IntLiteral     ::= DecimalLiteral | HexLiteral | OctalLiteral | BinaryLiteral

@@ -1,4 +1,4 @@
-# Configuration for `tools/doc_check` (Markdown & EBNF validation).
+# Configuration for `xtask doc-check` (Markdown & EBNF validation).
 
 # Parse this explanatory block, but do not export its schematic productions
 # or resolve metavariables such as A and B against the language grammar.

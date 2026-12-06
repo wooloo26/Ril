@@ -121,9 +121,13 @@ fn read_str_map(rt: &Runtime, value: Value) -> Result<Vec<(String, String)>, &'s
 pub(crate) fn eprint(rt: &mut Runtime, value: Value) -> Value {
     match read_str(rt, value) {
         Ok(text) => {
-            let mut stderr = std::io::stderr().lock();
-            let _ = stderr.write_all(text.as_bytes());
-            let _ = stderr.flush();
+            if let Some(buf) = &mut rt.stderr_capture {
+                buf.extend_from_slice(text.as_bytes());
+            } else {
+                let mut stderr = std::io::stderr().lock();
+                let _ = stderr.write_all(text.as_bytes());
+                let _ = stderr.flush();
+            }
             Value::UNIT
         }
         Err(msg) => {

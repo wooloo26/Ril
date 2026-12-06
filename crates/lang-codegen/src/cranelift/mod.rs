@@ -217,6 +217,43 @@ impl JitTestSession {
         let raw = execute(&raw mut rt, TAG_UNIT);
         Ok(rt.finish_outcome(lang_rt::Value(u64::from_ne_bytes(raw.to_ne_bytes()))))
     }
+
+    #[allow(
+        unsafe_code,
+        reason = "invoke a verified 0-arg MIR function with captured stdio while JITModule owns the code"
+    )]
+    pub fn run_captured(
+        &self,
+        fn_id: FunctionId,
+        gc_stress: bool,
+    ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+        let func_id = self
+            .functions
+            .get(fn_id.0)
+            .copied()
+            .ok_or_else(|| diagnostic(format!("function {:?} out of range", fn_id)))?;
+        let address = self.module.get_finalized_function(func_id);
+        let mut rt = lang_rt::Runtime::new_captured(gc_stress);
+        // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
+        // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
+        let execute = unsafe {
+            std::mem::transmute::<*const u8, extern "C" fn(*mut lang_rt::Runtime, i64) -> i64>(
+                address,
+            )
+        };
+        let raw = execute(&raw mut rt, TAG_UNIT);
+        Ok(rt.finish_captured(lang_rt::Value(u64::from_ne_bytes(raw.to_ne_bytes()))))
+    }
+}
+
+#[cfg(feature = "native-runtime")]
+pub fn jit_captured_with_opt(
+    program: &lang_mir::Program,
+    opt_level: OptLevel,
+    gc_stress: bool,
+) -> Result<(i32, Vec<u8>, Vec<u8>)> {
+    let session = JitTestSession::compile(program, opt_level)?;
+    session.run_captured(program.entry, gc_stress)
 }
 
 struct MirToClifTranslator<'a, M> {

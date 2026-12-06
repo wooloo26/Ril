@@ -16,6 +16,42 @@ fuzz_target!(|data: &[u8]| {
         opt_stack_promote: true,
         opt_level: OptLevel::Speed,
     });
-    let _ = base.lower(&pkg);
-    let _ = opt.lower(&pkg);
+    let base_mir = base.lower(&pkg);
+    let opt_mir = opt.lower(&pkg);
+    assert_eq!(
+        base_mir.is_ok(),
+        opt_mir.is_ok(),
+        "MIR lowering Ok/Err mismatch between None/unpromoted and Speed/promoted"
+    );
+    if let (Ok(m0), Ok(m1)) = (base_mir, opt_mir) {
+        let obj0 = lang_codegen::object_with_opt(&m0, lang_codegen::OptLevel::None);
+        let obj1 = lang_codegen::object_with_opt(&m1, lang_codegen::OptLevel::Speed);
+        assert_eq!(
+            obj0.is_ok(),
+            obj1.is_ok(),
+            "Cranelift codegen Ok/Err mismatch between None and Speed"
+        );
+        let text = std::str::from_utf8(data).unwrap_or("");
+        if !text.contains("recur")
+            && !text.contains("std/file")
+            && !text.contains("std/process")
+            && !text.contains("std/env")
+            && !text.contains("std/platform")
+            && !text.contains("Io::read")
+            && !text.contains("File::")
+            && !text.contains("Process::")
+            && !text.contains("Env::")
+            && !text.contains("Panic::abort")
+        {
+            if let (Ok(r0), Ok(r1)) = (
+                lang_codegen::jit_captured_with_opt(&m0, lang_codegen::OptLevel::None, false),
+                lang_codegen::jit_captured_with_opt(&m1, lang_codegen::OptLevel::Speed, false),
+            ) {
+                assert_eq!(
+                    r0, r1,
+                    "JIT output mismatch between None/unpromoted and Speed/promoted"
+                );
+            }
+        }
+    }
 });

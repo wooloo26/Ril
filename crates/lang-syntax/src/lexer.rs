@@ -13,6 +13,192 @@ pub enum Word {
     Primitive,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum IdentKind {
+    Value,
+    Pascal,
+    Constant,
+    Wildcard,
+}
+
+impl IdentKind {
+    pub const fn as_word(self) -> Word {
+        match self {
+            Self::Value => Word::Value,
+            Self::Pascal => Word::Pascal,
+            Self::Constant => Word::Constant,
+            Self::Wildcard => Word::Wildcard,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Kw {
+    As,
+    Ctl,
+    Defer,
+    Eff,
+    Else,
+    Fn,
+    If,
+    In,
+    Infer,
+    Let,
+    Match,
+    Meta,
+    Mut,
+    New,
+    Pkg,
+    Pub,
+    Recur,
+    Ref,
+    Return,
+    Sub,
+    Type,
+    Use,
+    Var,
+    Via,
+    Where,
+    With,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum KwSemanticRole {
+    Declaration,
+    Modifier,
+    Keyword,
+}
+
+impl Kw {
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "as" => Some(Self::As),
+            "ctl" => Some(Self::Ctl),
+            "defer" => Some(Self::Defer),
+            "eff" => Some(Self::Eff),
+            "else" => Some(Self::Else),
+            "fn" => Some(Self::Fn),
+            "if" => Some(Self::If),
+            "in" => Some(Self::In),
+            "infer" => Some(Self::Infer),
+            "let" => Some(Self::Let),
+            "match" => Some(Self::Match),
+            "meta" => Some(Self::Meta),
+            "mut" => Some(Self::Mut),
+            "new" => Some(Self::New),
+            "pkg" => Some(Self::Pkg),
+            "pub" => Some(Self::Pub),
+            "recur" => Some(Self::Recur),
+            "ref" => Some(Self::Ref),
+            "return" => Some(Self::Return),
+            "sub" => Some(Self::Sub),
+            "type" => Some(Self::Type),
+            "use" => Some(Self::Use),
+            "var" => Some(Self::Var),
+            "via" => Some(Self::Via),
+            "where" => Some(Self::Where),
+            "with" => Some(Self::With),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::As => "as",
+            Self::Ctl => "ctl",
+            Self::Defer => "defer",
+            Self::Eff => "eff",
+            Self::Else => "else",
+            Self::Fn => "fn",
+            Self::If => "if",
+            Self::In => "in",
+            Self::Infer => "infer",
+            Self::Let => "let",
+            Self::Match => "match",
+            Self::Meta => "meta",
+            Self::Mut => "mut",
+            Self::New => "new",
+            Self::Pkg => "pkg",
+            Self::Pub => "pub",
+            Self::Recur => "recur",
+            Self::Ref => "ref",
+            Self::Return => "return",
+            Self::Sub => "sub",
+            Self::Type => "type",
+            Self::Use => "use",
+            Self::Var => "var",
+            Self::Via => "via",
+            Self::Where => "where",
+            Self::With => "with",
+        }
+    }
+
+    pub const fn semantic_role(self) -> KwSemanticRole {
+        match self {
+            Self::Let | Self::Var | Self::Fn | Self::Ctl | Self::Type | Self::Eff | Self::Sub => {
+                KwSemanticRole::Declaration
+            }
+            Self::Pub
+            | Self::Pkg
+            | Self::Meta
+            | Self::Mut
+            | Self::Ref
+            | Self::New
+            | Self::Via
+            | Self::Infer => KwSemanticRole::Modifier,
+            Self::As
+            | Self::Defer
+            | Self::Else
+            | Self::If
+            | Self::In
+            | Self::Match
+            | Self::Recur
+            | Self::Return
+            | Self::Use
+            | Self::Where
+            | Self::With => KwSemanticRole::Keyword,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Prim {
+    Bool,
+    Int,
+    F64,
+    Str,
+    Bytes,
+    Never,
+}
+
+impl Prim {
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "bool" => Some(Self::Bool),
+            "int" => Some(Self::Int),
+            "f64" => Some(Self::F64),
+            "str" => Some(Self::Str),
+            "bytes" => Some(Self::Bytes),
+            "never" => Some(Self::Never),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Int => "int",
+            Self::F64 => "f64",
+            Self::Str => "str",
+            Self::Bytes => "bytes",
+            Self::Never => "never",
+        }
+    }
+}
+
 pub const KEYWORDS: &[&str] = &[
     "as", "ctl", "defer", "eff", "else", "fn", "if", "in", "infer", "let", "match", "meta", "mut",
     "new", "pkg", "pub", "recur", "ref", "return", "sub", "type", "use", "var", "via", "where",
@@ -25,10 +211,10 @@ pub fn word_kind(word: &str) -> Option<Word> {
     if matches!(word, "true" | "false") {
         return None;
     }
-    if KEYWORDS.contains(&word) {
+    if Kw::parse(word).is_some() {
         return Some(Word::Keyword);
     }
-    if PRIMITIVES.contains(&word) {
+    if Prim::parse(word).is_some() {
         return Some(Word::Primitive);
     }
     if word == "_" {
@@ -44,13 +230,15 @@ pub fn word_kind(word: &str) -> Option<Word> {
     if !first.is_ascii_uppercase() {
         return None;
     }
-    if word.len() == 1 {
+    if word.len() == 1 || word.bytes().any(|b| b.is_ascii_lowercase()) {
         return Some(Word::Pascal);
     }
-    if word.bytes().any(|b| b.is_ascii_lowercase()) {
-        Some(Word::Pascal)
-    } else {
+    let has_underscore = word.contains('_');
+    let upper_count = word.bytes().filter(u8::is_ascii_uppercase).count();
+    if has_underscore || upper_count >= 2 {
         Some(Word::Constant)
+    } else {
+        Some(Word::Pascal)
     }
 }
 
@@ -73,8 +261,11 @@ pub fn is_canonical_word(word: &str, kind: Word) -> bool {
                 })
         }
         Word::Constant => {
+            let has_underscore = word.contains('_');
+            let upper_count = word.bytes().filter(u8::is_ascii_uppercase).count();
             word.len() > 1
                 && word.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+                && (has_underscore || upper_count >= 2)
                 && word.split('_').all(|part| {
                     !part.is_empty()
                         && part
@@ -91,12 +282,14 @@ pub fn is_canonical_word(word: &str, kind: Word) -> bool {
             }
             let mut previous_upper = false;
             let mut seen_lower = false;
-            for (index, byte) in word.bytes().enumerate() {
+            let mut upper_count = 0usize;
+            for byte in word.bytes() {
                 if byte.is_ascii_uppercase() {
-                    if previous_upper || (index != 0 && !seen_lower) {
+                    if previous_upper {
                         return false;
                     }
                     previous_upper = true;
+                    upper_count += 1;
                 } else if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
                     seen_lower |= byte.is_ascii_lowercase();
                     previous_upper = false;
@@ -104,19 +297,21 @@ pub fn is_canonical_word(word: &str, kind: Word) -> bool {
                     return false;
                 }
             }
-            seen_lower
+            seen_lower || upper_count == 1
         }
         Word::Wildcard | Word::Keyword | Word::Primitive => true,
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Kind {
-    Word(Word),
+    Keyword(Kw),
+    Primitive(Prim),
+    Ident(IdentKind),
     Bool,
     Int,
     Float,
-    TupleIndex,
     StringStart,
     StringChunk,
     StringEnd,
@@ -125,10 +320,312 @@ pub enum Kind {
     RawString,
     Bytes,
     RawBytes,
-    Punctuation,
+    // Structural delimiters & separators
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+    DotLBrace,
+    Comma,
+    Colon,
+    Semi,
+    // Atomic conflict / sigil punctuation
+    Lt,
+    Gt,
+    Bang,
+    Question,
+    Caret,
+    // Single-char operators & punctuation
+    Dot,
+    Eq,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Tilde,
+    Amp,
+    Pipe,
+    At,
+    Backslash,
+    // Unambiguous multi-char punctuation / operators
+    ColonColon,
+    Arrow,
+    PipeGt,
+    DotDot,
+    DotDotEq,
+    DotDotDot,
+    EqEq,
+    BangEq,
+    AmpAmp,
+    PipePipe,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    // Line break, error recovery, EOF
     Newline,
     Unknown,
     Eof,
+}
+
+const _: () = assert!(std::mem::size_of::<Kind>() <= 2);
+
+impl Kind {
+    pub const fn word(self) -> Option<Word> {
+        match self {
+            Self::Keyword(_) => Some(Word::Keyword),
+            Self::Primitive(_) => Some(Word::Primitive),
+            Self::Ident(ident) => Some(ident.as_word()),
+            _ => None,
+        }
+    }
+
+    pub const fn is_punctuation(self) -> bool {
+        matches!(
+            self,
+            Self::LParen
+                | Self::RParen
+                | Self::LBracket
+                | Self::RBracket
+                | Self::LBrace
+                | Self::RBrace
+                | Self::DotLBrace
+                | Self::Comma
+                | Self::Colon
+                | Self::Semi
+                | Self::Lt
+                | Self::Gt
+                | Self::Bang
+                | Self::Question
+                | Self::Caret
+                | Self::Dot
+                | Self::Eq
+                | Self::Plus
+                | Self::Minus
+                | Self::Star
+                | Self::Slash
+                | Self::Percent
+                | Self::Tilde
+                | Self::Amp
+                | Self::Pipe
+                | Self::At
+                | Self::Backslash
+                | Self::ColonColon
+                | Self::Arrow
+                | Self::PipeGt
+                | Self::DotDot
+                | Self::DotDotEq
+                | Self::DotDotDot
+                | Self::EqEq
+                | Self::BangEq
+                | Self::AmpAmp
+                | Self::PipePipe
+                | Self::PlusEq
+                | Self::MinusEq
+                | Self::StarEq
+                | Self::SlashEq
+                | Self::PercentEq
+                | Self::AmpEq
+                | Self::PipeEq
+                | Self::CaretEq
+        )
+    }
+
+    /// True for structural brackets/separators excluded from LSP operator highlighting so
+    /// editor bracket-pair colorization works cleanly.
+    pub const fn is_structural_delimiter(self) -> bool {
+        matches!(
+            self,
+            Self::LParen
+                | Self::RParen
+                | Self::LBracket
+                | Self::RBracket
+                | Self::LBrace
+                | Self::RBrace
+                | Self::DotLBrace
+                | Self::Comma
+                | Self::Semi
+        )
+    }
+
+    pub const fn is_operator_highlight(self) -> bool {
+        self.is_punctuation() && !self.is_structural_delimiter()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ContextualTypeModifier {
+    /// `opaque type`, `opaque(pkg) type`, `opaque linear type`, `opaque(pkg) linear type`.
+    Opaque,
+    /// `linear type` (including the `linear` token inside `opaque [ (pkg) ] linear type`).
+    Linear,
+    /// Invalid order `linear opaque [ (pkg) ] type`, recognized for parser error diagnostics.
+    InvalidLinearOpaque,
+}
+
+fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str> {
+    let tok = tokens.get(idx)?;
+    text.get(tok.span.start..tok.span.end)
+}
+
+fn skip_opaque_scope(tokens: &[Token], idx: usize) -> usize {
+    if tokens.get(idx).is_some_and(|t| t.kind == Kind::LParen) {
+        let mut cursor = idx + 1;
+        while tokens.get(cursor).is_some_and(|t| t.kind == Kind::Newline) {
+            cursor += 1;
+        }
+        // Expect one scope token (e.g. `pkg`, or an invalid scope token for diagnostic reporting).
+        if tokens
+            .get(cursor)
+            .is_some_and(|t| !matches!(t.kind, Kind::RParen | Kind::Eof))
+        {
+            cursor += 1;
+        }
+        while tokens.get(cursor).is_some_and(|t| t.kind == Kind::Newline) {
+            cursor += 1;
+        }
+        if tokens.get(cursor).is_some_and(|t| t.kind == Kind::RParen) {
+            return cursor + 1;
+        }
+    }
+    idx
+}
+
+/// Classifies contextual `opaque` / `linear` modifiers introducing a `type` declaration.
+/// Shared by the parser and LSP semantic tokens so contextual modifier recognition never drifts.
+pub fn contextual_type_modifier_at(
+    tokens: &[Token],
+    text: &str,
+    idx: usize,
+) -> Option<ContextualTypeModifier> {
+    let tok = tokens.get(idx)?;
+    if tok.kind != Kind::Ident(IdentKind::Value) {
+        return None;
+    }
+    match tok_slice(tokens, text, idx)? {
+        "opaque" => {
+            let after = skip_opaque_scope(tokens, idx + 1);
+            if tokens
+                .get(after)
+                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+            {
+                return Some(ContextualTypeModifier::Opaque);
+            }
+            if tokens
+                .get(after)
+                .is_some_and(|t| t.kind == Kind::Ident(IdentKind::Value))
+                && tok_slice(tokens, text, after) == Some("linear")
+                && tokens
+                    .get(after + 1)
+                    .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+            {
+                return Some(ContextualTypeModifier::Opaque);
+            }
+            None
+        }
+        "linear" => {
+            if tokens
+                .get(idx + 1)
+                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+            {
+                return Some(ContextualTypeModifier::Linear);
+            }
+            if tokens
+                .get(idx + 1)
+                .is_some_and(|t| t.kind == Kind::Ident(IdentKind::Value))
+                && tok_slice(tokens, text, idx + 1) == Some("opaque")
+            {
+                let after = skip_opaque_scope(tokens, idx + 2);
+                if tokens
+                    .get(after)
+                    .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+                {
+                    return Some(ContextualTypeModifier::InvalidLinearOpaque);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SigilModifier {
+    /// `^mut` (2 tokens)
+    SharedMut,
+    /// `&^mut` (3 tokens)
+    StateSharedMut,
+    /// `&capture` (2 tokens)
+    StateCapture,
+    /// `&up` (2 tokens)
+    StateUp,
+    /// `&return` (2 tokens)
+    StateReturn,
+    /// `@io` (2 tokens)
+    EffectIo,
+    /// `@fn` (2 tokens)
+    EffectFn,
+    /// `@&` open effect + open state (2 tokens, only when `&` does not start a named `&...` clause)
+    EffectAndState,
+}
+
+/// Classifies multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&return`,
+/// `@io`, `@fn`, `@&`) starting at `idx`, returning `(modifier, token_count)`.
+/// Shared by parser and LSP semantic tokens.
+pub fn sigil_modifier_at(
+    tokens: &[Token],
+    text: &str,
+    idx: usize,
+) -> Option<(SigilModifier, usize)> {
+    let tok = tokens.get(idx)?;
+    let next = tokens.get(idx + 1)?;
+    if !next.tight_left {
+        return None;
+    }
+    match tok.kind {
+        Kind::Caret if next.kind == Kind::Keyword(Kw::Mut) => Some((SigilModifier::SharedMut, 2)),
+        Kind::Amp => match next.kind {
+            Kind::Caret => {
+                let third = tokens.get(idx + 2)?;
+                if third.tight_left && third.kind == Kind::Keyword(Kw::Mut) {
+                    Some((SigilModifier::StateSharedMut, 3))
+                } else {
+                    None
+                }
+            }
+            Kind::Keyword(Kw::Return) => Some((SigilModifier::StateReturn, 2)),
+            Kind::Ident(IdentKind::Value) => match tok_slice(tokens, text, idx + 1)? {
+                "capture" => Some((SigilModifier::StateCapture, 2)),
+                "up" => Some((SigilModifier::StateUp, 2)),
+                _ => None,
+            },
+            _ => None,
+        },
+        Kind::At => match next.kind {
+            Kind::Keyword(Kw::Fn) => Some((SigilModifier::EffectFn, 2)),
+            Kind::Ident(IdentKind::Value) if tok_slice(tokens, text, idx + 1) == Some("io") => {
+                Some((SigilModifier::EffectIo, 2))
+            }
+            Kind::Amp => {
+                // If `&` begins a named state clause (e.g. `@&^mut`, `@&up`), leave `@` standalone
+                // so the following `&...` is matched as its full multi-token state clause.
+                if sigil_modifier_at(tokens, text, idx + 1).is_some() {
+                    None
+                } else {
+                    Some((SigilModifier::EffectAndState, 2))
+                }
+            }
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -298,8 +795,8 @@ impl Lexer<'_> {
             return Ok(());
         };
         match ch {
-            ' ' | '\t' | '\r' => {
-                while self.first().is_some_and(|c| matches!(c, ' ' | '\t' | '\r')) {
+            ' ' | '\t' => {
+                while self.first().is_some_and(|c| matches!(c, ' ' | '\t')) {
                     self.bump();
                 }
                 self.trivia.push(Trivia {
@@ -387,9 +884,20 @@ impl Lexer<'_> {
                 self.emit(Kind::Bool, start);
                 return Ok(());
             }
-            let kind = word_kind(word)
-                .ok_or_else(|| self.error(Code::E0102, start, "malformed identifier"))?;
-            self.emit(Kind::Word(kind), start);
+            let kind = if let Some(kw) = Kw::parse(word) {
+                Kind::Keyword(kw)
+            } else if let Some(prim) = Prim::parse(word) {
+                Kind::Primitive(prim)
+            } else {
+                match word_kind(word) {
+                    Some(Word::Value) => Kind::Ident(IdentKind::Value),
+                    Some(Word::Pascal) => Kind::Ident(IdentKind::Pascal),
+                    Some(Word::Constant) => Kind::Ident(IdentKind::Constant),
+                    Some(Word::Wildcard) => Kind::Ident(IdentKind::Wildcard),
+                    _ => return Err(self.error(Code::E0102, start, "malformed identifier")),
+                }
+            };
+            self.emit(kind, start);
             return Ok(());
         }
         let hashes = leading_hashes(self.rest());
@@ -407,28 +915,70 @@ impl Lexer<'_> {
             self.modes.push(Mode::String { start });
             return Ok(());
         }
-        const OPERATORS: &[&str] = &[
-            ">>=", "<<=", "...", "..=", "?.", "??", "::", "->", ".{", "!<", "..", "==", "!=", "<=",
-            ">=", "<<", ">>", "&&", "||", "|>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+        // Hybrid atomic punctuation:
+        // - Keep unambiguous multi-char tokens (`.{`, `::`, `->`, `|>`, `..`, `..=`, `...`,
+        //   `==`, `!=`, `&&`, `||`, `+=`..`^=`).
+        // - Keep `<`, `>`, `!`, `?`, `^` atomic so generic angles, `!<`, `?.`, `??`, `^mut`,
+        //   `<<`, `>>`, `<=`, `>=`, `<<=`, `>>=` compose cleanly in the parser cursor with zero
+        //   token splitting.
+        const MULTI_CHAR: &[(&str, Kind)] = &[
+            ("...", Kind::DotDotDot),
+            ("..=", Kind::DotDotEq),
+            ("..", Kind::DotDot),
+            (".{", Kind::DotLBrace),
+            ("::", Kind::ColonColon),
+            ("->", Kind::Arrow),
+            ("|>", Kind::PipeGt),
+            ("==", Kind::EqEq),
+            ("!=", Kind::BangEq),
+            ("&&", Kind::AmpAmp),
+            ("||", Kind::PipePipe),
+            ("+=", Kind::PlusEq),
+            ("-=", Kind::MinusEq),
+            ("*=", Kind::StarEq),
+            ("/=", Kind::SlashEq),
+            ("%=", Kind::PercentEq),
+            ("&=", Kind::AmpEq),
+            ("|=", Kind::PipeEq),
+            ("^=", Kind::CaretEq),
         ];
-        if self
-            .rest()
-            .strip_prefix("^mut")
-            .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
-        {
-            self.pos += 4;
-            self.emit(Kind::Punctuation, start);
-        } else if OPERATORS.iter().any(|operator| self.take(operator)) {
-            self.emit(Kind::Punctuation, start);
-        } else {
-            self.bump();
-            let kind = if "()[]{}<>,:;.=+-*/%~!&|^?@\\".contains(ch) {
-                Kind::Punctuation
-            } else {
-                Kind::Unknown
-            };
-            self.emit(kind, start);
+        for &(text, kind) in MULTI_CHAR {
+            if self.take(text) {
+                self.emit(kind, start);
+                return Ok(());
+            }
         }
+        self.bump();
+        let kind = match ch {
+            '(' => Kind::LParen,
+            ')' => Kind::RParen,
+            '[' => Kind::LBracket,
+            ']' => Kind::RBracket,
+            '{' => Kind::LBrace,
+            '}' => Kind::RBrace,
+            ',' => Kind::Comma,
+            ':' => Kind::Colon,
+            ';' => Kind::Semi,
+            '<' => Kind::Lt,
+            '>' => Kind::Gt,
+            '!' => Kind::Bang,
+            '?' => Kind::Question,
+            '^' => Kind::Caret,
+            '.' => Kind::Dot,
+            '=' => Kind::Eq,
+            '+' => Kind::Plus,
+            '-' => Kind::Minus,
+            '*' => Kind::Star,
+            '/' => Kind::Slash,
+            '%' => Kind::Percent,
+            '~' => Kind::Tilde,
+            '&' => Kind::Amp,
+            '|' => Kind::Pipe,
+            '@' => Kind::At,
+            '\\' => Kind::Backslash,
+            _ => Kind::Unknown,
+        };
+        self.emit(kind, start);
         Ok(())
     }
 
@@ -440,15 +990,6 @@ impl Lexer<'_> {
     }
 
     fn number(&mut self, start: usize) -> Result<(), Diagnostic> {
-        if self
-            .tokens
-            .last()
-            .is_some_and(|tok| matches!(tok.text(self.source), "." | "?.") && tok.span.end == start)
-        {
-            self.pos += self.rest().bytes().take_while(u8::is_ascii_digit).count();
-            self.emit(Kind::TupleIndex, start);
-            return Ok(());
-        }
         let base = match self.rest().get(..2) {
             Some("0x" | "0X") => 16,
             Some("0o" | "0O") => 8,
@@ -700,5 +1241,94 @@ mod tests {
             texts,
             ["fn", "neg", "(", ")", "->", "int", "{", "-", "1", "}"]
         );
+    }
+
+    #[test]
+    fn word_kind_and_canonical_casing_classify_pascal_and_constants() {
+        for pascal in ["T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point"] {
+            assert_eq!(word_kind(pascal), Some(Word::Pascal), "{pascal}");
+            assert!(is_canonical_word(pascal, Word::Pascal), "{pascal}");
+            assert!(!is_canonical_word(pascal, Word::Constant), "{pascal}");
+        }
+        for constant in ["PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"] {
+            assert_eq!(word_kind(constant), Some(Word::Constant), "{constant}");
+            assert!(is_canonical_word(constant, Word::Constant), "{constant}");
+            assert!(!is_canonical_word(constant, Word::Pascal), "{constant}");
+        }
+    }
+
+    #[test]
+    fn bare_cr_is_rejected_with_e0105() {
+        let src = SourceFile::from_bytes(
+            FileId(3),
+            PathBuf::from("pkg/cr.ril"),
+            b"let a = 1\rlet b = 2\n",
+        )
+        .unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+        let err = lex(&src).expect_err("bare CR should fail E0105");
+        assert_eq!(err.code, Some(Code::E0105));
+    }
+
+    #[test]
+    fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() {
+        let src = SourceFile::from_bytes(
+            FileId(4),
+            PathBuf::from("pkg/ops.ril"),
+            b"<!<int, str>>==<!<int, str>> ^mut &^mut a??b a?.b\n",
+        )
+        .unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+        let tokens = lex(&src).unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+        let kinds: Vec<_> = tokens
+            .iter()
+            .filter(|t| !matches!(t.kind, Kind::Newline | Kind::Eof))
+            .map(|t| t.kind)
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                Kind::Lt,
+                Kind::Bang,
+                Kind::Lt,
+                Kind::Primitive(Prim::Int),
+                Kind::Comma,
+                Kind::Primitive(Prim::Str),
+                Kind::Gt,
+                Kind::Gt,
+                Kind::EqEq,
+                Kind::Lt,
+                Kind::Bang,
+                Kind::Lt,
+                Kind::Primitive(Prim::Int),
+                Kind::Comma,
+                Kind::Primitive(Prim::Str),
+                Kind::Gt,
+                Kind::Gt,
+                Kind::Caret,
+                Kind::Keyword(Kw::Mut),
+                Kind::Amp,
+                Kind::Caret,
+                Kind::Keyword(Kw::Mut),
+                Kind::Ident(IdentKind::Value),
+                Kind::Question,
+                Kind::Question,
+                Kind::Ident(IdentKind::Value),
+                Kind::Ident(IdentKind::Value),
+                Kind::Question,
+                Kind::Dot,
+                Kind::Ident(IdentKind::Value),
+            ]
+        );
+    }
+
+    #[test]
+    fn keywords_and_primitives_tables_match_enums() {
+        for &kw in KEYWORDS {
+            let parsed = Kw::parse(kw).expect("keyword enum missing");
+            assert_eq!(parsed.as_str(), kw);
+        }
+        for &prim in PRIMITIVES {
+            let parsed = Prim::parse(prim).expect("primitive enum missing");
+            assert_eq!(parsed.as_str(), prim);
+        }
     }
 }

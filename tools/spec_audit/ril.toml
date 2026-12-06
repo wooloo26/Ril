@@ -1,3 +1,0 @@
-[package]
-name = "spec_audit"
-entry = "src/main.ril"

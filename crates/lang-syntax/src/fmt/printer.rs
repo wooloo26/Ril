@@ -290,6 +290,7 @@ impl<'src, 'a> Printer<'src, 'a> {
         let open_tok = match open {
             "meta(" => "(",
             "str[" => "[",
+            "!<" => "<",
             "&up(" | "&return(" => "(",
             other => other,
         };

@@ -1,14 +1,17 @@
 use lang_source::diag::Code;
 
 use crate::{
-    lexer::{Kind, Word},
+    lexer::{IdentKind, Kind, Kw, Word},
     syntax::{
         ArrayLen, Expr, ExprId, FieldTail, GenericArg, GenericParam, LiteralKind, Mode,
         RefinementPred, Storage, SumVariantPattern, Type, TypeField, TypeId,
     },
 };
 
-use super::{Angle, Layout, Parser, Result, expr::ExprContext};
+use super::{
+    Angle, Layout, Parser, Result,
+    expr::{ExprContext, member_span},
+};
 
 impl Parser<'_> {
     pub(super) fn ty(&mut self) -> Result<TypeId> {
@@ -25,7 +28,7 @@ impl Parser<'_> {
     ) -> Result<(Option<TypeId>, Vec<crate::syntax::Path>)> {
         self.nested(|p| {
             p.layout();
-            p.continue_lines(|tok| tok == "|>");
+            p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             if !p.is("|>") {
                 return Ok((base, Vec::new()));
             }
@@ -35,7 +38,7 @@ impl Parser<'_> {
                 p.skip_lines();
                 preds.push(p.refinement_pred()?);
                 p.layout();
-                p.continue_lines(|tok| tok == "|>");
+                p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             }
             let all_named = preds
                 .iter()
@@ -77,7 +80,7 @@ impl Parser<'_> {
                 p.skip_lines();
                 preds.push(p.refinement_pred()?);
                 p.layout();
-                p.continue_lines(|tok| tok == "|>");
+                p.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
             }
             Ok(p.ast.add_ty(start.join(p.last), Type::Refined(None, preds)))
         })
@@ -85,22 +88,20 @@ impl Parser<'_> {
 
     fn paren_followed_by_range(&self) -> bool {
         let mut depth = 0usize;
-        let mut i = self.pos;
-        while let Some(tok) = self.tokens.get(i) {
-            match tok.text(self.file) {
-                "(" => depth += 1,
-                ")" => {
+        let mut look = self.lookahead();
+        while let Some(tok) = look.current() {
+            match tok.kind {
+                Kind::LParen => depth += 1,
+                Kind::RParen => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        return self
-                            .tokens
-                            .get(i + 1)
-                            .is_some_and(|next| matches!(next.text(self.file), ".." | "..="));
+                        return matches!(look.peek_kind(1), Some(Kind::DotDot | Kind::DotDotEq));
                     }
                 }
+                Kind::Eof => return false,
                 _ => {}
             }
-            i += 1;
+            look.advance();
         }
         false
     }
@@ -119,7 +120,7 @@ impl Parser<'_> {
             return Ok(base);
         }
         self.layout();
-        self.continue_lines(|tok| tok == "|>");
+        self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
         if !self.is("|>") {
             return Ok(base);
         }
@@ -129,7 +130,7 @@ impl Parser<'_> {
             self.skip_lines();
             preds.push(self.refinement_pred()?);
             self.layout();
-            self.continue_lines(|tok| tok == "|>");
+            self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::PipeGt));
         }
         Ok(self
             .ast
@@ -177,7 +178,7 @@ impl Parser<'_> {
         }
         if matches!(
             self.current().kind,
-            Kind::Word(Word::Value | Word::Constant)
+            Kind::Ident(IdentKind::Value | IdentKind::Constant)
         ) {
             let lhs = self.type_postfix(false)?;
             if self.is("..") || self.is("..=") {
@@ -231,7 +232,7 @@ impl Parser<'_> {
     pub(super) fn type_union(&mut self, pattern: bool) -> Result<TypeId> {
         let first = self.type_prefix(pattern)?;
         self.layout();
-        self.continue_lines(|tok| tok == "|");
+        self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Pipe));
         if !self.is("|") {
             return Ok(first);
         }
@@ -241,7 +242,7 @@ impl Parser<'_> {
             self.skip_lines();
             members.push(self.type_prefix(pattern)?);
             self.layout();
-            self.continue_lines(|tok| tok == "|");
+            self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Pipe));
         }
         Ok(self
             .ast
@@ -251,13 +252,13 @@ impl Parser<'_> {
     pub(super) fn type_prefix(&mut self, pattern: bool) -> Result<TypeId> {
         self.layout();
         let start = self.current().span;
-        match self.text() {
-            "?" | "??" => {
-                self.consume_prefix();
+        match self.current().kind {
+            Kind::Question => {
+                self.bump();
                 let inner = self.type_prefix(pattern)?;
                 Ok(self.ast.add_ty(start.join(self.last), Type::Option(inner)))
             }
-            "[" => {
+            Kind::LBracket => {
                 let ty = self.bracket_type(pattern)?;
                 Ok(self.ast.add_ty(start.join(self.last), ty))
             }
@@ -279,30 +280,32 @@ impl Parser<'_> {
         let mut has_semi = false;
         let mut paren_depth = 0usize;
         let mut angle_depth = 0usize;
-        let mut i = self.pos;
-        while let Some(tok) = self.tokens.get(i) {
-            let txt = tok.text(self.file);
-            if paren_depth == 0 && angle_depth == 0 && txt == "]" {
+        let mut look = self.lookahead();
+        while let Some(tok) = look.current() {
+            if paren_depth == 0 && angle_depth == 0 && tok.kind == Kind::RBracket {
                 break;
             }
-            match txt {
-                "(" | "[" | "{" | ".{" => paren_depth += 1,
-                ")" | "]" | "}" => paren_depth = paren_depth.saturating_sub(1),
-                "!<" | "<" => angle_depth += 1,
-                ">" => angle_depth = angle_depth.saturating_sub(1),
-                ">>" => angle_depth = angle_depth.saturating_sub(2),
-                ">=" if angle_depth > 0 => angle_depth = angle_depth.saturating_sub(1),
-                ":" if paren_depth == 0 && angle_depth == 0 => {
+            match tok.kind {
+                Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => {
+                    paren_depth += 1;
+                }
+                Kind::RParen | Kind::RBracket | Kind::RBrace => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                }
+                Kind::Lt => angle_depth += 1,
+                Kind::Gt if angle_depth > 0 => angle_depth -= 1,
+                Kind::Colon if paren_depth == 0 && angle_depth == 0 => {
                     has_colon = true;
                     break;
                 }
-                ";" if paren_depth == 0 && angle_depth == 0 => {
+                Kind::Semi if paren_depth == 0 && angle_depth == 0 => {
                     has_semi = true;
                     break;
                 }
+                Kind::Eof => break,
                 _ => {}
             }
-            i += 1;
+            look.advance();
         }
         if has_colon {
             let key = self.type_expr(pattern)?;
@@ -328,7 +331,11 @@ impl Parser<'_> {
         }
         // Single-slot `[X]T`:
         // 1. Access keyword (`mut`, `^mut`, `ref`, `via`, `var` error)
-        if matches!(self.text(), "mut" | "^mut" | "ref" | "via" | "var") {
+        if matches!(
+            self.current().kind,
+            Kind::Keyword(Kw::Mut | Kw::Ref | Kw::Via | Kw::Var)
+        ) || self.at_shared_mut()
+        {
             let storage = self.type_storage(pattern, false, true)?;
             self.skip_lines();
             self.close("]")?;
@@ -336,10 +343,12 @@ impl Parser<'_> {
         }
         // 2. Pattern mode binding (`[let A]T` binds access mode, `[let n]T` binds length, `[_]T` wildcard)
         if pattern && self.is("let") {
-            let next_is_value = self
-                .tokens
-                .get(self.pos + 1)
-                .is_some_and(|tok| matches!(tok.kind, Kind::Word(Word::Value | Word::Wildcard)));
+            let next_is_value = self.peek_token(1).is_some_and(|tok| {
+                matches!(
+                    tok.kind,
+                    Kind::Ident(IdentKind::Value | IdentKind::Wildcard)
+                )
+            });
             if next_is_value {
                 self.bump();
                 let len = if self.eat("_") {
@@ -376,11 +385,12 @@ impl Parser<'_> {
         // 3. Single PascalCase path (e.g. `[A]T` mode param or `[Mod::Access]T` or `[Nat]T`)
         // Check if `[path]` ends directly at `]` with no `..`, `..=`, or binary operator.
         // Paths whose final segment is `Word::Constant` (e.g. `[Mod::SIZE]int`) are length expressions.
-        if matches!(self.current().kind, Kind::Word(Word::Pascal)) {
-            let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+        if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) {
+            let cp = self.checkpoint();
             if let Ok(path) = self.path(Angle::Type, false) {
                 self.skip_lines();
                 if self.is("]") {
+                    self.commit(cp);
                     let has_args = path.segments.iter().any(|s| !s.arguments.is_empty());
                     let last_is_pascal = path.segments.last().is_some_and(|s| {
                         crate::lexer::word_kind(&s.name.value) == Some(Word::Pascal)
@@ -404,8 +414,7 @@ impl Parser<'_> {
                     ));
                 }
             }
-            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-            self.delimiters.truncate(checkpoint.3);
+            self.rollback(cp);
         }
         // 4. Sized / range-length array (`[n]T`, `[3]T`, `[1..]T`, `[..=n]T`, `[n + 1]T`)
         let len = self.array_len(pattern)?;
@@ -473,17 +482,20 @@ impl Parser<'_> {
     fn starts_range_bound(&self) -> bool {
         matches!(
             self.current().kind,
-            Kind::Int | Kind::Float | Kind::Word(Word::Value | Word::Constant | Word::Pascal)
-        ) || self.is("(")
-            || (self.is("-")
-                && self.tokens.get(self.pos + 1).is_some_and(|t| {
-                    matches!(
-                        t.kind,
-                        Kind::Int
-                            | Kind::Float
-                            | Kind::Word(Word::Value | Word::Constant | Word::Pascal)
-                    ) || t.text(self.file) == "("
-                }))
+            Kind::Int
+                | Kind::Float
+                | Kind::Ident(IdentKind::Value | IdentKind::Constant | IdentKind::Pascal)
+                | Kind::LParen
+        ) || (self.at_kind(Kind::Minus)
+            && self.peek_token(1).is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    Kind::Int
+                        | Kind::Float
+                        | Kind::Ident(IdentKind::Value | IdentKind::Constant | IdentKind::Pascal)
+                        | Kind::LParen
+                )
+            }))
     }
 
     fn type_range_bound_lhs(&mut self) -> Result<TypeId> {
@@ -628,16 +640,34 @@ impl Parser<'_> {
         let start = self.current().span;
         let ty = self.type_atom(pattern)?;
         let mut node = self.ast.add_ty(start.join(self.last), ty);
-        while self.tight(".") || (self.is("::") && self.next_text() == "_") {
-            if self.eat("::") {
-                self.bump();
+        loop {
+            if self.tight_kind(Kind::ColonColon)
+                && self.at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard))
+            {
+                self.bump_tokens(2);
                 node = self.ast.add_ty(start.join(self.last), Type::Raw(node));
-            } else {
+            } else if self.tight_kind(Kind::Dot) {
                 self.bump();
-                let field = self.member(true)?;
-                node = self
-                    .ast
-                    .add_ty(start.join(self.last), Type::Project { base: node, field });
+                let (first, second) = self.members(true)?;
+                let first_end = member_span(&first, self.last);
+                node = self.ast.add_ty(
+                    start.join(first_end),
+                    Type::Project {
+                        base: node,
+                        field: first,
+                    },
+                );
+                if let Some(second) = second {
+                    node = self.ast.add_ty(
+                        start.join(self.last),
+                        Type::Project {
+                            base: node,
+                            field: second,
+                        },
+                    );
+                }
+            } else {
+                break;
             }
         }
         Ok(node)
@@ -678,8 +708,8 @@ impl Parser<'_> {
                 self.close(">")?;
                 Type::Unquote(value)
             }
-            "!<" => {
-                self.open("!<", ">", Layout::List)?;
+            "!" if self.at_glue(Kind::Bang, Kind::Lt) => {
+                self.open_result_angle()?;
                 let ok = self.type_expr(pattern)?;
                 self.skip_lines();
                 self.require(",")?;
@@ -825,7 +855,7 @@ impl Parser<'_> {
         }
         // Check for type-level tuple comprehension `([S as pat]: Elem)` before `has_expr_op` prescan.
         if !pattern && self.looks_like_mapped_clause(")") {
-            let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+            let cp = self.checkpoint();
             if let Ok(mut mapped_storage) = self.storage(true) {
                 let mut exprs = Vec::new();
                 while !self.is("[") && exprs.len() < 2 {
@@ -840,7 +870,7 @@ impl Parser<'_> {
                     }
                     if matches!(
                         self.current().kind,
-                        Kind::Word(Word::Value | Word::Pascal | Word::Constant)
+                        Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
                     ) {
                         if let Ok(expr) = self.mapped_mode_expr() {
                             exprs.push(expr);
@@ -852,6 +882,7 @@ impl Parser<'_> {
                     }
                 }
                 if self.eat("[") {
+                    self.commit(cp);
                     match exprs.as_slice() {
                         [only] => {
                             if mapped_storage.mode_path.is_some() {
@@ -888,8 +919,7 @@ impl Parser<'_> {
                     });
                 }
             }
-            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-            self.delimiters.truncate(checkpoint.3);
+            self.rollback(cp);
         }
         // Depth-0 prescan inside `(...)` to distinguish:
         // - Tuple (contains depth-0 `,`)
@@ -899,108 +929,124 @@ impl Parser<'_> {
         let mut has_expr_op = false;
         let mut has_type_only = false;
         let mut depth = 0usize;
-        let mut i = self.pos;
         let first_pos = self.pos;
-        while let Some(tok) = self.tokens.get(i) {
-            let txt = tok.text(self.file);
-            if depth == 0 && txt == ")" {
+        let mut look = self.lookahead();
+        while let Some(tok) = look.current() {
+            if depth == 0 && tok.kind == Kind::RParen {
+                break;
+            }
+            if tok.kind == Kind::Eof {
                 break;
             }
             if depth == 0 {
-                match txt {
-                    "," => {
+                match tok.kind {
+                    Kind::Comma => {
                         has_comma = true;
                         break;
                     }
-                    "|" | "|>" | ".." | "..=" | "->" | "fn" | "ctl" | "type" | "?" | "??" => {
+                    Kind::Pipe
+                    | Kind::PipeGt
+                    | Kind::DotDot
+                    | Kind::DotDotEq
+                    | Kind::Arrow
+                    | Kind::Keyword(Kw::Fn | Kw::Ctl | Kw::Type)
+                    | Kind::Question => {
                         has_type_only = true;
                     }
-                    "+" | "*" | "/" | "%" | "<<" | ">>" | "&" | "^" | "==" | "!=" | "<=" | ">="
-                    | "&&" | "||" | "!" | "~" => {
+                    Kind::Plus
+                    | Kind::Star
+                    | Kind::Slash
+                    | Kind::Percent
+                    | Kind::Amp
+                    | Kind::EqEq
+                    | Kind::BangEq
+                    | Kind::AmpAmp
+                    | Kind::PipePipe
+                    | Kind::Tilde => {
                         has_expr_op = true;
                     }
-                    "-" => {
+                    Kind::Caret if !look.at_glue(Kind::Caret, Kind::Keyword(Kw::Mut)) => {
+                        has_expr_op = true;
+                    }
+                    Kind::Bang if !look.at_glue(Kind::Bang, Kind::Lt) => {
+                        has_expr_op = true;
+                    }
+                    Kind::Minus => {
                         // Infix `-` or unary `-` before a non-literal (e.g. `(-n)`) is an expression operator;
                         // leading `-1` is a negative int literal.
-                        let is_neg_lit = i == first_pos
-                            && self.tokens.get(i + 1).is_some_and(|next| {
+                        let is_neg_lit = look.pos() == first_pos
+                            && look.peek(1).is_some_and(|next| {
                                 next.kind == Kind::Int || (pattern && next.kind == Kind::Float)
                             });
                         if !is_neg_lit {
                             has_expr_op = true;
                         }
                     }
-                    "<" | ">" => {
-                        // Distinguish comparison `a < b` from generic args `Foo<T>` / `foo<T, U>(x)`.
-                        let prev = (i > first_pos).then(|| self.tokens.get(i - 1)).flatten();
+                    Kind::Lt | Kind::Gt => {
+                        // Distinguish comparison `a < b` from generic args `Foo<T>`, `!<T, E>`, `foo<T, U>(x)`.
+                        let prev = (look.pos() > first_pos)
+                            .then(|| self.tokens.get(look.pos() - 1))
+                            .flatten();
                         let prev_is_pascal =
-                            prev.is_some_and(|p| matches!(p.kind, Kind::Word(Word::Pascal)));
+                            prev.is_some_and(|p| matches!(p.kind, Kind::Ident(IdentKind::Pascal)));
                         let prev_is_value =
-                            prev.is_some_and(|p| matches!(p.kind, Kind::Word(Word::Value)));
-                        if txt == "<" && tok.tight_left && prev_is_pascal {
+                            prev.is_some_and(|p| matches!(p.kind, Kind::Ident(IdentKind::Value)));
+                        let prev_is_bang = prev.is_some_and(|p| p.kind == Kind::Bang);
+                        if tok.kind == Kind::Lt
+                            && tok.tight_left
+                            && (prev_is_pascal || prev_is_bang)
+                        {
                             depth += 1;
-                            i += 1;
+                            look.advance();
                             continue;
                         }
-                        if txt == "<" && tok.tight_left && prev_is_value {
+                        if tok.kind == Kind::Lt && tok.tight_left && prev_is_value {
                             // Check if `<...>` closes before `(` or `::` (generic call / path).
                             let mut a_depth = 1usize;
-                            let mut j = i + 1;
+                            let mut scan = look;
+                            scan.advance();
                             let mut is_generic_call = false;
-                            while let Some(t) = self.tokens.get(j) {
-                                match t.text(self.file) {
-                                    "<" | "!<" => a_depth += 1,
-                                    ">" => {
+                            while let Some(t) = scan.current() {
+                                match t.kind {
+                                    Kind::Lt => a_depth += 1,
+                                    Kind::Gt => {
                                         a_depth -= 1;
                                         if a_depth == 0 {
-                                            is_generic_call =
-                                                self.tokens.get(j + 1).is_some_and(|n| {
-                                                    matches!(n.text(self.file), "(" | "::")
-                                                });
+                                            is_generic_call = matches!(
+                                                scan.peek_kind(1),
+                                                Some(Kind::LParen | Kind::ColonColon)
+                                            );
                                             break;
                                         }
                                     }
-                                    ">>" => {
-                                        a_depth = a_depth.saturating_sub(2);
-                                        if a_depth == 0 {
-                                            is_generic_call =
-                                                self.tokens.get(j + 1).is_some_and(|n| {
-                                                    matches!(n.text(self.file), "(" | "::")
-                                                });
-                                            break;
-                                        }
-                                    }
-                                    ";" | "}" | ")" => break,
+                                    Kind::Semi | Kind::RBrace | Kind::RParen | Kind::Eof => break,
                                     _ => {}
                                 }
-                                j += 1;
+                                scan.advance();
                             }
                             if is_generic_call {
                                 has_expr_op = true;
                                 depth += 1;
-                                i += 1;
+                                look.advance();
                                 continue;
                             }
                         }
                         has_expr_op = true;
                     }
-                    "(" if i > first_pos && tok.tight_left => {
-                        has_expr_op = true;
-                    }
-                    "[" if i > first_pos && tok.tight_left => {
+                    Kind::LParen | Kind::LBracket if look.pos() > first_pos && tok.tight_left => {
                         has_expr_op = true;
                     }
                     _ => {}
                 }
             }
-            match txt {
-                "(" | "[" | "{" | ".{" | "!<" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                ">" if depth > 0 => depth -= 1,
-                ">>" if depth > 0 => depth = depth.saturating_sub(2),
+            match tok.kind {
+                Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => depth += 1,
+                Kind::Lt if depth > 0 && tok.tight_left => depth += 1,
+                Kind::RParen | Kind::RBracket | Kind::RBrace => depth = depth.saturating_sub(1),
+                Kind::Gt if depth > 0 => depth -= 1,
                 _ => {}
             }
-            i += 1;
+            look.advance();
         }
         if !pattern && !has_comma && has_expr_op && !has_type_only {
             let expr = self.type_static_expr()?;
@@ -1043,275 +1089,6 @@ impl Parser<'_> {
                     .collect(),
             )),
         }
-    }
-
-    /// Restricted static expression grammar for `(TypeStaticExpr)` and `[TypeStaticExpr]T`.
-    /// Forbids top-level `|`, `|>`, `as`, `??`, `=`, blocks, and closures.
-    pub(super) fn type_static_expr(&mut self) -> Result<ExprId> {
-        self.nested(Self::static_or)
-    }
-
-    fn static_or(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_and()?;
-        while self.is("||") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_and()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_and(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_cmp()?;
-        while self.is("&&") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_cmp()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_cmp(&mut self) -> Result<ExprId> {
-        let lhs = self.static_bitxor()?;
-        if matches!(self.text(), "==" | "!=" | "<" | "<=" | ">" | ">=") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_bitxor()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            Ok(self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            ))
-        } else {
-            Ok(lhs)
-        }
-    }
-
-    pub(super) fn range_bound_expr(&mut self) -> Result<ExprId> {
-        self.static_bitxor()
-    }
-
-    fn static_bitxor(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_bitand()?;
-        while self.is("^") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_bitand()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_bitand(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_shift()?;
-        while self.is("&") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_shift()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_shift(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_add()?;
-        while matches!(self.text(), "<<" | ">>") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_add()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_add(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_mul()?;
-        while matches!(self.text(), "+" | "-") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_mul()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_mul(&mut self) -> Result<ExprId> {
-        let mut lhs = self.static_unary()?;
-        while matches!(self.text(), "*" | "/" | "%") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            self.skip_lines();
-            let rhs = self.static_unary()?;
-            let span = self.ast.expr(lhs).span.join(self.ast.expr(rhs).span);
-            lhs = self.ast.add_expr(
-                span,
-                Expr::Binary {
-                    op,
-                    left: lhs,
-                    right: rhs,
-                },
-            );
-        }
-        Ok(lhs)
-    }
-
-    fn static_unary(&mut self) -> Result<ExprId> {
-        if matches!(self.text(), "-" | "!" | "~") {
-            let tok = self.bump();
-            let op = self.owned(tok);
-            let value = self.static_unary()?;
-            let span = tok.span.join(self.ast.expr(value).span);
-            Ok(self.ast.add_expr(span, Expr::Unary { op, value }))
-        } else {
-            self.static_postfix()
-        }
-    }
-
-    fn static_postfix(&mut self) -> Result<ExprId> {
-        let start = self.current().span;
-        let mut expr = self.static_primary()?;
-        loop {
-            if self.tight("(") {
-                self.open("(", ")", Layout::List)?;
-                let args = self.list(")", Self::argument)?;
-                expr = self
-                    .ast
-                    .add_expr(start.join(self.last), Expr::Call { callee: expr, args });
-            } else if self.tight("[") {
-                self.open("[", "]", Layout::List)?;
-                let index = self.type_static_expr()?;
-                self.skip_lines();
-                self.close("]")?;
-                expr = self.ast.add_expr(
-                    start.join(self.last),
-                    Expr::Index {
-                        base: expr,
-                        index,
-                        safe: false,
-                    },
-                );
-            } else if self.tight(".") {
-                self.bump();
-                let member = self.member(false)?;
-                expr = self.ast.add_expr(
-                    start.join(self.last),
-                    Expr::Member {
-                        base: expr,
-                        member,
-                        safe: false,
-                    },
-                );
-            } else if self.is("::") && self.next_text() == "_" {
-                self.bump();
-                self.bump();
-                expr = self.ast.add_expr(start.join(self.last), Expr::Raw(expr));
-            } else {
-                break;
-            }
-        }
-        Ok(expr)
-    }
-
-    fn static_primary(&mut self) -> Result<ExprId> {
-        self.layout();
-        let start = self.current().span;
-        if self.is("(") {
-            self.open("(", ")", Layout::List)?;
-            self.skip_lines();
-            if self.is(")") {
-                self.close(")")?;
-                return Ok(self.ast.add_expr(start.join(self.last), Expr::Unit));
-            }
-            let inner = self.type_static_expr()?;
-            self.skip_lines();
-            self.close(")")?;
-            return Ok(self.ast.add_group(start.join(self.last), inner));
-        }
-        if self.is("<") {
-            self.open("<", ">", Layout::List)?;
-            let ty = self.type_expr(false)?;
-            self.skip_lines();
-            self.close(">")?;
-            return Ok(self.ast.add_expr(start.join(self.last), Expr::Quote(ty)));
-        }
-        if self.is("in") {
-            let node = self.in_expr()?;
-            return Ok(self.ast.add_expr(start.join(self.last), node));
-        }
-        if matches!(
-            self.current().kind,
-            Kind::Int | Kind::Float | Kind::Bool | Kind::RawString | Kind::Bytes | Kind::RawBytes
-        ) {
-            let lit = self.literal()?;
-            return Ok(self.ast.add_expr(start.join(self.last), Expr::Literal(lit)));
-        }
-        if self.current().kind == Kind::StringStart {
-            return self.string();
-        }
-        let path = self.path(Angle::Expression, false)?;
-        let span = path.span;
-        Ok(self.ast.add_expr(span, Expr::Path(path)))
     }
 
     fn nominal_or_sum_pattern(&mut self, outer: Option<crate::syntax::Name>) -> Result<Type> {
@@ -1390,7 +1167,7 @@ impl Parser<'_> {
             (false, params)
         };
         let obligations = self.obligations()?;
-        self.continue_lines(|tok| tok == "->");
+        self.continue_lines(|rest| rest.first().is_some_and(|t| t.kind == Kind::Arrow));
         self.require("->")?;
         self.skip_lines();
         let (rm, rm_span) = self.mode_spanned(&[Mode::New, Mode::Ref, Mode::Shared]);
@@ -1414,19 +1191,25 @@ impl Parser<'_> {
         while !self.is("}") {
             if self.eat("..") {
                 self.eat("let");
-                tail = Some(if matches!(self.current().kind, Kind::Word(Word::Pascal)) {
-                    FieldTail::Named(self.name(Some(Word::Pascal), false)?)
-                } else {
-                    FieldTail::Open
-                });
+                tail = Some(
+                    if matches!(self.current().kind, Kind::Ident(IdentKind::Pascal)) {
+                        FieldTail::Named(self.name(Some(Word::Pascal), false)?)
+                    } else {
+                        FieldTail::Open
+                    },
+                );
                 self.skip_lines();
                 self.eat(",");
                 self.skip_lines();
                 break;
             }
             let attrs = self.attributes()?;
-            if !pattern && attrs.is_empty() && fields.is_empty() {
-                let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+            if !pattern
+                && attrs.is_empty()
+                && fields.is_empty()
+                && self.looks_like_mapped_clause("}")
+            {
+                let cp = self.checkpoint();
                 if let Ok(mut mapped_storage) = self.storage(true) {
                     let mut exprs = Vec::new();
                     while !self.is("[") && exprs.len() < 2 {
@@ -1441,7 +1224,7 @@ impl Parser<'_> {
                         }
                         if matches!(
                             self.current().kind,
-                            Kind::Word(Word::Value | Word::Pascal | Word::Constant)
+                            Kind::Ident(IdentKind::Value | IdentKind::Pascal | IdentKind::Constant)
                         ) {
                             if let Ok(expr) = self.mapped_mode_expr() {
                                 exprs.push(expr);
@@ -1453,6 +1236,7 @@ impl Parser<'_> {
                         }
                     }
                     if self.eat("[") {
+                        self.commit(cp);
                         match exprs.as_slice() {
                             [only] => {
                                 if mapped_storage.mode_path.is_some() {
@@ -1489,8 +1273,7 @@ impl Parser<'_> {
                         });
                     }
                 }
-                (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-                self.delimiters.truncate(checkpoint.3);
+                self.rollback(cp);
             }
             let storage = self.type_storage(pattern, true, false)?;
             let name = self.name(Some(Word::Value), false)?;
@@ -1535,20 +1318,32 @@ impl Parser<'_> {
         let path = self.path(Angle::Expression, false)?;
         let mut node = self.ast.add_expr(start.join(self.last), Expr::Path(path));
         loop {
-            if self.is(".") {
+            if self.at_kind(Kind::Dot) {
                 self.bump();
-                let member = self.member(false)?;
+                let (first, second) = self.members(false)?;
+                let first_end = member_span(&first, self.last);
                 node = self.ast.add_expr(
-                    start.join(self.last),
+                    start.join(first_end),
                     Expr::Member {
                         base: node,
-                        member,
+                        member: first,
                         safe: false,
                     },
                 );
-            } else if self.is("::") && self.next_text() == "_" {
-                self.bump();
-                self.bump();
+                if let Some(second) = second {
+                    node = self.ast.add_expr(
+                        start.join(self.last),
+                        Expr::Member {
+                            base: node,
+                            member: second,
+                            safe: false,
+                        },
+                    );
+                }
+            } else if self.tight_kind(Kind::ColonColon)
+                && self.at_glue(Kind::ColonColon, Kind::Ident(IdentKind::Wildcard))
+            {
+                self.bump_tokens(2);
                 node = self.ast.add_expr(start.join(self.last), Expr::Raw(node));
             } else {
                 break;
@@ -1564,7 +1359,7 @@ impl Parser<'_> {
         allow_bracket_mode: bool,
     ) -> Result<Storage> {
         if pattern && self.is("let") {
-            let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+            let cp = self.checkpoint();
             self.bump();
             let parsed = if self.eat("_") {
                 Some(None)
@@ -1580,13 +1375,24 @@ impl Parser<'_> {
                     self.is("]") || self.is(";")
                 } else {
                     !matches!(
-                        self.text(),
-                        "]" | "," | ")" | ">" | "}" | ";" | ":" | "|" | "->" | "."
-                    ) && !matches!(self.current().kind, Kind::Newline | Kind::Eof)
+                        self.current().kind,
+                        Kind::RBracket
+                            | Kind::Comma
+                            | Kind::RParen
+                            | Kind::Gt
+                            | Kind::RBrace
+                            | Kind::Semi
+                            | Kind::Colon
+                            | Kind::Pipe
+                            | Kind::Arrow
+                            | Kind::Dot
+                            | Kind::Newline
+                            | Kind::Eof
+                    )
                 };
                 if is_mode {
                     if record && self.is("let") {
-                        let cp2 = (self.pos, self.split, self.last, self.delimiters.len());
+                        let cp2 = self.checkpoint();
                         self.bump();
                         let second = if self.eat("_") {
                             Some(None)
@@ -1596,6 +1402,8 @@ impl Parser<'_> {
                             None
                         };
                         if let Some(second_path) = second {
+                            self.commit(cp2);
+                            self.commit(cp);
                             return Ok(Storage {
                                 slot_path: first_path,
                                 mode_path: second_path,
@@ -1604,9 +1412,9 @@ impl Parser<'_> {
                                 ..Storage::default()
                             });
                         }
-                        (self.pos, self.split, self.last) = (cp2.0, cp2.1, cp2.2);
-                        self.delimiters.truncate(cp2.3);
+                        self.rollback(cp2);
                     }
+                    self.commit(cp);
                     return Ok(Storage {
                         mode_path: first_path,
                         bind_mode: true,
@@ -1614,8 +1422,7 @@ impl Parser<'_> {
                     });
                 }
             }
-            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-            self.delimiters.truncate(checkpoint.3);
+            self.rollback(cp);
             Ok(Storage::default())
         } else if record {
             self.storage(true)
@@ -1631,43 +1438,47 @@ impl Parser<'_> {
                 self.mode_spanned(&[Mode::Mut, Mode::Ref, Mode::Shared, Mode::Via]);
             let mode_path = if allow_bracket_mode
                 && mode == Mode::Plain
-                && matches!(self.current().kind, Kind::Word(Word::Pascal))
-                && matches!(self.next_text(), "]" | ";" | "::")
-            {
+                && matches!(self.current().kind, Kind::Ident(IdentKind::Pascal))
+                && matches!(
+                    self.peek_token(1).map(|t| t.kind),
+                    Some(Kind::RBracket | Kind::Semi | Kind::ColonColon)
+                ) {
                 Some(self.path(Angle::None, false)?)
             } else if !allow_bracket_mode
                 && mode == Mode::Plain
                 && matches!(
                     self.current().kind,
-                    Kind::Word(Word::Pascal | Word::Constant)
+                    Kind::Ident(IdentKind::Pascal | IdentKind::Constant)
                 )
             {
-                let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
+                let cp = self.checkpoint();
                 if let Ok(path) = self.path(Angle::None, false)
                     && !matches!(
-                        self.text(),
-                        "]" | ","
-                            | ")"
-                            | ">"
-                            | "}"
-                            | ";"
-                            | ":"
-                            | "|"
-                            | "|>"
-                            | ".."
-                            | "..="
-                            | "::"
-                            | "->"
-                            | "."
-                            | "<"
-                            | "??"
+                        self.current().kind,
+                        Kind::RBracket
+                            | Kind::Comma
+                            | Kind::RParen
+                            | Kind::Gt
+                            | Kind::RBrace
+                            | Kind::Semi
+                            | Kind::Colon
+                            | Kind::Pipe
+                            | Kind::PipeGt
+                            | Kind::DotDot
+                            | Kind::DotDotEq
+                            | Kind::ColonColon
+                            | Kind::Arrow
+                            | Kind::Dot
+                            | Kind::Lt
+                            | Kind::Newline
+                            | Kind::Eof
                     )
-                    && !matches!(self.current().kind, Kind::Newline | Kind::Eof)
+                    && !self.at_glue(Kind::Question, Kind::Question)
                 {
+                    self.commit(cp);
                     Some(path)
                 } else {
-                    (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-                    self.delimiters.truncate(checkpoint.3);
+                    self.rollback(cp);
                     None
                 }
             } else {
@@ -1690,16 +1501,18 @@ impl Parser<'_> {
         let start = self.current().span;
         let mut segments = Vec::new();
         loop {
-            let name = if matches!(self.current().kind, Kind::Word(Word::Primitive)) {
+            let name = if matches!(self.current().kind, Kind::Primitive(_)) {
                 let token = self.bump();
                 self.owned(token)
             } else {
                 self.name(Some(Word::Pascal), false)?
             };
-            let arguments = if self.is("<") {
+            let arguments = if self.at_kind(Kind::Lt) {
                 self.open("<", ">", Layout::List)?;
                 self.list(">", |p| {
-                    if matches!(p.text(), "var" | "mut" | "^mut" | "ref") {
+                    if matches!(p.current().kind, Kind::Keyword(Kw::Var | Kw::Mut | Kw::Ref))
+                        || p.at_shared_mut()
+                    {
                         return Ok(GenericArg::Mode(p.storage(false)?));
                     }
                     Ok(GenericArg::Type(p.type_expr(true)?))
@@ -1742,15 +1555,19 @@ impl Parser<'_> {
             }
             return Ok(GenericArg::Effect(paths, start.join(self.last)));
         }
-        if matches!(self.text(), "let" | "var" | "mut" | "^mut" | "ref") {
+        if matches!(
+            self.current().kind,
+            Kind::Keyword(Kw::Let | Kw::Var | Kw::Mut | Kw::Ref)
+        ) || self.at_shared_mut()
+        {
             return Ok(GenericArg::Mode(self.storage(false)?));
         }
         // A committed argument can be type or expression syntax. A full type ending at
         // the list separator is retained as such; static kind checking resolves names.
-        let checkpoint = (self.pos, self.split, self.last, self.delimiters.len());
-        if self.is("<") {
+        let cp = self.checkpoint();
+        if self.at_kind(Kind::Lt) {
             // Distinguish type unquote `<tv>` (`Type::Unquote`) from type quote `<int>` / `<Point>` (`Expr::Quote`).
-            let quote_ckpt = (self.pos, self.split, self.last, self.delimiters.len());
+            let quote_cp = self.checkpoint();
             let mut is_type_quote = false;
             if self.open("<", ">", Layout::List).is_ok() {
                 self.skip_lines();
@@ -1765,32 +1582,31 @@ impl Parser<'_> {
                     }
                 }
             }
-            (self.pos, self.split, self.last) = (quote_ckpt.0, quote_ckpt.1, quote_ckpt.2);
-            self.delimiters.truncate(quote_ckpt.3);
+            self.rollback(quote_cp);
             if !is_type_quote && let Ok(ty) = self.ty() {
                 self.skip_lines();
                 if self.is(",") || self.is("->") || self.at_end(">") {
+                    self.commit(cp);
                     return Ok(GenericArg::Type(ty));
                 }
             }
-            (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-            self.delimiters.truncate(checkpoint.3);
+            self.rollback(cp);
         } else if !matches!(
             self.current().kind,
-            Kind::Word(Word::Value | Word::Constant)
+            Kind::Ident(IdentKind::Value | IdentKind::Constant)
         ) && let Ok(ty) = self.ty()
             && !self.is_likely_value_expr_type(ty)
         {
             self.skip_lines();
             if self.is(",") || self.is("->") || self.at_end(">") {
+                self.commit(cp);
                 return Ok(GenericArg::Type(ty));
             }
         }
-        (self.pos, self.split, self.last) = (checkpoint.0, checkpoint.1, checkpoint.2);
-        self.delimiters.truncate(checkpoint.3);
-        let value = if matches!(self.text(), ".." | "..=") {
+        self.rollback(cp);
+        let value = if matches!(self.current().kind, Kind::DotDot | Kind::DotDotEq) {
             let op_tok = self.bump();
-            let inclusive = op_tok.text(self.file) == "..=";
+            let inclusive = op_tok.kind == Kind::DotDotEq;
             self.skip_lines();
             let end = self.expression(
                 8,
@@ -1836,45 +1652,47 @@ impl Parser<'_> {
     }
 
     pub(super) fn looks_like_mapped_clause(&self, close: &str) -> bool {
-        let mut i = self.pos;
+        let close_kind = match close {
+            "}" => Kind::RBrace,
+            ")" => Kind::RParen,
+            _ => return false,
+        };
+        let mut look = self.lookahead();
         let mut depth = 0usize;
-        let mut bracket_start = None;
-        while let Some(tok) = self.tokens.get(i) {
-            let txt = tok.text(self.file);
-            if depth == 0 && txt == close {
+        let mut in_bracket = false;
+        while let Some(tok) = look.current() {
+            if tok.kind == Kind::Eof {
                 return false;
             }
-            if depth == 0 && txt == "[" && bracket_start.is_none() {
-                bracket_start = Some(i);
+            if depth == 0 && tok.kind == close_kind {
+                return false;
+            }
+            if depth == 0 && tok.kind == Kind::LBracket && !in_bracket {
+                in_bracket = true;
                 depth = 1;
-                i += 1;
+                look.advance();
                 continue;
             }
-            if bracket_start.is_some() {
-                match txt {
-                    "(" | "[" | "{" | ".{" => depth += 1,
-                    ")" | "]" | "}" => {
+            if in_bracket {
+                match tok.kind {
+                    Kind::LParen | Kind::LBracket | Kind::LBrace | Kind::DotLBrace => depth += 1,
+                    Kind::RParen | Kind::RBracket | Kind::RBrace => {
                         depth = depth.saturating_sub(1);
-                        if depth == 0 && txt == "]" {
-                            let mut next = i + 1;
-                            while matches!(
-                                self.tokens.get(next).map(|t| t.kind),
-                                Some(Kind::Newline)
-                            ) {
-                                next += 1;
-                            }
-                            return self
-                                .tokens
-                                .get(next)
-                                .is_some_and(|t| t.text(self.file) == ":");
+                        if depth == 0 && tok.kind == Kind::RBracket {
+                            look.advance();
+                            look.skip_newlines();
+                            return look.kind() == Some(Kind::Colon);
                         }
                     }
                     _ => {}
                 }
-            } else if matches!(txt, "," | ":" | "->" | ";") {
+            } else if matches!(
+                tok.kind,
+                Kind::Comma | Kind::Colon | Kind::Arrow | Kind::Semi
+            ) {
                 return false;
             }
-            i += 1;
+            look.advance();
         }
         false
     }

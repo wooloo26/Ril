@@ -116,3 +116,72 @@ impl CstFile {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use lang_source::span::{FileId, SourceFile};
+
+    use super::*;
+
+    #[test]
+    fn deterministic_prng_cst_reconstruct_is_byte_lossless() {
+        struct SplitMix64(u64);
+        impl SplitMix64 {
+            fn next(&mut self) -> u64 {
+                self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let mut z = self.0;
+                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^ (z >> 31)
+            }
+        }
+
+        const PIECES: &[&str] = &[
+            " ",
+            "\t",
+            "\n",
+            "fn ",
+            "let ",
+            "mut ",
+            "^mut ",
+            "&^mut ",
+            "opaque(pkg) ",
+            "type ",
+            "T1",
+            "V2",
+            "PI",
+            "0.1",
+            "0..=10",
+            "!<int, str>",
+            ">>==",
+            "a??b",
+            "a?.0.1",
+            "-- comment\n",
+            "\"hi {x}\"",
+            "#\"raw\"#",
+            "bytes\"\\x41\"",
+            "._",
+        ];
+        let mut rng = SplitMix64(0xC570_1234_5678_9ABC);
+        for case in 0..80 {
+            let mut text = String::new();
+            let count = 5 + (rng.next() as usize % 20);
+            for _ in 0..count {
+                let idx = rng.next() as usize % PIECES.len();
+                if let Some(piece) = PIECES.get(idx) {
+                    text.push_str(piece);
+                }
+            }
+            let src = SourceFile::from_bytes(
+                FileId(100 + case),
+                PathBuf::from("pkg/prop.ril"),
+                text.as_bytes(),
+            )
+            .unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+            let cst = CstFile::lex(&src);
+            assert_eq!(cst.reconstruct(&src), src.text(), "case {case}: {text:?}");
+        }
+    }
+}

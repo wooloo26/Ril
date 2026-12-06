@@ -185,6 +185,10 @@ pub trait TestDriver: Send + Sync {
         Err(vec![Diagnostic::unsupported("jit not enabled")])
     }
 
+    fn run_jit_isolated(&self, pkg: &VirtualPackage) -> Result<ExecOutput, Vec<Diagnostic>> {
+        self.run_jit(pkg)
+    }
+
     fn build_aot(&self, _pkg: &VirtualPackage, _out: &Path) -> Result<(), Vec<Diagnostic>> {
         Err(vec![Diagnostic::unsupported("aot not enabled")])
     }

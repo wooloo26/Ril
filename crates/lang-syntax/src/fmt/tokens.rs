@@ -3,7 +3,7 @@
 use lang_source::span::{SourceFile, Span};
 
 use crate::{
-    lexer::{Kind, Token},
+    lexer::{Kind, Kw, Token},
     syntax::ExprId,
 };
 
@@ -25,16 +25,13 @@ impl<'src> TokenIndex<'src> {
         let mut matching_close = vec![None; code_tokens.len()];
 
         // Match standard bracket pairs `( )`, `[ ]`, `{ }`, `.{ }`.
-        let mut stack: Vec<(usize, &'static str)> = Vec::new();
+        let mut stack: Vec<(usize, Kind)> = Vec::new();
         for (idx, tok) in code_tokens.iter().enumerate() {
-            if tok.kind != Kind::Punctuation {
-                continue;
-            }
-            match tok.text(source) {
-                "(" => stack.push((idx, ")")),
-                "[" => stack.push((idx, "]")),
-                "{" | ".{" => stack.push((idx, "}")),
-                close @ (")" | "]" | "}") => {
+            match tok.kind {
+                Kind::LParen => stack.push((idx, Kind::RParen)),
+                Kind::LBracket => stack.push((idx, Kind::RBracket)),
+                Kind::LBrace | Kind::DotLBrace => stack.push((idx, Kind::RBrace)),
+                close @ (Kind::RParen | Kind::RBracket | Kind::RBrace) => {
                     if let Some((open_idx, expected)) = stack.last().copied()
                         && expected == close
                     {
@@ -56,10 +53,8 @@ impl<'src> TokenIndex<'src> {
         }
     }
 
-    pub(super) fn text(&self, idx: usize) -> &'src str {
-        self.code_tokens
-            .get(idx)
-            .map_or("", |t| t.text(self.source))
+    pub(super) fn kind(&self, idx: usize) -> Option<Kind> {
+        self.code_tokens.get(idx).map(|t| t.kind)
     }
 
     /// Index of the first code token starting at or after `byte_offset`.
@@ -97,7 +92,7 @@ impl<'src> TokenIndex<'src> {
         };
         let mut depth = 0usize;
         while lo < hi
-            && self.text(lo) == "("
+            && self.kind(lo) == Some(Kind::LParen)
             && self.matching_close.get(lo).copied().flatten() == Some(hi)
         {
             depth += 1;
@@ -119,17 +114,25 @@ impl<'src> TokenIndex<'src> {
         limit_end: usize,
         open_str: &str,
     ) -> bool {
+        let target_kind = match open_str {
+            "(" => Kind::LParen,
+            "[" => Kind::LBracket,
+            "{" => Kind::LBrace,
+            ".{" => Kind::DotLBrace,
+            "<" | "!<" => Kind::Lt,
+            _ => return false,
+        };
         let mut idx = self.first_at_or_after(search_start);
         while let Some(tok) = self.code_tokens.get(idx) {
             if tok.span.start >= limit_end {
                 return false;
             }
-            if tok.kind == Kind::Punctuation && tok.text(self.source) == open_str {
-                if matches!(open_str, "<" | "!<") {
+            if tok.kind == target_kind {
+                if target_kind == Kind::Lt {
                     return self.angle_has_trailing_comma(idx, limit_end);
                 }
                 if let Some(close_idx) = self.matching_close.get(idx).copied().flatten() {
-                    return close_idx > idx + 1 && self.text(close_idx - 1) == ",";
+                    return close_idx > idx + 1 && self.kind(close_idx - 1) == Some(Kind::Comma);
                 }
                 return false;
             }
@@ -141,29 +144,28 @@ impl<'src> TokenIndex<'src> {
     /// Checks whether a `<...>` or `!<...>` list starting at `open_idx` ends with `,` before `>`.
     fn angle_has_trailing_comma(&self, open_idx: usize, limit_end: usize) -> bool {
         let mut depth = 0usize;
-        let mut groups: Vec<&str> = Vec::new();
+        let mut groups: Vec<Kind> = Vec::new();
         let mut idx = open_idx;
         let mut prev_comma = false;
         while let Some(tok) = self.code_tokens.get(idx) {
             if tok.span.start > limit_end {
                 break;
             }
-            let t = tok.text(self.source);
-            match t {
-                "(" => {
-                    groups.push(")");
+            match tok.kind {
+                Kind::LParen => {
+                    groups.push(Kind::RParen);
                     prev_comma = false;
                 }
-                "[" => {
-                    groups.push("]");
+                Kind::LBracket => {
+                    groups.push(Kind::RBracket);
                     prev_comma = false;
                 }
-                ".{" | "{" => {
-                    groups.push("}");
+                Kind::DotLBrace | Kind::LBrace => {
+                    groups.push(Kind::RBrace);
                     prev_comma = false;
                 }
-                ")" | "]" | "}" if !groups.is_empty() => {
-                    if groups.last().copied() == Some(t) {
+                close @ (Kind::RParen | Kind::RBracket | Kind::RBrace) if !groups.is_empty() => {
+                    if groups.last().copied() == Some(close) {
                         groups.pop();
                     }
                     prev_comma = false;
@@ -171,19 +173,18 @@ impl<'src> TokenIndex<'src> {
                 _ if !groups.is_empty() => {
                     prev_comma = false;
                 }
-                "<" | "!<" => {
+                Kind::Lt => {
                     depth += 1;
                     prev_comma = false;
                 }
-                ">" | ">>" | ">=" | ">>=" if depth > 0 => {
-                    let count = t.bytes().take_while(|&b| b == b'>').count();
-                    if count >= depth {
+                Kind::Gt if depth > 0 => {
+                    if depth == 1 {
                         return prev_comma;
                     }
-                    depth -= count;
+                    depth -= 1;
                     prev_comma = false;
                 }
-                "," => prev_comma = depth == 1,
+                Kind::Comma => prev_comma = depth == 1,
                 _ => prev_comma = false,
             }
             idx += 1;
@@ -198,12 +199,19 @@ impl<'src> TokenIndex<'src> {
         limit_end: usize,
         open_str: &str,
     ) -> Option<(usize, usize)> {
+        let target_kind = match open_str {
+            "(" => Kind::LParen,
+            "[" => Kind::LBracket,
+            "{" => Kind::LBrace,
+            ".{" => Kind::DotLBrace,
+            _ => return None,
+        };
         let mut idx = self.first_at_or_after(search_start);
         while let Some(tok) = self.code_tokens.get(idx) {
             if tok.span.start >= limit_end {
                 return None;
             }
-            if tok.kind == Kind::Punctuation && tok.text(self.source) == open_str {
+            if tok.kind == target_kind {
                 let close_idx = self.matching_close.get(idx).copied().flatten()?;
                 let close_tok = self.code_tokens.get(close_idx)?;
                 return Some((tok.span.start, close_tok.span.end));
@@ -250,8 +258,10 @@ impl<'src> TokenIndex<'src> {
         if idx == 0 {
             return false;
         }
-        let prev = self.text(idx - 1);
-        self.text(idx) == "\\" && prev != "," && prev != "("
+        let prev = self.kind(idx - 1);
+        self.kind(idx) == Some(Kind::Backslash)
+            && prev != Some(Kind::Comma)
+            && prev != Some(Kind::LParen)
     }
 
     /// True if a `Call` with trailing closure also wrote empty `()` right before `\` (`f() \x -> ...`).
@@ -262,7 +272,9 @@ impl<'src> TokenIndex<'src> {
     ) -> bool {
         let idx = self.first_at_or_after(callee_end);
         let close_idx = self.first_at_or_after(closure_start);
-        close_idx >= idx + 2 && self.text(idx) == "(" && self.text(idx + 1) == ")"
+        close_idx >= idx + 2
+            && self.kind(idx) == Some(Kind::LParen)
+            && self.kind(idx + 1) == Some(Kind::RParen)
     }
 
     /// Recovers exact `meta(...)` attribute groupings from `[stmt_start .. decl_start]`.
@@ -286,8 +298,8 @@ impl<'src> TokenIndex<'src> {
             if tok.span.start >= limit_end {
                 break;
             }
-            if tok.text(self.source) == "meta"
-                && self.text(idx + 1) == "("
+            if tok.kind == Kind::Keyword(Kw::Meta)
+                && self.kind(idx + 1) == Some(Kind::LParen)
                 && let Some(close_idx) = self.matching_close.get(idx + 1).copied().flatten()
                 && let Some(close_tok) = self.code_tokens.get(close_idx)
             {
@@ -324,7 +336,7 @@ impl<'src> TokenIndex<'src> {
             if tok.span.start >= stmt_span.end {
                 return false;
             }
-            if tok.text(self.source) == "(" {
+            if tok.kind == Kind::LParen {
                 return true;
             }
             idx += 1;
@@ -335,7 +347,7 @@ impl<'src> TokenIndex<'src> {
     /// True if a sum variant with `Type::Unit` payload was written `Foo()` (empty parens) rather than `Foo(())`.
     pub(super) fn variant_has_empty_parens(&self, variant_name_end: usize) -> bool {
         let idx = self.first_at_or_after(variant_name_end);
-        self.text(idx) == "(" && self.text(idx + 1) == ")"
+        self.kind(idx) == Some(Kind::LParen) && self.kind(idx + 1) == Some(Kind::RParen)
     }
 
     /// True if `type Point(int, int)` wrote a multi-arg tuple payload directly inside `type Name(...)`
@@ -343,8 +355,8 @@ impl<'src> TokenIndex<'src> {
     pub(super) fn nominal_tuple_is_unwrapped(&self, open_paren_search: usize) -> bool {
         let mut idx = self.first_at_or_after(open_paren_search);
         while let Some(tok) = self.code_tokens.get(idx) {
-            if tok.text(self.source) == "(" {
-                return self.text(idx + 1) != "(";
+            if tok.kind == Kind::LParen {
+                return self.kind(idx + 1) != Some(Kind::LParen);
             }
             idx += 1;
         }
@@ -358,8 +370,8 @@ impl<'src> TokenIndex<'src> {
             if tok.span.start >= search_end {
                 return false;
             }
-            if tok.text(self.source) == ".." {
-                return self.text(idx + 1) == "let";
+            if tok.kind == Kind::DotDot {
+                return self.kind(idx + 1) == Some(Kind::Keyword(Kw::Let));
             }
             idx += 1;
         }

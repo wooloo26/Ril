@@ -225,16 +225,19 @@ fn display_diagnostics(diagnostics: &[Diagnostic]) -> String {
 fn execute(case: &Case, driver: &dyn TestDriver) -> Result<(), String> {
     let checked = driver.check_stage(&case.pkg, case.stage);
     check(case, &checked)?;
+    let backend_filter = std::env::var("TEST_BACKEND").ok();
+    let run_jit = case.backend != Backend::Aot && backend_filter.as_deref() != Some("aot");
+    let run_aot = case.backend != Backend::Jit && backend_filter.as_deref() != Some("jit");
     let mut outputs = Vec::new();
-    if case.backend != Backend::Aot {
-        outputs.push((
-            "jit",
-            driver
-                .run_jit(&case.pkg)
-                .map_err(|ds| display_diagnostics(&ds))?,
-        ));
+    if run_jit {
+        let jit = if matches!(case.mode, CaseMode::RunPanic(_) | CaseMode::RunAbort) {
+            driver.run_jit_isolated(&case.pkg)
+        } else {
+            driver.run_jit(&case.pkg)
+        };
+        outputs.push(("jit", jit.map_err(|ds| display_diagnostics(&ds))?));
     }
-    if case.backend != Backend::Jit {
+    if run_aot {
         let directory = tempfile::tempdir().map_err(|err| err.to_string())?;
         let binary = directory
             .path()

@@ -328,18 +328,15 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
         }
     }
 
-    // 2. Walk every file & reachable function body (including reachable stdlib so stdlib combinators have exact facts).
-    let reachable_stdlib = program
-        .hir
-        .all_stdlib_embedded()
-        .then(|| program.hir.reachable_stdlib_defs());
+    // 2. Walk every non-embedded file & reachable embedded stdlib body so stdlib combinators have exact facts.
+    let reachable_stdlib = program.hir.reachable_stdlib_defs();
     let mut all_fns = Vec::new();
     for file in program.hir.files() {
-        let user_file = !program.hir.is_stdlib_file(file.id);
+        let user_file = !program.hir.is_embedded_stdlib_file(file.id);
         let filter = if user_file {
             None
         } else {
-            reachable_stdlib.as_ref()
+            Some(&reachable_stdlib)
         };
         collector.walk_items(file.id, &file.ast.items, user_file, filter, &mut all_fns);
     }

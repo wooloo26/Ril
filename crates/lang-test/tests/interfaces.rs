@@ -2563,13 +2563,18 @@ fn published_storage_updates_keep_the_destination_and_written_source() {
     );
 }
 
+#[allow(clippy::expect_used)]
+fn require_horn_oracle() -> std::ffi::OsString {
+    std::env::var_os("HORN_ORACLE")
+        .expect("HORN_ORACLE must be set when running Lean oracle tests (use `just formal-verify`)")
+}
+
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn storage_contracts_agree_with_lean() {
     use lang_sema::access::Coordinate;
 
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     let suite = parse_suite(Path::new("via.ril"), include_str!("../../../tests/via.ril")).unwrap();
     let output = query(&oracle, "recursive-storage", b"[]").unwrap();
     let contracts = serde_json::from_slice::<Vec<(String, (bool, Vec<usize>))>>(&output).unwrap();
@@ -2686,10 +2691,9 @@ fn exported_callback_results_retain_their_call_entry_sources() {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn exported_horn_facts_agree_with_lean() {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
     let mut work = Vec::new();
     for suite in lang_test::discover(&root).unwrap() {
@@ -2750,6 +2754,7 @@ fn exported_horn_facts_agree_with_lean() {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn exported_summaries_and_via_domains_agree_with_lean() {
     use lang_sema::access::{
         CallbackArgument, CallbackReturn, Coordinate, Input, InvocationMode, ModeAxis,
@@ -2759,9 +2764,7 @@ fn exported_summaries_and_via_domains_agree_with_lean() {
     };
     use serde_json::{Value, json};
 
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     let source = include_str!("../../../tests/via.ril");
     let suite = parse_suite(Path::new("via.ril"), source).unwrap();
     let mut summaries = vec![
@@ -3314,10 +3317,9 @@ fn access_number(access: Access) -> u8 {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn path_attenuation_agrees_with_lean() {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     const MODES: [Access; 4] = [Access::Immutable, Access::Ref, Access::Mut, Access::Shared];
     let mut paths = Vec::new();
     let mut depth = vec![Vec::new()];
@@ -3366,10 +3368,9 @@ fn path_attenuation_agrees_with_lean() {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn call_entry_examples_agree_with_lean() {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     let suite = parse_suite(
         Path::new("access.ril"),
         include_str!("../../../tests/access.ril"),
@@ -3386,10 +3387,9 @@ fn call_entry_examples_agree_with_lean() {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn ctl_linearity_examples_agree_with_lean() {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     let compile = parse_suite(
         Path::new("isolation.ril"),
         include_str!("../../../tests/concurrency_isolation.ril"),
@@ -3429,10 +3429,9 @@ fn ctl_linearity_examples_agree_with_lean() {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn draft_path_updates_agree_with_lean() {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return;
-    };
+    let oracle = require_horn_oracle();
     let runtime = parse_suite(
         Path::new("effects.ril"),
         include_str!("../../../tests/runtime_effects.ril"),
@@ -3475,35 +3474,39 @@ fn draft_path_updates_agree_with_lean() {
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn draft_root_and_constructor_checks_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("draft-roots", 9)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn access_ledger_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("access-ledger", 45)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn visibility_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("visibility", 8)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn boundary_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("boundary", 7)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn call_authority_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("call-authority", 40)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn published_call_obligations_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return Ok(());
-    };
+    let oracle = require_horn_oracle();
     let suite = parse_suite(
         Path::new("access.ril"),
         include_str!("../../../tests/access.ril"),
@@ -3537,39 +3540,43 @@ fn published_call_obligations_agree_with_lean() -> Result<(), Box<dyn std::error
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn provenance_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("provenance", 30)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn graph_authority_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("graph", 23)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn cleanup_composition_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("cleanup-composition", 3)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn scoped_resource_examples_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("scoped", 8)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn summary_signatures_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("summary-signatures", 21)
 }
 
 #[test]
+#[ignore = "requires HORN_ORACLE; run via `just formal-verify`"]
 fn result_patterns_agree_with_lean() -> Result<(), Box<dyn std::error::Error>> {
     check_access_examples("result-patterns", 62)
 }
 
 fn check_access_examples(operation: &str, count: usize) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(oracle) = std::env::var_os("HORN_ORACLE") else {
-        return Ok(());
-    };
+    let oracle = require_horn_oracle();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
     let suites = lang_test::discover(&root)?;
     let output = query(&oracle, operation, b"[]")?;

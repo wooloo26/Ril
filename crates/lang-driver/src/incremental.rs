@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use lang_hir as hir;
@@ -195,6 +195,7 @@ struct CacheState {
     clif: HashMap<MirKey, Result<Arc<String>, Vec<Diagnostic>>>,
     objects: HashMap<MirKey, Result<Arc<Vec<u8>>, Vec<Diagnostic>>>,
     lints: HashMap<LintKey, Arc<lang_lint::LintReport>>,
+    partial_analyses: HashMap<(TypeKey, u8), crate::PartialAnalysis>,
 }
 
 pub struct IncrementalCache {
@@ -507,11 +508,20 @@ impl IncrementalCache {
         self.lock().lints.insert(key, value);
     }
 
+    pub(crate) fn get_partial(&self, key: &(TypeKey, u8)) -> Option<crate::PartialAnalysis> {
+        self.lock().partial_analyses.get(key).cloned()
+    }
+
+    pub(crate) fn put_partial(&self, key: (TypeKey, u8), value: crate::PartialAnalysis) {
+        self.lock().partial_analyses.insert(key, value);
+    }
+
     fn disk_path<K: Serialize>(&self, prefix: &str, ext: &str, key: &K) -> Option<PathBuf> {
         let dir = self.disk_dir.as_ref()?;
         let payload = serde_json::to_vec(&(
             DISK_SCHEMA_VERSION,
             env!("CARGO_PKG_VERSION"),
+            compiler_fingerprint(),
             std::env::consts::ARCH,
             std::env::consts::OS,
             prefix,
@@ -524,6 +534,18 @@ impl IncrementalCache {
                 .join(format!("{prefix}-{hash}.{ext}")),
         )
     }
+}
+
+fn compiler_fingerprint() -> &'static str {
+    static FINGERPRINT: OnceLock<String> = OnceLock::new();
+    FINGERPRINT.get_or_init(|| {
+        if let Ok(exe) = std::env::current_exe()
+            && let Ok(bytes) = fs::read(&exe)
+        {
+            return hex_digest(&sha256(&bytes));
+        }
+        env!("CARGO_PKG_VERSION").to_owned()
+    })
 }
 
 fn hex_digest(bytes: &ContentDigest) -> String {

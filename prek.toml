@@ -2,7 +2,7 @@
 # All hook commands delegate to `justfile` (single source of truth shared with CI).
 #:schema https://www.schemastore.org/prek.json
 
-default_install_hook_types = ["pre-commit", "commit-msg"]
+default_install_hook_types = ["pre-commit", "commit-msg", "pre-push"]
 default_stages = ["pre-commit"]
 
 [[repos]]
@@ -26,27 +26,24 @@ hooks = [
 [[repos]]
 repo = "local"
 hooks = [
-    # Commit message validation (tools/commit_msg)
+    # Commit message validation (crates/xtask)
     { id = "commit-msg", name = "Validate commit message format", entry = "just commit-msg", language = "system", stages = ["commit-msg"], always_run = true },
 
-    # Shell script syntax check
+    # Fast pre-commit checks (formatting, Clippy, fast Rust doc/spec checks)
     { id = "sh-syntax", name = "Check shell script syntax (sh -n)", entry = "sh -n", language = "system", files = '\.sh$', priority = 10 },
-
-    # Rust formatting & Clippy
     { id = "rustfmt", name = "Format staged Rust files", entry = "just fmt-rust", language = "system", files = '\.rs$', priority = 20 },
     { id = "cargo-clippy", name = "Run workspace Clippy (-D warnings)", entry = "just clippy", language = "system", files = '(^crates/|^runtime/|^fuzz/|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 21 },
+    { id = "lang-fmt", name = "Format staged source files", entry = "just fmt-lang", language = "system", files = '^(std|examples|tools|benches)/.*\.ril$', priority = 22 },
+    { id = "doc-check", name = "Validate Markdown & EBNF (xtask)", entry = "just doc-check", language = "system", files = '(^doc/|^crates/xtask/|\.md$)', pass_filenames = false, priority = 25 },
+    { id = "spec-audit", name = "Audit SPEC <-> codes.rs parity (xtask)", entry = "just spec-audit", language = "system", files = '(^doc/SPEC\.md$|^crates/lang-source/src/codes\.rs$|^crates/xtask/)', pass_filenames = false, priority = 25 },
 
-    # Compiler build, formatting, linting, tests, examples, doctests, and SPEC sync
-    { id = "build-compiler", name = "Build compiler CLI binary", entry = "just build-compiler", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^doc/SPEC\.md$|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 30 },
-    { id = "lang-fmt", name = "Format staged source files", entry = "just fmt-lang", language = "system", files = '^(std|examples|tools)/.*\.ril$', priority = 31 },
-    { id = "lang-lint", name = "Lint language targets", entry = "just lint-lang", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
-    { id = "lang-test", name = "Run native tests (std, examples, tools)", entry = "just test-lang", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
-    { id = "lang-verify", name = "Run examples, stdlib doctests, and SPEC sync", entry = "just verify-lang", language = "system", files = '(^crates/|^runtime/|^std/|^examples/|^doc/SPEC\.md$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
-
-    # Subsystem & repository checks
-    { id = "test-suites", name = "Run compiler test suites", entry = "just test-suites", language = "system", files = '(^crates/|^runtime/|^std/|^tests/|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
-    { id = "doc-check", name = "Validate Markdown & EBNF (tools/doc_check)", entry = "just doc-check", language = "system", files = '(^doc/|^tools/doc_check/|\.md$)', pass_filenames = false, priority = 40 },
-    { id = "spec-audit", name = "Audit SPEC <-> codes.rs parity (tools/spec_audit)", entry = "just spec-audit", language = "system", files = '(^doc/SPEC\.md$|^crates/lang-source/src/codes\.rs$|^tools/spec_audit/)', pass_filenames = false, priority = 40 },
-    { id = "formal-build", name = "Build Lean 4 formal proofs & audit", entry = "just formal-build", language = "system", files = '^formal/', pass_filenames = false, priority = 40 },
-    { id = "vscode-typecheck", name = "Typecheck VS Code extension", entry = "just vscode-typecheck", language = "system", files = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
+    # Heavier pre-push verification (compiler build, suites, lint, native tests, examples, formal)
+    { id = "build-compiler", name = "Build compiler CLI binary", entry = "just build-compiler", language = "system", stages = ["pre-push"], files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^doc/SPEC\.md$|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 30 },
+    { id = "fuzz-check", name = "Check fuzz targets compile", entry = "just fuzz-check", language = "system", stages = ["pre-push"], files = '(^crates/|^fuzz/|^Cargo\.(toml|lock)$)', pass_filenames = false, priority = 31 },
+    { id = "lang-lint", name = "Lint language targets", entry = "just lint-lang", language = "system", stages = ["pre-push"], files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    { id = "lang-test", name = "Run native tests (std, examples, tools)", entry = "just test-lang", language = "system", stages = ["pre-push"], files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    { id = "lang-verify", name = "Run examples, stdlib doctests, and SPEC sync", entry = "just verify-lang", language = "system", stages = ["pre-push"], files = '(^crates/|^runtime/|^std/|^examples/|^doc/SPEC\.md$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 32 },
+    { id = "test-suites", name = "Run compiler test suites", entry = "just test-suites", language = "system", stages = ["pre-push"], files = '(^crates/|^runtime/|^std/|^tests/|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
+    { id = "formal-build", name = "Build Lean 4 formal proofs & audit", entry = "just formal-build", language = "system", stages = ["pre-push"], files = '^formal/', pass_filenames = false, priority = 40 },
+    { id = "vscode-typecheck", name = "Typecheck VS Code extension", entry = "just vscode-typecheck", language = "system", stages = ["pre-push"], files = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 40 },
 ]

@@ -390,18 +390,17 @@ impl Program {
     }
 
     /// Computes the transitive set of embedded stdlib definitions reachable
-    /// from non-stdlib files (direct references, calls, type/meta/proof
-    /// references, and transitive stdlib dependencies).
+    /// from non-embedded files (user files and any on-disk `std/*` files being checked).
     pub fn reachable_stdlib_defs(&self) -> std::collections::HashSet<DefinitionId> {
         let mut reachable = std::collections::HashSet::new();
         let mut queue = std::collections::VecDeque::new();
         for file in self.files.values() {
-            if self.is_stdlib_file(file.id) {
+            if self.is_embedded_stdlib_file(file.id) {
                 continue;
             }
             for &(_, def_id) in self.file_resolutions(file.id) {
                 let def = self.definition(def_id);
-                if self.is_stdlib_file(def.name.span.file) && reachable.insert(def_id) {
+                if self.is_embedded_stdlib_file(def.name.span.file) && reachable.insert(def_id) {
                     queue.push_back(def_id);
                 }
             }
@@ -414,7 +413,9 @@ impl Program {
             let span = self.file(def.name.span.file).ast.stmt(stmt).span;
             for (_, target_id) in self.references_within(span) {
                 let target = self.definition(target_id);
-                if self.is_stdlib_file(target.name.span.file) && reachable.insert(target_id) {
+                if self.is_embedded_stdlib_file(target.name.span.file)
+                    && reachable.insert(target_id)
+                {
                     queue.push_back(target_id);
                 }
             }

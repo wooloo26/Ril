@@ -3,7 +3,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use lang_codegen as cranelift;
@@ -152,6 +152,25 @@ impl Compiler {
     }
 
     pub fn execute_jit(&self, package: &VirtualPackage) -> Result<ExecOutput> {
+        if std::env::var_os("RIL_TEST_ISOLATE").is_none() && package_safe_in_process(package) {
+            let compiled = self.lower_arc(package)?;
+            let gc_stress = std::env::var_os("RIL_GC_STRESS").is_some();
+            let (code, stdout, stderr) = cranelift::jit_captured_with_opt(
+                &compiled,
+                self.options().opt_level.to_backend(),
+                gc_stress,
+            )
+            .map_err(|err| vec![err])?;
+            return Ok(ExecOutput {
+                stdout,
+                stderr,
+                status: exit_status_from_code(code),
+            });
+        }
+        self.execute_jit_isolated(package)
+    }
+
+    pub fn execute_jit_isolated(&self, package: &VirtualPackage) -> Result<ExecOutput> {
         let executable = std::env::current_exe().map_err(failure)?;
         let temporary = tempfile::NamedTempFile::new().map_err(failure)?;
         let wire = PackageWire::from_package(package, self.options());
@@ -283,10 +302,55 @@ pub fn worker_entry() -> Option<i32> {
     })
 }
 
+fn package_safe_in_process(package: &VirtualPackage) -> bool {
+    // Isolate OS-facing modules (filesystem, process, env, stdin) and explicit aborts in a worker
+    // subprocess; pure/stdout/effect/GC/BigInt tests run directly in-process with captured stdio.
+    for file in package.files.values() {
+        let Ok(text) = std::str::from_utf8(&file.bytes) else {
+            return false;
+        };
+        if text.contains("std/file")
+            || text.contains("std/process")
+            || text.contains("std/env")
+            || text.contains("std/platform")
+            || text.contains("Io::read")
+            || text.contains("File::")
+            || text.contains("Process::")
+            || text.contains("Env::")
+            || text.contains("Panic::abort")
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
+fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
+    use std::os::unix::process::ExitStatusExt as _;
+    std::process::ExitStatus::from_raw((code & 0xff) << 8)
+}
+
+#[cfg(windows)]
+fn exit_status_from_code(code: i32) -> std::process::ExitStatus {
+    use std::os::windows::process::ExitStatusExt as _;
+    std::process::ExitStatus::from_raw(code.cast_unsigned())
+}
+
 fn runtime_archive() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("RIL_RUNTIME_ARCHIVE") {
         return Ok(path.into());
     }
+    static CACHED_ARCHIVE: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(path) = CACHED_ARCHIVE.get() {
+        return Ok(path.clone());
+    }
+    let resolved = resolve_default_runtime_archive()?;
+    let _ = CACHED_ARCHIVE.set(resolved.clone());
+    Ok(resolved)
+}
+
+fn resolve_default_runtime_archive() -> Result<PathBuf> {
     let archive_name = if cfg!(target_env = "msvc") {
         "lang_rt.lib"
     } else {

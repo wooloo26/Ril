@@ -379,7 +379,8 @@ fn collect<'a>(
     };
     analyzer.load_interface_calls();
     for file in program.hir.files() {
-        let is_pruned_stdlib = reachable_stdlib.is_some() && program.hir.is_stdlib_file(file.id);
+        let is_pruned_stdlib =
+            reachable_stdlib.is_some() && program.hir.is_embedded_stdlib_file(file.id);
         let mut ledger = Ledger::default();
         let mut context = Context::new(Span::new(file.id, 0, 0));
         for &item in &file.ast.items {
@@ -414,8 +415,7 @@ fn analyze_with_mode_impl(
     mode: super::AnalysisMode,
     prune_unreachable_stdlib: bool,
 ) -> (Analysis, Vec<Diagnostic>) {
-    let reachable_stdlib = (prune_unreachable_stdlib && program.hir.all_stdlib_embedded())
-        .then(|| program.hir.reachable_stdlib_defs());
+    let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
     let mut analyzer = storage::solve_recursive_storage(program, reachable_stdlib.as_ref());
     analyzer.link_higher_order_calls();
     analyzer.check_snapshot_calls();
@@ -474,7 +474,7 @@ fn analyze_with_mode_impl(
     for function in functions {
         let summary = analyzer.finish_function(&facts, &function);
         if let Some((fix_rules, fix_facts, derived_by)) = &fix_closure
-            && !program.hir.is_stdlib_file(function.owner.file)
+            && !program.hir.is_embedded_stdlib_file(function.owner.file)
         {
             let inferred = analyzer.build_inferred_signature(
                 &function,
@@ -514,7 +514,7 @@ fn analyze_with_mode_impl(
         analysis.summaries.insert(function.id, summary);
     }
     for use_site in std::mem::take(&mut analyzer.mode_uses) {
-        if !program.hir.is_stdlib_file(use_site.span.file) {
+        if !program.hir.is_embedded_stdlib_file(use_site.span.file) {
             analysis.via_calls.push(super::ViaCallSite {
                 span: use_site.span,
                 callee: use_site.callee,
@@ -752,5 +752,33 @@ mod stdlib_verification_tests {
         let (_analysis, diags) =
             analyze_with_mode_impl(&typed, crate::access::AnalysisMode::Check, false);
         assert!(diags.is_empty(), "stdlib access check failed: {diags:?}");
+    }
+
+    #[test]
+    fn pruning_never_skips_modified_on_disk_stdlib_file() {
+        let path = std::path::PathBuf::from("std/math.ril");
+        let id = FileId::from_path(&path);
+        let mut broken = include_str!("../../../../std/math.ril").to_owned();
+        broken.push_str("\npub fn broken_probe() -> int { \"not_an_int\" }\n");
+        let source = lang_source::span::SourceFile::from_bytes(id, path, broken.as_bytes())
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        assert!(
+            !hir.is_embedded_stdlib_file(id),
+            "on-disk std/math.ril must not be treated as embedded"
+        );
+        let Err(err) = crate::ty::check(hir, None) else {
+            panic!("pruned typecheck must still catch errors in on-disk stdlib files");
+        };
+        assert!(
+            err.iter().any(|d| d.code == Some(Code::E0301)),
+            "expected E0301 in modified std/math.ril, got {err:?}"
+        );
     }
 }
