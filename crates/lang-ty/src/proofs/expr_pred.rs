@@ -1,0 +1,598 @@
+use std::collections::HashMap;
+
+use lang_hir::{DefinitionId, Intrinsic};
+use lang_source::span::FileId;
+use lang_syntax::syntax::{self, Expr, ExprId};
+use num_traits::ToPrimitive;
+
+use crate::{
+    Ty, Value,
+    check::{Checker, Env},
+    dbm::{Atom, Dbm, FloatConstraint, KeyConst, Place, ProofPred},
+    env::DbmCtx,
+};
+
+use super::{LinExpr, ReturnAtom, ReturnPredExt};
+
+impl Checker<'_> {
+    pub(super) fn lower_expr_to_pred(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        expr: ExprId,
+    ) -> Option<ProofPred<Atom>> {
+        let ast = self.ast(dctx.file);
+        match &ast.expr(expr).value {
+            Expr::Literal(lit) => match crate::literal(lit).ok()? {
+                Value::Bool(true) => Some(ProofPred::True),
+                Value::Bool(false) => Some(ProofPred::False),
+                _ => None,
+            },
+            Expr::Unary { op, value } if op.value == "!" => {
+                Some(self.lower_expr_to_pred(dctx, dbm, *value)?.negate())
+            }
+            Expr::Binary { op, left, right } => match op.value.as_str() {
+                "&&" => Some(ProofPred::and(vec![
+                    self.lower_expr_to_pred(dctx, dbm, *left)?,
+                    self.lower_expr_to_pred(dctx, dbm, *right)?,
+                ])),
+                "||" => Some(ProofPred::or(vec![
+                    self.lower_expr_to_pred(dctx, dbm, *left)?,
+                    self.lower_expr_to_pred(dctx, dbm, *right)?,
+                ])),
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => {
+                    if let (Some(l), Some(r)) = (
+                        self.lower_proof_expr_to_lin(dctx, dbm, *left),
+                        self.lower_proof_expr_to_lin(dctx, dbm, *right),
+                    ) {
+                        return LinExpr::compare(&op.value, l, r);
+                    }
+                    if matches!(op.value.as_str(), "==" | "!=") {
+                        let is_f64_zero = |e: ExprId, dbm: &mut Dbm| -> bool {
+                            matches!(
+                                self.key_expr_to_atom(dctx, dbm, e),
+                                Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
+                            )
+                        };
+                        let self_sub_place = |e: ExprId| -> Option<Place> {
+                            if let Expr::Binary {
+                                op: sub_op,
+                                left: sl,
+                                right: sr,
+                            } = &ast.expr(e).value
+                                && sub_op.value == "-"
+                                && let (Some(lp), Some(rp)) = (
+                                    self.resolve_place_in(dctx.file, *sl),
+                                    self.resolve_place_in(dctx.file, *sr),
+                                )
+                                && lp == rp
+                            {
+                                return Some(lp);
+                            }
+                            None
+                        };
+                        let finite_place = if is_f64_zero(*right, dbm) {
+                            self_sub_place(*left)
+                        } else if is_f64_zero(*left, dbm) {
+                            self_sub_place(*right)
+                        } else {
+                            None
+                        };
+                        if let Some(fp) = finite_place {
+                            return Some(ProofPred::FloatBound {
+                                atom: Atom::Val(fp),
+                                constraint: FloatConstraint::Finite,
+                                rhs: None,
+                                negated: op.value == "!=",
+                            });
+                        }
+                        if let (Some(lp), Some(rp)) = (
+                            self.resolve_place_in(dctx.file, *left),
+                            self.resolve_place_in(dctx.file, *right),
+                        ) && lp == rp
+                            && self
+                                .types
+                                .get(&ast.expr(*left).span)
+                                .is_some_and(|t| matches!(self.normalize(t).erased_base(), Ty::F64))
+                        {
+                            return Some(ProofPred::FloatBound {
+                                atom: Atom::Val(lp),
+                                constraint: FloatConstraint::NonNaN,
+                                rhs: None,
+                                negated: op.value == "!=",
+                            });
+                        }
+                    }
+                    if matches!(op.value.as_str(), "==" | "!=")
+                        && let (Some(l), Some(r)) = (
+                            self.lower_expr_to_pred(dctx, dbm, *left),
+                            self.lower_expr_to_pred(dctx, dbm, *right),
+                        )
+                    {
+                        return Some(if op.value == "==" {
+                            ProofPred::and(vec![
+                                ProofPred::or(vec![l.negate(), r.clone()]),
+                                ProofPred::or(vec![l, r.negate()]),
+                            ])
+                        } else {
+                            ProofPred::and(vec![
+                                ProofPred::or(vec![l.clone(), r.clone()]),
+                                ProofPred::or(vec![l.negate(), r.negate()]),
+                            ])
+                        });
+                    }
+                    None
+                }
+                _ => None,
+            },
+            Expr::In { value, target, .. } => match target {
+                syntax::InTarget::Range {
+                    start,
+                    end,
+                    inclusive,
+                    ..
+                } => {
+                    if let Some(v_lin) = self.lower_proof_expr_to_lin(dctx, dbm, *value) {
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_lin = self.lower_proof_expr_to_lin(dctx, dbm, *lo)?;
+                            parts.push(LinExpr::compare(">=", v_lin.clone(), lo_lin)?);
+                        }
+                        if let Some(hi) = end {
+                            let hi_lin = self.lower_proof_expr_to_lin(dctx, dbm, *hi)?;
+                            let op = if *inclusive { "<=" } else { "<" };
+                            parts.push(LinExpr::compare(op, v_lin, hi_lin)?);
+                        }
+                        return Some(ProofPred::and(parts));
+                    }
+                    if let Some(v_place) = self.resolve_place_in(dctx.file, *value) {
+                        let atom = Atom::Val(v_place);
+                        let mut parts = Vec::new();
+                        if let Some(lo) = start {
+                            let lo_atom = self.key_expr_to_atom(dctx, dbm, *lo)?;
+                            parts.push(ProofPred::FloatBound {
+                                atom: atom.clone(),
+                                constraint: FloatConstraint::Ge,
+                                rhs: Some(lo_atom),
+                                negated: false,
+                            });
+                        }
+                        if let Some(hi) = end {
+                            let hi_atom = self.key_expr_to_atom(dctx, dbm, *hi)?;
+                            parts.push(ProofPred::FloatBound {
+                                atom,
+                                constraint: if *inclusive {
+                                    FloatConstraint::Le
+                                } else {
+                                    FloatConstraint::Lt
+                                },
+                                rhs: Some(hi_atom),
+                                negated: false,
+                            });
+                        }
+                        if !parts.is_empty() {
+                            return Some(ProofPred::and(parts));
+                        }
+                    }
+                    None
+                }
+                syntax::InTarget::Expr(target_expr) => {
+                    let c_place = self.resolve_place_in(dctx.file, *target_expr)?;
+                    let k_atom = self.key_expr_to_atom(dctx, dbm, *value)?;
+                    Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    })
+                }
+            },
+            Expr::Call { callee, args } => {
+                if let Some(proofs) = dctx.call_proofs.get(&expr) {
+                    for cp in proofs {
+                        if cp.is_payload || !cp.pred.mentions_subject_as_bool() {
+                            continue;
+                        }
+                        let p_true = cp.pred.subst_subject_bool(true);
+                        let p_false = cp.pred.subst_subject_bool(false);
+                        if p_true != ProofPred::True
+                            && p_false == p_true.negate()
+                            && let Some(pred) = p_true.map_atoms(&mut |ra| match ra {
+                                ReturnAtom::Caller(a) => Some(a.clone()),
+                                _ => None,
+                            })
+                        {
+                            return Some(pred);
+                        }
+                    }
+                }
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
+                    && let [k_arg, c_arg] = args.as_slice()
+                    && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
+                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
+                {
+                    return Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    });
+                }
+                None
+            }
+            Expr::Path(path) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr)
+                    && intr == Intrinsic::KeyIn
+                    && let [k_arg, c_arg] = val_args.as_slice()
+                    && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
+                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
+                {
+                    return Some(ProofPred::Contains {
+                        container: Atom::Val(c_place),
+                        key: k_atom,
+                        negated: false,
+                    });
+                }
+                if let Some(id) = self.resolve(path.span)
+                    && let Some(Value::Bool(b)) = self.static_constant_value(id)
+                {
+                    return Some(if *b {
+                        ProofPred::True
+                    } else {
+                        ProofPred::False
+                    });
+                }
+                self.resolve_place_in(dctx.file, expr)
+                    .map(|p| ProofPred::Bool {
+                        atom: Atom::Val(p),
+                        negated: false,
+                    })
+            }
+            Expr::Member { safe: false, .. } => {
+                self.resolve_place_in(dctx.file, expr)
+                    .map(|p| ProofPred::Bool {
+                        atom: Atom::Val(p),
+                        negated: false,
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn lower_proof_expr_to_lin(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        expr: ExprId,
+    ) -> Option<LinExpr<Atom>> {
+        let ast = self.ast(dctx.file);
+        let span = ast.expr(expr).span;
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&span)
+            && let Some(c) = n.to_i128()
+        {
+            return Some(LinExpr::Const(c));
+        }
+        match &ast.expr(expr).value {
+            Expr::Literal(lit) => match crate::literal(lit).ok()? {
+                Value::Int(n) => n.to_i128().map(LinExpr::Const),
+                _ => None,
+            },
+            Expr::Path(path) => {
+                if let Some(inner_arg) = self.erased_pre_in_len_call(dctx.file, expr)
+                    && let Some(p) = self.resolve_place_in(dctx.file, inner_arg)
+                {
+                    dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                    return Some(LinExpr::Pos {
+                        atom: Atom::EntryLen(p),
+                        offset: 0,
+                    });
+                }
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr) {
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                        && let Some(p) = self.resolve_place_in(dctx.file, *arg)
+                    {
+                        dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                        return Some(LinExpr::Pos {
+                            atom: Atom::EntryVal(p),
+                            offset: 0,
+                        });
+                    }
+                    if intr == Intrinsic::ProofLen
+                        && let [arg] = val_args.as_slice()
+                    {
+                        if let Some((_, Intrinsic::Pre, inner_args)) =
+                            self.erased_type_fn_call(dctx.file, *arg)
+                            && let [inner_arg] = inner_args.as_slice()
+                            && let Some(p) = self.resolve_place_in(dctx.file, *inner_arg)
+                        {
+                            dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::EntryLen(p),
+                                offset: 0,
+                            });
+                        }
+                        if let Some(p) = self.resolve_place_in(dctx.file, *arg) {
+                            dbm.ensure_atom(Atom::Len(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::Len(p),
+                                offset: 0,
+                            });
+                        }
+                        let t = dbm.fresh_temp();
+                        self.constrain_len_expr(dctx, dbm, &t, *arg);
+                        return Some(LinExpr::Pos { atom: t, offset: 0 });
+                    }
+                }
+                if let Some(id) = self.resolve(path.span)
+                    && let Some(Value::Int(n)) = self.static_constant_value(id)
+                    && let Some(c) = n.to_i128()
+                {
+                    return Some(LinExpr::Const(c));
+                }
+                if !self.is_int_expr_in(dctx.file, expr) {
+                    return None;
+                }
+                let p = self.resolve_place_in(dctx.file, expr)?;
+                dbm.ensure_atom(Atom::Val(p.clone()));
+                Some(LinExpr::Pos {
+                    atom: Atom::Val(p),
+                    offset: 0,
+                })
+            }
+            Expr::Member { safe: false, .. } => {
+                if !self.is_int_expr_in(dctx.file, expr) {
+                    return None;
+                }
+                let p = self.resolve_place_in(dctx.file, expr)?;
+                dbm.ensure_atom(Atom::Val(p.clone()));
+                Some(LinExpr::Pos {
+                    atom: Atom::Val(p),
+                    offset: 0,
+                })
+            }
+            Expr::Call { callee, args } => {
+                let call_span = ast.expr(expr).span;
+                if let Some(Value::Int(n)) = self.staging.static_values.get(&call_span)
+                    && let Some(c) = n.to_i128()
+                {
+                    return Some(LinExpr::Const(c));
+                }
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                {
+                    if self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                        && let [arg] = args.as_slice()
+                        && let Some(p) = self.resolve_place_in(dctx.file, arg.value)
+                    {
+                        dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                        return Some(LinExpr::Pos {
+                            atom: Atom::EntryVal(p),
+                            offset: 0,
+                        });
+                    }
+                    if matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::Len | Intrinsic::ProofLen)
+                    ) && let [arg] = args.as_slice()
+                    {
+                        if let Expr::Call {
+                            callee: inner_callee,
+                            args: inner_args,
+                        } = &ast.expr(arg.value).value
+                            && let Expr::Path(inner_path) = &ast.expr(*inner_callee).value
+                            && let Some(inner_id) = self.resolve(inner_path.span)
+                            && self.hir.intrinsic(inner_id) == Some(Intrinsic::Pre)
+                            && let [inner_arg] = inner_args.as_slice()
+                            && let Some(p) = self.resolve_place_in(dctx.file, inner_arg.value)
+                        {
+                            dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::EntryLen(p),
+                                offset: 0,
+                            });
+                        }
+                        if let Some(p) = self.resolve_place_in(dctx.file, arg.value) {
+                            dbm.ensure_atom(Atom::Len(p.clone()));
+                            return Some(LinExpr::Pos {
+                                atom: Atom::Len(p),
+                                offset: 0,
+                            });
+                        }
+                        let t = dbm.fresh_temp();
+                        self.constrain_len_expr(dctx, dbm, &t, arg.value);
+                        return Some(LinExpr::Pos { atom: t, offset: 0 });
+                    }
+                }
+                None
+            }
+            Expr::Raw(_) => {
+                if self.is_int_expr_in(dctx.file, expr)
+                    && let Some(p) = self.resolve_place_in(dctx.file, expr)
+                {
+                    dbm.ensure_atom(Atom::Val(p.clone()));
+                    return Some(LinExpr::Pos {
+                        atom: Atom::Val(p),
+                        offset: 0,
+                    });
+                }
+                None
+            }
+            Expr::Unary { op, value } if op.value == "-" => {
+                self.lower_proof_expr_to_lin(dctx, dbm, *value)?.neg()
+            }
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.lower_proof_expr_to_lin(dctx, dbm, *left)?;
+                let r = self.lower_proof_expr_to_lin(dctx, dbm, *right)?;
+                if op.value == "+" { l.add(r) } else { l.sub(r) }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn lower_callee_expr_pred(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        def_file: FileId,
+        expr: ExprId,
+        formal_to_caller: &HashMap<DefinitionId, ExprId>,
+        bound_subst: &HashMap<DefinitionId, crate::BoundExpr>,
+    ) -> Option<ProofPred<Atom>> {
+        let ast = self.ast(def_file);
+        match &ast.expr(expr).value {
+            Expr::Binary { op, left, right } => match op.value.as_str() {
+                "&&" => {
+                    let l = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *left,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let r = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *right,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    Some(ProofPred::and(vec![l, r]))
+                }
+                "||" => {
+                    let l = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *left,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let r = self.lower_callee_expr_pred(
+                        env,
+                        dbm,
+                        def_file,
+                        *right,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    Some(ProofPred::or(vec![l, r]))
+                }
+                "<" | "<=" | ">" | ">=" | "==" | "!=" => {
+                    let l = self.lower_callee_lin(
+                        env,
+                        dbm,
+                        def_file,
+                        *left,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    let r = self.lower_callee_lin(
+                        env,
+                        dbm,
+                        def_file,
+                        *right,
+                        formal_to_caller,
+                        bound_subst,
+                    )?;
+                    LinExpr::compare(&op.value, l, r)
+                }
+                _ => None,
+            },
+            Expr::Unary { op, value } if op.value == "!" => {
+                let inner = self.lower_callee_expr_pred(
+                    env,
+                    dbm,
+                    def_file,
+                    *value,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                Some(inner.negate())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn lower_callee_lin(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        def_file: FileId,
+        expr: ExprId,
+        formal_to_caller: &HashMap<DefinitionId, ExprId>,
+        bound_subst: &HashMap<DefinitionId, crate::BoundExpr>,
+    ) -> Option<LinExpr<Atom>> {
+        let ast = self.ast(def_file);
+        match &ast.expr(expr).value {
+            Expr::Literal(lit) => {
+                if let Ok(Value::Int(n)) = crate::literal(lit) {
+                    return n.to_i128().map(LinExpr::Const);
+                }
+                None
+            }
+            Expr::Path(path) => {
+                if let Some((_, Intrinsic::ProofLen, val_args)) =
+                    self.erased_type_fn_call(def_file, expr)
+                    && let [arg] = val_args.as_slice()
+                    && let Expr::Path(arg_path) = &ast.expr(*arg).value
+                    && let Some(arg_id) = self.resolve(arg_path.span)
+                    && let Some(&caller_e) = formal_to_caller.get(&arg_id)
+                {
+                    let len_atom = dbm.fresh_temp();
+                    self.constrain_len_expr(env.dbm_ctx(), dbm, &len_atom, caller_e);
+                    return Some(LinExpr::Pos {
+                        atom: len_atom,
+                        offset: 0,
+                    });
+                }
+                let id = self.resolve(path.span)?;
+                if let Some(b) = bound_subst.get(&id) {
+                    return self.bound_expr_to_lin(env.dbm_ctx(), dbm, b);
+                }
+                if let Some(&caller_e) = formal_to_caller.get(&id) {
+                    let a = self.expr_to_atom(env.dbm_ctx(), dbm, caller_e);
+                    return Some(LinExpr::Pos { atom: a, offset: 0 });
+                }
+                None
+            }
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "+" | "-") => {
+                let l = self.lower_callee_lin(
+                    env,
+                    dbm,
+                    def_file,
+                    *left,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                let r = self.lower_callee_lin(
+                    env,
+                    dbm,
+                    def_file,
+                    *right,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                if op.value == "+" {
+                    LinExpr::add(l, r)
+                } else {
+                    LinExpr::sub(l, r)
+                }
+            }
+            Expr::Unary { op, value } if op.value == "-" => {
+                let v = self.lower_callee_lin(
+                    env,
+                    dbm,
+                    def_file,
+                    *value,
+                    formal_to_caller,
+                    bound_subst,
+                )?;
+                v.neg()
+            }
+            _ => None,
+        }
+    }
+}

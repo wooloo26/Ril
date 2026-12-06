@@ -1,0 +1,374 @@
+use std::collections::HashMap;
+
+use lang_hir::DefinitionId;
+use lang_syntax::syntax::{Mode, Pattern, PatternId};
+
+use crate::{
+    AdtKind, GenericValue, Ty, Value,
+    check::{Checker, Env},
+    literal,
+};
+
+use super::text_slice_fragment;
+
+#[derive(Clone, Default)]
+pub(crate) struct MatchedValues {
+    pub locals: HashMap<DefinitionId, Value>,
+    pub paths: HashMap<DefinitionId, (Vec<Value>, Mode)>,
+}
+
+impl MatchedValues {
+    pub(crate) fn bind(
+        &mut self,
+        id: DefinitionId,
+        value: &Value,
+        place: Option<&[Value]>,
+        mode: Mode,
+    ) {
+        self.locals.insert(id, value.clone());
+        if let Some(place) = place {
+            self.paths.insert(id, (place.to_vec(), mode));
+        }
+    }
+}
+
+fn next_coordinate(place: Option<&[Value]>, key: impl FnOnce() -> Value) -> Option<Vec<Value>> {
+    let mut path = place?.to_vec();
+    path.push(key());
+    Some(path)
+}
+
+impl Checker<'_> {
+    pub(crate) fn map_static_bindings(&mut self, env: &mut Env, pattern: PatternId, value: &Value) {
+        let mut bindings = HashMap::new();
+        if self
+            .value_pattern(env, pattern, value, &mut bindings)
+            .unwrap_or(false)
+        {
+            for (def, value) in bindings {
+                env.generics_mut()
+                    .values
+                    .insert(def, GenericValue::Data(value));
+            }
+        }
+    }
+
+    pub(crate) fn value_pattern(
+        &mut self,
+        env: &mut Env,
+        pattern: PatternId,
+        value: &Value,
+        bindings: &mut HashMap<DefinitionId, Value>,
+    ) -> crate::eval::Eval<bool> {
+        let mut matched = MatchedValues {
+            locals: std::mem::take(bindings),
+            paths: HashMap::new(),
+        };
+        let result = self.value_pattern_at(env, pattern, value, &mut matched, None);
+        *bindings = matched.locals;
+        result
+    }
+
+    pub(crate) fn value_pattern_at(
+        &mut self,
+        env: &mut Env,
+        pattern: PatternId,
+        value: &Value,
+        bindings: &mut MatchedValues,
+        place: Option<&[Value]>,
+    ) -> crate::eval::Eval<bool> {
+        let ast = self.ast(env.ctx.file);
+        let node = ast.pattern(pattern);
+        match (&node.value, value) {
+            (Pattern::Wildcard | Pattern::Rest(None), _) => Ok(true),
+            (Pattern::Binding(storage, name), value) => {
+                if let Some(id) = self.resolve(name.span) {
+                    bindings.bind(id, value, place, storage.mode);
+                }
+                Ok(true)
+            }
+            (Pattern::Rest(Some(name)), value) => {
+                if let Some(id) = self.resolve(name.span) {
+                    bindings.bind(id, value, None, Mode::Plain);
+                }
+                Ok(true)
+            }
+            (Pattern::Unit, Value::Unit) => Ok(true),
+            (Pattern::Literal(pattern), value) => {
+                Ok(literal(pattern).is_ok_and(|pattern| crate::value::ieee_equal(&pattern, value)))
+            }
+            (Pattern::Tuple(items), Value::Tuple(values)) => {
+                if items.len() != values.len() {
+                    return Ok(false);
+                }
+                for (index, (&id, value)) in items.iter().zip(values).enumerate() {
+                    let child = next_coordinate(place, || Value::Int(index.into()));
+                    if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (
+                Pattern::Slice {
+                    text: false,
+                    elements,
+                },
+                Value::Array(values),
+            ) => {
+                let (before, rest, after) = ast.slice_parts(elements);
+                let Some(end) = values.len().checked_sub(after.len()) else {
+                    return Ok(false);
+                };
+                let Some(middle) = values.get(before.len()..end) else {
+                    return Ok(false);
+                };
+                if rest.is_none() && !middle.is_empty() {
+                    return Ok(false);
+                }
+                for (id, index) in before
+                    .iter()
+                    .copied()
+                    .zip(0..before.len())
+                    .chain(after.iter().copied().zip(end..values.len()))
+                {
+                    let child = next_coordinate(place, || Value::Int(index.into()));
+                    let Some(value) = values.get(index) else {
+                        return Ok(false);
+                    };
+                    if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                        return Ok(false);
+                    }
+                }
+                if let Some(id) = rest {
+                    return self.value_pattern_at(
+                        env,
+                        id,
+                        &Value::Array(middle.to_vec()),
+                        bindings,
+                        None,
+                    );
+                }
+                Ok(true)
+            }
+            (
+                Pattern::Slice {
+                    text: true,
+                    elements,
+                },
+                Value::Str(text),
+            ) => {
+                let (before, rest, after) = ast.slice_parts(elements);
+                let Some(prefix) = text_slice_fragment(ast, before) else {
+                    return Ok(false);
+                };
+                let Some(suffix) = text_slice_fragment(ast, after) else {
+                    return Ok(false);
+                };
+                let Some(middle) = text
+                    .strip_prefix(&prefix)
+                    .and_then(|tail| tail.strip_suffix(&suffix))
+                else {
+                    return Ok(false);
+                };
+                match rest {
+                    None => Ok(middle.is_empty()),
+                    Some(id) => {
+                        self.value_pattern_at(env, id, &Value::Str(middle.into()), bindings, None)
+                    }
+                }
+            }
+            (Pattern::Wrap(_, parts), value) => match parts.as_slice() {
+                [] => Ok(matches!(value, Value::Unit)),
+                [inner] => self.value_pattern_at(env, *inner, value, bindings, place),
+                many => {
+                    let Value::Tuple(values) = value else {
+                        return Ok(false);
+                    };
+                    if many.len() != values.len() {
+                        return Ok(false);
+                    }
+                    for (index, (&id, value)) in many.iter().zip(values).enumerate() {
+                        let child = next_coordinate(place, || Value::Int(index.into()));
+                        if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+            },
+            (Pattern::Constructor(path, None), Value::Unit)
+                if self
+                    .resolve(path.span)
+                    .is_some_and(|id| self.hir.unit_constructor(id)) =>
+            {
+                Ok(true)
+            }
+            (Pattern::Constructor(path, parts), Value::Tag(tag, values)) => {
+                if parts.is_none() {
+                    let subset_match = if let Some(tags) = self.subset_tags.get(&node.span) {
+                        Some(tags.contains(tag))
+                    } else if let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path) {
+                        if subset.kind == AdtKind::OpaqueSum
+                            && !subset.is_transparent_in(self.hir, env.ctx.scope)
+                        {
+                            Some(false)
+                        } else {
+                            Some(self.sum_variants(&subset).contains_key(tag))
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(matched) = subset_match {
+                        return Ok(matched);
+                    }
+                }
+                let expected = self
+                    .resolve(path.span)
+                    .map(|id| self.hir.definition(id).name.value.as_str())
+                    .or_else(|| {
+                        path.segments
+                            .last()
+                            .map(|segment| segment.name.value.as_str())
+                    });
+                if expected != Some(tag.as_str())
+                    || parts.as_ref().map_or(0, Vec::len) != values.len()
+                {
+                    return Ok(false);
+                }
+                for (index, (&id, value)) in parts.iter().flatten().zip(values).enumerate() {
+                    let child = next_coordinate(place, || Value::Int(index.into()));
+                    if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Pattern::Typed { pattern, .. }, value) => {
+                self.value_pattern_at(env, *pattern, value, bindings, place)
+            }
+            (Pattern::Subset { ty, binding }, Value::Tag(tag, _)) => {
+                let matched = if let Some(tags) = self.subset_tags.get(&node.span) {
+                    tags.contains(tag)
+                } else if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
+                    (subset.kind != AdtKind::OpaqueSum
+                        || subset.is_transparent_in(self.hir, env.ctx.scope))
+                        && self.sum_variants(&subset).contains_key(tag)
+                } else {
+                    false
+                };
+                if !matched {
+                    return Ok(false);
+                }
+                self.value_pattern_at(env, *binding, value, bindings, place)
+            }
+            (Pattern::Or(items), value) => {
+                for &id in items {
+                    let mut local_bindings = bindings.clone();
+                    let mut local_env = env.clone();
+                    if self.value_pattern_at(
+                        &mut local_env,
+                        id,
+                        value,
+                        &mut local_bindings,
+                        place,
+                    )? {
+                        *bindings = local_bindings;
+                        *env = local_env;
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            (Pattern::Record { fields, .. }, Value::Record(record)) => {
+                for field in fields {
+                    let Some(value) = record.get(&field.name.value) else {
+                        return Ok(false);
+                    };
+                    let child = next_coordinate(place, || Value::Str(field.name.value.clone()));
+                    if let Some(id) = field.pattern {
+                        if !self.value_pattern_at(env, id, value, bindings, child.as_deref())? {
+                            return Ok(false);
+                        }
+                    } else if let Some(id) = self.resolve(field.name.span) {
+                        bindings.bind(id, value, child.as_deref(), field.storage.mode);
+                    }
+                }
+                Ok(true)
+            }
+            (
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
+                Value::Int(value),
+            ) => {
+                if let Some(lo_expr) = start {
+                    match self.evaluate_static(env, *lo_expr)? {
+                        Value::Int(a) => {
+                            if value < &a {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                if let Some(hi_expr) = end {
+                    match self.evaluate_static(env, *hi_expr)? {
+                        Value::Int(b) => {
+                            if !(value < &b || (*inclusive && value == &b)) {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            (
+                Pattern::Range {
+                    start,
+                    end,
+                    inclusive,
+                },
+                Value::F64(value_bits),
+            ) => {
+                let value = f64::from_bits(*value_bits);
+                if value.is_nan() {
+                    return Ok(false);
+                }
+                if let Some(lo_expr) = start {
+                    match self.evaluate_static(env, *lo_expr)? {
+                        Value::F64(a_bits) => {
+                            if !matches!(
+                                value.partial_cmp(&f64::from_bits(a_bits)),
+                                Some(std::cmp::Ordering::Greater | std::cmp::Ordering::Equal)
+                            ) {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                if let Some(hi_expr) = end {
+                    match self.evaluate_static(env, *hi_expr)? {
+                        Value::F64(b_bits) => {
+                            let b = f64::from_bits(b_bits);
+                            let ok = if *inclusive { value <= b } else { value < b };
+                            if !ok {
+                                return Ok(false);
+                            }
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+                Ok(true)
+            }
+            (Pattern::Type(pattern), Value::Type(ty)) => {
+                self.match_type_pattern_eval(env, *pattern, ty)
+            }
+            _ => Ok(false),
+        }
+    }
+}

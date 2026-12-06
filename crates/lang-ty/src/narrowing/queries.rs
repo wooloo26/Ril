@@ -1,0 +1,474 @@
+use std::collections::HashSet;
+
+use lang_hir::{DefinitionId, Intrinsic};
+use lang_source::span::FileId;
+use lang_syntax::syntax::{Expr, ExprId, StmtKind};
+use num_traits::ToPrimitive;
+
+use crate::{
+    Ty, Value,
+    check::{Checker, Env},
+    dbm::{Atom, Dbm, KeyConst},
+    env::{DbmCtx, GenericEnv},
+};
+
+impl Checker<'_> {
+    // -------------------------------------------------------------------------
+    // DBM-Powered Symbolic Proof Engine
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn static_constant_value(&self, id: DefinitionId) -> Option<&Value> {
+        let def = self.hir.definition(id);
+        let stmt = def.stmt?;
+        let ast = self.ast(def.name.span.file);
+        match &ast.stmt(stmt).value.kind {
+            StmtKind::Binding(binding) if let Some(expr) = binding.value => {
+                let span = ast.expr(expr).span;
+                return self.staging.static_values.get(&span);
+            }
+            StmtKind::Resource(decl) => {
+                return self.staging.static_values.get(&decl.path_span);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    pub(crate) fn const_int(&self, env: &Env, expr: ExprId) -> Option<i128> {
+        self.const_int_in_dbm(env.dbm_ctx(), &env.flow.refinements.dbm, expr)
+    }
+
+    pub(crate) fn const_int_in_dbm(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &Dbm,
+        expr: ExprId,
+    ) -> Option<i128> {
+        let ast = self.ast(dctx.file);
+        if let Some(n) = self.literal_integer_in(dctx.file, expr) {
+            return n.to_i128();
+        }
+        let span = ast.expr(expr).span;
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&span) {
+            return n.to_i128();
+        }
+        if let Some(place) = self.resolve_place_in(dctx.file, expr) {
+            if let Some(c) = dbm.exact(&Atom::Val(place.clone())) {
+                return Some(c);
+            }
+            if place.path.is_empty()
+                && let Some(Value::Int(n)) = self.static_constant_value(place.root)
+            {
+                return n.to_i128();
+            }
+        }
+        None
+    }
+
+    pub(crate) fn is_int_expr_in(&self, file: FileId, expr: ExprId) -> bool {
+        let ast = self.ast(file);
+        let span = ast.expr(expr).span;
+        if let Some(ty) = self.types.get(&span) {
+            let base = self.normalize(ty).erased_base();
+            if !matches!(base, Ty::Unknown | Ty::Infer(_)) {
+                return matches!(base, Ty::Int);
+            }
+        }
+        // During pre-typecheck loop abstract interpretation, structurally verify integer type
+        // (never treat `f64`, `str`, or unresolved expressions as `int`).
+        match &ast.expr(expr).value {
+            Expr::Literal(lit) => matches!(crate::literal(lit), Ok(Value::Int(_))),
+            Expr::Path(path) => {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr) {
+                    if intr == Intrinsic::ProofLen {
+                        return true;
+                    }
+                    if intr == Intrinsic::Pre
+                        && let [arg] = val_args.as_slice()
+                    {
+                        return self.is_int_expr_in(file, *arg);
+                    }
+                }
+                self.resolve(path.span)
+                    .and_then(|id| self.bindings.get(&id))
+                    .is_some_and(|ty| matches!(self.normalize(ty).erased_base(), Ty::Int))
+            }
+            Expr::Call { callee, .. } => {
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                {
+                    if matches!(
+                        self.hir.intrinsic(id),
+                        Some(Intrinsic::Len | Intrinsic::ProofLen)
+                    ) {
+                        return true;
+                    }
+                    return self.callables.get(&id).is_some_and(|sig| {
+                        matches!(self.normalize(&sig.result).erased_base(), Ty::Int)
+                    });
+                }
+                false
+            }
+            Expr::Unary { op, value } if op.value == "-" => self.is_int_expr_in(file, *value),
+            Expr::Binary { op, left, right }
+                if matches!(op.value.as_str(), "+" | "-" | "*" | "/" | "%") =>
+            {
+                self.is_int_expr_in(file, *left) && self.is_int_expr_in(file, *right)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn is_int_expr(&self, env: &Env, expr: ExprId) -> bool {
+        self.is_int_expr_in(env.ctx.file, expr)
+    }
+
+    pub(crate) fn key_expr_to_atom(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        expr: ExprId,
+    ) -> Option<Atom> {
+        let ast = self.ast(dctx.file);
+        if let Some(p) = self.resolve_place_in(dctx.file, expr) {
+            return Some(Atom::Val(p));
+        }
+        let span = ast.expr(expr).span;
+        if let Some(val) = self.staging.static_values.get(&span) {
+            match val {
+                Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
+                Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(*bits))),
+                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::Str(s.clone()))),
+                Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(*b))),
+                Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b.clone()))),
+                Value::Unit => return Some(Atom::KeyConst(KeyConst::Unit)),
+                _ => {}
+            }
+        }
+        match &ast.expr(expr).value {
+            Expr::Unit => return Some(Atom::KeyConst(KeyConst::Unit)),
+            Expr::Literal(lit) => match crate::literal(lit).ok()? {
+                Value::Int(n) => return n.to_i128().map(|c| Atom::KeyConst(KeyConst::Int(c))),
+                Value::F64(bits) => return Some(Atom::KeyConst(KeyConst::F64(bits))),
+                Value::Str(s) => return Some(Atom::KeyConst(KeyConst::Str(s))),
+                Value::Bool(b) => return Some(Atom::KeyConst(KeyConst::Bool(b))),
+                Value::Bytes(b) => return Some(Atom::KeyConst(KeyConst::Bytes(b))),
+                _ => return None,
+            },
+            Expr::Unary { op, value } if op.value == "-" => {
+                match self.key_expr_to_atom(dctx, dbm, *value) {
+                    Some(Atom::KeyConst(KeyConst::Int(c))) => {
+                        return c.checked_neg().map(|nc| Atom::KeyConst(KeyConst::Int(nc)));
+                    }
+                    Some(Atom::KeyConst(KeyConst::F64(bits))) => {
+                        return Some(Atom::KeyConst(KeyConst::F64(
+                            (-f64::from_bits(bits)).to_bits(),
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if self.is_int_expr_in(dctx.file, expr) {
+            if let Some(c) = self.const_int_in_dbm(dctx, dbm, expr) {
+                return Some(Atom::KeyConst(KeyConst::Int(c)));
+            }
+            return Some(self.expr_to_atom(dctx, dbm, expr));
+        }
+        None
+    }
+
+    pub(crate) fn ty_contains_f64_in(&self, generics: &GenericEnv, ty: &Ty) -> bool {
+        let mut seen = HashSet::new();
+        self.ty_contains_f64_rec(generics, ty, &mut seen)
+    }
+
+    pub(super) fn ty_contains_f64_rec(
+        &self,
+        generics: &GenericEnv,
+        ty: &Ty,
+        seen: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        match self.normalize(ty) {
+            Ty::F64 => true,
+            Ty::Param(id) => generics.domains.get(&id).is_none_or(|dom| {
+                dom.iter()
+                    .any(|t| self.ty_contains_f64_rec(generics, t, seen))
+            }),
+            Ty::Tuple(items) => items
+                .iter()
+                .any(|m| self.ty_contains_f64_rec(generics, &m.ty, seen)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .any(|m| self.ty_contains_f64_rec(generics, &m.ty, seen)),
+            Ty::Array(item) => self.ty_contains_f64_rec(generics, &item.ty, seen),
+            Ty::Map(k, v) => {
+                self.ty_contains_f64_rec(generics, &k, seen)
+                    || self.ty_contains_f64_rec(generics, &v.ty, seen)
+            }
+            Ty::Draft(inner) => self.ty_contains_f64_rec(generics, &inner, seen),
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let res = adt.arguments.iter().any(|arg| match arg {
+                    crate::GenericValue::Type(t) => self.ty_contains_f64_rec(generics, t, seen),
+                    _ => false,
+                }) || self
+                    .adts
+                    .nominal_layouts
+                    .get(&adt.definition)
+                    .is_some_and(|rep| self.ty_contains_f64_rec(generics, rep, seen));
+                seen.remove(&adt.definition);
+                res
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn container_key_contains_f64_in(
+        &self,
+        dctx: DbmCtx<'_>,
+        container_expr: ExprId,
+    ) -> bool {
+        let span = self.ast(dctx.file).expr(container_expr).span;
+        let ty = self.types.get(&span).cloned().or_else(|| {
+            self.resolve_local_in(dctx.file, container_expr)
+                .and_then(|id| self.bindings.get(&id).cloned())
+        });
+        let Some(ty) = ty else {
+            return true;
+        };
+        let mut norm = self.normalize(&ty);
+        if let Ty::Draft(inner) = norm {
+            norm = self.normalize(&inner);
+        }
+        if let Some(elem) = norm.as_set(self.hir) {
+            return self.ty_contains_f64_in(dctx.generics, elem);
+        }
+        match norm {
+            Ty::Map(k, _) => self.ty_contains_f64_in(dctx.generics, &k),
+            _ => true,
+        }
+    }
+
+    pub(super) fn container_key_contains_f64(&self, env: &Env, container_expr: ExprId) -> bool {
+        self.container_key_contains_f64_in(env.dbm_ctx(), container_expr)
+    }
+
+    pub(super) fn is_map_indexed_write_in(
+        &self,
+        file: FileId,
+        expr: ExprId,
+    ) -> Option<(ExprId, ExprId)> {
+        let ast = self.ast(file);
+        let Expr::Index {
+            base,
+            index,
+            safe: false,
+        } = &ast.expr(expr).value
+        else {
+            return None;
+        };
+        let base_span = ast.expr(*base).span;
+        let base_ty = self.types.get(&base_span).cloned().or_else(|| {
+            self.resolve_local_in(file, *base)
+                .and_then(|id| self.bindings.get(&id).cloned())
+        })?;
+        let mut norm = self.normalize(&base_ty);
+        if let Ty::Draft(inner) = norm {
+            norm = self.normalize(&inner);
+        }
+        matches!(norm, Ty::Map(..)).then_some((*base, *index))
+    }
+
+    pub(super) fn is_map_safe_index_in(
+        &self,
+        file: FileId,
+        expr: ExprId,
+    ) -> Option<(ExprId, ExprId)> {
+        let ast = self.ast(file);
+        let Expr::Index {
+            base,
+            index,
+            safe: true,
+        } = &ast.expr(expr).value
+        else {
+            return None;
+        };
+        let base_span = ast.expr(*base).span;
+        let base_ty = self.types.get(&base_span).cloned().or_else(|| {
+            self.resolve_local_in(file, *base)
+                .and_then(|id| self.bindings.get(&id).cloned())
+        })?;
+        let mut norm = self.normalize(&base_ty);
+        if let Ty::Draft(inner) = norm {
+            norm = self.normalize(&inner);
+        }
+        matches!(norm, Ty::Map(..)).then_some((*base, *index))
+    }
+
+    pub(super) fn is_map_safe_index(&self, env: &Env, expr: ExprId) -> Option<(ExprId, ExprId)> {
+        self.is_map_safe_index_in(env.ctx.file, expr)
+    }
+
+    pub(crate) fn is_set_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
+        let def = self.hir.definition(id);
+        self.hir.is_stdlib_file(def.name.span.file)
+            && self.hir.primitive_module(id) == Some("Set")
+            && def.name.value == name
+    }
+
+    pub(crate) fn is_array_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
+        let def = self.hir.definition(id);
+        self.hir.is_stdlib_file(def.name.span.file)
+            && self.hir.primitive_module(id) == Some("Array")
+            && def.name.value == name
+    }
+
+    pub(crate) fn is_map_stdlib_callee(&self, id: DefinitionId, name: &str) -> bool {
+        let def = self.hir.definition(id);
+        self.hir.is_stdlib_file(def.name.span.file)
+            && self.hir.primitive_module(id) == Some("Map")
+            && def.name.value == name
+    }
+
+    pub(crate) fn is_map_clear_callee(&self, id: DefinitionId) -> bool {
+        self.is_map_stdlib_callee(id, "clear")
+    }
+
+    pub(crate) fn is_proved_map_index(
+        &self,
+        env: &Env,
+        base_expr: Option<ExprId>,
+        key_expr: ExprId,
+    ) -> bool {
+        if env.flow.refinements.dbm.unsat {
+            return true;
+        }
+        let Some(base_expr) = base_expr else {
+            return false;
+        };
+        let Some(base_place) = self.resolve_place_in(env.ctx.file, base_expr) else {
+            return false;
+        };
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let Some(key_atom) = self.key_expr_to_atom(env.dbm_ctx(), &mut scratch, key_expr) else {
+            return false;
+        };
+        scratch.entails_contains(&Atom::Val(base_place), &key_atom)
+    }
+
+    // -------------------------------------------------------------------------
+    // Proof Queries (used by `/`, `%`, `<<`, `>>`, `xs[i]`, `s[lo..hi]`)
+    // -------------------------------------------------------------------------
+
+    pub(crate) fn is_proved_nonzero(&self, env: &Env, expr: ExprId) -> bool {
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let t = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
+        scratch.is_nonzero(&t)
+    }
+
+    pub(crate) fn is_proved_nonneg(&self, env: &Env, expr: ExprId) -> bool {
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let t = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
+        scratch.is_nonneg(&t)
+    }
+
+    pub(crate) fn is_proved_small_shift(&self, env: &Env, expr: ExprId) -> bool {
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let t = self.expr_to_atom(env.dbm_ctx(), &mut scratch, expr);
+        scratch.is_nonneg(&t) && scratch.entails_le(&t, &Atom::Zero, 64)
+    }
+
+    pub(crate) fn is_proved_index(
+        &self,
+        env: &Env,
+        base_expr: Option<ExprId>,
+        index: ExprId,
+    ) -> bool {
+        let Some(base_expr) = base_expr else {
+            return false;
+        };
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let idx = self.expr_to_atom(env.dbm_ctx(), &mut scratch, index);
+        if !scratch.is_nonneg(&idx) {
+            return false;
+        }
+        let len_atom = if let Some(n) = self.literal_collection_len(env, base_expr) {
+            let t = scratch.fresh_temp();
+            scratch.add_eq(t.clone(), Atom::Zero, n as i128);
+            t
+        } else if let Some(p) = self.resolve_place_in(env.ctx.file, base_expr) {
+            let a = Atom::Len(p);
+            scratch.ensure_atom(a.clone());
+            a
+        } else {
+            let t = scratch.fresh_temp();
+            self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &t, base_expr);
+            t
+        };
+        scratch.entails_le(&idx, &len_atom, -1)
+    }
+
+    pub(crate) fn is_proved_slice(
+        &self,
+        env: &Env,
+        base_expr: Option<ExprId>,
+        range_expr: ExprId,
+    ) -> bool {
+        let Some(base_expr) = base_expr else {
+            return false;
+        };
+        let Expr::Range {
+            start,
+            end,
+            inclusive,
+        } = self.ast(env.ctx.file).expr(range_expr).value
+        else {
+            return false;
+        };
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let len_atom = if let Some(n) = self.literal_collection_len(env, base_expr) {
+            let t = scratch.fresh_temp();
+            scratch.add_eq(t.clone(), Atom::Zero, n as i128);
+            t
+        } else if let Some(p) = self.resolve_place_in(env.ctx.file, base_expr) {
+            let a = Atom::Len(p);
+            scratch.ensure_atom(a.clone());
+            a
+        } else {
+            let t = scratch.fresh_temp();
+            self.constrain_len_expr(env.dbm_ctx(), &mut scratch, &t, base_expr);
+            t
+        };
+        match (start, end, inclusive) {
+            (None, None, false) => true,
+            (None, Some(hi), false) => {
+                let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                scratch.is_nonneg(&h) && scratch.entails_le(&h, &len_atom, 0)
+            }
+            (None, Some(hi), true) => {
+                let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                scratch.is_nonneg(&h) && scratch.entails_le(&h, &len_atom, -1)
+            }
+            (Some(lo), None, false) => {
+                let l = self.expr_to_atom(env.dbm_ctx(), &mut scratch, lo);
+                scratch.is_nonneg(&l) && scratch.entails_le(&l, &len_atom, 0)
+            }
+            (Some(lo), Some(hi), false) => {
+                let l = self.expr_to_atom(env.dbm_ctx(), &mut scratch, lo);
+                let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                scratch.is_nonneg(&l)
+                    && scratch.entails_le(&l, &h, 0)
+                    && scratch.entails_le(&h, &len_atom, 0)
+            }
+            (Some(lo), Some(hi), true) => {
+                let l = self.expr_to_atom(env.dbm_ctx(), &mut scratch, lo);
+                let h = self.expr_to_atom(env.dbm_ctx(), &mut scratch, hi);
+                scratch.is_nonneg(&l)
+                    && scratch.entails_le(&l, &h, 0)
+                    && scratch.entails_le(&h, &len_atom, -1)
+            }
+            _ => false,
+        }
+    }
+}

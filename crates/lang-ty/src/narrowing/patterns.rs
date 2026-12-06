@@ -9,7 +9,7 @@ use crate::{
     check::{Checker, Env},
     dbm::{Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place},
     env::DbmCtx,
-    narrowing::transfer::RangeBounds,
+    narrowing::relate::RangeBounds,
     proofs::LinExpr,
 };
 

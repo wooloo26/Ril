@@ -1,0 +1,814 @@
+use std::collections::HashSet;
+
+use lang_hir::{DefinitionId, DefinitionKind, Resolution};
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{self, Expr, ExprId, StmtKind};
+use num_traits::{Signed, Zero};
+
+use crate::{
+    AdtKind, Ty,
+    check::{Checker, Env, Phase, substitute},
+};
+
+impl Checker<'_> {
+    pub(super) fn path_expr(
+        &mut self,
+        env: &mut Env,
+        path: &syntax::Path,
+        expected: Option<&Ty>,
+        called: bool,
+    ) -> Ty {
+        if let Some(id) = self.resolve(path.span) {
+            let def = self.hir.definition(id);
+            if self.hir.is_erased_index(id) {
+                if env.ctx.phase == Phase::Runtime && !env.flags.shadow {
+                    self.error(
+                        Code::E0817,
+                        path.span,
+                        format!(
+                            "erased index '{}' cannot be evaluated at runtime; bind a runtime value (e.g. 'len(xs)') instead",
+                            def.name.value
+                        ),
+                    );
+                }
+                return Ty::Int;
+            }
+            if matches!(def.kind, DefinitionKind::Variant(_)) {
+                return self.variant(env, id, expected, path.span);
+            }
+            if !called
+                && def.kind == DefinitionKind::Type
+                && (self.is_value_type_fn(id) || self.is_type_guard(id))
+            {
+                let is_pre = self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::Pre);
+                if env.ctx.phase != Phase::Runtime && (!is_pre || env.ctx.phase == Phase::TypeEval)
+                {
+                    let has_args = path
+                        .segments
+                        .last()
+                        .is_some_and(|s| !s.arguments.is_empty());
+                    if !has_args
+                        && !self.is_type_guard_readonly(id)
+                        && let Some(tf_ty) = self.type_fn_as_value_ty(env, id)
+                    {
+                        return tf_ty;
+                    }
+                    return self.check_inline_value_tf_call(env, id, path);
+                }
+                if !env.flags.shadow {
+                    self.error(
+                        Code::E0810,
+                        path.span,
+                        "erased type function cannot be evaluated in runtime context",
+                    );
+                }
+                return Ty::Unknown;
+            }
+            let ty = self.def_type(env, id, path.span, called);
+            let ty = substitute(&ty, &env.generics.values);
+            if !called
+                && let Some(seg) = path.segments.last()
+                && !seg.arguments.is_empty()
+            {
+                let norm = self.normalize(&ty);
+                if let Ty::TypeFn { params, result } = norm {
+                    if env.ctx.phase == Phase::Runtime {
+                        if !env.flags.shadow {
+                            self.error(
+                                Code::E0810,
+                                path.span,
+                                "erased type function cannot be evaluated in runtime context",
+                            );
+                        }
+                        return Ty::Unknown;
+                    }
+                    if seg.arguments.len() != params.len() {
+                        self.error(
+                            Code::E0340,
+                            path.span,
+                            "incorrect number of arguments for static type function",
+                        );
+                    }
+                    for (arg, expected_param) in seg.arguments.iter().zip(&params) {
+                        match arg {
+                            syntax::GenericArg::Value(arg_expr) => {
+                                let _ = self.expect(env, *arg_expr, expected_param);
+                            }
+                            syntax::GenericArg::Type(ty_id)
+                                if let Some((sub_id, sub_path)) =
+                                    self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
+                            {
+                                let actual =
+                                    self.check_inline_value_tf_call(env, sub_id, &sub_path);
+                                self.require(env, sub_path.span, &actual, expected_param);
+                            }
+                            syntax::GenericArg::Type(ty_id)
+                                if let Some((sub_id, sub_span)) =
+                                    self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
+                            {
+                                if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
+                                    self.require(env, sub_span, &actual, expected_param);
+                                } else {
+                                    self.error(
+                                        Code::E0314,
+                                        sub_span,
+                                        "expected value argument for static type function parameter",
+                                    );
+                                }
+                            }
+                            _ => {
+                                self.error(
+                                    Code::E0314,
+                                    path.span,
+                                    "expected value argument for static type function parameter",
+                                );
+                            }
+                        }
+                    }
+                    return *result;
+                }
+                if matches!(
+                    self.hir.definition(id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                ) {
+                    let generic = self.call_argument_types(env, id, &seg.arguments, path.span);
+                    return substitute(&ty, &generic);
+                }
+            }
+            ty
+        } else {
+            if matches!(self.hir.resolve(path.span), Some(Resolution::Module(_))) {
+                self.error(Code::E0319, path.span, "module cannot be used as a value");
+            }
+            Ty::Unknown
+        }
+    }
+
+    pub(crate) fn check_inline_value_tf_call(
+        &mut self,
+        env: &mut Env,
+        id: DefinitionId,
+        path: &syntax::Path,
+    ) -> Ty {
+        let def = self.hir.definition(id);
+        let Some(stmt) = def.stmt else {
+            return Ty::Unknown;
+        };
+        let def_file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Ty::Unknown;
+        };
+        if let syntax::TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(
+                self.ast(def_file).ty(*ty_id).value,
+                syntax::Type::Range { .. }
+            )
+        {
+            let angle_args: Vec<syntax::GenericArg> = path
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if angle_args.len() != 1 {
+                self.error(
+                    Code::E0340,
+                    path.span,
+                    "range predicate expects 1 integer argument",
+                );
+            } else if let Some(syntax::GenericArg::Value(arg_expr)) = angle_args.first() {
+                self.expect(env, *arg_expr, &Ty::Int);
+            }
+            return Ty::Bool;
+        }
+        let (tf_params, builtin_ret, body_span) = match &decl.definition {
+            syntax::TypeDefinition::Function(params, body) => (
+                params.clone(),
+                None,
+                Some(self.ast(def_file).expr(*body).span),
+            ),
+            syntax::TypeDefinition::BuiltinFunction(params, ret) => {
+                (params.clone(), Some(*ret), None)
+            }
+            _ => return Ty::Unknown,
+        };
+        let angle_args: Vec<syntax::GenericArg> = path
+            .segments
+            .last()
+            .map(|s| s.arguments.clone())
+            .unwrap_or_default();
+        let (type_params, subject_opt, trailing_params) =
+            crate::forms::partition_type_fn_params(&tf_params);
+        let Some(subject_param) = subject_opt else {
+            // Pure type-parameter value type function (e.g. `IsInt<T>`).
+            let _ = self.type_arguments(env, id, &tf_params, &angle_args, path.span);
+            if let Some(span) = body_span
+                && let Some(ty) = self.types.get(&span)
+            {
+                return self.normalize(ty);
+            }
+            return Ty::Bool;
+        };
+        let mut value_params = Vec::with_capacity(1 + trailing_params.len());
+        value_params.push(subject_param);
+        value_params.extend(trailing_params.iter());
+
+        let value_arg_count = angle_args.len().min(value_params.len());
+        let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
+        let mut state = self.init_style_a_tf_env(
+            env,
+            id,
+            type_params,
+            explicit_type_args,
+            path.span,
+            Some("too many arguments for static type function"),
+        );
+        let mut deferred_checks: Vec<(usize, syntax::ExprId)> = Vec::new();
+        for (idx, param) in value_params.iter().enumerate() {
+            if let Some(arg) = angle_args.get(idx) {
+                if let Some(deferred) = self.check_style_a_value_arg(
+                    env,
+                    &mut state,
+                    param,
+                    arg,
+                    crate::forms::proof_forms::StyleAArgMode::InlineExpr,
+                    path.span,
+                ) {
+                    deferred_checks.push((idx, deferred));
+                }
+            } else if param.default.is_none() {
+                self.error(
+                    Code::E0314,
+                    path.span,
+                    "missing required static type function argument",
+                );
+            }
+        }
+        self.finalize_style_a_type_params(
+            env,
+            &mut state,
+            type_params,
+            &def.name.value,
+            path.span,
+            false,
+        );
+        for (idx, arg_expr) in deferred_checks {
+            if let Some(param) = value_params.get(idx) {
+                let param_ty = self
+                    .value_generic_param_type(&mut state.tf_env, param)
+                    .unwrap_or(Ty::Unknown);
+                let _ = self.expect(env, arg_expr, &param_ty);
+            }
+        }
+        if let Some(ret_id) = builtin_ret {
+            let ret_ty = self.type_expr(&mut state.tf_env, ret_id);
+            let resolved = substitute(&ret_ty, &state.subst);
+            return self.normalize(&resolved);
+        }
+        if let Some(span) = body_span
+            && let Some(ty) = self.types.get(&span)
+        {
+            return self.normalize(ty);
+        }
+        Ty::Bool
+    }
+
+    pub(super) fn unary(&mut self, env: &mut Env, op: &syntax::Name, value: ExprId) -> Ty {
+        let ty = self.expr(env, value, None);
+        match op.value.as_str() {
+            "!" => {
+                if !self.fits(env, &ty, &Ty::Bool) {
+                    self.error(Code::E0350, op.span, "logical negation requires bool");
+                }
+                Ty::Bool
+            }
+            "-" => {
+                self.require_domain(env, &ty, &[Ty::Int, Ty::F64], op.span);
+                ty
+            }
+            "~" => {
+                self.require_domain(env, &ty, &[Ty::Int], op.span);
+                ty
+            }
+            "?" => self.propagate(env, ty, op.span),
+            "ref" | "^mut" if self.is_value_ty(env, &ty) => {
+                self.error(
+                    Code::E0402,
+                    op.span,
+                    "value types do not have live access modes",
+                );
+                ty
+            }
+            _ => ty,
+        }
+    }
+
+    pub(super) fn binary(
+        &mut self,
+        env: &mut Env,
+        op: &syntax::Name,
+        left: ExprId,
+        right: ExprId,
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        let name = op.value.as_str();
+        let assignment = matches!(
+            name,
+            "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
+        );
+        let ast = self.ast(env.ctx.file);
+        let previous = env.flags.unrefined;
+        let previous_map_store = env.flags.map_store;
+        if assignment {
+            env.flags.unrefined = Some(ast.expr(left).span);
+        }
+        if name == "=" {
+            env.flags.map_store = Some(ast.expr(left).span);
+        }
+        let a = self.expr(
+            env,
+            left,
+            if name == "??" {
+                None
+            } else {
+                expected.filter(|_| matches!(name, "+" | "-" | "*" | "/" | "%"))
+            },
+        );
+        env.flags.unrefined = previous;
+        env.flags.map_store = previous_map_store;
+        let a = self.normalize(&a);
+        let right_expected = if name == "??" {
+            a.as_option(self.hir)
+        } else if matches!(name, "<<" | ">>") {
+            None
+        } else {
+            Some(&a)
+        };
+        let gate_depth = env.frame.staging_gates.len();
+        let saved_refinements = if matches!(name, "&&" | "||") {
+            let saved = env.flow.refinements.clone();
+            self.relate(env, left, name == "&&");
+            if let Some(span) = self.stage_condition(env, left, false) {
+                env.frame
+                    .staging_gates
+                    .push(crate::staging::StaticGate::Condition {
+                        span,
+                        expected: name == "&&",
+                    });
+            }
+            Some(saved)
+        } else {
+            None
+        };
+        let b = self.expr(env, right, right_expected);
+        env.frame.staging_gates.truncate(gate_depth);
+        if let Some(saved) = saved_refinements {
+            let mut merged_call_proofs = saved.call_proofs.clone();
+            merged_call_proofs.extend(
+                env.flow
+                    .refinements
+                    .call_proofs
+                    .iter()
+                    .map(|(k, v)| (*k, v.clone())),
+            );
+            env.flow.refinements = self.merge_refinement_states(&saved, &env.flow.refinements);
+            env.flow.refinements.call_proofs = merged_call_proofs;
+        }
+        let b = self.normalize(&b);
+        if !assignment
+            && matches!(
+                name,
+                "+" | "-"
+                    | "*"
+                    | "/"
+                    | "%"
+                    | "<<"
+                    | ">>"
+                    | "&"
+                    | "|"
+                    | "^"
+                    | "<"
+                    | ">"
+                    | "<="
+                    | ">="
+            )
+        {
+            for expression in [left, right] {
+                let span = ast.expr(expression).span;
+                if let Some((code, cause_span)) =
+                    self.proof_scratch.narrow_errors.get(&span).copied()
+                {
+                    self.error_diag(
+                        lang_source::diag::Diagnostic::error(
+                            code,
+                            span,
+                            "operation depends on an invalidated narrowing",
+                        )
+                        .with_label(cause_span, "narrowing invalidated here"),
+                    );
+                    return Ty::Unknown;
+                }
+            }
+        }
+        if matches!(
+            name,
+            "+" | "-" | "*" | "/" | "%" | "==" | "!=" | "<" | ">" | "<=" | ">="
+        ) && matches!(a, Ty::Infer(_))
+            && !matches!(b, Ty::Infer(_) | Ty::Unknown)
+        {
+            self.fits(env, &a, &b);
+        }
+        let a = self.normalize(&a);
+        if name == "??" {
+            if let Some(ty) = a.as_option(self.hir) {
+                let ty = ty.clone();
+                self.require(env, op.span, &b, &ty);
+                return ty;
+            }
+            if matches!(a, Ty::Unknown | Ty::Never) {
+                return Ty::Unknown;
+            }
+            self.error(Code::E0714, op.span, "fallback requires an option");
+            return Ty::Unknown;
+        }
+        if matches!(name, "&&" | "||") {
+            let valid = self.fits(env, &a, &Ty::Bool) && self.fits(env, &b, &Ty::Bool);
+            if !valid {
+                self.error(
+                    Code::E0350,
+                    op.span,
+                    "logical operators require bool operands",
+                );
+            }
+            return Ty::Bool;
+        }
+        let comparison = matches!(name, "==" | "!=" | "<" | ">" | "<=" | ">=");
+        if matches!(name, "==" | "!=") && [left, right].iter().any(|&expr| self.is_none(env, expr))
+        {
+            for (id, ty) in [(left, &a), (right, &b)] {
+                if self.is_none(env, id) {
+                    continue;
+                }
+                let span = ast.expr(id).span;
+                if (self.proofs.narrowings.contains_key(&span)
+                    && !ty.is_option(self.hir)
+                    && !matches!(ty, Ty::Unknown))
+                    || self.is_known_none(env, id)
+                {
+                    self.error(
+                        Code::E0311,
+                        span,
+                        "None test contradicts the current narrowing",
+                    );
+                    return Ty::Bool;
+                }
+            }
+        }
+        let base = if assignment {
+            name.strip_suffix('=').unwrap_or_default()
+        } else {
+            name
+        };
+        let equality = matches!(name, "==" | "!=");
+        if !equality || !matches!((&a, &b), (Ty::TypeValue(_), Ty::TypeValue(_))) {
+            self.require(env, op.span, &b, &a);
+        }
+        match base {
+            "" => {}
+            "+" | "-" | "*" | "/" | "%" => {
+                self.require_domain(env, &a, &[Ty::Int, Ty::F64], op.span);
+            }
+            "&" | "|" | "^" | "<<" | ">>" => self.require_domain(env, &a, &[Ty::Int], op.span),
+            "<" | ">" | "<=" | ">=" => {
+                self.require_domain(env, &a, &[Ty::Int, Ty::F64, Ty::Str, Ty::Bytes], op.span);
+            }
+            "==" | "!="
+                if !(self.is_none(env, left) || self.is_none(env, right))
+                    && !self.equatable(env, &a, &mut HashSet::new()) =>
+            {
+                self.error(Code::E0327, op.span, "type does not support equality");
+            }
+            _ => {}
+        }
+        if matches!(base, "/" | "%" | "<<" | ">>") {
+            if let Some(integer) = self.literal_integer(env, right)
+                && (matches!(base, "/" | "%") && integer.is_zero()
+                    || matches!(base, "<<" | ">>") && integer.is_negative())
+            {
+                self.error(
+                    Code::E0361,
+                    self.ast(env.ctx.file).expr(right).span,
+                    "invalid literal divisor or shift count",
+                );
+            } else if !env.flags.shadow && a.erased_base() == Ty::Int && b.erased_base() == Ty::Int
+            {
+                if matches!(base, "/" | "%") {
+                    if self.is_proved_nonzero(env, right) {
+                        self.proofs.proved_ops.insert(span);
+                    } else {
+                        self.error(
+                            Code::E0361,
+                            self.ast(env.ctx.file).expr(right).span,
+                            "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> NonZero'",
+                        );
+                    }
+                } else if self.is_proved_nonneg(env, right) {
+                    self.proofs.proved_ops.insert(span);
+                    if base == "<<" && self.is_proved_small_shift(env, right) {
+                        self.proofs.proved_small_shifts.insert(span);
+                    }
+                } else {
+                    self.error(
+                        Code::E0361,
+                        self.ast(env.ctx.file).expr(right).span,
+                        "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Nat'",
+                    );
+                }
+            }
+        }
+        if assignment {
+            if !env.flags.shadow && matches!(self.normalize(&a), Ty::Refined(..) | Ty::Literal(_)) {
+                if name == "=" {
+                    self.verify_ty_refinements(
+                        env,
+                        right,
+                        &a,
+                        ast.expr(right).span,
+                        "assigned value does not satisfy refined type",
+                    );
+                } else {
+                    self.assign_place(env, name, left, right, ast.expr(left).span);
+                    self.verify_ty_refinements(
+                        env,
+                        left,
+                        &a,
+                        ast.expr(right).span,
+                        "assigned value does not satisfy refined type",
+                    );
+                    return Ty::Unit;
+                }
+            }
+            self.assign_place(env, name, left, right, ast.expr(left).span);
+            Ty::Unit
+        } else if comparison {
+            Ty::Bool
+        } else {
+            a.erased_base()
+        }
+    }
+
+    pub(super) fn equatable(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        seen: &mut HashSet<DefinitionId>,
+    ) -> bool {
+        match ty {
+            Ty::Callable(_) | Ty::Draft(_) => false,
+            Ty::Literal(_) => true,
+            Ty::Refined(base, _) => self.equatable(env, base, seen),
+            Ty::Array(item) => self.equatable(env, &item.ty, seen),
+            Ty::Tuple(items) => items.iter().all(|item| self.equatable(env, &item.ty, seen)),
+            Ty::Record(fields, _) => fields
+                .values()
+                .all(|field| self.equatable(env, &field.ty, seen)),
+            Ty::Map(key, value) => {
+                self.equatable(env, key, seen) && self.equatable(env, &value.ty, seen)
+            }
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let result = if adt.is_linear {
+                    false
+                } else if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                    self.sum_variants(adt)
+                        .values()
+                        .flatten()
+                        .all(|payload| self.equatable(env, payload, seen))
+                } else {
+                    self.representation(env, adt)
+                        .is_none_or(|ty| self.equatable(env, &ty, seen))
+                };
+                seen.remove(&adt.definition);
+                result
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn require_domain(&mut self, env: &Env, actual: &Ty, valid: &[Ty], span: Span) {
+        let mut current = actual.clone();
+        loop {
+            match &current {
+                Ty::Adt(adt)
+                    if adt.kind == AdtKind::Opaque
+                        && adt.is_transparent_in(self.hir, env.ctx.scope) =>
+                {
+                    if let Some(rep) = self.representation(env, adt) {
+                        current = rep;
+                        continue;
+                    }
+                }
+                Ty::Refined(base, _) => {
+                    current = (**base).clone();
+                    continue;
+                }
+                Ty::Literal(v) => {
+                    current = Ty::literal_base(v);
+                    continue;
+                }
+                _ => {}
+            }
+            break;
+        }
+        let valid_type = match &current {
+            Ty::Param(id) => env
+                .generics
+                .domains
+                .get(id)
+                .is_some_and(|domain| domain.iter().all(|item| valid.contains(item))),
+            Ty::Unknown | Ty::Never => true,
+            Ty::Infer(_) => false,
+            _ => valid.contains(&current),
+        };
+        if !valid_type {
+            self.error(
+                Code::E0327,
+                span,
+                format!("operator does not accept {}", actual.display(self.hir)),
+            );
+        }
+    }
+
+    pub(super) fn check_in_expr(
+        &mut self,
+        env: &mut Env,
+        value: ExprId,
+        target: &syntax::InTarget,
+        span: Span,
+    ) -> Ty {
+        match target {
+            syntax::InTarget::Range { start, end, .. } => {
+                let val_ty = self.expr(env, value, None);
+                let val_base = self.normalize(&val_ty).erased_base();
+                let elem_ty = match val_base {
+                    Ty::Int => Ty::Int,
+                    Ty::F64 => Ty::F64,
+                    Ty::Unknown | Ty::Never | Ty::Infer(_) => {
+                        let inferred = start
+                            .or(*end)
+                            .map(|b| self.expr(env, b, None))
+                            .map(|t| self.normalize(&t).erased_base());
+                        let chosen = match inferred {
+                            Some(Ty::F64) => Ty::F64,
+                            _ => Ty::Int,
+                        };
+                        self.require(
+                            env,
+                            self.ast(env.ctx.file).expr(value).span,
+                            &val_ty,
+                            &chosen,
+                        );
+                        chosen
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0327,
+                            self.ast(env.ctx.file).expr(value).span,
+                            format!(
+                                "'in(value, range)' requires int or f64, found {}",
+                                val_ty.display(self.hir)
+                            ),
+                        );
+                        Ty::Int
+                    }
+                };
+                for &bound in start.iter().chain(end) {
+                    self.expect(env, bound, &elem_ty);
+                }
+                Ty::Bool
+            }
+            syntax::InTarget::Expr(target_expr) => {
+                let target_ty = self.expr(env, *target_expr, None);
+                let mut norm_target = self.normalize(&target_ty).erased_base();
+                while let Ty::Draft(inner) = norm_target {
+                    norm_target = self.normalize(&inner).erased_base();
+                }
+                match norm_target {
+                    Ty::Map(key_ty, _) => {
+                        self.expect(env, value, &key_ty);
+                    }
+                    Ty::Adt(adt)
+                        if self.hir.std_type(adt.definition) == Some(lang_hir::StdType::Set) =>
+                    {
+                        if let Some(crate::GenericValue::Type(elem_ty)) = adt.arguments.first() {
+                            self.expect(env, value, elem_ty);
+                        } else {
+                            let _ = self.expr(env, value, None);
+                        }
+                    }
+                    Ty::TypeValue(_) => {
+                        if env.ctx.phase == Phase::Runtime {
+                            self.error(
+                                Code::E0816,
+                                span,
+                                "type-set membership 'in(<T>, <TypeSet>)' requires 'meta' or 'meta if'",
+                            );
+                        }
+                        let val_ty = self.expr(env, value, None);
+                        let val_norm = self.normalize(&val_ty).erased_base();
+                        if !matches!(val_norm, Ty::TypeValue(_) | Ty::Unknown | Ty::Never) {
+                            self.error(
+                                Code::E0301,
+                                self.ast(env.ctx.file).expr(value).span,
+                                "first argument to type-set 'in(...)' must be a static type value '<T>'",
+                            );
+                        }
+                    }
+                    Ty::Unknown | Ty::Never => {
+                        let _ = self.expr(env, value, None);
+                    }
+                    other => {
+                        let _ = self.expr(env, value, None);
+                        self.error(
+                            Code::E0301,
+                            self.ast(env.ctx.file).expr(*target_expr).span,
+                            format!(
+                                "'in(value, target)' requires a numeric range, Map, Set, or meta type set, found {}",
+                                other.display(self.hir)
+                            ),
+                        );
+                    }
+                }
+                Ty::Bool
+            }
+        }
+    }
+
+    pub(super) fn narrow_meta_in_domain(&self, env: &mut Env, expr: ExprId, truth: bool) {
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            Expr::Unary { op, value } if op.value == "!" => {
+                self.narrow_meta_in_domain(env, *value, !truth);
+            }
+            Expr::In {
+                value,
+                target: syntax::InTarget::Expr(target_expr),
+                ..
+            } => {
+                let val_span = ast.expr(*value).span;
+                let target_span = ast.expr(*target_expr).span;
+                let Some(Ty::TypeValue(Some(lhs_ty))) =
+                    self.types.get(&val_span).map(|t| self.normalize(t))
+                else {
+                    return;
+                };
+                let Ty::Param(param_id) = self.normalize(&lhs_ty) else {
+                    return;
+                };
+                let Some(Ty::TypeValue(Some(rhs_ty))) =
+                    self.types.get(&target_span).map(|t| self.normalize(t))
+                else {
+                    return;
+                };
+                let rhs_members: Vec<Ty> = match self.normalize(&rhs_ty) {
+                    Ty::Domain(ms) => ms,
+                    other => vec![other],
+                };
+                if truth {
+                    let narrowed = if let Some(existing) = env.generics.domains.get(&param_id) {
+                        existing
+                            .iter()
+                            .filter(|m| rhs_members.contains(m))
+                            .cloned()
+                            .collect()
+                    } else {
+                        rhs_members
+                    };
+                    if let [only] = narrowed.as_slice() {
+                        env.generics_mut()
+                            .values
+                            .insert(param_id, crate::GenericValue::Type(only.clone()));
+                    }
+                    if !narrowed.is_empty() {
+                        env.generics_mut().domains.insert(param_id, narrowed);
+                    }
+                } else if let Some(existing) = env.generics.domains.get(&param_id) {
+                    let narrowed: Vec<Ty> = existing
+                        .iter()
+                        .filter(|m| !rhs_members.contains(m))
+                        .cloned()
+                        .collect();
+                    if let [only] = narrowed.as_slice() {
+                        env.generics_mut()
+                            .values
+                            .insert(param_id, crate::GenericValue::Type(only.clone()));
+                    }
+                    if !narrowed.is_empty() {
+                        env.generics_mut().domains.insert(param_id, narrowed);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

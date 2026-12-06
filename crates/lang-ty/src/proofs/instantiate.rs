@@ -1,0 +1,621 @@
+use std::collections::HashMap;
+
+use lang_hir::Intrinsic;
+use lang_syntax::syntax::{Expr, ExprId, StmtKind};
+
+use crate::{
+    check::{Checker, Env},
+    dbm::{Atom, Dbm, KeyConst, PathStep, Place, ProofAtom, ProofPlace, ProofPred},
+};
+
+use super::ProofArgVal;
+
+impl Checker<'_> {
+    pub(crate) fn instantiate_proof_pred(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pred: &ProofPred<ProofAtom>,
+        arg_vals: &[ProofArgVal],
+    ) -> Option<ProofPred<Atom>> {
+        let mut cache: HashMap<ProofAtom, Atom> = HashMap::new();
+        self.instantiate_proof_pred_rec(env, dbm, pred, arg_vals, &mut cache)
+    }
+
+    pub(super) fn instantiate_proof_pred_rec(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pred: &ProofPred<ProofAtom>,
+        arg_vals: &[ProofArgVal],
+        cache: &mut HashMap<ProofAtom, Atom>,
+    ) -> Option<ProofPred<Atom>> {
+        Some(match pred {
+            ProofPred::True => ProofPred::True,
+            ProofPred::False => ProofPred::False,
+            ProofPred::DiffLe { lhs, rhs, bound } => ProofPred::diff_le(
+                match lhs {
+                    Some(a) => Some(self.resolve_cached_proof_atom(env, dbm, a, arg_vals, cache)?),
+                    None => None,
+                },
+                match rhs {
+                    Some(b) => Some(self.resolve_cached_proof_atom(env, dbm, b, arg_vals, cache)?),
+                    None => None,
+                },
+                *bound,
+            ),
+            ProofPred::DiffNe { lhs, rhs, offset } => ProofPred::diff_ne(
+                match lhs {
+                    Some(a) => Some(self.resolve_cached_proof_atom(env, dbm, a, arg_vals, cache)?),
+                    None => None,
+                },
+                match rhs {
+                    Some(b) => Some(self.resolve_cached_proof_atom(env, dbm, b, arg_vals, cache)?),
+                    None => None,
+                },
+                *offset,
+            ),
+            ProofPred::DiffEq3 {
+                target,
+                hi,
+                lo,
+                bonus,
+                negated,
+            } => ProofPred::DiffEq3 {
+                target: self.resolve_cached_proof_atom(env, dbm, target, arg_vals, cache)?,
+                hi: self.resolve_cached_proof_atom(env, dbm, hi, arg_vals, cache)?,
+                lo: self.resolve_cached_proof_atom(env, dbm, lo, arg_vals, cache)?,
+                bonus: *bonus,
+                negated: *negated,
+            },
+            ProofPred::Contains {
+                container,
+                key,
+                negated,
+            } => ProofPred::Contains {
+                container: self.resolve_proof_membership_atom(env, dbm, container, arg_vals)?,
+                key: self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?,
+                negated: *negated,
+            },
+            ProofPred::Bool { atom, negated } => {
+                let p = self.resolve_proof_bool_pred(env, dbm, atom, arg_vals)?;
+                if *negated { p.negate() } else { p }
+            }
+            ProofPred::LinLe { terms, bound } => {
+                let mut resolved = Vec::with_capacity(terms.len());
+                for (a, c) in terms {
+                    resolved.push((
+                        self.resolve_cached_proof_atom(env, dbm, a, arg_vals, cache)?,
+                        *c,
+                    ));
+                }
+                ProofPred::lin_le(resolved, *bound)
+            }
+            ProofPred::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
+                a: self.resolve_cached_proof_atom(env, dbm, a, arg_vals, cache)?,
+                b: self.resolve_cached_proof_atom(env, dbm, b, arg_vals, cache)?,
+                rhs: self.resolve_cached_proof_atom(env, dbm, rhs, arg_vals, cache)?,
+                negated: *negated,
+            },
+            ProofPred::FloatBound {
+                atom,
+                constraint,
+                rhs,
+                negated,
+            } => ProofPred::FloatBound {
+                atom: self.resolve_proof_membership_atom(env, dbm, atom, arg_vals)?,
+                constraint: *constraint,
+                rhs: match rhs {
+                    Some(r) => Some(self.resolve_proof_membership_atom(env, dbm, r, arg_vals)?),
+                    None => None,
+                },
+                negated: *negated,
+            },
+            ProofPred::And(ps) => {
+                let mut out = Vec::with_capacity(ps.len());
+                for p in ps {
+                    out.push(self.instantiate_proof_pred_rec(env, dbm, p, arg_vals, cache)?);
+                }
+                ProofPred::and(out)
+            }
+            ProofPred::Or(ps) => {
+                let mut out = Vec::with_capacity(ps.len());
+                for p in ps {
+                    out.push(self.instantiate_proof_pred_rec(env, dbm, p, arg_vals, cache)?);
+                }
+                ProofPred::or(out)
+            }
+        })
+    }
+
+    pub(super) fn resolve_cached_proof_atom(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pa: &ProofAtom,
+        arg_vals: &[ProofArgVal],
+        cache: &mut HashMap<ProofAtom, Atom>,
+    ) -> Option<Atom> {
+        if let Some(a) = cache.get(pa) {
+            return Some(a.clone());
+        }
+        let atom = match pa {
+            ProofAtom::Val(pp) => self.resolve_proof_val_atom(env, dbm, pp, arg_vals)?,
+            ProofAtom::Len(pp) => self.resolve_proof_len_atom(env, dbm, pp, arg_vals)?,
+            ProofAtom::Const(KeyConst::Int(c)) => {
+                let t = dbm.fresh_temp();
+                dbm.add_eq(t.clone(), Atom::Zero, *c);
+                t
+            }
+            ProofAtom::Const(kc) => Atom::KeyConst(kc.clone()),
+        };
+        cache.insert(pa.clone(), atom.clone());
+        Some(atom)
+    }
+
+    pub(super) fn resolve_proof_bool_pred(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pa: &ProofAtom,
+        arg_vals: &[ProofArgVal],
+    ) -> Option<ProofPred<Atom>> {
+        match pa {
+            ProofAtom::Const(KeyConst::Bool(b)) => Some(if *b {
+                ProofPred::True
+            } else {
+                ProofPred::False
+            }),
+            ProofAtom::Val(pp) => {
+                let arg = arg_vals.get(pp.param_idx)?;
+                match arg {
+                    ProofArgVal::KeyConst(KeyConst::Bool(b)) if pp.path.is_empty() => Some(if *b {
+                        ProofPred::True
+                    } else {
+                        ProofPred::False
+                    }),
+                    ProofArgVal::Atom(a) if pp.path.is_empty() => Some(ProofPred::Bool {
+                        atom: a.clone(),
+                        negated: false,
+                    }),
+                    ProofArgVal::Place(base) => {
+                        let mut p = base.clone();
+                        p.path.extend(pp.path.iter().cloned());
+                        Some(ProofPred::Bool {
+                            atom: Atom::Val(p),
+                            negated: false,
+                        })
+                    }
+                    ProofArgVal::Expr(e) => {
+                        if pp.path.is_empty() {
+                            return self.lower_expr_to_pred(env.dbm_ctx(), dbm, *e);
+                        }
+                        if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
+                            return Some(ProofPred::Bool {
+                                atom: Atom::Val(p),
+                                negated: false,
+                            });
+                        }
+                        let projected = self.project_expr_path(env, *e, &pp.path)?;
+                        self.lower_expr_to_pred(env.dbm_ctx(), dbm, projected)
+                    }
+                    ProofArgVal::TupleExprs(items) => {
+                        let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                            return None;
+                        };
+                        let item = *items.get(*idx)?;
+                        if rest.is_empty() {
+                            return self.lower_expr_to_pred(env.dbm_ctx(), dbm, item);
+                        }
+                        if let Some(p) = self.project_expr_to_place(env, item, rest) {
+                            return Some(ProofPred::Bool {
+                                atom: Atom::Val(p),
+                                negated: false,
+                            });
+                        }
+                        let projected = self.project_expr_path(env, item, rest)?;
+                        self.lower_expr_to_pred(env.dbm_ctx(), dbm, projected)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn resolve_proof_membership_atom(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pa: &ProofAtom,
+        arg_vals: &[ProofArgVal],
+    ) -> Option<Atom> {
+        match pa {
+            ProofAtom::Const(kc) => Some(Atom::KeyConst(kc.clone())),
+            ProofAtom::Len(pp) => self.resolve_proof_len_atom(env, dbm, pp, arg_vals),
+            ProofAtom::Val(pp) => {
+                let arg = arg_vals.get(pp.param_idx)?;
+                match arg {
+                    ProofArgVal::Const(c) if pp.path.is_empty() => {
+                        Some(Atom::KeyConst(KeyConst::Int(*c)))
+                    }
+                    ProofArgVal::KeyConst(kc) if pp.path.is_empty() => {
+                        Some(Atom::KeyConst(kc.clone()))
+                    }
+                    ProofArgVal::Atom(a) if pp.path.is_empty() => Some(a.clone()),
+                    ProofArgVal::Place(base) => {
+                        let mut p = base.clone();
+                        p.path.extend(pp.path.iter().cloned());
+                        Some(Atom::Val(p))
+                    }
+                    ProofArgVal::Expr(e) => {
+                        if pp.path.is_empty()
+                            && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(*e).value
+                            && let Some(p) = self.resolve_place(env, *base)
+                        {
+                            return Some(Atom::Val(p));
+                        }
+                        if pp.path.is_empty()
+                            && let Expr::Call { callee, args } =
+                                &self.ast(env.ctx.file).expr(*e).value
+                            && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
+                            && let Some(id) = self.resolve(path.span)
+                            && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
+                            && let [arg] = args.as_slice()
+                            && let Some(p) = self.resolve_place(env, arg.value)
+                        {
+                            return Some(Atom::Val(p));
+                        }
+                        if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
+                            return Some(Atom::Val(p));
+                        }
+                        let projected = self.project_expr_path(env, *e, &pp.path)?;
+                        self.key_expr_to_atom(env.dbm_ctx(), dbm, projected)
+                    }
+                    ProofArgVal::TupleExprs(items) => {
+                        let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                            return None;
+                        };
+                        let item = *items.get(*idx)?;
+                        if let Some(p) = self.project_expr_to_place(env, item, rest) {
+                            return Some(Atom::Val(p));
+                        }
+                        let projected = self.project_expr_path(env, item, rest)?;
+                        self.key_expr_to_atom(env.dbm_ctx(), dbm, projected)
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    pub(super) fn resolve_proof_val_atom(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pp: &ProofPlace,
+        arg_vals: &[ProofArgVal],
+    ) -> Option<Atom> {
+        let arg = arg_vals.get(pp.param_idx)?;
+        match arg {
+            ProofArgVal::Const(c) if pp.path.is_empty() => {
+                let t = dbm.fresh_temp();
+                dbm.add_eq(t.clone(), Atom::Zero, *c);
+                Some(t)
+            }
+            ProofArgVal::Atom(a) if pp.path.is_empty() => {
+                dbm.ensure_atom(a.clone());
+                Some(a.clone())
+            }
+            ProofArgVal::Place(base) => {
+                let mut p = base.clone();
+                p.path.extend(pp.path.iter().cloned());
+                let atom = if pp.is_entry {
+                    Atom::EntryVal(p)
+                } else {
+                    Atom::Val(p)
+                };
+                dbm.ensure_atom(atom.clone());
+                Some(atom)
+            }
+            ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Some((_, Intrinsic::Pre, val_args)) =
+                        self.erased_type_fn_call(env.ctx.file, *e)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(p) = self.resolve_place(env, *arg)
+                {
+                    dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                    return Some(Atom::EntryVal(p));
+                }
+                if pp.path.is_empty()
+                    && let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                    && let Some(p) = self.resolve_place(env, arg.value)
+                {
+                    dbm.ensure_atom(Atom::EntryVal(p.clone()));
+                    return Some(Atom::EntryVal(p));
+                }
+                if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
+                    let atom = if pp.is_entry {
+                        Atom::EntryVal(p)
+                    } else {
+                        Atom::Val(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
+                }
+                let projected = self.project_expr_path(env, *e, &pp.path)?;
+                if let Some(p) = self.resolve_place(env, projected) {
+                    let atom = if pp.is_entry {
+                        Atom::EntryVal(p)
+                    } else {
+                        Atom::Val(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
+                }
+                let t = dbm.fresh_temp();
+                self.constrain_expr(env.dbm_ctx(), dbm, &t, projected);
+                Some(t)
+            }
+            ProofArgVal::TupleExprs(items) => {
+                let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                    return None;
+                };
+                let item = *items.get(*idx)?;
+                if let Some(p) = self.project_expr_to_place(env, item, rest) {
+                    dbm.ensure_atom(Atom::Val(p.clone()));
+                    return Some(Atom::Val(p));
+                }
+                let projected = self.project_expr_path(env, item, rest)?;
+                if let Some(p) = self.resolve_place(env, projected) {
+                    dbm.ensure_atom(Atom::Val(p.clone()));
+                    return Some(Atom::Val(p));
+                }
+                let t = dbm.fresh_temp();
+                self.constrain_expr(env.dbm_ctx(), dbm, &t, projected);
+                Some(t)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn resolve_proof_len_atom(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        pp: &ProofPlace,
+        arg_vals: &[ProofArgVal],
+    ) -> Option<Atom> {
+        let arg = arg_vals.get(pp.param_idx)?;
+        match arg {
+            ProofArgVal::Atom(a) if pp.path.is_empty() => {
+                dbm.ensure_atom(a.clone());
+                Some(a.clone())
+            }
+            ProofArgVal::Place(base) => {
+                let mut p = base.clone();
+                p.path.extend(pp.path.iter().cloned());
+                let atom = if pp.is_entry {
+                    Atom::EntryLen(p)
+                } else {
+                    Atom::Len(p)
+                };
+                dbm.ensure_atom(atom.clone());
+                Some(atom)
+            }
+            ProofArgVal::Expr(e) => {
+                if pp.path.is_empty()
+                    && let Some((_, Intrinsic::Pre, val_args)) =
+                        self.erased_type_fn_call(env.ctx.file, *e)
+                    && let [arg] = val_args.as_slice()
+                    && let Some(p) = self.resolve_place(env, *arg)
+                {
+                    dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                    return Some(Atom::EntryLen(p));
+                }
+                if pp.path.is_empty()
+                    && let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
+                    && let [arg] = args.as_slice()
+                    && let Some(p) = self.resolve_place(env, arg.value)
+                {
+                    dbm.ensure_atom(Atom::EntryLen(p.clone()));
+                    return Some(Atom::EntryLen(p));
+                }
+                if pp.path.is_empty()
+                    && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(*e).value
+                    && let Some(p) = self.resolve_place(env, *base)
+                {
+                    let atom = if pp.is_entry {
+                        Atom::EntryLen(p)
+                    } else {
+                        Atom::Len(p)
+                    };
+                    dbm.ensure_atom(atom.clone());
+                    return Some(atom);
+                }
+                if pp.path.is_empty()
+                    && let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                    && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
+                    && let [arg] = args.as_slice()
+                    && let Some(p) = self.resolve_place(env, arg.value)
+                {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                let projected = self.project_expr_path(env, *e, &pp.path)?;
+                if let Some(p) = self.resolve_place(env, projected) {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                let t = dbm.fresh_temp();
+                self.constrain_len_expr(env.dbm_ctx(), dbm, &t, projected);
+                Some(t)
+            }
+            ProofArgVal::TupleExprs(items) => {
+                let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
+                    return None;
+                };
+                let item = *items.get(*idx)?;
+                if let Some(p) = self.project_expr_to_place(env, item, rest) {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                let projected = self.project_expr_path(env, item, rest)?;
+                if let Some(p) = self.resolve_place(env, projected) {
+                    dbm.ensure_atom(Atom::Len(p.clone()));
+                    return Some(Atom::Len(p));
+                }
+                let t = dbm.fresh_temp();
+                self.constrain_len_expr(env.dbm_ctx(), dbm, &t, projected);
+                Some(t)
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolves `expr` + `path` to a `Place` when `expr` is itself a `Place` (e.g. `s` + `["rows"]` -> `s.rows`)
+    /// or a record constructor with shorthand field `{ rows }`!
+    pub(super) fn project_expr_to_place(
+        &self,
+        env: &Env,
+        expr: ExprId,
+        path: &[PathStep],
+    ) -> Option<Place> {
+        if let Some(mut base) = self.resolve_place(env, expr) {
+            base.path.extend(path.iter().cloned());
+            return Some(base);
+        }
+        let (first_seg, rest_path) = path.split_first()?;
+        let ast = self.ast(env.ctx.file);
+        match &ast.expr(expr).value {
+            Expr::Record { fields, .. } => {
+                let PathStep::Field(name) = first_seg else {
+                    return None;
+                };
+                let field = fields.iter().find(|f| f.name.value == *name)?;
+                if let Some(val) = field.value {
+                    self.project_expr_to_place(env, val, rest_path)
+                } else {
+                    let id = self.resolve(field.name.span)?;
+                    let mut p = Place::local(id);
+                    p.path.extend(rest_path.iter().cloned());
+                    Some(p)
+                }
+            }
+            Expr::Wrap { args, .. } => {
+                let [only] = args.as_slice() else {
+                    return None;
+                };
+                let rest = if *first_seg == PathStep::Inner {
+                    rest_path
+                } else {
+                    path
+                };
+                self.project_expr_to_place(env, only.value, rest)
+            }
+            Expr::Tuple(items) => {
+                let PathStep::Tuple(idx) = first_seg else {
+                    return None;
+                };
+                self.project_expr_to_place(env, *items.get(*idx)?, rest_path)
+            }
+            Expr::Block { statements, .. } => {
+                if let Some(&last) = statements.last()
+                    && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
+                {
+                    self.project_expr_to_place(env, tail, path)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Structural projection through `Record`, `Tuple`, `Wrap::(...)`, `Block` tail, and shorthand fields!
+    /// Enables `Shelf.{ rows: [r] }` or `let mut rows = []; Array::push(mut rows, r); Shelf.{ rows }`
+    /// to directly satisfy `type HasRows = \s: Shelf -> if len(s.rows) > 0 { <()> } else { <never> }`.
+    pub(super) fn project_expr_path(
+        &self,
+        env: &Env,
+        mut expr: ExprId,
+        path: &[PathStep],
+    ) -> Option<ExprId> {
+        let ast = self.ast(env.ctx.file);
+        for seg in path {
+            loop {
+                match &ast.expr(expr).value {
+                    Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
+                        expr = *value;
+                    }
+                    Expr::Block { statements, .. } => {
+                        if let Some(&last) = statements.last()
+                            && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
+                        {
+                            expr = tail;
+                        } else {
+                            return None;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if *seg == PathStep::Inner {
+                match &ast.expr(expr).value {
+                    Expr::Wrap { args, .. } => {
+                        let [only] = args.as_slice() else {
+                            return None;
+                        };
+                        expr = only.value;
+                        continue;
+                    }
+                    _ => return None,
+                }
+            }
+            match &ast.expr(expr).value {
+                Expr::Wrap { args, .. } => {
+                    let [only] = args.as_slice() else {
+                        return None;
+                    };
+                    // Transparently step inside single-arg nominal wrap for field projection.
+                    if let Some(inner) =
+                        self.project_expr_path(env, only.value, std::slice::from_ref(seg))
+                    {
+                        expr = inner;
+                        continue;
+                    }
+                    return None;
+                }
+                Expr::Record { fields, .. } => {
+                    let PathStep::Field(name) = seg else {
+                        return None;
+                    };
+                    let field = fields.iter().find(|f| f.name.value == *name)?;
+                    expr = field.value?;
+                }
+                Expr::Tuple(items) => {
+                    let PathStep::Tuple(idx) = seg else {
+                        return None;
+                    };
+                    expr = *items.get(*idx)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(expr)
+    }
+}

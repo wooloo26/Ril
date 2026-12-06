@@ -1,9 +1,19 @@
 mod calls;
 mod export;
+mod export_refinements;
+mod expr_pred;
+mod guards;
+mod handlers;
+mod instantiate;
 mod lower;
+mod lower_body;
+mod lower_expr;
+mod obligations;
 mod refinements;
+mod refinements_subst;
+mod refinements_verify;
 
-pub(crate) use calls::ProofReport;
+pub(crate) use obligations::ProofReport;
 
 use lang_hir::DefinitionId;
 use lang_source::span::{FileId, Span};

@@ -1,0 +1,269 @@
+use std::collections::HashMap;
+
+use lang_hir::DefinitionId;
+use num_traits::ToPrimitive;
+
+use crate::{
+    Ty, Value,
+    check::Checker,
+    dbm::{KeyConst, ProofAtom, ProofPlace, ProofPred},
+};
+
+use super::{ExportProof, LinExpr, TfLocal};
+
+impl Checker<'_> {
+    pub(super) fn export_bound_to_lin(
+        bound: &crate::BoundExpr,
+        locals: &HashMap<DefinitionId, TfLocal>,
+    ) -> Option<LinExpr<ProofAtom>> {
+        match bound {
+            crate::BoundExpr::Const(c) => Some(LinExpr::Const(*c)),
+            crate::BoundExpr::Place(p, off) => {
+                let TfLocal::Place(pp) = locals.get(&p.root)? else {
+                    return None;
+                };
+                let mut full = pp.clone();
+                full.path.extend(p.path.iter().cloned());
+                Some(LinExpr::Pos {
+                    atom: ProofAtom::Val(full),
+                    offset: *off,
+                })
+            }
+            crate::BoundExpr::Len(p, off) => {
+                let TfLocal::Place(pp) = locals.get(&p.root)? else {
+                    return None;
+                };
+                let mut full = pp.clone();
+                full.path.extend(p.path.iter().cloned());
+                Some(LinExpr::Pos {
+                    atom: ProofAtom::Len(full),
+                    offset: *off,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn export_ty_refinements(
+        &self,
+        ty: &Ty,
+        subject: &ProofPlace,
+        locals: &HashMap<DefinitionId, TfLocal>,
+        is_payload: bool,
+        out: &mut Vec<ExportProof>,
+    ) {
+        match self.normalize(ty) {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(c) = n.to_i128() {
+                    out.push(ExportProof {
+                        pred: Some(ProofPred::diff_eq(
+                            Some(ProofAtom::Val(subject.clone())),
+                            None,
+                            c,
+                        )),
+                        fallback: String::new(),
+                        is_payload,
+                    });
+                }
+            }
+            Ty::Literal(v) => {
+                out.push(ExportProof {
+                    pred: None,
+                    fallback: format!("lit:{}", crate::render_shape(&v)),
+                    is_payload,
+                });
+            }
+            Ty::Refined(base, refs) => {
+                self.export_ty_refinements(&base, subject, locals, is_payload, out);
+                let subj_val = LinExpr::Pos {
+                    atom: ProofAtom::Val(subject.clone()),
+                    offset: 0,
+                };
+                let subj_len = LinExpr::Pos {
+                    atom: ProofAtom::Len(subject.clone()),
+                    offset: 0,
+                };
+                for r in &refs {
+                    match r {
+                        crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) = Self::export_bound_to_lin(lo_b, locals)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj_val.clone())
+                            {
+                                parts.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) = Self::export_bound_to_lin(hi_b, locals)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj_val.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                parts.push(p);
+                            }
+                            if !parts.is_empty() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::and(parts)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        crate::TypeRefinement::FloatRange { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            let fb_to_proof = |fb: &crate::FloatBound| -> Option<ProofAtom> {
+                                match fb {
+                                    crate::FloatBound::Const(bits) => {
+                                        Some(ProofAtom::Const(KeyConst::F64(*bits)))
+                                    }
+                                    crate::FloatBound::Place(p) => {
+                                        let (TfLocal::Place(pp) | TfLocal::FloatPlace(pp)) =
+                                            locals.get(&p.root)?
+                                        else {
+                                            return None;
+                                        };
+                                        let mut merged = pp.clone();
+                                        merged.path.extend(p.path.iter().cloned());
+                                        Some(ProofAtom::Val(merged))
+                                    }
+                                    crate::FloatBound::Expr(file, expr) => self
+                                        .eval_const_f64_bound(*file, *expr)
+                                        .map(|v| ProofAtom::Const(KeyConst::F64(v.to_bits()))),
+                                }
+                            };
+                            if let Some(lo_b) = lo
+                                && let Some(rhs) = fb_to_proof(lo_b)
+                            {
+                                parts.push(ProofPred::FloatBound {
+                                    atom: ProofAtom::Val(subject.clone()),
+                                    constraint: crate::dbm::FloatConstraint::Ge,
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(rhs) = fb_to_proof(hi_b)
+                            {
+                                parts.push(ProofPred::FloatBound {
+                                    atom: ProofAtom::Val(subject.clone()),
+                                    constraint: if *inclusive {
+                                        crate::dbm::FloatConstraint::Le
+                                    } else {
+                                        crate::dbm::FloatConstraint::Lt
+                                    },
+                                    rhs: Some(rhs),
+                                    negated: false,
+                                });
+                            }
+                            if !parts.is_empty() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::and(parts)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        crate::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
+                            let mut parts = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lo_lin) = Self::export_bound_to_lin(lo_b, locals)
+                                && let Some(p) = LinExpr::compare("<=", lo_lin, subj_len.clone())
+                            {
+                                parts.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(hi_lin) = Self::export_bound_to_lin(hi_b, locals)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj_len.clone(),
+                                    hi_lin,
+                                )
+                            {
+                                parts.push(p);
+                            }
+                            if !parts.is_empty() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::and(parts)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        crate::TypeRefinement::SingletonExpr(b) => {
+                            if let Some(rhs) = Self::export_bound_to_lin(b, locals)
+                                && let Some(p) = LinExpr::compare("==", subj_val.clone(), rhs)
+                            {
+                                out.push(ExportProof {
+                                    pred: Some(p),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        crate::TypeRefinement::ValueUnion(members) => {
+                            let mut disj = Vec::new();
+                            for m in members {
+                                match m {
+                                    crate::ValueUnionMember::Literal(Value::Int(n)) => {
+                                        if let Some(c) = n.to_i128()
+                                            && let Some(p) = LinExpr::compare(
+                                                "==",
+                                                subj_val.clone(),
+                                                LinExpr::Const(c),
+                                            )
+                                        {
+                                            disj.push(p);
+                                        }
+                                    }
+                                    crate::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let mut parts = Vec::new();
+                                        if let Some(lo_b) = lo
+                                            && let Some(lo_lin) =
+                                                Self::export_bound_to_lin(lo_b, locals)
+                                            && let Some(p) =
+                                                LinExpr::compare("<=", lo_lin, subj_val.clone())
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if let Some(hi_b) = hi
+                                            && let Some(hi_lin) =
+                                                Self::export_bound_to_lin(hi_b, locals)
+                                            && let Some(p) = LinExpr::compare(
+                                                if *inclusive { "<=" } else { "<" },
+                                                subj_val.clone(),
+                                                hi_lin,
+                                            )
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if !parts.is_empty() {
+                                            disj.push(ProofPred::and(parts));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !disj.is_empty() && disj.len() == members.len() {
+                                out.push(ExportProof {
+                                    pred: Some(ProofPred::or(disj)),
+                                    fallback: String::new(),
+                                    is_payload,
+                                });
+                            } else {
+                                out.push(ExportProof {
+                                    pred: None,
+                                    fallback: format!("union:{}", ty.display(self.hir)),
+                                    is_payload,
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
