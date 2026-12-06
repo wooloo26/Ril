@@ -204,12 +204,17 @@ impl Analyzer<'_> {
                 let specialized =
                     self.instantiate_return(formals, via_formals, entry, member, output_path);
                 output_path.pop();
-                let slot = output.members.entry(coordinate.clone()).or_default();
-                *slot = if sampled == 0 {
-                    specialized
-                } else {
-                    std::mem::take(slot).joined(specialized)
-                };
+                match output.members.entry(coordinate.clone()) {
+                    std::collections::btree_map::Entry::Occupied(mut entry) if sampled != 0 => {
+                        let prev = std::mem::take(entry.get_mut());
+                        *entry.get_mut() = prev.joined(specialized);
+                    }
+                    entry => {
+                        entry
+                            .and_modify(|slot| *slot = specialized.clone())
+                            .or_insert(specialized);
+                    }
+                }
             }
         }
         output.array_len = template.array_len;

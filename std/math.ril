@@ -95,11 +95,11 @@ pub fn max(a: f64, b: f64) -> f64 {
     }
 }
 
--- Restricts `value` to the inclusive range `[low, high]`.
-pub fn clamp(value: f64, low: f64, high: f64) -> f64 {
+-- Restricts `x` to the inclusive range `[lo, hi]`.
+pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
     match {
-        value < low -> low
-        value > high -> high
-        _ -> value
+        x < lo -> lo
+        x > hi -> hi
+        _ -> x
     }
 }

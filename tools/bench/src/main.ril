@@ -76,20 +76,24 @@ fn format_delta(cur: f64, base: f64) -> str {
     " ({sign}{fmt_fixed_safe(pct, 1)}%)"
 }
 
-fn run_one(
+type BenchCfg = .{
     ril_bin: str,
     build_flags: []str,
-    bench_file: str,
     tmp_root: str,
     runs: int,
+}
+
+fn run_one(
+    cfg: BenchCfg,
+    bench_file: str,
 ) @Time::Clock @Process::Ops -> new !<BenchResult, str> {
     let name = Path::file_stem(bench_file) ?? bench_file
-    let exe = Path::join(tmp_root, "{name}.bin")
+    let exe = Path::join(cfg.tmp_root, "{name}.bin")
 
     let frozen_args: []str = {
         let mut args: []str = ["build"]
-        recur 0..len(build_flags) as i {
-            let flag = build_flags[i]
+        recur 0..len(cfg.build_flags) as i {
+            let flag = cfg.build_flags[i]
             if flag != "" {
                 Array::push(mut args, flag)
             }
@@ -102,19 +106,19 @@ fn run_one(
     }
 
     let t0 = Time::now_ns()
-    let build_out = Process::exec(ril_bin, frozen_args)?
+    let build_out = Process::run_args(cfg.ril_bin, frozen_args)?
     let t1 = Time::now_ns()
-    if !Process::ok(ref build_out) {
+    if !Process::is_ok(ref build_out) {
         let err_text = Process::stderr_text(ref build_out)
         return Err("failed to compile {bench_file}: {err_text}")
     }
 
-    let iter_count = if runs < 1 { 1 } else { runs }
+    let iter_count = if cfg.runs < 1 { 1 } else { cfg.runs }
     let total_run_ns = recur 0..iter_count as r, 0 as total {
         let rt0 = Time::now_ns()
-        let run_out = Process::exec(exe, [])?
+        let run_out = Process::run_args(exe, [])?
         let rt1 = Time::now_ns()
-        if !Process::ok(ref run_out) {
+        if !Process::is_ok(ref run_out) {
             let err_text = Process::stderr_text(ref run_out)
             return Err("benchmark {name} failed (exit {run_out.status}): {err_text}")
         }
@@ -228,14 +232,15 @@ fn main() @io -> () {
         }
     }
     defer Fs::cleanup_temp_dir(td)
-    let tmp_root = Fs::temp_path(ref td)
+    let tmp_root = Fs::temp_dir_path(ref td)
 
     Io::println("=== Benchmark Suite ({compiler_bin}) ===")
+    let cfg = BenchCfg.{ ril_bin: compiler_bin, build_flags, tmp_root, runs }
     let results: []BenchResult = {
         let mut out: []BenchResult = []
         recur 0..len(bench_files) as i {
             let bf = bench_files[i]
-            match run_one(compiler_bin, build_flags, bf, tmp_root, runs) {
+            match run_one(cfg, bf) {
                 Ok(res) -> {
                     let c_txt = Fmt::pad_left(fmt_fixed_safe(res.compile_ms, 2), 8)
                     let r_txt = Fmt::pad_left(fmt_fixed_safe(res.run_ms, 2), 8)

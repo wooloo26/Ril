@@ -40,9 +40,9 @@ pub fn sleep_ms(ms |> Nat) @Sleep -> () {
     Sleep::sleep_ms(ms)
 }
 
--- Blocks the current thread for at least `secs` seconds (`@Time::Sleep`).
-pub fn sleep_secs(secs |> Nat) @Sleep -> () {
-    let ms = secs * 1000
+-- Blocks the current thread for at least `s` seconds (`@Time::Sleep`).
+pub fn sleep_s(s |> Nat) @Sleep -> () {
+    let ms = s * 1000
     Sleep::sleep_ms(ms)
 }
 
@@ -75,14 +75,14 @@ pub fn elapsed_ns(since_ns |> Nat) @Clock -> |> Nat {
 --     assert(value == 42 && dt >= 0)
 -- }
 -- ```
-pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, int) {
+pub fn measure_ms<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {
     let start = Clock::now_ms()
     let out = action()
     (out, elapsed_ms(start))
 }
 
 -- Executes `action` and returns `(result, elapsed_ns)` (`@Time::Clock`).
-pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, int) {
+pub fn measure_ns<T>(via action: fn() @& -> T) @Clock -> new (T, Nat) {
     let start = Clock::now_ns()
     let out = action()
     (out, elapsed_ns(start))
@@ -124,4 +124,16 @@ pub fn with_fake_clock<
 pub fn with_fake_sleep<T, @E>(via action: fn() @Sleep @E & -> infer T) @E -> infer T {
     with Sleep::sleep_ms = \_ -> ()
     action()
+}
+
+-- Executes `action` with both deterministic fake clock and instant no-op sleep (`@Time::Ops`, no `@io`).
+pub fn with_fake<
+    T,
+    @E,
+>(
+    start_ns |> Nat,
+    step_ns |> Nat,
+    via action: fn() @Ops @E & -> infer T,
+) @E -> infer T {
+    with_fake_clock(start_ns, step_ns, \-> with_fake_sleep(action))
 }

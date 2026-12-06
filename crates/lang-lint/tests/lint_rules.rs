@@ -311,8 +311,8 @@ fn duplicate_import_module_distinguishes_module_and_member_imports() -> Result<(
 #[test]
 fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Result<(), String> {
     let src = concat!(
-        "pub meta fn bad_variant<T |> Meta::SumTarget>(meta variant: str |> Meta::VariantOf<T>) -> str {\n",
-        "    variant\n",
+        "pub meta fn bad_variant<T |> Meta::SumTarget>(meta tag: str |> Meta::SumTagOf<T>) -> str {\n",
+        "    tag\n",
         "}\n",
         "pub meta fn ok_key<T |> Meta::NominalRecordTarget>(meta key: str |> Meta::KeyOf<T>) -> str {\n",
         "    key\n",
@@ -327,7 +327,7 @@ fn meta_param_redundant_proof_base_type_flags_variant_of_but_not_key_of() -> Res
     assert_eq!(
         hits.len(),
         1,
-        "only `meta variant: str |> Meta::VariantOf<T>` should flag: {hits:?}"
+        "only `meta tag: str |> Meta::SumTagOf<T>` should flag: {hits:?}"
     );
     Ok(())
 }
@@ -1274,7 +1274,7 @@ fn effects_opt_in_lints_cover_ambient_io_mixed_computation_too_many_effects_and_
         "    let _ = Env::args()\n",
         "    let _ = Fs::exists(\".\")\n",
         "    let _ = Time::now_ms()\n",
-        "    let _ = Process::exec(\"true\", [])\n",
+        "    let _ = Process::run_args(\"true\", [])\n",
         "    Io::println(\"done\")\n",
         "}\n",
         "\n",
@@ -1665,8 +1665,8 @@ fn string_concat_in_loop_detects_recur_accumulator_and_recommends_builder() -> R
         hits[0]
             .help
             .iter()
-            .any(|h| h.contains("String::builder()") && h.contains("String::push_str")),
-        "help should mention String::builder()/String::push_str, got: {:?}",
+            .any(|h| h.contains("String::builder()") && h.contains("String::push")),
+        "help should mention String::builder()/String::push, got: {:?}",
         hits[0].help
     );
     Ok(())
@@ -1866,5 +1866,178 @@ fn anti_pattern_static_type_and_refinement_lints() -> Result<(), String> {
     );
     let fixed = apply_safe_fixes(src, &report);
     assert!(fixed.contains("pub type Port(1..=65535)"), "got:\n{fixed}");
+    Ok(())
+}
+
+#[test]
+fn redundant_where_param_flags_immutable_and_live_but_exempts_inner_recur_and_hof()
+-> Result<(), String> {
+    let src = concat!(
+        "pub fn demo(limit: int, items: []int) -> new []int {\n",
+        "    let mut out: []int = []\n",
+        "    recur 0..len(items) as i {\n",
+        "        let elem = items[i]\n",
+        "        push_if_ok(limit, elem, mut out)\n",
+        "        recur(i + 1)\n",
+        "    }\n",
+        "    let _ = Array::map(items, escaping_helper)\n",
+        "    out\n",
+        "where\n",
+        "    fn push_if_ok(limit: int, val: int, mut out: []int) -> () {\n",
+        "        if val < limit {\n",
+        "            Array::push(mut out, val)\n",
+        "        }\n",
+        "    }\n",
+        "    fn escaping_helper(x: int) -> int {\n",
+        "        x + limit\n",
+        "    }\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "redundant_where_param")
+        .collect();
+    // `limit` (immutable outer) and `mut out` (live outer) must both flag;
+    // `val` (receives inner `recur` local `elem`) and `escaping_helper` must NOT flag.
+    assert_eq!(
+        hits.len(),
+        2,
+        "expected 2 redundant_where_param hits: {hits:?}"
+    );
+    assert!(
+        hits.iter()
+            .any(|d| d.message.contains("`limit`") && !d.fixes.is_empty()),
+        "immutable same-name outer param should offer Assist fix: {hits:?}"
+    );
+    assert!(
+        hits.iter()
+            .any(|d| d.message.contains("`out`")
+                && d.help.iter().any(|h| h.contains("&up(mut out)"))),
+        "live outer param should suggest &up(mut out): {hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn pedantic_oo_lints_cover_bundle_up_trampoline_and_shared_cluster() -> Result<(), String> {
+    let src = concat!(
+        "pub fn big_where() -> int {\n",
+        "    let mut a: []int = []\n",
+        "    let mut b: []int = []\n",
+        "    let mut c: []int = []\n",
+        "    let mut d: []int = []\n",
+        "    step()\n",
+        "    len(ref a) + len(ref b) + len(ref c) + len(ref d)\n",
+        "where\n",
+        "    fn step() &up(mut a, mut b, mut c, mut d) -> () {\n",
+        "        Array::push(mut a, 1)\n",
+        "        Array::push(mut b, 2)\n",
+        "        Array::push(mut c, 3)\n",
+        "        Array::push(mut d, 4)\n",
+        "    }\n",
+        "}\n",
+        "\n",
+        "fn leaf(mut xs: []int, mut ys: []str, tag: int) -> () {\n",
+        "    Array::push(mut xs, tag)\n",
+        "    Array::push(mut ys, \"ok\")\n",
+        "}\n",
+        "\n",
+        "fn middle(mut xs: []int, mut ys: []str, tag: int) -> () {\n",
+        "    leaf(mut xs, mut ys, tag)\n",
+        "}\n",
+        "\n",
+        "pub fn entry() -> int {\n",
+        "    let mut xs: []int = []\n",
+        "    let mut ys: []str = []\n",
+        "    middle(mut xs, mut ys, 1)\n",
+        "    len(ref xs) + len(ref ys)\n",
+        "}\n",
+        "\n",
+        "pub fn op_one(mut xs: []int, mut ys: []str) -> () {\n",
+        "    Array::push(mut xs, 1)\n",
+        "    Array::push(mut ys, \"a\")\n",
+        "}\n",
+        "\n",
+        "pub fn op_two(mut xs: []int, mut ys: []str) -> () {\n",
+        "    Array::push(mut xs, 2)\n",
+        "    Array::push(mut ys, \"b\")\n",
+        "}\n",
+        "\n",
+        "pub fn op_three(mut xs: []int, mut ys: []str) -> () {\n",
+        "    Array::push(mut xs, 3)\n",
+        "    Array::push(mut ys, \"c\")\n",
+        "}\n",
+    );
+    // All 3 are pedantic -> silent under default config.
+    let default_report = run(src, &LintConfig::default())?;
+    for rule in [
+        "bundle_up_captures",
+        "parameter_trampoline",
+        "shared_param_cluster",
+    ] {
+        assert!(
+            !default_report.diagnostics.iter().any(|d| d.rule == rule),
+            "pedantic rule `{rule}` should not fire under default config"
+        );
+    }
+
+    let mut pedantic_cfg = LintConfig::default();
+    pedantic_cfg
+        .cli_overrides
+        .push(LintConfig::parse_cli_override(LintLevel::Warn, "pedantic")?);
+    let pedantic_report = run(src, &pedantic_cfg)?;
+    for rule in [
+        "bundle_up_captures",
+        "parameter_trampoline",
+        "shared_param_cluster",
+    ] {
+        assert!(
+            pedantic_report.diagnostics.iter().any(|d| d.rule == rule),
+            "expected pedantic rule `{rule}` to fire, got: {:?}",
+            pedantic_report.diagnostics
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn too_many_arguments_exempts_record_constructors_and_tailors_live_state_help() -> Result<(), String>
+{
+    let src = concat!(
+        "pub type BigRec = .{ a: int, b: int, c: int, d: int, e: int, f: int }\n",
+        "pub fn make_rec(a: int, b: int, c: int, d: int, e: int, f: int) -> new BigRec {\n",
+        "    BigRec.{ a, b, c, d, e, f }\n",
+        "}\n",
+        "pub fn mutate_many(\n",
+        "    mut a: []int,\n",
+        "    mut b: []int,\n",
+        "    c: int,\n",
+        "    d: int,\n",
+        "    e: int,\n",
+        "    f: int,\n",
+        ") -> int {\n",
+        "    Array::push(mut a, c + d)\n",
+        "    Array::push(mut b, e + f)\n",
+        "    len(ref a) + len(ref b)\n",
+        "}\n",
+    );
+    let report = run(src, &LintConfig::default())?;
+    let hits: Vec<_> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.rule == "too_many_arguments")
+        .collect();
+    assert_eq!(
+        hits.len(),
+        1,
+        "record constructor should be exempt: {hits:?}"
+    );
+    assert!(
+        hits[0].message.contains("`mutate_many`")
+            && hits[0].help.iter().any(|h| h.contains("SharedObject")),
+        "expected tailored SharedObject state record help, got: {hits:?}"
+    );
     Ok(())
 }

@@ -56,36 +56,39 @@ impl Analyzer<'_> {
             .collect();
         ctx.declared_contained = self.declared_sources(&fun.signature);
         ctx.return_guards = fun.signature.guards.clone();
-        let capture_modes: BTreeMap<_, _> = fun
+        let mut capture_modes = BTreeMap::new();
+        let mut capture_decls = BTreeMap::new();
+        for (storage, path) in fun
             .signature
             .obligations
             .state
             .iter()
             .filter(|clause| clause.kind == StateKind::Environment)
             .flat_map(|clause| &clause.bindings)
-            .filter_map(|(storage, path)| {
-                if let Some(def_id) = self.definition(path.span)
-                    && let Some(ty) = self.program.bindings.get(&def_id)
-                {
-                    if self.program.is_must_consume(ty) {
-                        self.error(
-                            Code::E0625,
-                            path.span,
-                            "named local function cannot capture a must-consume value",
-                        );
-                    }
-                    if ty.contains_any_open_effect_callable() {
-                        self.error(
-                            Code::E0547,
-                            path.span,
-                            "named local function cannot capture an open-effect callable via '&up(...)'; pass it as a parameter, use a closure, or declare '<@E>'",
-                        );
-                    }
+        {
+            if let Some(def_id) = self.definition(path.span)
+                && let Some(ty) = self.program.bindings.get(&def_id)
+            {
+                if self.program.is_must_consume(ty) {
+                    self.error(
+                        Code::E0625,
+                        path.span,
+                        "named local function cannot capture a must-consume value",
+                    );
                 }
-                self.declaration(path.span)
-                    .map(|binding| (binding, storage.mode))
-            })
-            .collect();
+                if ty.contains_any_open_effect_callable() {
+                    self.error(
+                        Code::E0547,
+                        path.span,
+                        "named local function cannot capture an open-effect callable via '&up(...)'; pass it as a parameter, use a closure, or declare '<@E>'",
+                    );
+                }
+            }
+            if let Some(binding) = self.declaration(path.span) {
+                capture_modes.insert(binding, storage.mode);
+                capture_decls.insert(binding, (storage.variable, storage.mode));
+            }
+        }
         let captures: BTreeSet<_> = capture_modes.keys().copied().collect();
         ctx.capture_modes = Some(capture_modes);
         let mut ledger = outer.clone();
@@ -384,6 +387,7 @@ impl Analyzer<'_> {
             storage_flow,
             normal_exit: !exits.is_empty(),
             capture_names: captures,
+            capture_decls,
             outer_slots,
             is_meta: fun.is_meta,
             has_holes,
@@ -628,11 +632,49 @@ impl Analyzer<'_> {
                 "unhandled direct open-effect callback invocation",
             );
         }
-        if up.difference(&fun.capture_names).next().is_some() {
-            self.error(Code::E0510, name, "missing &up dependency");
+        let missing_up: Vec<Span> = up.difference(&fun.capture_names).copied().collect();
+        if !missing_up.is_empty() {
+            let (up_replaced, up_written, up_shared) = self.collect_up_usage(fun.owner, facts);
+            let mut entries: Vec<String> = missing_up
+                .into_iter()
+                .filter_map(|span| {
+                    let binding_name = self.binding_name_for_span(span)?;
+                    let (variable, mode) =
+                        Self::infer_up_mode(fun, span, &up_replaced, &up_written, &up_shared);
+                    Some(Self::format_up_entry(&binding_name, variable, mode))
+                })
+                .collect();
+            entries.sort();
+            entries.dedup();
+            let message = if entries.is_empty() {
+                "missing &up dependency".to_owned()
+            } else {
+                format!("missing &up({})", entries.join(", "))
+            };
+            self.error(Code::E0510, name, &message);
         }
-        if fun.capture_names.difference(&up).next().is_some() {
-            self.error(Code::E0529, name, "unused &up dependency");
+        let unused_up: Vec<Span> = fun.capture_names.difference(&up).copied().collect();
+        if !unused_up.is_empty() {
+            let mut entries: Vec<String> = unused_up
+                .into_iter()
+                .filter_map(|span| {
+                    let binding_name = self.binding_name_for_span(span)?;
+                    let (variable, mode) = fun
+                        .capture_decls
+                        .get(&span)
+                        .copied()
+                        .unwrap_or((false, Mode::Plain));
+                    Some(Self::format_up_entry(&binding_name, variable, mode))
+                })
+                .collect();
+            entries.sort();
+            entries.dedup();
+            let message = if entries.is_empty() {
+                "unused &up dependency".to_owned()
+            } else {
+                format!("unused &up({})", entries.join(", "))
+            };
+            self.error(Code::E0529, name, &message);
         }
         if let Some(syntax) = self.function_syntax(fun.id)
             && let Some(body) = syntax.body
@@ -645,6 +687,85 @@ impl Analyzer<'_> {
             summary.forbids_linear_suspend = suspend_set;
         }
         summary
+    }
+
+    fn binding_name_for_span(&self, span: Span) -> Option<String> {
+        let name = self
+            .definition(span)
+            .map(|id| self.program.hir.definition(id).name.value.clone())?;
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn collect_up_usage(
+        &self,
+        owner: Span,
+        facts: &BTreeSet<Fact>,
+    ) -> (BTreeSet<Span>, BTreeSet<Span>, BTreeSet<Span>) {
+        let mut up_replaced = BTreeSet::new();
+        let mut up_written = BTreeSet::new();
+        let mut up_shared = BTreeSet::new();
+        for fact in facts.iter().filter(|f| f.owner == owner) {
+            match &fact.obligation {
+                Obligation::Replace(span) => {
+                    up_replaced.insert(*span);
+                }
+                Obligation::Write(span) | Obligation::WriteExisting(span) => {
+                    up_written.insert(*span);
+                }
+                Obligation::Share(span)
+                | Obligation::StoreShare(span)
+                | Obligation::NeedsSharing(span) => {
+                    up_shared.insert(*span);
+                }
+                _ => {}
+            }
+        }
+        (up_replaced, up_written, up_shared)
+    }
+
+    fn infer_up_mode(
+        fun: &DefinitionCheck,
+        span: Span,
+        up_replaced: &BTreeSet<Span>,
+        up_written: &BTreeSet<Span>,
+        up_shared: &BTreeSet<Span>,
+    ) -> (bool, Mode) {
+        let outer_info = fun
+            .outer_slots
+            .get(&span)
+            .copied()
+            .unwrap_or(OuterSlotInfo {
+                mode: Mode::Plain,
+                live: true,
+            });
+        let variable = up_replaced.contains(&span);
+        let mode = if up_shared.contains(&span) {
+            Mode::Shared
+        } else if up_written.contains(&span) {
+            if outer_info.mode == Mode::Shared {
+                Mode::Shared
+            } else {
+                Mode::Mut
+            }
+        } else if variable {
+            outer_info.mode
+        } else if outer_info.mode != Mode::Plain {
+            Mode::Ref
+        } else {
+            Mode::Plain
+        };
+        (variable, mode)
+    }
+
+    fn format_up_entry(name: &str, variable: bool, mode: Mode) -> String {
+        let var_prefix = if variable { "var " } else { "" };
+        let mode_prefix = match mode {
+            Mode::Mut => "mut ",
+            Mode::Shared => "^mut ",
+            Mode::Ref => "ref ",
+            _ => "",
+        };
+        format!("{var_prefix}{mode_prefix}{name}")
     }
 
     pub(super) fn storage_contracts(&self, fun: &DefinitionCheck) -> Vec<StorageUpdate> {
@@ -1833,27 +1954,11 @@ impl Analyzer<'_> {
         let needs_shared_mut = exercised(&summary.retained);
         let needs_capture = summary.captures;
 
+        let (up_replaced, up_written, up_shared) = self.collect_up_usage(fun.owner, base_facts);
         let mut up_spans = BTreeSet::new();
-        let mut up_replaced = BTreeSet::new();
-        let mut up_written = BTreeSet::new();
-        let mut up_shared = BTreeSet::new();
         for fact in base_facts.iter().filter(|f| f.owner == fun.owner) {
-            match &fact.obligation {
-                Obligation::ReadUp(span) => {
-                    up_spans.insert(*span);
-                }
-                Obligation::Replace(span) => {
-                    up_replaced.insert(*span);
-                }
-                Obligation::Write(span) | Obligation::WriteExisting(span) => {
-                    up_written.insert(*span);
-                }
-                Obligation::Share(span)
-                | Obligation::StoreShare(span)
-                | Obligation::NeedsSharing(span) => {
-                    up_shared.insert(*span);
-                }
-                _ => {}
+            if let Obligation::ReadUp(span) = &fact.obligation {
+                up_spans.insert(*span);
             }
         }
 
@@ -1862,37 +1967,11 @@ impl Analyzer<'_> {
             if fun.outer_slots.get(&span).is_some_and(|info| !info.live) {
                 continue;
             }
-            let name = self
-                .definition(span)
-                .map(|id| self.program.hir.definition(id).name.value.clone())
-                .unwrap_or_default();
-            if name.is_empty() {
+            let Some(name) = self.binding_name_for_span(span) else {
                 continue;
-            }
-            let outer_info = fun
-                .outer_slots
-                .get(&span)
-                .copied()
-                .unwrap_or(OuterSlotInfo {
-                    mode: Mode::Plain,
-                    live: true,
-                });
-            let variable = up_replaced.contains(&span);
-            let mode = if up_shared.contains(&span) {
-                Mode::Shared
-            } else if up_written.contains(&span) {
-                if outer_info.mode == Mode::Shared {
-                    Mode::Shared
-                } else {
-                    Mode::Mut
-                }
-            } else if variable {
-                outer_info.mode
-            } else if outer_info.mode != Mode::Plain {
-                Mode::Ref
-            } else {
-                Mode::Plain
             };
+            let (variable, mode) =
+                Self::infer_up_mode(fun, span, &up_replaced, &up_written, &up_shared);
             up_captures.push(crate::access::InferredUpCapture {
                 binding_span: span,
                 name,

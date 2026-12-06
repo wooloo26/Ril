@@ -79,14 +79,14 @@ pub fn with_capture_stdin<
     let mut out_buf = String::builder()
     let mut err_buf = String::builder()
     let res = with {
-        Ops::print = \text -> String::push_str(mut out_buf, text)
-        Ops::eprint = \text -> String::push_str(mut err_buf, text)
+        Ops::print = \text -> String::push(mut out_buf, text)
+        Ops::eprint = \text -> String::push(mut err_buf, text)
         Ops::read_stdin_bytes = \-> Ok(stdin_data)
         action()
     }
     let captured = Captured.{
-        stdout: String::finish_builder(ref out_buf),
-        stderr: String::finish_builder(ref err_buf),
+        stdout: String::finish(ref out_buf),
+        stderr: String::finish(ref err_buf),
     }
     (res, captured)
 }

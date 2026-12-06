@@ -1,0 +1,199 @@
+-- Standalone native Ril specification, codes.rs parity, E0xxx traceability, and stdlib doc auditor.
+
+use std/array
+use std/cli
+use std/env
+use std/fs
+use std/io
+use std/json
+use std/os
+use std/path
+use std/process
+use std/string
+use std/time
+use pkg/coverage
+use pkg/spec
+
+fn skip_hidden(name: str) -> bool {
+    String::starts_with(name, ".") || name == "target" || name == "node_modules"
+}
+
+fn collect_ext(dir: str, ext: str) @Fs::Read -> new []str {
+    if !Fs::is_dir(dir) {
+        return []
+    }
+    let Ok(all) = Fs::walk(dir, skip_hidden) else {
+        return []
+    }
+    let mut out: []str = []
+    recur 0..len(all) as i {
+        let p = all[i]
+        if Path::extension(p) == Some(ext) {
+            Array::push(mut out, p)
+        }
+        recur(i + 1)
+    }
+    out
+}
+
+fn collect_crate_rust_tests(crates_dir: str) @Fs::Read -> new []str {
+    if !Fs::is_dir(crates_dir) {
+        return []
+    }
+    let Ok(all) = Fs::walk(crates_dir, skip_hidden) else {
+        return []
+    }
+    let mut out: []str = []
+    recur 0..len(all) as i {
+        let p = all[i]
+        let norm = Path::to_posix(p)
+        if Path::extension(p) == Some("rs") && String::contains(norm, "/tests/") {
+            Array::push(mut out, p)
+        }
+        recur(i + 1)
+    }
+    out
+}
+
+fn run_audit(
+    root: str,
+    json_mode: bool,
+    check_std_docs: bool,
+) @Fs::Read @Io::Ops -> new !<bool, str> {
+    let spec_path = Path::join(root, "doc/SPEC.md")
+    let codes_path = Path::join(root, "crates/lang-source/src/codes.rs")
+    let spec_text = match Fs::read_text(spec_path) {
+        Ok(t) -> t
+        Err(e) -> return Err("could not read {spec_path}: {e}")
+    }
+    let codes_text = match Fs::read_text(codes_path) {
+        Ok(t) -> t
+        Err(e) -> return Err("could not read {codes_path}: {e}")
+    }
+
+    let spec_report = Spec::audit_spec(spec_text)
+    let rust_codes = Spec::extract_rust_codes(codes_text)
+    let suite_paths = collect_ext(Path::join(root, "tests"), "ril")
+    let rust_test_paths = collect_crate_rust_tests(Path::join(root, "crates"))
+
+    let trace = Coverage::analyze_traceability(
+        spec_report.codes,
+        rust_codes,
+        suite_paths,
+        rust_test_paths,
+    )
+
+    let mut all_errors: []str = []
+    Array::extend(mut all_errors, spec_report.errors)
+    Array::extend(mut all_errors, trace.errors)
+    let trace_unknown = trace.unknown_codes
+    recur 0..len(trace_unknown) as i {
+        let u = trace_unknown[i]
+        Array::push(mut all_errors, "test corpus references unknown SPEC code {u}")
+        recur(i + 1)
+    }
+
+    let std_files_checked = if check_std_docs {
+        let std_files = collect_ext(Path::join(root, "std"), "ril")
+        recur 0..len(std_files) as si, 0 as checked {
+            let sp = std_files[si]
+            if String::contains(sp, "/tests/") || String::ends_with(sp, "_test.ril") {
+                recur(si: si + 1)
+            }
+            match Fs::read_text(sp) {
+                Ok(src) -> {
+                    let doc_errs = Spec::audit_std_docs(sp, src)
+                    Array::extend(mut all_errors, doc_errs)
+                }
+                Err(e) -> Array::push(mut all_errors, "could not read {sp}: {e}")
+            }
+            recur(si + 1, checked + 1)
+        } else {
+            checked
+        }
+    } else {
+        0
+    }
+
+    if json_mode {
+        let obj: [str: Json::Value] = {
+            let mut m: [str: Json::Value] = [:]
+            m["spec_codes"] = Json::Value::Int(trace.spec_code_count)
+            m["rust_codes"] = Json::Value::Int(trace.rust_code_count)
+            m["covered_codes"] = Json::Value::Int(trace.covered_code_count)
+            m["code_fences"] = Json::Value::Int(spec_report.code_fences)
+            m["ebnf_fences"] = Json::Value::Int(spec_report.ebnf_fences)
+            m["std_files_checked"] = Json::Value::Int(std_files_checked)
+            m["error_count"] = Json::Value::Int(len(ref all_errors))
+            m
+        }
+        Io::println(Json::stringify_pretty(Json::Value::Object(obj)))
+    } else {
+        Io::println(
+            "spec_audit: {trace.spec_code_count} SPEC codes ({trace.rust_code_count} in codes.rs), {spec_report.code_fences} code fences, {spec_report.ebnf_fences} ebnf fences",
+        )
+        Io::println(
+            "traceability: {trace.covered_code_count}/{trace.spec_code_count} E0xxx codes covered across {trace.suite_files} .ril suites and {trace.rust_test_files} Rust test files",
+        )
+        if check_std_docs {
+            Io::println("stdlib docs: audited {std_files_checked} std/*.ril files")
+        }
+        if len(trace.uncovered_codes) > 0 {
+            let missing = String::join(trace.uncovered_codes, ", ")
+            Io::println("uncovered ({len(trace.uncovered_codes)}): {missing}")
+        }
+        recur 0..len(ref all_errors) as ei {
+            Io::eprintln("ERROR: {all_errors[ei]}")
+            recur(ei + 1)
+        }
+    }
+
+    Ok(len(ref all_errors) == 0)
+}
+
+fn main() @io -> () {
+    with Os::with_host
+    let t0 = Time::now_ms()
+    let raw_args = Env::args()
+    let argv: []str = if len(raw_args) > 1 {
+        raw_args[1..len(raw_args)]
+    } else {
+        []
+    }
+    let spec = Cli::Spec::(
+        .{
+            flags: ["json", "no-std-docs", "help", "h"],
+            options: ["root"],
+        },
+    )
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("spec_audit: {e}")
+            Process::exit(2)
+        }
+    }
+    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+        Io::println("Usage: spec_audit [--root DIR] [--json] [--no-std-docs]")
+        return ()
+    }
+    let root = Cli::get_opt(ref parsed, "root") ?? "."
+    let json_mode = Cli::has_flag(ref parsed, "json")
+    let check_std_docs = !Cli::has_flag(ref parsed, "no-std-docs")
+
+    match run_audit(root, json_mode, check_std_docs) {
+        Ok(ok) -> {
+            let elapsed = Time::elapsed_ms(t0)
+            if !json_mode {
+                Io::println("completed in {elapsed} ms")
+            }
+            if !ok {
+                Process::exit(1)
+            }
+        }
+        Err(msg) -> {
+            Io::eprintln("spec_audit: {msg}")
+            Process::exit(2)
+        }
+    }
+}

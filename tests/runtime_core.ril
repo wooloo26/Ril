@@ -1612,7 +1612,7 @@ fn main() @io -> () {
     with Time::with_host
     let t0 = Time::now_ms()
     Time::sleep_ms(1)
-    Time::sleep_secs(0)
+    Time::sleep_s(0)
     let dt = Time::elapsed_ms(t0)
     assert(t0 >= 0 && dt >= 0)
     let (val, took) = Time::measure_ms(\-> {
@@ -1685,6 +1685,8 @@ fn main() -> () {
     let nested_none: ??int = Some(None)
     assert(Options::flatten(nested_none) == None)
 
+    let r_lazy: !<int, str> = None |> Options::ok_or_else(\-> "computed")
+    assert(r_lazy == Err("computed"))
     let r_ok: !<int, str> = Some(10) |> Options::ok_or("missing")
     let r_err: !<int, str> = None |> Options::ok_or("missing")
     assert(r_ok == Ok(10) && r_err == Err("missing"))
@@ -1700,8 +1702,10 @@ fn main() -> () {
 
     let good_list: []!<int, str> = [Ok(1), Ok(2), Ok(3)]
     let bad_list: []!<int, str> = [Ok(1), Err("first"), Err("second")]
-    assert(Results::all(good_list) == Ok([1, 2, 3]))
-    assert(Results::all(bad_list) == Err("first"))
+    assert(Results::collect(good_list) == Ok([1, 2, 3]))
+    assert(Results::collect(bad_list) == Err("first"))
+    let u_err: !<(), str> = Err("ignored")
+    Results::ignore(u_err)
 }
 
 -- @case prelude_math_and_numeric_dual_phase run-pass backend=both
@@ -1780,7 +1784,8 @@ fn main() -> () {
     -- Bytes helpers
     let b1 = String::encode_utf8("ab")
     let b2 = String::encode_utf8("cd")
-    let joined = Bytes::concat([b1, b2])
+    let joined = Bytes::concat_all([b1, b2])
+    assert(Bytes::concat(b1, b2) == joined)
     assert(joined == String::encode_utf8("abcd"))
     assert(Bytes::cmp(b1, b2) == Ordering::Less)
     assert(Bytes::starts_with(joined, b1) && Bytes::ends_with(joined, b2))
@@ -2422,4 +2427,63 @@ fn main() -> () {
     }
     let updated = derive(Counter.{ n: 2 }, bump_draft)
     assert(updated.n == 12)
+}
+
+-- @case char_literals_runtime_patterns_ranges_and_types run-pass backend=both
+type AsciiDigit = '0'..='9'
+meta let QUOTE = '"'
+
+fn digit_value(c |> '0'..='9') -> int |> Between<0, 9> {
+    c - '0'
+}
+
+fn classify_char(c: int) -> str {
+    match c {
+        '0'..='9' -> "digit"
+        'a'..='z' | 'A'..='Z' -> "alpha"
+        '"' | '\'' | '\\' -> "quote_or_slash"
+        ' ' | '\t' | '\n' | '\r' -> "ws"
+        'λ' -> "lambda"
+        _ -> "other"
+    }
+}
+
+fn main() -> () {
+    assert('a' == 97 && '\n' == 10 && '\'' == 39 && QUOTE == 34 && 'λ' == 955 && '\u{3bb}' == 'λ')
+    let d |> AsciiDigit = '7'
+    assert(digit_value(d) == 7)
+    assert(in('z', 'a'..='z') && !in('!', 'a'..='z'))
+    assert(classify_char('5') == "digit")
+    assert(classify_char('Q') == "alpha")
+    assert(classify_char('\'') == "quote_or_slash")
+    assert(classify_char('\n') == "ws")
+    assert(classify_char('λ') == "lambda")
+    -- Ensure `a<b && c>'a'` parses as relational comparisons, not generic args:
+    let a = 1; let b = 2; let c = 100
+    assert(a<b && c>'a')
+}
+
+-- @case main_result_err_prints_stderr_and_exits_1 run-pass backend=both
+-- @expect-exit 1
+-- @expect-stderr "boom from main"
+fn main() -> new !<(), str> {
+    Err("boom from main")
+}
+
+-- @case main_rejects_unhandled_user_effect compile-fail E0612
+eff Custom {
+    fn ping() -> ()
+}
+fn main() @Custom -> () {
+--        ^ E0612
+    Custom::ping()
+}
+
+-- @case main_rejects_state_and_where_clauses compile-fail E0904
+fn main() -> ()
+-- ^ E0904
+where
+    (true)
+{
+    ()
 }

@@ -1,4 +1,4 @@
-# Configuration for `xtask doc-check` (Markdown & EBNF validation).
+# Configuration for `tools/doc_check` (Markdown & EBNF validation).
 
 # Parse this explanatory block, but do not export its schematic productions
 # or resolve metavariables such as A and B against the language grammar.
@@ -10,6 +10,8 @@ Newline = "Line ending: SPEC Grammar Notation / Whitespace and Layout Rules"
 EOF = "End of source: SPEC Grammar Notation"
 StringCharacter = "Character category defined in prose: SPEC Text and Byte Literals"
 EscapeSequence = "Escape rules defined in prose: SPEC Text and Byte Literals"
+CharCharacter = "Single scalar character defined in prose: SPEC Text and Byte Literals"
+CharEscape = "Character literal escape rules defined in prose: SPEC Text and Byte Literals"
 RawCharacter = "Raw-string character category: SPEC Text and Byte Literals"
 ByteCharacter = "Byte-string character category: SPEC Text and Byte Literals"
 ByteEscape = "Byte escape rules defined in prose: SPEC Text and Byte Literals"

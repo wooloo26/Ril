@@ -597,6 +597,7 @@ pub struct SumVariantPattern {
 pub enum LiteralKind {
     Bool,
     Int,
+    Char,
     F64,
     String,
     RawString,

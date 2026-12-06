@@ -43,7 +43,7 @@ pub fn get_multi(via p: Parsed, name: str) -> new []str {
 }
 
 -- Parses `argv` (excluding program name `argv[0]`) according to `spec`.
-pub fn parse(argv: []str, spec: Spec) -> new !<Parsed, str> {
+pub fn parse(argv: []str, via spec: Spec) -> new !<Parsed, str> {
     let flag_set = Set::from_array(spec.flags)
     let opt_set = Set::from_array(spec.options)
     let multi_set = Set::from_array(spec.multi_options)

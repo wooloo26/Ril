@@ -2529,7 +2529,7 @@ impl Checker<'_> {
             .collect();
         self.recur_varying_outer.insert(span, varying_outer_spans);
 
-        for slot in &slots {
+        for (slot_idx, slot) in slots.iter().enumerate() {
             if let Some(rs) = &slot.is_range {
                 if let Some(ld) = rs.lo_def {
                     loop_dbm.add_le(rs.init_lo.clone(), Atom::Val(Place::local(ld)), 0);
@@ -2537,6 +2537,24 @@ impl Checker<'_> {
                 if let Some(hd) = rs.hi_def {
                     loop_dbm.add_le(Atom::Val(Place::local(hd)), rs.init_hi.clone(), 0);
                 }
+            } else if slot.ty == Ty::Int
+                && let Some(def_id) = slot.simple_def
+                && let Some(&(_, init_expr)) = init_constraints.iter().find(|&&(d, _)| d == def_id)
+                && {
+                    let mut entry_d = env.refinements.dbm.clone();
+                    let a = Atom::Val(Place::local(def_id));
+                    self.constrain_expr(env, &mut entry_d, &a, init_expr);
+                    entry_d.is_nonneg(&a)
+                }
+                && self.recur_slot_only_nonneg_steps(
+                    env.file,
+                    body,
+                    slot_idx,
+                    slot.simple_name.as_deref(),
+                    def_id,
+                )
+            {
+                loop_dbm.add_le(Atom::Zero, Atom::Val(Place::local(def_id)), 0);
             }
         }
         loop_env.refinements.dbm = loop_dbm;
@@ -3615,5 +3633,212 @@ impl Checker<'_> {
             }
         }
         self.check_meta(env, body, expected, span)
+    }
+
+    fn recur_slot_only_nonneg_steps(
+        &self,
+        file: lang_source::span::FileId,
+        body: ExprId,
+        slot_idx: usize,
+        slot_name: Option<&str>,
+        slot_def: DefinitionId,
+    ) -> bool {
+        let mut jumps = Vec::new();
+        self.collect_direct_recur_jumps(file, body, &mut jumps);
+        if jumps.is_empty() {
+            return true;
+        }
+        let ast = self.ast(file);
+        for args in jumps {
+            let is_named = args.iter().any(|a| a.name.is_some());
+            let arg_expr = if is_named {
+                let Some(name) = slot_name else {
+                    return false;
+                };
+                match args
+                    .iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.value == name))
+                {
+                    Some(a) => a.value,
+                    None => continue,
+                }
+            } else if let Some(a) = args.get(slot_idx) {
+                a.value
+            } else {
+                return false;
+            };
+            if !self.is_slot_or_slot_plus_nonneg_lit(file, arg_expr, slot_def, ast) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn is_slot_or_slot_plus_nonneg_lit(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+        slot_def: DefinitionId,
+        ast: &syntax::Ast,
+    ) -> bool {
+        match &ast.expr(expr).value {
+            Expr::Path(path) => self.resolve(path.span) == Some(slot_def),
+            Expr::Binary { op, left, right } if op.value == "+" => {
+                let lhs_is_slot = matches!(&ast.expr(*left).value, Expr::Path(p) if self.resolve(p.span) == Some(slot_def));
+                let rhs_is_slot = matches!(&ast.expr(*right).value, Expr::Path(p) if self.resolve(p.span) == Some(slot_def));
+                (lhs_is_slot && self.nonneg_int_literal(file, *right).is_some())
+                    || (rhs_is_slot && self.nonneg_int_literal(file, *left).is_some())
+            }
+            _ => self.nonneg_int_literal(file, expr).is_some(),
+        }
+    }
+
+    fn collect_direct_recur_jumps<'a>(
+        &'a self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+        out: &mut Vec<&'a [syntax::RecurArg]>,
+    ) {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            Expr::RecurLoop { .. } | Expr::Closure { .. } => {}
+            Expr::RecurJump { args } => out.push(args.as_slice()),
+            Expr::Block { statements, .. } => {
+                for &s in statements {
+                    self.collect_direct_recur_jumps_stmt(file, s, out);
+                }
+            }
+            Expr::With {
+                handlers,
+                statements,
+                ..
+            } => {
+                for h in handlers {
+                    self.collect_direct_recur_jumps(file, h.value, out);
+                }
+                for &s in statements {
+                    self.collect_direct_recur_jumps_stmt(file, s, out);
+                }
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                for item in &condition.items {
+                    match item {
+                        syntax::ConditionItem::Expr(e)
+                        | syntax::ConditionItem::Let { value: e, .. } => {
+                            self.collect_direct_recur_jumps(file, *e, out);
+                        }
+                    }
+                }
+                self.collect_direct_recur_jumps(file, *yes, out);
+                if let Some(n) = no {
+                    self.collect_direct_recur_jumps(file, *n, out);
+                }
+            }
+            Expr::Match { value, arms, .. } => {
+                self.collect_direct_recur_jumps(file, *value, out);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        for item in &g.items {
+                            match item {
+                                syntax::ConditionItem::Expr(e)
+                                | syntax::ConditionItem::Let { value: e, .. } => {
+                                    self.collect_direct_recur_jumps(file, *e, out);
+                                }
+                            }
+                        }
+                    }
+                    self.collect_direct_recur_jumps(file, arm.body, out);
+                }
+            }
+            Expr::GuardMatch { arms, .. } => {
+                for arm in arms {
+                    match arm {
+                        syntax::GuardArm::Wildcard(b) => {
+                            self.collect_direct_recur_jumps(file, *b, out);
+                        }
+                        syntax::GuardArm::Cond { condition, body } => {
+                            for item in &condition.items {
+                                match item {
+                                    syntax::ConditionItem::Expr(e)
+                                    | syntax::ConditionItem::Let { value: e, .. } => {
+                                        self.collect_direct_recur_jumps(file, *e, out);
+                                    }
+                                }
+                            }
+                            self.collect_direct_recur_jumps(file, *body, out);
+                        }
+                    }
+                }
+            }
+            Expr::Binary { left, right, .. } => {
+                self.collect_direct_recur_jumps(file, *left, out);
+                self.collect_direct_recur_jumps(file, *right, out);
+            }
+            Expr::Unary { value, .. }
+            | Expr::Cast { value, .. }
+            | Expr::Member { base: value, .. } => {
+                self.collect_direct_recur_jumps(file, *value, out);
+            }
+            Expr::Meta(v) => {
+                self.collect_direct_recur_jumps(file, *v, out);
+            }
+            Expr::Index { base, index, .. } => {
+                self.collect_direct_recur_jumps(file, *base, out);
+                self.collect_direct_recur_jumps(file, *index, out);
+            }
+            Expr::Call { callee, args } => {
+                self.collect_direct_recur_jumps(file, *callee, out);
+                for a in args {
+                    self.collect_direct_recur_jumps(file, a.value, out);
+                }
+            }
+            Expr::Wrap { args, .. } => {
+                for a in args {
+                    self.collect_direct_recur_jumps(file, a.value, out);
+                }
+            }
+            Expr::Pipeline { value, target, .. } => {
+                self.collect_direct_recur_jumps(file, *value, out);
+                self.collect_direct_recur_jumps(file, *target, out);
+            }
+            Expr::Tuple(xs) | Expr::Array(xs) => {
+                for &x in xs {
+                    self.collect_direct_recur_jumps(file, x, out);
+                }
+            }
+            Expr::Transfer { value: Some(v), .. } => {
+                self.collect_direct_recur_jumps(file, *v, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_direct_recur_jumps_stmt<'a>(
+        &'a self,
+        file: lang_source::span::FileId,
+        stmt_id: syntax::StmtId,
+        out: &mut Vec<&'a [syntax::RecurArg]>,
+    ) {
+        match &self.ast(file).stmt(stmt_id).value.kind {
+            syntax::StmtKind::Binding {
+                value, fallback, ..
+            } => {
+                if let Some(v) = value {
+                    self.collect_direct_recur_jumps(file, *v, out);
+                }
+                if let Some(e) = fallback {
+                    self.collect_direct_recur_jumps(file, *e, out);
+                }
+            }
+            syntax::StmtKind::Expr(value) => {
+                self.collect_direct_recur_jumps(file, *value, out);
+            }
+            syntax::StmtKind::WithExpr { desugared, .. } => {
+                self.collect_direct_recur_jumps(file, *desugared, out);
+            }
+            _ => {}
+        }
     }
 }

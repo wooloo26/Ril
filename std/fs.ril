@@ -6,6 +6,7 @@ use std/core
 use std/core::(Err, None, Ok, Some)
 use std/map
 use std/path
+use std/results
 use std/set
 use std/set::Set
 use std/string
@@ -95,7 +96,7 @@ pub eff Write {
     fn create_dir_all(path: str) -> new !<(), str>
     fn remove_file(path: str) -> new !<(), str>
     fn remove_dir_all(path: str) -> new !<(), str>
-    fn rename(from: str, to: str) -> new !<(), str>
+    fn rename(src: str, dst: str) -> new !<(), str>
 }
 
 -- Composite read/write filesystem capability effect.
@@ -182,9 +183,9 @@ pub fn remove_dir_all(path: str) @Write -> new !<(), str> {
     Write::remove_dir_all(path)
 }
 
--- Renames or moves `from` to `to` (`@Fs::Write`).
-pub fn rename(from: str, to: str) @Write -> new !<(), str> {
-    Write::rename(from, to)
+-- Renames or moves `src` to `dst` (`@Fs::Write`).
+pub fn rename(src: str, dst: str) @Write -> new !<(), str> {
+    Write::rename(src, dst)
 }
 
 -- Copies file `src` to `dst`, creating parent directories of `dst` if needed (`@Fs::Ops`).
@@ -241,15 +242,11 @@ fn walk_into(
 -- `should_skip_dir(name)` is true (`@Fs::Read`).
 pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[]str, str> {
     if is_file(root) {
-        let single: []str = [Path::normalize(root)]
-        return Ok(single)
+        return Ok([Path::normalize(root)])
     }
-    let frozen: []str = {
-        let mut out: []str = []
-        walk_into(root, should_skip_dir, mut out)?
-        out
-    }
-    Ok(frozen)
+    let mut out: []str = []
+    walk_into(root, should_skip_dir, mut out)?
+    Ok(out)
 }
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
@@ -263,7 +260,7 @@ pub fn temp_dir(prefix: str = "tmp-") @io -> new !<TempDir, str> {
 }
 
 -- Observes the path of a linear `TempDir` without consuming it.
-pub fn temp_path(ref d: TempDir) -> str {
+pub fn temp_dir_path(ref d: TempDir) -> str {
     d::_
 }
 
@@ -276,10 +273,7 @@ pub fn remove_temp_dir(d: TempDir) @io -> new !<(), str> {
 -- Best-effort non-panicking `defer`-safe cleanup that consumes `d` and deletes its directory (`@io`).
 pub fn cleanup_temp_dir(d: TempDir) @io -> () {
     let TempDir::(path) = d
-    match remove_dir_all_raw(path) {
-        Ok() -> ()
-        Err(_) -> ()
-    }
+    Results::ignore(remove_dir_all_raw(path))
 }
 
 -- Consumes `d` without deleting the directory and returns its path.
@@ -443,13 +437,13 @@ pub fn with_memory<
             }
             Ok()
         }
-        Write::rename = \from, to -> {
-            match Map::remove(mut store, Path::normalize(from)) {
+        Write::rename = \src, dst -> {
+            match Map::remove(mut store, Path::normalize(src)) {
                 Some(data) -> {
-                    Map::insert(mut store, Path::normalize(to), data)
+                    Map::insert(mut store, Path::normalize(dst), data)
                     Ok()
                 }
-                None -> Err("not found: {from}")
+                None -> Err("not found: {src}")
             }
         }
         action()

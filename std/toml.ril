@@ -42,7 +42,7 @@ fn skip_inline_ws(data: bytes, start: int) -> int {
     recur start as pos {
         if in(pos, 0..n) {
             let b = data[pos]
-            if b == 32 || b == 9 {
+            if b == ' ' || b == '\t' {
                 recur(pos + 1)
             }
             pos
@@ -55,7 +55,7 @@ fn skip_inline_ws(data: bytes, start: int) -> int {
 fn skip_to_newline(data: bytes, start: int) -> int {
     let n = len(data)
     recur start as pos {
-        if in(pos, 0..n) && data[pos] != 10 {
+        if in(pos, 0..n) && data[pos] != '\n' {
             recur(pos + 1)
         } else {
             pos
@@ -69,8 +69,8 @@ fn skip_ws_and_comments(data: bytes, start: int) -> int {
         if in(pos, 0..n) {
             let b = data[pos]
             match b {
-                32 | 9 | 10 | 13 -> recur(pos + 1)
-                35 -> recur(skip_to_newline(data, pos))
+                ' ' | '\t' | '\n' | '\r' -> recur(pos + 1)
+                '#' -> recur(skip_to_newline(data, pos))
                 _ -> pos
             }
         } else {
@@ -86,42 +86,42 @@ fn skip_rest_of_line(data: bytes, start: int) -> new !<int, str> {
         return Ok(n)
     }
     let b = data[pos]
-    if b == 35 {
+    if b == '#' {
         let nl = skip_to_newline(data, pos)
-        if in(nl, 0..n) && data[nl] == 10 {
+        if in(nl, 0..n) && data[nl] == '\n' {
             return Ok(nl + 1)
         }
         return Ok(nl)
     }
-    if b == 13 {
+    if b == '\r' {
         let next = pos + 1
-        if in(next, 0..n) && data[next] == 10 {
+        if in(next, 0..n) && data[next] == '\n' {
             return Ok(next + 1)
         }
         return Ok(next)
     }
-    if b == 10 {
+    if b == '\n' {
         return Ok(pos + 1)
     }
     Err("unexpected trailing content in TOML at byte {pos}")
 }
 
 fn is_bare_key_byte(b: int) -> bool {
-    in(b, 65..=90) || in(b, 97..=122) || in(b, 48..=57) || b == 45 || b == 95
+    in(b, 'A'..='Z') || in(b, 'a'..='z') || in(b, '0'..='9') || b == '-' || b == '_'
 }
 
 fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
     let n = len(data)
-    if byte_at(data, start) == 34 && byte_at(data, start + 1) == 34 &&
-        byte_at(data, start + 2) == 34 {
+    if byte_at(data, start) == '"' && byte_at(data, start + 1) == '"' &&
+        byte_at(data, start + 2) == '"' {
         let body_start = match {
-            byte_at(data, start + 3) == 13 && byte_at(data, start + 4) == 10 -> start + 5
-            byte_at(data, start + 3) == 10 -> start + 4
+            byte_at(data, start + 3) == '\r' && byte_at(data, start + 4) == '\n' -> start + 5
+            byte_at(data, start + 3) == '\n' -> start + 4
             _ -> start + 3
         }
         return recur body_start as cur {
             if cur >= 0 && cur + 2 < n {
-                if data[cur] == 34 && data[cur + 1] == 34 && data[cur + 2] == 34 {
+                if data[cur] == '"' && data[cur + 1] == '"' && data[cur + 2] == '"' {
                     Ok((slice_str(data, body_start, cur), cur + 3))
                 } else {
                     recur(cur + 1)
@@ -136,12 +136,12 @@ fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
         if in(cur, 0..n) {
             let ch = data[cur]
             match ch {
-                34 -> {
-                    String::push_str(mut b, slice_str(data, seg, cur))
-                    Ok((String::finish_builder(mut b), cur + 1))
+                '"' -> {
+                    String::push(mut b, slice_str(data, seg, cur))
+                    Ok((String::finish(mut b), cur + 1))
                 }
-                92 -> {
-                    String::push_str(mut b, slice_str(data, seg, cur))
+                '\\' -> {
+                    String::push(mut b, slice_str(data, seg, cur))
                     let esc_pos = cur + 1
                     if esc_pos >= n {
                         return Err("unterminated escape in TOML string")
@@ -149,16 +149,16 @@ fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
                     let esc = data[esc_pos]
                     let next_cur = esc_pos + 1
                     match esc {
-                        34 -> String::push_str(mut b, "\"")
-                        92 -> String::push_str(mut b, "\\")
-                        110 -> String::push_str(mut b, "\n")
-                        114 -> String::push_str(mut b, "\r")
-                        116 -> String::push_str(mut b, "\t")
+                        '"' -> String::push(mut b, "\"")
+                        '\\' -> String::push(mut b, "\\")
+                        'n' -> String::push(mut b, "\n")
+                        'r' -> String::push(mut b, "\r")
+                        't' -> String::push(mut b, "\t")
                         _ -> return Err("unsupported escape in TOML string at byte {next_cur}")
                     }
                     recur(next_cur, next_cur)
                 }
-                10 -> Err("unterminated TOML string at newline")
+                '\n' -> Err("unterminated TOML string at newline")
                 _ -> recur(cur + 1, seg)
             }
         } else {
@@ -169,16 +169,16 @@ fn parse_basic_string(data: bytes, start: int) -> new !<(str, int), str> {
 
 fn parse_literal_string(data: bytes, start: int) -> new !<(str, int), str> {
     let n = len(data)
-    if byte_at(data, start) == 39 && byte_at(data, start + 1) == 39 &&
-        byte_at(data, start + 2) == 39 {
+    if byte_at(data, start) == '\'' && byte_at(data, start + 1) == '\'' &&
+        byte_at(data, start + 2) == '\'' {
         let body_start = match {
-            byte_at(data, start + 3) == 13 && byte_at(data, start + 4) == 10 -> start + 5
-            byte_at(data, start + 3) == 10 -> start + 4
+            byte_at(data, start + 3) == '\r' && byte_at(data, start + 4) == '\n' -> start + 5
+            byte_at(data, start + 3) == '\n' -> start + 4
             _ -> start + 3
         }
         return recur body_start as cur {
             if cur >= 0 && cur + 2 < n {
-                if data[cur] == 39 && data[cur + 1] == 39 && data[cur + 2] == 39 {
+                if data[cur] == '\'' && data[cur + 1] == '\'' && data[cur + 2] == '\'' {
                     Ok((slice_str(data, body_start, cur), cur + 3))
                 } else {
                     recur(cur + 1)
@@ -191,8 +191,8 @@ fn parse_literal_string(data: bytes, start: int) -> new !<(str, int), str> {
     recur (start + 1) as cur {
         if in(cur, 0..n) {
             match data[cur] {
-                39 -> Ok((slice_str(data, start + 1, cur), cur + 1))
-                10 -> Err("unterminated TOML literal string at newline")
+                '\'' -> Ok((slice_str(data, start + 1, cur), cur + 1))
+                '\n' -> Err("unterminated TOML literal string at newline")
                 _ -> recur(cur + 1)
             }
         } else {
@@ -204,10 +204,10 @@ fn parse_literal_string(data: bytes, start: int) -> new !<(str, int), str> {
 fn parse_key_part(data: bytes, start: int) -> new !<(str, int), str> {
     let pos = skip_inline_ws(data, start)
     let ch = byte_at(data, pos)
-    if ch == 34 {
+    if ch == '"' {
         return parse_basic_string(data, pos)
     }
-    if ch == 39 {
+    if ch == '\'' {
         return parse_literal_string(data, pos)
     }
     let n = len(data)
@@ -230,7 +230,7 @@ fn parse_dotted_key(data: bytes, start: int) -> new !<([]str, int), str> {
     Array::push(mut parts, first)
     let end_pos = recur after_first as cur {
         let next_pos = skip_inline_ws(data, cur)
-        if byte_at(data, next_pos) == 46 {
+        if byte_at(data, next_pos) == '.' {
             let (next, after_next) = parse_key_part(data, next_pos + 1)?
             Array::push(mut parts, next)
             recur(after_next)
@@ -246,13 +246,13 @@ fn path_key(path: []str, count: int) -> str {
     recur 0 as i {
         if in(i, 0..count) && i < n {
             if i > 0 {
-                String::push_str(mut b, "\0")
+                String::push(mut b, "\0")
             }
-            String::push_str(mut b, path[i])
+            String::push(mut b, path[i])
             recur(i + 1)
         }
     }
-    String::finish_builder(mut b)
+    String::finish(mut b)
 }
 
 fn drain_table(mut cur: [str: Value]) -> new [str: Value] {
@@ -456,19 +456,19 @@ fn insert_d1(entries: []Entry) &return(entries) -> new [str: Value] {
 fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
     let pos = skip_inline_ws(data, start)
     let ch = byte_at(data, pos)
-    if ch == 34 {
+    if ch == '"' {
         let (s, after) = parse_basic_string(data, pos)?
         return Ok((Value::Str(s), after))
     }
-    if ch == 39 {
+    if ch == '\'' {
         let (s, after) = parse_literal_string(data, pos)?
         return Ok((Value::Str(s), after))
     }
-    if ch == 91 {
+    if ch == '[' {
         let mut items: []Value = []
         recur (pos + 1) as cur {
             let next = skip_ws_and_comments(data, cur)
-            if byte_at(data, next) == 93 {
+            if byte_at(data, next) == ']' {
                 return Ok((Value::Array(items), next + 1))
             }
             let (item, after_item) = parse_value(data, next)?
@@ -476,22 +476,22 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
             let sep_pos = skip_ws_and_comments(data, after_item)
             let sep = byte_at(data, sep_pos)
             match sep {
-                44 -> recur(sep_pos + 1)
-                93 -> return Ok((Value::Array(items), sep_pos + 1))
+                ',' -> recur(sep_pos + 1)
+                ']' -> return Ok((Value::Array(items), sep_pos + 1))
                 _ -> return Err("expected ',' or ']' in TOML array at byte {sep_pos}")
             }
         }
     }
-    if ch == 123 {
+    if ch == '{' {
         let first_cur = skip_inline_ws(data, pos + 1)
         let mut obj: [str: Value] = [:]
-        if byte_at(data, first_cur) == 125 {
+        if byte_at(data, first_cur) == '}' {
             return Ok((Value::Table(obj), first_cur + 1))
         }
         recur first_cur as cur {
             let (key, after_k) = parse_key_part(data, cur)?
             let eq_pos = skip_inline_ws(data, after_k)
-            if byte_at(data, eq_pos) != 61 {
+            if byte_at(data, eq_pos) != '=' {
                 return Err("expected '=' in TOML inline table at byte {eq_pos}")
             }
             let (val, after_v) = parse_value(data, eq_pos + 1)?
@@ -499,8 +499,8 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
             let sep_pos = skip_inline_ws(data, after_v)
             let sep = byte_at(data, sep_pos)
             match sep {
-                44 -> recur(skip_inline_ws(data, sep_pos + 1))
-                125 -> return Ok((Value::Table(obj), sep_pos + 1))
+                ',' -> recur(skip_inline_ws(data, sep_pos + 1))
+                '}' -> return Ok((Value::Table(obj), sep_pos + 1))
                 _ -> return Err("expected ',' or '}}' in TOML inline table at byte {sep_pos}")
             }
         }
@@ -509,8 +509,9 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
     let end = recur pos as cur {
         if in(cur, 0..n) {
             let b = data[cur]
-            if b == 32 || b == 9 || b == 10 || b == 13 || b == 44 || b == 93 || b == 125 ||
-                b == 35 {
+            if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == ',' || b == ']' ||
+                b == '}' ||
+                b == '#' {
                 cur
             } else {
                 recur(cur + 1)
@@ -537,56 +538,53 @@ fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
 }
 
 fn parse_entries(data: bytes) -> new !<[]Entry, str> {
-    let frozen: []Entry = {
-        let mut entries: []Entry = []
-        let init_table: []str = []
-        recur 0 as pos, init_table as current_table, false as in_array_table {
-            let p = skip_ws_and_comments(data, pos)
-            let ch = byte_at(data, p)
-            if ch != -1 {
-                if ch == 91 && byte_at(data, p + 1) == 91 {
-                    let (header, after_h) = parse_dotted_key(data, p + 2)?
-                    let close_pos = skip_inline_ws(data, after_h)
-                    if byte_at(data, close_pos) != 93 || byte_at(data, close_pos + 1) != 93 {
-                        return Err("expected ']]' closing TOML array-of-tables header")
-                    }
-                    let next_pos = skip_rest_of_line(data, close_pos + 2)?
-                    Array::push(mut entries, Entry::ArrTableNew(header))
-                    recur(next_pos, header, true)
+    let mut entries: []Entry = []
+    let init_table: []str = []
+    recur 0 as pos, init_table as current_table, false as in_array_table {
+        let p = skip_ws_and_comments(data, pos)
+        let ch = byte_at(data, p)
+        if ch != -1 {
+            if ch == '[' && byte_at(data, p + 1) == '[' {
+                let (header, after_h) = parse_dotted_key(data, p + 2)?
+                let close_pos = skip_inline_ws(data, after_h)
+                if byte_at(data, close_pos) != ']' || byte_at(data, close_pos + 1) != ']' {
+                    return Err("expected ']]' closing TOML array-of-tables header")
                 }
-                if ch == 91 {
-                    let (header, after_h) = parse_dotted_key(data, p + 1)?
-                    let close_pos = skip_inline_ws(data, after_h)
-                    if byte_at(data, close_pos) != 93 {
-                        return Err("expected ']' closing TOML table header")
-                    }
-                    let next_pos = skip_rest_of_line(data, close_pos + 1)?
-                    recur(next_pos, header, false)
-                }
-                let (key_parts, after_k) = parse_dotted_key(data, p)?
-                let eq_pos = skip_inline_ws(data, after_k)
-                if byte_at(data, eq_pos) != 61 {
-                    return Err("expected '=' after TOML key at byte {eq_pos}")
-                }
-                let (val, after_v) = parse_value(data, eq_pos + 1)?
-                let next_pos = skip_rest_of_line(data, after_v)?
-                match {
-                    in_array_table -> Array::push(
-                        mut entries,
-                        Entry::ArrTableSet(current_table, key_parts, val),
-                    )
-                    len(current_table) == 0 -> Array::push(mut entries, Entry::Set(key_parts, val))
-                    _ -> {
-                        let full = Array::concat(current_table, key_parts)
-                        Array::push(mut entries, Entry::Set(full, val))
-                    }
-                }
-                recur(pos: next_pos)
+                let next_pos = skip_rest_of_line(data, close_pos + 2)?
+                Array::push(mut entries, Entry::ArrTableNew(header))
+                recur(next_pos, header, true)
             }
+            if ch == '[' {
+                let (header, after_h) = parse_dotted_key(data, p + 1)?
+                let close_pos = skip_inline_ws(data, after_h)
+                if byte_at(data, close_pos) != ']' {
+                    return Err("expected ']' closing TOML table header")
+                }
+                let next_pos = skip_rest_of_line(data, close_pos + 1)?
+                recur(next_pos, header, false)
+            }
+            let (key_parts, after_k) = parse_dotted_key(data, p)?
+            let eq_pos = skip_inline_ws(data, after_k)
+            if byte_at(data, eq_pos) != '=' {
+                return Err("expected '=' after TOML key at byte {eq_pos}")
+            }
+            let (val, after_v) = parse_value(data, eq_pos + 1)?
+            let next_pos = skip_rest_of_line(data, after_v)?
+            match {
+                in_array_table -> Array::push(
+                    mut entries,
+                    Entry::ArrTableSet(current_table, key_parts, val),
+                )
+                len(current_table) == 0 -> Array::push(mut entries, Entry::Set(key_parts, val))
+                _ -> {
+                    let full = Array::concat(current_table, key_parts)
+                    Array::push(mut entries, Entry::Set(full, val))
+                }
+            }
+            recur(pos: next_pos)
         }
-        entries
     }
-    Ok(frozen)
+    Ok(entries)
 }
 
 -- Parses TOML source text into a root `[str: Toml::Value]` table.
@@ -596,7 +594,7 @@ pub fn parse(text: str) -> new !<[str: Value], str> {
 }
 
 -- Helper extracting a `str` field from a TOML table.
-pub fn get_str(tbl: [str: Value], key: str) -> new ?str {
+pub fn get_str(via tbl: [str: Value], key: str) -> new ?str {
     match tbl?[key] {
         Some(Value::Str(s)) -> Some(s)
         _ -> None
@@ -604,23 +602,40 @@ pub fn get_str(tbl: [str: Value], key: str) -> new ?str {
 }
 
 -- Helper extracting an `int` field from a TOML table.
-pub fn get_int(tbl: [str: Value], key: str) -> new ?int {
+pub fn get_int(via tbl: [str: Value], key: str) -> new ?int {
     match tbl?[key] {
         Some(Value::Int(n)) -> Some(n)
         _ -> None
     }
 }
 
+-- Helper extracting an `f64` field from a TOML table (or promoting an `int`).
+pub fn get_float(via tbl: [str: Value], key: str) -> new ?f64 {
+    match tbl?[key] {
+        Some(Value::Float(f)) -> Some(f)
+        Some(Value::Int(n)) -> Some(Numeric::to_f64(n))
+        _ -> None
+    }
+}
+
 -- Helper extracting a `bool` field from a TOML table.
-pub fn get_bool(tbl: [str: Value], key: str) -> new ?bool {
+pub fn get_bool(via tbl: [str: Value], key: str) -> new ?bool {
     match tbl?[key] {
         Some(Value::Bool(v)) -> Some(v)
         _ -> None
     }
 }
 
+-- Helper extracting a raw `[]Value` array from a TOML table.
+pub fn get_array(via tbl: [str: Value], key: str) &return(tbl) -> new ?[]Value {
+    match tbl?[key] {
+        Some(Value::Array(items)) -> Some(items)
+        _ -> None
+    }
+}
+
 -- Helper extracting a nested `[str: Value]` subtable from a TOML table.
-pub fn get_table(tbl: [str: Value], key: str) &return(tbl) -> new ?[str: Value] {
+pub fn get_table(via tbl: [str: Value], key: str) &return(tbl) -> new ?[str: Value] {
     match tbl?[key] {
         Some(Value::Table(sub_t)) -> Some(sub_t)
         _ -> None
@@ -628,42 +643,36 @@ pub fn get_table(tbl: [str: Value], key: str) &return(tbl) -> new ?[str: Value] 
 }
 
 -- Helper extracting a `[]str` array from a TOML table.
-pub fn get_str_array(tbl: [str: Value], key: str) -> new ?[]str {
+pub fn get_str_array(via tbl: [str: Value], key: str) -> new ?[]str {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
-            let frozen: []str = {
-                let mut out: []str = []
-                recur 0..len(items) as i {
-                    match items[i] {
-                        Value::Str(s) -> Array::push(mut out, s)
-                        _ -> return None
-                    }
-                    recur(i + 1)
+            let mut out: []str = []
+            recur 0..len(items) as i {
+                match items[i] {
+                    Value::Str(s) -> Array::push(mut out, s)
+                    _ -> return None
                 }
-                out
+                recur(i + 1)
             }
-            Some(frozen)
+            Some(out)
         }
         _ -> None
     }
 }
 
 -- Helper extracting an array of TOML tables (`[[section]]`).
-pub fn get_table_array(tbl: [str: Value], key: str) &return(tbl) -> new ?[][str: Value] {
+pub fn get_table_array(via tbl: [str: Value], key: str) &return(tbl) -> new ?[][str: Value] {
     match tbl?[key] {
         Some(Value::Array(items)) -> {
-            let frozen: [][str: Value] = {
-                let mut out: [][str: Value] = []
-                recur 0..len(items) as i {
-                    match items[i] {
-                        Value::Table(t) -> Array::push(mut out, t)
-                        _ -> return None
-                    }
-                    recur(i + 1)
+            let mut out: [][str: Value] = []
+            recur 0..len(items) as i {
+                match items[i] {
+                    Value::Table(t) -> Array::push(mut out, t)
+                    _ -> return None
                 }
-                out
+                recur(i + 1)
             }
-            Some(frozen)
+            Some(out)
         }
         _ -> None
     }

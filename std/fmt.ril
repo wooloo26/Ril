@@ -38,7 +38,7 @@ pub fn int_radix(value: int, radix |> Between<2, 36>) -> str {
     recur Numeric::abs(value) as n {
         if n > 0 {
             let rem = n % radix
-            let ch = if rem < 10 { 48 + rem } else { 87 + rem }
+            let ch = if rem < 10 { '0' + rem } else { 'a' + (rem - 10) }
             Array::push(mut digits, ch)
             recur(n / radix)
         }

@@ -293,7 +293,8 @@ fn collect_lexical_tokens(
             | Kind::StringEnd
             | Kind::RawString
             | Kind::Bytes
-            | Kind::RawBytes => {
+            | Kind::RawBytes
+            | Kind::Char => {
                 insert_token(tokens_by_start, text, tok.span, TT_STRING, 0);
             }
             Kind::InterpolationStart | Kind::InterpolationEnd => {

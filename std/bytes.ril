@@ -1,7 +1,8 @@
 -- Standard Bytes module: minimal byte primitives plus self-hosted Ril helpers.
 
 use std/array
-use std/core::(Len, None, Ordering, SameLen, Some, TrueAtLeastLen, WithinLen, len)
+use std/core::(ImpliesAtLeastLen, Len, None, Ordering, SameLen, Some, WithinLen, len)
+use std/string
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
 pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values>
@@ -32,8 +33,13 @@ pub fn cmp(a: bytes, b: bytes) -> new Ordering {
     }
 }
 
+-- Concatenates `a` and `b` into a single `bytes` value.
+pub fn concat(a: bytes, b: bytes) -> bytes {
+    concat_all([a, b])
+}
+
 -- Concatenates all byte chunks in `parts` into a single `bytes` value.
-pub fn concat(via parts: []bytes) -> bytes {
+pub fn concat_all(via parts: []bytes) -> bytes {
     let mut out: []int = []
     recur 0..len(parts) as p {
         let chunk = parts[p]
@@ -46,7 +52,8 @@ pub fn concat(via parts: []bytes) -> bytes {
     from_array(ref out) ?? bytes""
 }
 
-fn match_at(data: bytes, pos: int, needle: bytes) -> bool {
+-- Reports whether `needle` matches `data` starting at byte offset `pos`.
+pub fn matches_at(data: bytes, pos: int, needle: bytes) -> bool {
     let n = len(data)
     let m = len(needle)
     if pos < 0 || pos + m > n {
@@ -63,20 +70,28 @@ fn match_at(data: bytes, pos: int, needle: bytes) -> bool {
     }
 }
 
+-- Decodes the byte slice `data?[lo..hi]` as UTF-8, returning `""` if out of bounds or invalid UTF-8.
+pub fn slice_utf8(data: bytes, lo: int, hi: int) -> str {
+    match data?[lo..hi] {
+        Some(chunk) -> String::decode_utf8(chunk) ?? ""
+        None -> ""
+    }
+}
+
 -- Reports whether `data` begins with `prefix`.
-pub fn starts_with(data: bytes, prefix: bytes) -> |> TrueAtLeastLen<data, prefix> {
+pub fn starts_with(data: bytes, prefix: bytes) -> |> ImpliesAtLeastLen<data, prefix> {
     if len(prefix) > len(data) {
         return false
     }
-    match_at(data, 0, prefix)
+    matches_at(data, 0, prefix)
 }
 
 -- Reports whether `data` ends with `suffix`.
-pub fn ends_with(data: bytes, suffix: bytes) -> |> TrueAtLeastLen<data, suffix> {
+pub fn ends_with(data: bytes, suffix: bytes) -> |> ImpliesAtLeastLen<data, suffix> {
     if len(suffix) > len(data) {
         return false
     }
-    match_at(data, len(data) - len(suffix), suffix)
+    matches_at(data, len(data) - len(suffix), suffix)
 }
 
 -- Returns `Some(rest)` if `data` starts with `prefix`, otherwise `None`.
@@ -106,7 +121,7 @@ pub fn index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> {
         return None
     }
     recur 0..=(n - m) as i {
-        if match_at(data, i, needle) {
+        if matches_at(data, i, needle) {
             Some(i)
         } else {
             recur(i + 1)
@@ -125,7 +140,7 @@ pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> 
     }
     recur (n - m) as i {
         if i >= 0 && i + m <= n {
-            if match_at(data, i, needle) {
+            if matches_at(data, i, needle) {
                 Some(i)
             } else {
                 recur(i - 1)
@@ -137,7 +152,7 @@ pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> 
 }
 
 -- Reports whether `needle` occurs anywhere inside `data`.
-pub fn contains(data: bytes, needle: bytes) -> |> TrueAtLeastLen<data, needle> {
+pub fn contains(data: bytes, needle: bytes) -> |> ImpliesAtLeastLen<data, needle> {
     if len(needle) > len(data) {
         return false
     }
@@ -146,23 +161,23 @@ pub fn contains(data: bytes, needle: bytes) -> |> TrueAtLeastLen<data, needle> {
 
 fn hex_nibble(n: int) -> int {
     if n < 10 {
-        48 + n
+        '0' + n
     } else {
-        87 + n
+        'a' + (n - 10)
     }
 }
 
 fn parse_hex_nibble(b: int) -> new ?int {
     match b {
-        48..=57 -> Some(b - 48)
-        65..=70 -> Some(b - 55)
-        97..=102 -> Some(b - 87)
+        '0'..='9' -> Some(b - '0')
+        'A'..='F' -> Some(b - 'A' + 10)
+        'a'..='f' -> Some(b - 'a' + 10)
         _ -> None
     }
 }
 
--- Encodes `data` into lowercase ASCII hexadecimal bytes (`2 * len(data)` bytes).
-pub fn to_hex_bytes(data: bytes) -> bytes {
+-- Encodes `data` into a lowercase hexadecimal `str` (`2 * len(data)` ASCII characters).
+pub fn to_hex(data: bytes) -> str {
     let mut out: []int = []
     recur 0..len(data) as i {
         let b = data[i]
@@ -170,15 +185,16 @@ pub fn to_hex_bytes(data: bytes) -> bytes {
         Array::push(mut out, hex_nibble(b & 0xF))
         recur(i + 1)
     }
-    from_array(ref out) ?? bytes""
+    String::decode_utf8(from_array(ref out) ?? bytes"") ?? ""
 }
 
--- Decodes an even-length hexadecimal byte sequence into raw `bytes`, ignoring ASCII whitespace.
-pub fn from_hex_bytes(hex: bytes) -> new ?bytes {
+-- Decodes an even-length hexadecimal string into raw `bytes`, ignoring ASCII whitespace.
+pub fn from_hex(hex: str) -> new ?bytes {
+    let raw = String::encode_utf8(hex)
     let mut nibbles: []int = []
-    recur 0..len(hex) as i {
-        let b = hex[i]
-        if b == 32 || in(b, 9..=13) {
+    recur 0..len(raw) as i {
+        let b = raw[i]
+        if b == ' ' || in(b, '\t'..='\r') {
             recur(i + 1)
         }
         match parse_hex_nibble(b) {
@@ -195,7 +211,7 @@ pub fn from_hex_bytes(hex: bytes) -> new ?bytes {
     }
     let mut out: []int = []
     recur 0 as i {
-        if i >= 0 && i + 1 < n {
+        if i + 1 < n {
             Array::push(mut out, (nibbles[i] << 4) | nibbles[i + 1])
             recur(i + 2)
         }

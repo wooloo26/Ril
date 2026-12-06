@@ -280,6 +280,7 @@ pub struct LintOptionsOverlay {
     pub max_effects: Option<usize>,
     pub max_match_arm_lines: Option<usize>,
     pub max_cognitive_complexity: Option<usize>,
+    pub max_up_captures: Option<usize>,
     pub proof_placement: Option<lang_lint::ProofPlacement>,
 }
 
@@ -302,6 +303,9 @@ impl LintOptionsOverlay {
         }
         if let Some(v) = self.max_cognitive_complexity {
             target.max_cognitive_complexity = v;
+        }
+        if let Some(v) = self.max_up_captures {
+            target.max_up_captures = v;
         }
         if let Some(v) = self.proof_placement {
             target.proof_placement = v;
@@ -699,7 +703,8 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                 | "max_lines"
                 | "max_effects"
                 | "max_match_arm_lines"
-                | "max_cognitive_complexity" => {
+                | "max_cognitive_complexity"
+                | "max_up_captures" => {
                     let num = value.parse::<usize>().map_err(|_| {
                         format!(
                             "ril.toml:{line_no}: expected non-negative integer for `lint.options.{key}`"
@@ -729,6 +734,10 @@ pub fn parse_manifest(text: &str) -> Result<PackageManifest, String> {
                         "max_cognitive_complexity" => {
                             manifest.lint.options.max_cognitive_complexity = num;
                             manifest.lint_options.max_cognitive_complexity = Some(num);
+                        }
+                        "max_up_captures" => {
+                            manifest.lint.options.max_up_captures = num;
+                            manifest.lint_options.max_up_captures = Some(num);
                         }
                         _ => {}
                     }

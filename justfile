@@ -4,44 +4,39 @@ set positional-arguments
 export PATH := env('HOME') + "/.cargo/bin:" + env('HOME') + "/.local/bin:" + env('HOME') + "/.elan/bin:" + env('PATH')
 
 compiler := "./target/debug/ril"
-xtask := "./target/debug/xtask"
 tools_dir := "target/tools"
 
 default:
     @just --list
 
-# First-time setup: install prek hooks and pre-warm compiler + xtask + bench
+# First-time setup: install prek hooks and pre-warm compiler + pure-Ril tools
 setup:
     prek uninstall || true
     prek install
     just build-compiler
     just build-tools
 
-# --- Compiler, xtask & cached Ril tools ---
+# --- Compiler & cached pure-Ril tools ---
 
 # Build the compiler CLI binary (Cargo incremental no-op when clean)
 build-compiler:
     cargo build --locked -p lang-cli --bin ril
 
-# Ensure compiler exists without invoking Cargo when already built (fast path for hooks/tools)
+# Ensure compiler exists and is fresh when crates/ or embedded std/ changes
 _ensure-compiler:
-    @[ -x "{{compiler}}" ] || cargo build --locked -p lang-cli --bin ril
-
-# Ensure xtask binary exists and is fresh when crates/xtask changes
-_ensure-xtask:
     #!/usr/bin/env bash
     set -euo pipefail
-    if [ ! -x "{{xtask}}" ] || [ -n "$(find crates/xtask -type f -newer "{{xtask}}" -print -quit)" ]; then
-        cargo build --locked -p xtask
+    if [ ! -x "{{compiler}}" ] || [ -n "$(find crates std -type f -newer "{{compiler}}" -print -quit)" ]; then
+        cargo build --locked -p lang-cli --bin ril
     fi
 
-# Build a single Ril repository tool into target/tools/<name> if missing or stale (atomic rename)
+# Build a single pure-Ril repository tool into target/tools/<name> if missing or stale (atomic rename)
 _build-tool name: _ensure-compiler
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{tools_dir}}"
     bin="{{tools_dir}}/$1"
-    if [ ! -x "$bin" ] || [ "{{compiler}}" -nt "$bin" ] || [ -n "$(find "tools/$1" std -type f -newer "$bin" -print -quit)" ]; then
+    if [ ! -x "$bin" ] || [ "{{compiler}}" -nt "$bin" ] || [ -n "$(find "tools/$1" -type f -newer "$bin" -print -quit)" ]; then
         tmp="{{tools_dir}}/.$1.tmp.$$"
         trap 'rm -f "$tmp"' EXIT
         echo "[tools] building $1 -> $bin" >&2
@@ -49,28 +44,27 @@ _build-tool name: _ensure-compiler
         mv -f "$tmp" "$bin"
     fi
 
-# Pre-build xtask and Ril benchmark runner
-build-tools:
-    cargo build --locked -p xtask
-    just _build-tool bench
+# Pre-build all pure-Ril repository tools (commit_msg, doc_check, spec_audit, formal_check, bench)
+build-tools: _ensure-compiler
+    @for tool in commit_msg doc_check spec_audit formal_check bench; do just _build-tool "$tool"; done
 
 # --- Named tool entrypoints ---
 
-# Validate a Git commit message file (crates/xtask)
-commit-msg file: _ensure-xtask
-    @"{{xtask}}" commit-msg "$1"
+# Validate a Git commit message file (tools/commit_msg)
+commit-msg file: (_build-tool "commit_msg")
+    @"{{tools_dir}}/commit_msg" "$1"
 
-# Validate Markdown structure, local links, and EBNF grammar (crates/xtask)
-doc-check *args: _ensure-xtask
-    @"{{xtask}}" doc-check "$@"
+# Validate Markdown structure, local links, and EBNF grammar (tools/doc_check)
+doc-check *args: (_build-tool "doc_check")
+    @"{{tools_dir}}/doc_check" "$@"
 
-# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (crates/xtask)
-spec-audit *args: _ensure-xtask
-    @"{{xtask}}" spec-audit "$@"
+# Audit SPEC.md <-> codes.rs parity, E0xxx coverage, and stdlib docs (tools/spec_audit)
+spec-audit *args: (_build-tool "spec_audit")
+    @"{{tools_dir}}/spec_audit" "$@"
 
-# Run Lean 4 formal proof build, examples, and negative audit probes (crates/xtask)
-formal-check *args: _ensure-xtask
-    @"{{xtask}}" formal-check "$@"
+# Run Lean 4 formal proof build, examples, and negative audit probes (tools/formal_check)
+formal-check *args: (_build-tool "formal_check")
+    @"{{tools_dir}}/formal_check" "$@"
 
 # Run compiler-independent benchmarks (tools/bench)
 bench *args: (_build-tool "bench")

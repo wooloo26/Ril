@@ -47,6 +47,14 @@ pub fn ok_or<T, E>(via opt: ?T, err: E) &return(opt, err) -> new !<T, E> {
     }
 }
 
+-- Converts `Some(v)` into `Ok(v)`, lazily evaluating `f()` on `None` to produce `Err(f())`.
+pub fn ok_or_else<T, E>(via opt: ?T, via f: fn() @& -> E) &return(opt) -> new !<T, E> {
+    match opt {
+        Some(v) -> Ok(v)
+        None -> Err(f())
+    }
+}
+
 -- Returns `opt` if it is `Some`, otherwise lazily evaluates `f()`.
 pub fn or_else<T>(via opt: ?T, via f: fn() @& -> ?T) &return(opt) -> new ?T {
     match opt {

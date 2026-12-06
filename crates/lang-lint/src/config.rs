@@ -130,6 +130,10 @@ fn default_max_cognitive_complexity() -> usize {
     25
 }
 
+fn default_max_up_captures() -> usize {
+    3
+}
+
 #[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
 pub struct LintOptions {
     pub max_args: usize,
@@ -141,6 +145,8 @@ pub struct LintOptions {
     pub max_match_arm_lines: usize,
     #[serde(default = "default_max_cognitive_complexity")]
     pub max_cognitive_complexity: usize,
+    #[serde(default = "default_max_up_captures")]
+    pub max_up_captures: usize,
     #[serde(default)]
     pub proof_placement: ProofPlacement,
 }
@@ -154,6 +160,7 @@ impl Default for LintOptions {
             max_effects: default_max_effects(),
             max_match_arm_lines: default_max_match_arm_lines(),
             max_cognitive_complexity: default_max_cognitive_complexity(),
+            max_up_captures: default_max_up_captures(),
             proof_placement: ProofPlacement::Signature,
         }
     }

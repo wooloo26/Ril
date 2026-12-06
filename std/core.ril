@@ -161,7 +161,7 @@ pub type UnitInterval = \x: f64 -> In<x, 0.0..=1.0>
 pub type AtLeastLen = \a: A, b: B, A |> LenTarget, B |> LenTarget -> Len<a> >= Len<b>
 
 -- Static predicate on a `bool` value that `Len<a> >= Len<b>` holds whenever the value is `true`.
-pub type TrueAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
+pub type ImpliesAtLeastLen = \ok: bool, a: A, b: B, A |> LenTarget, B |> LenTarget ->
     if ok { AtLeastLen<a, b> } else { true }
 
 -- Dual-phase length query returning scalar count for `str`, byte count for `bytes`,

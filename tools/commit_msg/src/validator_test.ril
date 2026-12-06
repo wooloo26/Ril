@@ -1,0 +1,79 @@
+-- White-box unit and pure effect-mocked CLI tests for `commit_msg`.
+
+use std/env
+use std/fs
+use std/io
+use std/testing::(Test, contains, eq, err, ok)
+
+use pkg/validator
+
+meta(Test)
+fn accepts_valid_uppercase_message_and_strips_git_comments() -> () {
+    let msg = String::join(
+        [
+            "# Comment with: colon is ignored",
+            "",
+            "Add native Ril test runner",
+            "",
+            "# ------------------------ >8 ------------------------",
+            "diff --git a/foo:bar b/foo:bar",
+        ],
+        "\n",
+    )
+    ok(Validator::validate(msg, true))
+}
+
+meta(Test)
+fn rejects_lowercase_colons_and_empty_messages() -> () {
+    let e_lower = err(Validator::validate("add feature", true))
+    contains(e_lower, "uppercase")
+
+    let e_colon = err(Validator::validate("Feat: add colon", true))
+    contains(e_colon, "colons")
+
+    let e_empty = err(Validator::validate("# only comment\n   \n", true))
+    contains(e_empty, "uppercase")
+
+    -- With `strip_comments = false` (e.g. `GIT_EDITOR=:`), `#` is not stripped.
+    let e_raw = err(Validator::validate("# Header", false))
+    contains(e_raw, "uppercase")
+}
+
+meta(Test)
+fn cli_runner_executes_purely_with_memory_fs_and_fake_env() -> () {
+    let files: [str: bytes] = [
+        "/tmp/ok.msg": bytes"Implement native test system\n",
+        "/tmp/bad.msg": bytes"Feat: colon not allowed\n",
+    ]
+    let empty_env: [str: str] = [:]
+
+    let ((ok_code, _), ok_io) = Io::with_capture \-> {
+        Env::with_fake(["commit_msg", "/tmp/ok.msg"], empty_env, "/tmp") \-> {
+            Fs::with_memory(files) \-> {
+                Validator::run_cli()
+            }
+        }
+    }
+    eq(ok_code, 0)
+    eq(ok_io.stderr, "")
+
+    let ((bad_code, _), bad_io) = Io::with_capture \-> {
+        Env::with_fake(["commit_msg", "/tmp/bad.msg"], empty_env, "/tmp") \-> {
+            Fs::with_memory(files) \-> {
+                Validator::run_cli()
+            }
+        }
+    }
+    eq(bad_code, 1)
+    contains(bad_io.stderr, "colons")
+
+    let ((usage_code, _), usage_io) = Io::with_capture \-> {
+        Env::with_fake(["commit_msg"], empty_env, "/tmp") \-> {
+            Fs::with_memory(files) \-> {
+                Validator::run_cli()
+            }
+        }
+    }
+    eq(usage_code, 2)
+    contains(usage_io.stderr, "Usage")
+}

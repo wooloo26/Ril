@@ -93,7 +93,7 @@ impl<'a> Checker<'a> {
                     payload,
                     attrs,
                 } => {
-                    self.check_attr_specs(&local, attrs, Some("Variant"));
+                    self.check_attr_specs(&local, attrs, Some("SumCase"));
                     let payload = payload.as_ref().map(|items| {
                         items
                             .iter()

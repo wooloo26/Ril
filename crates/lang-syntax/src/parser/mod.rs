@@ -762,6 +762,7 @@ impl<'a> Parser<'a> {
             Kind::Ident(_)
             | Kind::Primitive(_)
             | Kind::Int
+            | Kind::Char
             | Kind::Float
             | Kind::Bool
             | Kind::StringStart

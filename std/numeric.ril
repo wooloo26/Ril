@@ -29,9 +29,9 @@ pub fn to_int_exact(x: f64) -> new ?int {
 
 fn digit_value(b: int) -> int {
     match b {
-        48..=57 -> b - 48
-        65..=90 -> b - 55
-        97..=122 -> b - 87
+        '0'..='9' -> b - '0'
+        'A'..='Z' -> b - 'A' + 10
+        'a'..='z' -> b - 'a' + 10
         _ -> -1
     }
 }
@@ -44,8 +44,8 @@ pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
         return None
     }
     let first = data[0]
-    let idx = if first == 45 || first == 43 { 1 } else { 0 }
-    let neg = first == 45
+    let idx = if first == '-' || first == '+' { 1 } else { 0 }
+    let neg = first == '-'
     if idx < 0 || idx >= n {
         return None
     }

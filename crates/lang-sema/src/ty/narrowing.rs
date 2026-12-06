@@ -3473,6 +3473,15 @@ impl Checker<'_> {
                 }
             }
         }
+        let mut nonneg_var_adds = Vec::new();
+        for &var in &mutated_vars {
+            if self.confined_locals.contains(&var)
+                && base.is_nonneg(&Atom::Val(Place::local(var)))
+                && self.var_only_nonneg_literal_adds(env, body, var)
+            {
+                nonneg_var_adds.push(var);
+            }
+        }
         let mut out = base.clone();
         for var in mutated_vars {
             out.forget_matching(|a| matches!(a, Atom::Val(p) if p.root == var));
@@ -3489,7 +3498,227 @@ impl Checker<'_> {
                 _ => false,
             });
         }
+        for var in nonneg_var_adds {
+            out.add_le(Atom::Zero, Atom::Val(Place::local(var)), 0);
+        }
         (out, varying_outer)
+    }
+
+    fn var_only_nonneg_literal_adds(&self, env: &Env, expr: ExprId, target: DefinitionId) -> bool {
+        let ast = self.ast(env.file);
+        match &ast.expr(expr).value {
+            Expr::Binary { op, left, right } => {
+                let is_assign = matches!(
+                    op.value.as_str(),
+                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
+                );
+                if is_assign && self.place(env, *left).is_some_and(|p| p.root == target) {
+                    if op.value != "+=" || self.is_indexed_subplace(env, *left) {
+                        return false;
+                    }
+                    if self.nonneg_int_literal(env.file, *right).is_none() {
+                        return false;
+                    }
+                }
+                self.var_only_nonneg_literal_adds(env, *left, target)
+                    && self.var_only_nonneg_literal_adds(env, *right, target)
+            }
+            Expr::Unary { value, .. }
+            | Expr::Cast { value, .. }
+            | Expr::Member { base: value, .. }
+            | Expr::Transfer {
+                value: Some(value), ..
+            } => self.var_only_nonneg_literal_adds(env, *value, target),
+            Expr::Index { base, index, .. } => {
+                self.var_only_nonneg_literal_adds(env, *base, target)
+                    && self.var_only_nonneg_literal_adds(env, *index, target)
+            }
+            Expr::Range { start, end, .. } => {
+                start.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+                    && end.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            }
+            Expr::In {
+                value,
+                target: in_target,
+                ..
+            } => {
+                self.var_only_nonneg_literal_adds(env, *value, target)
+                    && match in_target {
+                        lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                            start.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+                                && end.is_none_or(|e| {
+                                    self.var_only_nonneg_literal_adds(env, e, target)
+                                })
+                        }
+                        lang_syntax::syntax::InTarget::Expr(e) => {
+                            self.var_only_nonneg_literal_adds(env, *e, target)
+                        }
+                    }
+            }
+            Expr::Tuple(xs) | Expr::Array(xs) => xs
+                .iter()
+                .all(|&e| self.var_only_nonneg_literal_adds(env, e, target)),
+            Expr::Record { fields, .. } => fields.iter().all(|f| {
+                f.value
+                    .is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            }),
+            Expr::Map(entries) => entries.iter().all(|(k, v)| {
+                self.var_only_nonneg_literal_adds(env, *k, target)
+                    && self.var_only_nonneg_literal_adds(env, *v, target)
+            }),
+            Expr::Call { callee, args } => {
+                self.var_only_nonneg_literal_adds(env, *callee, target)
+                    && args
+                        .iter()
+                        .all(|a| self.var_only_nonneg_literal_adds(env, a.value, target))
+            }
+            Expr::Wrap { args, .. } => args
+                .iter()
+                .all(|a| self.var_only_nonneg_literal_adds(env, a.value, target)),
+            Expr::Pipeline {
+                value, target: rhs, ..
+            } => {
+                self.var_only_nonneg_literal_adds(env, *value, target)
+                    && self.var_only_nonneg_literal_adds(env, *rhs, target)
+            }
+            Expr::Block {
+                statements,
+                helpers,
+            } => {
+                statements
+                    .iter()
+                    .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
+                    && helpers
+                        .iter()
+                        .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
+            }
+            Expr::With {
+                handlers,
+                statements,
+                helpers,
+            } => {
+                handlers
+                    .iter()
+                    .all(|h| self.var_only_nonneg_literal_adds(env, h.value, target))
+                    && statements
+                        .iter()
+                        .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
+                    && helpers
+                        .iter()
+                        .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                self.cond_only_nonneg_literal_adds(env, condition, target)
+                    && self.var_only_nonneg_literal_adds(env, *yes, target)
+                    && no.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            }
+            Expr::Match { value, arms, .. } => {
+                self.var_only_nonneg_literal_adds(env, *value, target)
+                    && arms.iter().all(|arm| {
+                        arm.guard
+                            .as_ref()
+                            .is_none_or(|g| self.cond_only_nonneg_literal_adds(env, g, target))
+                            && self.var_only_nonneg_literal_adds(env, arm.body, target)
+                    })
+            }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                arms.iter().all(|arm| match arm {
+                    lang_syntax::syntax::GuardArm::Wildcard(b) => {
+                        self.var_only_nonneg_literal_adds(env, *b, target)
+                    }
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                        self.cond_only_nonneg_literal_adds(env, condition, target)
+                            && self.var_only_nonneg_literal_adds(env, *body, target)
+                    }
+                }) && helpers
+                    .iter()
+                    .all(|&s| self.stmt_only_nonneg_literal_adds(env, s, target))
+            }
+            Expr::RecurLoop {
+                inits, body, exit, ..
+            } => {
+                inits
+                    .iter()
+                    .all(|init| self.var_only_nonneg_literal_adds(env, init.value, target))
+                    && self.var_only_nonneg_literal_adds(env, *body, target)
+                    && exit.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            }
+            Expr::RecurJump { args } => args
+                .iter()
+                .all(|a| self.var_only_nonneg_literal_adds(env, a.value, target)),
+            Expr::Closure { body, .. } => self.var_only_nonneg_literal_adds(env, *body, target),
+            Expr::Interpolated(parts) => parts.iter().all(|part| match part {
+                lang_syntax::syntax::StringPart::Interpolation(e) => {
+                    self.var_only_nonneg_literal_adds(env, *e, target)
+                }
+                lang_syntax::syntax::StringPart::Text(_) => true,
+            }),
+            Expr::Meta(v) => self.var_only_nonneg_literal_adds(env, *v, target),
+            _ => true,
+        }
+    }
+
+    fn cond_only_nonneg_literal_adds(
+        &self,
+        env: &Env,
+        cond: &Condition,
+        target: DefinitionId,
+    ) -> bool {
+        cond.items.iter().all(|item| match item {
+            lang_syntax::syntax::ConditionItem::Expr(e)
+            | lang_syntax::syntax::ConditionItem::Let { value: e, .. } => {
+                self.var_only_nonneg_literal_adds(env, *e, target)
+            }
+        })
+    }
+
+    fn stmt_only_nonneg_literal_adds(
+        &self,
+        env: &Env,
+        stmt_id: StmtId,
+        target: DefinitionId,
+    ) -> bool {
+        match &self.ast(env.file).stmt(stmt_id).value.kind {
+            StmtKind::Binding {
+                value, fallback, ..
+            } => {
+                value.is_none_or(|v| self.var_only_nonneg_literal_adds(env, v, target))
+                    && fallback.is_none_or(|e| self.var_only_nonneg_literal_adds(env, e, target))
+            }
+            StmtKind::Expr(value) | StmtKind::Defer(value) => {
+                self.var_only_nonneg_literal_adds(env, *value, target)
+            }
+            StmtKind::WithExpr { desugared, .. } => {
+                self.var_only_nonneg_literal_adds(env, *desugared, target)
+            }
+            StmtKind::Function(fun) => fun
+                .body
+                .is_none_or(|b| self.var_only_nonneg_literal_adds(env, b, target)),
+            _ => true,
+        }
+    }
+
+    pub(super) fn nonneg_int_literal(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+    ) -> Option<i128> {
+        let Expr::Literal(lit) = &self.ast(file).expr(expr).value else {
+            return None;
+        };
+        if !matches!(
+            lit.kind,
+            lang_syntax::syntax::LiteralKind::Int | lang_syntax::syntax::LiteralKind::Char
+        ) {
+            return None;
+        }
+        let Ok(super::value::Value::Int(n)) = super::value::literal(lit) else {
+            return None;
+        };
+        let v = i128::try_from(&n).ok()?;
+        (v >= 0).then_some(v)
     }
 
     fn step_assign_in_dbm(&self, env: &Env, dbm: &mut Dbm, op: &str, left: ExprId, right: ExprId) {

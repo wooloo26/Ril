@@ -311,6 +311,7 @@ pub enum Kind {
     Ident(IdentKind),
     Bool,
     Int,
+    Char,
     Float,
     StringStart,
     StringChunk,
@@ -915,6 +916,9 @@ impl Lexer<'_> {
             self.modes.push(Mode::String { start });
             return Ok(());
         }
+        if self.take("'") {
+            return self.char_lit(start);
+        }
         // Hybrid atomic punctuation:
         // - Keep unambiguous multi-char tokens (`.{`, `::`, `->`, `|>`, `..`, `..=`, `...`,
         //   `==`, `!=`, `&&`, `||`, `+=`..`^=`).
@@ -1086,7 +1090,7 @@ impl Lexer<'_> {
                 Some('\n' | '\r') | None => {
                     return Err(self.error(Code::E0107, start, "unterminated byte literal"));
                 }
-                Some('\\') => self.escape(offset, true)?,
+                Some('\\') => self.escape(offset, EscapeKind::Bytes)?,
                 Some(' '..='~') => {}
                 _ => return Err(self.error(Code::E0110, offset, "invalid byte character")),
             }
@@ -1108,7 +1112,7 @@ impl Lexer<'_> {
                 }
                 '\\' => {
                     self.pos += 1;
-                    self.escape(offset, false)?;
+                    self.escape(offset, EscapeKind::String)?;
                 }
                 '{' if !self.take("{{") => {
                     self.emit_chunk(chunk);
@@ -1144,11 +1148,64 @@ impl Lexer<'_> {
         }
     }
 
-    fn escape(&mut self, start: usize, bytes: bool) -> Result<(), Diagnostic> {
-        let code = if bytes { Code::E0110 } else { Code::E0108 };
+    fn char_lit(&mut self, start: usize) -> Result<(), Diagnostic> {
+        let Some(ch) = self.first() else {
+            return Err(self.error(Code::E0107, start, "unterminated character literal"));
+        };
+        if matches!(ch, '\n' | '\r') {
+            return Err(self.error(Code::E0107, start, "unterminated character literal"));
+        }
+        if ch == '\'' {
+            self.pos += 1;
+            return Err(self.error(Code::E0107, start, "empty character literal"));
+        }
+        if ch == '\\' {
+            let offset = self.pos;
+            self.pos += 1;
+            self.escape(offset, EscapeKind::Char)?;
+        } else if matches!(
+            ch,
+            '\0'..='\u{1f}' | '\u{7f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        ) {
+            let offset = self.pos;
+            self.bump();
+            return Err(self.error(Code::E0105, offset, "disallowed source character"));
+        } else {
+            self.bump();
+        }
+        if self.take("'") {
+            self.emit(Kind::Char, start);
+            return Ok(());
+        }
+        if self.first().is_none_or(|c| matches!(c, '\n' | '\r')) {
+            return Err(self.error(Code::E0107, start, "unterminated character literal"));
+        }
+        while let Some(c) = self.first() {
+            if matches!(c, '\n' | '\r') {
+                break;
+            }
+            self.bump();
+            if c == '\'' {
+                break;
+            }
+        }
+        Err(self.error(
+            Code::E0107,
+            start,
+            "character literal must contain a single Unicode scalar",
+        ))
+    }
+
+    fn escape(&mut self, start: usize, kind: EscapeKind) -> Result<(), Diagnostic> {
+        let code = if kind == EscapeKind::Bytes {
+            Code::E0110
+        } else {
+            Code::E0108
+        };
         match self.bump() {
             Some('\\' | '"' | 'n' | 'r' | 't' | '0') => Ok(()),
-            Some('x') if bytes => {
+            Some('\'') if kind == EscapeKind::Char => Ok(()),
+            Some('x') if kind == EscapeKind::Bytes => {
                 for _ in 0..2 {
                     if !self.first().is_some_and(|c| c.is_ascii_hexdigit()) {
                         return Err(self.error(code, start, "byte escape needs two hex digits"));
@@ -1157,7 +1214,7 @@ impl Lexer<'_> {
                 }
                 Ok(())
             }
-            Some('u') if !bytes && self.take("{") => {
+            Some('u') if kind != EscapeKind::Bytes && self.take("{") => {
                 let digits = self
                     .rest()
                     .bytes()
@@ -1177,6 +1234,13 @@ impl Lexer<'_> {
             _ => Err(self.error(code, start, "invalid escape")),
         }
     }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum EscapeKind {
+    String,
+    Bytes,
+    Char,
 }
 
 fn leading_hashes(text: &str) -> usize {
@@ -1329,6 +1393,55 @@ mod tests {
         for &prim in PRIMITIVES {
             let parsed = Prim::parse(prim).expect("primitive enum missing");
             assert_eq!(parsed.as_str(), prim);
+        }
+    }
+
+    #[test]
+    fn char_literals_lex_valid_and_reject_invalid_forms() {
+        let valid = SourceFile::from_bytes(
+            FileId(4),
+            PathBuf::from("pkg/chars.ril"),
+            "let xs = ['a', '\\'', '\"', '\\\"', '\\\\', '\\n', '\\u{3bb}', 'λ']\n".as_bytes(),
+        )
+        .unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+        let tokens = lex(&valid).unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+        let chars: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == Kind::Char)
+            .map(|t| t.text(&valid))
+            .collect();
+        assert_eq!(
+            chars,
+            vec![
+                "'a'",
+                "'\\''",
+                "'\"'",
+                "'\\\"'",
+                "'\\\\'",
+                "'\\n'",
+                "'\\u{3bb}'",
+                "'λ'"
+            ]
+        );
+
+        for (src, expected) in [
+            ("let x = ''\n", Code::E0107),
+            ("let x = 'ab'\n", Code::E0107),
+            ("let x = 'a\n", Code::E0107),
+            ("let x = '\\q'\n", Code::E0108),
+            ("let x = '\\u{D800}'\n", Code::E0109),
+            ("let x = \"don\\'t\"\n", Code::E0108),
+            ("let x = '\x07'\n", Code::E0105),
+        ] {
+            let file =
+                SourceFile::from_bytes(FileId(5), PathBuf::from("pkg/bad.ril"), src.as_bytes())
+                    .unwrap_or_else(|e| lang_source::ice!("{e:?}"));
+            let out = lex_with_recovery(&file);
+            assert!(
+                out.diagnostics.iter().any(|d| d.code == Some(expected)),
+                "expected {expected:?} for {src:?}, got {:?}",
+                out.diagnostics
+            );
         }
     }
 }

@@ -26,16 +26,16 @@ hooks = [
 [[repos]]
 repo = "local"
 hooks = [
-    # Commit message validation (crates/xtask)
+    # Commit message validation (tools/commit_msg)
     { id = "commit-msg", name = "Validate commit message format", entry = "just commit-msg", language = "system", stages = ["commit-msg"], always_run = true },
 
-    # Fast pre-commit checks (formatting, Clippy, fast Rust doc/spec checks)
+    # Fast pre-commit checks (formatting, Clippy, pure-Ril doc/spec checks)
     { id = "sh-syntax", name = "Check shell script syntax (sh -n)", entry = "sh -n", language = "system", files = '\.sh$', priority = 10 },
     { id = "rustfmt", name = "Format staged Rust files", entry = "just fmt-rust", language = "system", files = '\.rs$', priority = 20 },
     { id = "cargo-clippy", name = "Run workspace Clippy (-D warnings)", entry = "just clippy", language = "system", files = '(^crates/|^runtime/|^fuzz/|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 21 },
     { id = "lang-fmt", name = "Format staged source files", entry = "just fmt-lang", language = "system", files = '^(std|examples|tools|benches)/.*\.ril$', priority = 22 },
-    { id = "doc-check", name = "Validate Markdown & EBNF (xtask)", entry = "just doc-check", language = "system", files = '(^doc/|^crates/xtask/|\.md$)', pass_filenames = false, priority = 25 },
-    { id = "spec-audit", name = "Audit SPEC <-> codes.rs parity (xtask)", entry = "just spec-audit", language = "system", files = '(^doc/SPEC\.md$|^crates/lang-source/src/codes\.rs$|^crates/xtask/)', pass_filenames = false, priority = 25 },
+    { id = "doc-check", name = "Validate Markdown & EBNF (tools/doc_check)", entry = "just doc-check", language = "system", files = '(^doc/|^tools/doc_check/|\.md$)', pass_filenames = false, priority = 25 },
+    { id = "spec-audit", name = "Audit SPEC <-> codes.rs parity (tools/spec_audit)", entry = "just spec-audit", language = "system", files = '(^doc/SPEC\.md$|^crates/lang-source/src/codes\.rs$|^tools/spec_audit/)', pass_filenames = false, priority = 25 },
 
     # Heavier pre-push verification (compiler build, suites, lint, native tests, examples, formal)
     { id = "build-compiler", name = "Build compiler CLI binary", entry = "just build-compiler", language = "system", stages = ["pre-push"], files = '(^crates/|^runtime/|^std/|^examples/|^tools/|^doc/SPEC\.md$|^ril\.toml$|^Cargo\.(toml|lock)$)', exclude = '^crates/lang-lsp/editors/vscode/', pass_filenames = false, priority = 30 },

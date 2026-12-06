@@ -17,7 +17,7 @@ pub fn is_absolute(path: str) -> bool {
         return true
     }
     let b = String::encode_utf8(p)
-    len(b) >= 3 && String::is_ascii_alpha(b[0]) && b[1] == 58 && b[2] == 47
+    len(b) >= 3 && String::is_ascii_alpha(b[0]) && b[1] == ':' && b[2] == '/'
 }
 
 -- Normalizes redundant slashes, `.` segments, and collapsible `..` segments lexically.
@@ -27,7 +27,7 @@ pub fn normalize(path: str) -> str {
     var drive = ""
     var body = p
     let b = String::encode_utf8(p)
-    if len(b) >= 2 && String::is_ascii_alpha(b[0]) && b[1] == 58 {
+    if len(b) >= 2 && String::is_ascii_alpha(b[0]) && b[1] == ':' {
         drive = String::decode_utf8(b[0..2]) ?? ""
         body = String::decode_utf8(b[2..]) ?? ""
     }
@@ -84,7 +84,7 @@ pub fn join(base: str, child: str) -> str {
 }
 
 -- Joins an array of path segments from left to right.
-pub fn join_many(via segments: []str) -> str {
+pub fn join_all(via segments: []str) -> str {
     recur 0..len(segments) as i, "" as acc {
         recur(i + 1, join(acc, segments[i]))
     } else {
@@ -98,7 +98,7 @@ pub fn parent(path: str) -> new ?str {
     if p == "/" || p == "." {
         return None
     }
-    match String::rsplit_once(p, "/") {
+    match String::split_last_once(p, "/") {
         Some((dir, _)) -> {
             if dir == "" {
                 Some("/")
@@ -116,7 +116,7 @@ pub fn file_name(path: str) -> new ?str {
     if p == "/" || p == "." || p == ".." {
         return None
     }
-    match String::rsplit_once(p, "/") {
+    match String::split_last_once(p, "/") {
         Some((_, name)) -> {
             if name == "" {
                 None
@@ -131,7 +131,7 @@ pub fn file_name(path: str) -> new ?str {
 -- Returns the extension of `path` (without leading `.`), or `None`.
 pub fn extension(path: str) -> new ?str {
     let name = file_name(path)?
-    match String::rsplit_once(name, ".") {
+    match String::split_last_once(name, ".") {
         Some((stem, ext)) -> {
             if stem == "" || ext == "" {
                 None
@@ -146,7 +146,7 @@ pub fn extension(path: str) -> new ?str {
 -- Returns the final component of `path` without its extension, or `None`.
 pub fn file_stem(path: str) -> new ?str {
     let name = file_name(path)?
-    match String::rsplit_once(name, ".") {
+    match String::split_last_once(name, ".") {
         Some((stem, ext)) -> {
             if stem == "" || ext == "" {
                 Some(name)
@@ -162,7 +162,7 @@ pub fn file_stem(path: str) -> new ?str {
 pub fn with_extension(path: str, ext: str) -> str {
     let p = normalize(path)
     let Some(name) = file_name(p) else { return p }
-    let stem = match String::rsplit_once(name, ".") {
+    let stem = match String::split_last_once(name, ".") {
         Some((s, e)) -> {
             if s == "" || e == "" {
                 name

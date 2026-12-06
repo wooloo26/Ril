@@ -1,7 +1,8 @@
 -- Standard Process module: capability-based subprocess execution (`Process::Ops`),
 -- clean exit unwinding, and linear `Child` handles.
 
-use std/core::(Err, None, Ok, Some)
+use std/core::(None, Ok, Some)
+use std/results
 use std/string
 
 -- Structured command configuration passed to `Process::run` and `Process::spawn`.
@@ -85,12 +86,12 @@ pub fn run(cmd: Command) @Ops -> new !<Output, str> {
 }
 
 -- Convenience helper running `program` with `args` and default environment (`@Process::Ops`).
-pub fn exec(program: str, args: []str) @Ops -> new !<Output, str> {
+pub fn run_args(program: str, args: []str) @Ops -> new !<Output, str> {
     Ops::run(Command::(.{ program, args }))
 }
 
 -- Reports whether `out` completed normally with exit code `0`.
-pub fn ok(via out: Output) -> bool {
+pub fn is_ok(via out: Output) -> bool {
     !out.timed_out && out.signal == None && out.status == 0
 }
 
@@ -105,7 +106,7 @@ pub fn stderr_text(via out: Output) -> str {
 }
 
 -- Must-consume linear handle for a running child subprocess.
--- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup_child` (safe in `defer`).
+-- Consume via `Process::wait`, `Process::kill`, or `Process::cleanup` (safe in `defer`).
 pub opaque linear type Child(int)
 
 -- Spawns `cmd` asynchronously and returns a linear `Child` handle (`@io`).
@@ -128,8 +129,8 @@ pub fn wait(child: Child, timeout_ms: ?int = None) @io -> new !<Output, str> {
     Ok(decode_output(raw))
 }
 
--- Non-blocking poll on `child`: returns `Some(Output)` if exited (consuming the handle),
--- or `None` if still running (handle stays open and must still be consumed).
+-- Non-blocking poll on `child`: returns `Some(Output)` if exited, or `None` if still running.
+-- Borrows `ref child`; the linear handle remains open and must still be consumed via `wait`, `kill`, or `cleanup`.
 pub fn try_wait(ref child: Child) @io -> new !<?Output, str> {
     match try_wait_raw(child::_)? {
         Some(raw) -> Ok(Some(decode_output(raw)))
@@ -144,12 +145,9 @@ pub fn kill(child: Child) @io -> new !<(), str> {
 }
 
 -- Best-effort `defer`-safe cleanup that consumes `child` and terminates/reaps it (`@io`).
-pub fn cleanup_child(child: Child) @io -> () {
+pub fn cleanup(child: Child) @io -> () {
     let Child::(id) = child
-    match kill_raw(id) {
-        Ok() -> ()
-        Err(_) -> ()
-    }
+    Results::ignore(kill_raw(id))
 }
 
 -- Executes `action` with `Process::Ops` bridged to host subprocess execution (`@io`).

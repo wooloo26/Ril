@@ -467,12 +467,7 @@ impl Program {
                                     .resolve(path.span)
                                     .and_then(crate::Resolution::definition)
                                     .and_then(|d| self.std_type(d))
-                                    == Some(crate::StdType::Result)
-                                    || (path.segments.len() == 1
-                                        && path
-                                            .segments
-                                            .first()
-                                            .is_some_and(|s| s.name.value == "Result"));
+                                    == Some(crate::StdType::Result);
                                 let args = path
                                     .segments
                                     .last()
@@ -500,7 +495,26 @@ impl Program {
                     }
                     None => false,
                 };
-                !fun.is_meta && fun.generics.is_empty() && signature.params.is_empty() && result_ok
+                for eff in &signature.obligations.effects {
+                    let is_io = eff.segments.len() == 1
+                        && eff.segments.first().is_some_and(|s| s.name.value == "io");
+                    if !is_io {
+                        errors.push(Diagnostic::error(
+                            Code::E0612,
+                            eff.span,
+                            "unhandled user-defined effect on executable entry point",
+                        ));
+                    }
+                }
+                let obligations_ok = !signature.obligations.open_effects
+                    && !signature.obligations.open_state
+                    && signature.obligations.state.is_empty()
+                    && signature.where_proofs.is_empty();
+                !fun.is_meta
+                    && fun.generics.is_empty()
+                    && signature.params.is_empty()
+                    && result_ok
+                    && obligations_ok
             }
             _ => false,
         });

@@ -50,6 +50,7 @@ pub struct Case {
     pub(super) signatures: Vec<(String, String)>,
     pub(super) backend: Backend,
     pub(super) stdout: Option<Vec<u8>>,
+    pub(super) stderr: Option<Vec<u8>>,
     pub(super) exit: Option<i32>,
 }
 
@@ -74,6 +75,7 @@ impl Case {
             signatures: Vec::new(),
             backend: Backend::Both,
             stdout: None,
+            stderr: None,
             exit: None,
         }
     }
@@ -365,6 +367,7 @@ impl CaseBuilder {
                 primary: None,
                 backend,
                 stdout: None,
+                stderr: None,
                 exit: None,
             },
             current: FileSet::new(unit, budget),
@@ -433,6 +436,11 @@ impl CaseBuilder {
             }
             "expect-stdout" => {
                 let output = self.case.stdout.get_or_insert_with(Vec::new);
+                output.extend_from_slice(unquote(value).as_bytes());
+                output.push(b'\n');
+            }
+            "expect-stderr" => {
+                let output = self.case.stderr.get_or_insert_with(Vec::new);
                 output.extend_from_slice(unquote(value).as_bytes());
                 output.push(b'\n');
             }

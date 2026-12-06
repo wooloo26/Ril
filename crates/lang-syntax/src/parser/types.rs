@@ -172,7 +172,7 @@ impl Parser<'_> {
             self.close(")")?;
             return Ok(RefinementPred::Expr(expr));
         }
-        if matches!(self.current().kind, Kind::Int | Kind::Float) || self.is("-") {
+        if matches!(self.current().kind, Kind::Int | Kind::Char | Kind::Float) || self.is("-") {
             let lhs = self.type_range_bound_lhs()?;
             return self.finish_range_refinement(start, lhs);
         }
@@ -483,6 +483,7 @@ impl Parser<'_> {
         matches!(
             self.current().kind,
             Kind::Int
+                | Kind::Char
                 | Kind::Float
                 | Kind::Ident(IdentKind::Value | IdentKind::Constant | IdentKind::Pascal)
                 | Kind::LParen
@@ -774,7 +775,12 @@ impl Parser<'_> {
             }
             _ if matches!(
                 self.current().kind,
-                Kind::Int | Kind::Bool | Kind::RawString | Kind::Bytes | Kind::RawBytes
+                Kind::Int
+                    | Kind::Char
+                    | Kind::Bool
+                    | Kind::RawString
+                    | Kind::Bytes
+                    | Kind::RawBytes
             ) || (pattern && self.current().kind == Kind::Float) =>
             {
                 let lit = self.literal()?;

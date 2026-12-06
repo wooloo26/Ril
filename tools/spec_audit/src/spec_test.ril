@@ -1,0 +1,30 @@
+-- White-box unit tests for `spec_audit` diagnostic code and stdlib doc auditing.
+
+use std/testing::(Test, eq)
+
+use pkg/spec
+
+meta(Test)
+fn extracts_diagnostic_codes_from_spec_and_rust() -> () {
+    let codes = Spec::scan_codes("See E0101 and E0323 and E0101 again.")
+    eq(codes, ["E0101", "E0323"])
+
+    let rust = "    (E0208, \"cycle\"),\n    (E0905, \"vis\"),\n"
+    let rust_codes = Spec::extract_rust_codes(rust)
+    eq(rust_codes, ["E0208", "E0905"])
+}
+
+meta(Test)
+fn audits_std_doc_comments_for_public_items() -> () {
+    let documented = String::join(
+        [
+            "-- Adds two ints.",
+            "pub fn add(a: int, b: int) -> int {{ a + b }}",
+        ],
+        "\n",
+    )
+    eq(len(Spec::audit_std_docs("std/sample.ril", documented)), 0)
+
+    let missing = "pub fn undocumented() -> () {{ () }}\n"
+    eq(len(Spec::audit_std_docs("std/sample.ril", missing)), 1)
+}

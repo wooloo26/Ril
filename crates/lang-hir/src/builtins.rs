@@ -406,7 +406,7 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("String", "repr", Both, None, Some(StringRepr)),
         prim(
             "String",
-            "concat_many",
+            "concat_all",
             Both,
             Some("lrt_concat_many"),
             Some(StringConcatMany),

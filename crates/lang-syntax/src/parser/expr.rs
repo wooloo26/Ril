@@ -592,6 +592,7 @@ impl Parser<'_> {
                 Kind::Keyword(Kw::In) => self.in_expr()?,
                 Kind::StringStart => return self.string(),
                 Kind::Int
+                | Kind::Char
                 | Kind::Float
                 | Kind::Bool
                 | Kind::RawString
@@ -786,6 +787,7 @@ impl Parser<'_> {
             _ => match self.current().kind {
                 Kind::StringStart => return self.string(),
                 Kind::Int
+                | Kind::Char
                 | Kind::Float
                 | Kind::Bool
                 | Kind::RawString
@@ -1464,6 +1466,7 @@ impl Parser<'_> {
     pub(super) fn literal(&mut self) -> Result<Literal> {
         let kind = match self.current().kind {
             Kind::Int => LiteralKind::Int,
+            Kind::Char => LiteralKind::Char,
             Kind::Float => LiteralKind::F64,
             Kind::Bool => LiteralKind::Bool,
             Kind::RawString => LiteralKind::RawString,

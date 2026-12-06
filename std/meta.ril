@@ -3,7 +3,7 @@
 -- Layer 1 of the standard library DAG.
 
 use std/array
-use std/core::(Derived, Set, compile_error_code, len)
+use std/core::(Derived, compile_error_code, len)
 pub use std/core::KeyType
 
 -- Aborts compilation at static evaluation time with diagnostic `E0832` and `message`.
@@ -55,7 +55,7 @@ pub type SumCase = .{
 pub type AttrTarget {
     TypeDecl
     Field
-    Variant
+    SumCase
     Fn
     Effect
     EffectOp
@@ -152,24 +152,6 @@ pub type SharedObject = \T ->
     } else {
         compile_error_code("E0301", "type does not satisfy SharedObject")
     }
-
--- Static check accepting types that support `In`: maps, `Set<T>`, and `Derived<T>` wrapping any of them.
-pub type InTarget = \C, K -> match <C> {
-    <Derived<let Payload>> -> InTarget<Payload, K>
-    <[let Key: _]> ->
-        if <Key> == <K> {
-            true
-        } else {
-            compile_error_code("E0301", "In key type does not match map key type")
-        }
-    <Set<let Elem>> ->
-        if <Elem> == <K> {
-            true
-        } else {
-            compile_error_code("E0301", "In key type does not match Set element type")
-        }
-    _ -> compile_error_code("E0301", "In requires a map or Set")
-}
 
 -- Returns the coarse compile-time `TypeKind` classification of `target`.
 -- Purely self-hosted over `is_opaque` and structural type patterns.
@@ -345,8 +327,8 @@ pub meta fn sum_cases<T |> SumTarget>(target: Type<T>) -> []SumCase
 -- `payload: T.(c.tag)`.
 pub fn dispatch<T |> SumTarget, H, R>(value: T, handler: H) -> R
 
--- Static value check verifying that `variant` is a declared variant tag of sum type `T` (`E0323`).
-pub type VariantOf = \variant: str, T |> SumTarget -> str_contains(sum_tags(<T>), variant)
+-- Static value check verifying that `tag` is a declared case tag of sum type `T` (`E0323`).
+pub type SumTagOf = \tag: str, T |> SumTarget -> str_contains(sum_tags(<T>), tag)
 
 -- Returns all type-level metadata attributes of type `A` attached to declared type `target`
 -- in source order.
@@ -376,7 +358,7 @@ pub meta fn field_attrs<
     attr: Type<A>,
 ) -> []A
 
--- Returns all variant-level metadata attributes of type `A` attached to `variant` on sum `target`.
+-- Returns all case-level metadata attributes of type `A` attached to `tag` on sum `target`.
 --
 -- ```ril
 -- type Code(int)
@@ -388,7 +370,7 @@ pub meta fn sum_attrs<
     A,
 >(
     target: Type<T>,
-    meta variant |> VariantOf<T>,
+    meta tag |> SumTagOf<T>,
     attr: Type<A>,
 ) -> []A
 

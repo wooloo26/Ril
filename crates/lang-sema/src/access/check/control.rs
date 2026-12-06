@@ -764,6 +764,7 @@ impl Analyzer<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn match_value(
         &mut self,
         ctx: &mut Context,
@@ -772,6 +773,7 @@ impl Analyzer<'_> {
         value: &Datum,
         arms: &[MatchArm],
         span: Span,
+        exit: Option<ExitContext<'_>>,
     ) -> Datum {
         let ast = self.ast(ctx.file);
         if mode == Mode::Via
@@ -892,7 +894,7 @@ impl Analyzer<'_> {
                 }
             }
             self.consume_dbm_drained_containers(&mut inside, ast.expr(arm.body).span);
-            let body = self.expr(&mut local_ctx, &mut inside, arm.body);
+            let body = self.eval_expr_or_exit(&mut local_ctx, &mut inside, arm.body, exit);
             let prior = ctx.return_values.len();
             ctx.return_values
                 .extend(local_ctx.return_values.into_iter().skip(prior));

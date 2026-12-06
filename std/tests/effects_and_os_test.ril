@@ -69,7 +69,8 @@ fn pure_fake_process_and_sleep_run_without_io() -> () {
             ),
     )
     Time::sleep_ms(5000)
-    let out = ok(Process::exec("demo", ["--fast"]))
+    let out = ok(Process::run_args("demo", ["--fast"]))
+    eq(Process::is_ok(ref out), true)
     eq(Process::stdout_text(ref out), "ran:demo")
 }
 
@@ -98,7 +99,7 @@ meta(Test, tag("os"))
 fn temp_dir_and_process_io_integration() @io -> new !<(), str> {
     let td = Fs::temp_dir("std_fs_test_")?
     defer Fs::cleanup_temp_dir(td)
-    let root = Fs::temp_path(ref td)
+    let root = Fs::temp_dir_path(ref td)
     with Os::with_host
     let file = Path::join(root, "note.txt")
     Fs::write_text(file, "hello-fs")?

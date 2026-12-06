@@ -1,0 +1,302 @@
+-- Pure-Ril Lean 4 formal verification and negative-audit runner for `formal/`.
+
+use std/array
+use std/cli
+use std/env
+use std/fs
+use std/io
+use std/os
+use std/path
+use std/process
+use std/string
+
+fn skip_hidden(name: str) -> bool {
+    String::starts_with(name, ".")
+}
+
+fn find_formal_dir(start: str) @Fs::Read -> str {
+    let initial = Results::ok(Fs::canonicalize(start)) ?? start
+    recur 0..16 as depth, initial as cur {
+        if Fs::is_file(Path::join(cur, "Cargo.toml")) && Fs::is_dir(Path::join(cur, "formal")) {
+            Path::join(cur, "formal")
+        } else {
+            match Path::parent(cur) {
+                Some(p) -> {
+                    if p == cur || p == "" {
+                        Path::join(start, "formal")
+                    } else {
+                        recur(depth + 1, p)
+                    }
+                }
+                None -> Path::join(start, "formal")
+            }
+        }
+    } else {
+        Path::join(start, "formal")
+    }
+}
+
+fn run_lake(formal_dir: str, args: []str) @Process::Ops -> new !<str, str> {
+    let cmd = Process::Command::(
+        .{
+            program: "lake",
+            args,
+            cwd: Some(formal_dir),
+        },
+    )
+    let out = Process::run(cmd)?
+    let combined = "{Process::stdout_text(ref out)}{Process::stderr_text(ref out)}"
+    if !Process::is_ok(ref out) {
+        return Err("lake command failed (exit {out.status}):\n{combined}")
+    }
+    Ok(combined)
+}
+
+fn run_lake_unchecked(formal_dir: str, args: []str) @Process::Ops -> new !<(int, str), str> {
+    let cmd = Process::Command::(
+        .{
+            program: "lake",
+            args,
+            cwd: Some(formal_dir),
+        },
+    )
+    let out = Process::run(cmd)?
+    let combined = "{Process::stdout_text(ref out)}{Process::stderr_text(ref out)}"
+    Ok((out.status, combined))
+}
+
+fn extract_audited_modules(output: str) -> new Set<str> {
+    let mut mods: Set<str> = Set::empty<str>()
+    let lines = String::lines(output)
+    recur 0..len(lines) as i {
+        let line = lines[i]
+        let trimmed = String::trim(line)
+        if let Some(rest) = String::strip_prefix(trimmed, "Audit module: ") {
+            let name = match String::split_once(rest, " ") {
+                Some((first, _)) -> first
+                None -> rest
+            }
+            if name != "" {
+                Set::insert(mut mods, name)
+            }
+        }
+        recur(i + 1)
+    }
+    mods
+}
+
+fn verify_imports(output: str, root: str) @Fs::Read -> new !<(), str> {
+    let actual = extract_audited_modules(output)
+    let mut expected: Set<str> = Set::empty<str>()
+    Set::insert(mut expected, "AccessModel")
+
+    let pkg_dir = Path::join(root, "AccessModel")
+    if Fs::is_dir(pkg_dir) {
+        let files = Fs::walk(pkg_dir, skip_hidden)?
+        recur 0..len(files) as i {
+            let f = files[i]
+            if Path::extension(f) == Some("lean") {
+                let rel = Path::relative_to(f, root) ?? f
+                let no_ext = String::strip_suffix(rel, ".lean") ?? rel
+                let mod_name = String::replace(Path::to_posix(no_ext), "/", ".")
+                Set::insert(mut expected, mod_name)
+            }
+            recur(i + 1)
+        }
+    }
+
+    let mut missing: []str = []
+    let exp_list = Set::to_array(ref expected)
+    recur 0..len(exp_list) as i {
+        let m = exp_list[i]
+        if !in(m, actual) {
+            Array::push(mut missing, m)
+        }
+        recur(i + 1)
+    }
+    if len(ref missing) > 0 {
+        let joined = String::join(ref missing, ", ")
+        return Err("Unaudited project modules: {joined}")
+    }
+    Ok()
+}
+
+fn audit_entrypoint(formal_dir: str, module_name: str) @io -> new !<str, str> {
+    let td = Fs::temp_dir("formal_entry_")?
+    defer Fs::cleanup_temp_dir(td)
+    let probe = Path::join(Fs::temp_dir_path(ref td), "Entry.lean")
+    with Os::with_host
+    Fs::write_text(probe, "import {module_name}\nimport AuditSupport\naudit_access\n")?
+    let output = run_lake(formal_dir, ["env", "lean", probe])?
+    Io::print(output)
+    verify_imports(output, formal_dir)?
+    let mods = extract_audited_modules(output)
+    if !in(module_name, mods) {
+        return Err("Unaudited entrypoint module: {module_name}")
+    }
+    Ok(output)
+}
+
+fn audit_rejection(
+    formal_dir: str,
+    body: str,
+    expected: str,
+    namespace: str = "AccessModel",
+) @io -> new !<(), str> {
+    let td = Fs::temp_dir("formal_probe_")?
+    defer Fs::cleanup_temp_dir(td)
+    let probe = Path::join(Fs::temp_dir_path(ref td), "Probe.lean")
+    with Os::with_host
+    let src = "import AccessModel\nimport AuditSupport\nnamespace {namespace}\n{body}\nend {namespace}\naudit_access\n"
+    Fs::write_text(probe, src)?
+    let (status, output) = run_lake_unchecked(formal_dir, ["env", "lean", probe])?
+    if status == 0 || !String::contains(output, expected) {
+        return Err("Audit self-test did not reject as expected ({expected}):\n{output}")
+    }
+    Io::println("PASS audit rejects {expected} ({namespace})")
+    Ok()
+}
+
+fn trailing_declaration_rejection(formal_dir: str) @io -> new !<(), str> {
+    with Os::with_host
+    let library = Path::join(formal_dir, ".lake/build/lib/lean")
+    let probe_dir = Path::join(library, "AccessModel/AuditTailProbe")
+    Fs::create_dir_all(probe_dir)?
+    defer Results::ignore(Fs::remove_dir_all(probe_dir))
+    let source = Path::join(probe_dir, "Probe.lean")
+    let olean = Path::join(probe_dir, "Probe.olean")
+    Fs::write_text(
+        source,
+        "import Audit\naudit_access\nnamespace OutsideModel\naxiom afterAudit : False\nend OutsideModel\n",
+    )?
+    let compiled = run_lake(
+        formal_dir,
+        ["env", "lean", "--root={library}", "-o", olean, source],
+    )?
+    if !String::contains(compiled, "Audit passed:") {
+        return Err("Trailing-declaration probe did not reach its source-local audit")
+    }
+    match audit_entrypoint(formal_dir, "AccessModel.AuditTailProbe.Probe") {
+        Ok(_) -> return Err("Completed-module audit missed a trailing declaration")
+        Err(err_out) -> {
+            if !String::contains(err_out, "Unproved project axiom: OutsideModel.afterAudit") {
+                return Err("Unexpected trailing-declaration audit failure:\n{err_out}")
+            }
+        }
+    }
+    Io::println("PASS audit rejects declaration after source-local audit")
+    Ok()
+}
+
+fn orphan_rejection(output: str) @io -> new !<(), str> {
+    let td = Fs::temp_dir("formal_orphan_")?
+    defer Fs::cleanup_temp_dir(td)
+    let root = Fs::temp_dir_path(ref td)
+    with Os::with_host
+    let pkg_dir = Path::join(root, "AccessModel")
+    Fs::create_dir_all(pkg_dir)?
+    Fs::write_text(Path::join(pkg_dir, "OrphanProbe.lean"), "def orphan : Nat := 0\n")?
+    match verify_imports(output, root) {
+        Ok() -> return Err("Import audit failed to reject an orphan source module")
+        Err(msg) -> {
+            if !String::contains(msg, "AccessModel.OrphanProbe") {
+                return Err("Unexpected orphan audit error: {msg}")
+            }
+        }
+    }
+    Io::println("PASS audit rejects unaudited source module")
+    Ok()
+}
+
+fn run_all(formal_dir: str) @io -> new !<(), str> {
+    with Os::with_host
+    let build_out = run_lake(formal_dir, ["build"])?
+    if build_out != "" {
+        Io::print(build_out)
+    }
+    let exe_out = run_lake(formal_dir, ["exe", "access-check"])?
+    if exe_out != "" {
+        Io::print(exe_out)
+    }
+    let output = audit_entrypoint(formal_dir, "Audit")?
+    let _ = audit_entrypoint(formal_dir, "Main")?
+    audit_rejection(formal_dir, "axiom auditProbe : False", "Unproved project axiom")?
+    audit_rejection(
+        formal_dir,
+        "theorem auditProbe : False := by sorry",
+        "Forbidden axiom sorryAx",
+    )?
+    audit_rejection(
+        formal_dir,
+        "unsafe def auditProbe : Nat := 0",
+        "Unsafe project declaration",
+    )?
+    audit_rejection(
+        formal_dir,
+        "theorem auditProbe : (0 : Nat) = 0 := by native_decide",
+        "Forbidden axiom",
+    )?
+    audit_rejection(
+        formal_dir,
+        "axiom auditProbe : False",
+        "Unproved project axiom",
+        namespace: "OutsideModel",
+    )?
+    audit_rejection(
+        formal_dir,
+        "axiom inherited : False\ntheorem auditProbe : False := inherited",
+        "axiom",
+        namespace: "OutsideModel",
+    )?
+    audit_rejection(
+        formal_dir,
+        "def replacement (n : Nat) : Nat := n + 1\n@[implemented_by replacement] def auditProbe (n : Nat) : Nat := n",
+        "Native implementation replacement",
+        namespace: "OutsideModel",
+    )?
+    audit_rejection(
+        formal_dir,
+        "@[extern \"lean_nat_add\"] def auditProbe (a b : Nat) : Nat := a",
+        "Native implementation replacement",
+        namespace: "OutsideModel",
+    )?
+    trailing_declaration_rejection(formal_dir)?
+    orphan_rejection(output)?
+    Ok()
+}
+
+fn main() @io -> () {
+    with Os::with_host
+    let raw_args = Env::args()
+    let argv: []str = if len(raw_args) > 1 {
+        raw_args[1..len(raw_args)]
+    } else {
+        []
+    }
+    let spec = Cli::Spec::(
+        .{
+            flags: ["help", "h"],
+            options: ["formal-dir"],
+        },
+    )
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("formal_check: {e}")
+            Process::exit(2)
+        }
+    }
+    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+        Io::println("Usage: formal_check [--formal-dir DIR]")
+        return ()
+    }
+    let cwd = Results::ok(Env::current_dir()) ?? "."
+    let formal_dir = Cli::get_opt(ref parsed, "formal-dir") ?? find_formal_dir(cwd)
+    match run_all(formal_dir) {
+        Ok() -> ()
+        Err(msg) -> {
+            Io::eprintln("formal_check: {msg}")
+            Process::exit(1)
+        }
+    }
+}

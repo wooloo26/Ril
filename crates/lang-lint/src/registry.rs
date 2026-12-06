@@ -1,4 +1,4 @@
-//! Static registry of all Ril lint rules (52 rules + 4 directive meta-lints).
+//! Static registry of all Ril lint rules.
 
 use lang_source::fix::{DiagnosticTag, FixSafety};
 
@@ -552,7 +552,7 @@ pub const TOO_MANY_ARGUMENTS: LintDescriptor = LintDescriptor {
     id: "too_many_arguments",
     category: LintCategory::Complexity,
     default_level: LintLevel::Warn,
-    stage: LintStage::Hir,
+    stage: LintStage::Typed,
     summary: "Function parameter count exceeds `lint.options.max_args`",
     fix_safety: None,
     tags: NO_TAGS,
@@ -981,6 +981,46 @@ pub const COMPLEX_REFINEMENT_CHAIN: LintDescriptor = LintDescriptor {
     tags: NO_TAGS,
     is_pedantic: false,
 };
+pub const REDUNDANT_WHERE_PARAM: LintDescriptor = LintDescriptor {
+    id: "redundant_where_param",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "`where` helper explicitly threads an outer binding that is already in scope",
+    fix_safety: Some(FixSafety::Assist),
+    tags: UNNECESSARY,
+    is_pedantic: false,
+};
+pub const BUNDLE_UP_CAPTURES: LintDescriptor = LintDescriptor {
+    id: "bundle_up_captures",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "`where` helper(s) capture many writable locals; bundle them into a `SharedObject` state record",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: true,
+};
+pub const PARAMETER_TRAMPOLINE: LintDescriptor = LintDescriptor {
+    id: "parameter_trampoline",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Private helpers repeatedly forward the same parameters without using them directly",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: true,
+};
+pub const SHARED_PARAM_CLUSTER: LintDescriptor = LintDescriptor {
+    id: "shared_param_cluster",
+    category: LintCategory::Complexity,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "Sibling functions repeat the same concrete `SharedObject` state parameter cluster",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: true,
+};
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
     &CANNOT_SUPPRESS_ERROR,
@@ -1077,6 +1117,10 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &EXCESSIVE_HIGHER_ORDER_TYPE_FN,
     &REDUNDANT_NOMINAL_INVARIANT_SYNTAX,
     &COMPLEX_REFINEMENT_CHAIN,
+    &REDUNDANT_WHERE_PARAM,
+    &BUNDLE_UP_CAPTURES,
+    &PARAMETER_TRAMPOLINE,
+    &SHARED_PARAM_CLUSTER,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

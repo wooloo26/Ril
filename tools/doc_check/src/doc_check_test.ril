@@ -1,0 +1,66 @@
+-- White-box unit tests for `doc_check` Markdown and EBNF validation.
+
+use std/testing::(Test, eq)
+
+use pkg/ebnf
+use pkg/markdown
+
+meta(Test)
+fn markdown_parses_headings_anchors_and_code_blocks() -> () {
+    let src = String::join(
+        [
+            "# Top Heading",
+            "",
+            "See [Grammar](#grammar-rules) for syntax.",
+            "",
+            "## Grammar Rules",
+            "",
+            "```ebnf",
+            "Expr = Ident ;",
+            "```",
+        ],
+        "\n",
+    )
+    let doc = Markdown::parse_document("doc/sample.md", src)
+    eq(len(doc.diagnostics), 0)
+    eq(in("top-heading", doc.anchors), true)
+    eq(in("grammar-rules", doc.anchors), true)
+    eq(len(doc.blocks), 1)
+    eq(len(doc.links), 1)
+}
+
+meta(Test)
+fn ebnf_accepts_valid_grammar_and_detects_undefined_and_duplicate_rules() -> () {
+    let good = String::join(
+        [
+            "```ebnf",
+            "Program ::= Item",
+            "Item    ::= Ident",
+            "```",
+        ],
+        "\n",
+    )
+    let good_doc = Markdown::parse_document("good.md", good)
+    let mut externals: Set<str> = Set::empty<str>()
+    Set::insert(mut externals, "Ident")
+    let notation: Set<str> = Set::empty<str>()
+    let good_diags = Ebnf::check_grammar(
+        good_doc.blocks,
+        clone(ref externals),
+        clone(notation),
+    )
+    eq(len(good_diags), 0)
+
+    let bad = String::join(
+        [
+            "```ebnf",
+            "Program ::= MissingRule",
+            "Program ::= Ident",
+            "```",
+        ],
+        "\n",
+    )
+    let bad_doc = Markdown::parse_document("bad.md", bad)
+    let bad_diags = Ebnf::check_grammar(bad_doc.blocks, clone(ref externals), notation)
+    eq(len(bad_diags) >= 2, true)
+}

@@ -1,0 +1,71 @@
+-- Pure commit-message validation logic and effect-mockable CLI runner.
+
+use std/env
+use std/fs
+use std/io
+
+fn starts_with_upper_ascii(s: str) -> bool {
+    let raw_bytes = String::encode_utf8(s)
+    len(raw_bytes) > 0 && in(raw_bytes[0], 65..=90)
+}
+
+-- Validates a Git commit message against repository rules:
+-- uppercase ASCII first non-blank line, and no colons (`:`).
+pkg fn validate(raw: str, strip_comments: bool) -> new !<(), str> {
+    let lines = String::lines(raw)
+    let saw_first = recur 0..len(lines) as i, false as saw_first {
+        let line = lines[i]
+        match {
+            strip_comments &&
+                String::starts_with(
+                    line,
+                    "# ------------------------ >8 ------------------------",
+                ) -> saw_first
+            strip_comments && String::starts_with(line, "#") -> recur(i + 1, saw_first)
+            _ -> {
+                let cleaned = String::trim_end(line)
+                if !saw_first && len(cleaned) == 0 {
+                    recur(i + 1, false)
+                }
+                if !saw_first && !starts_with_upper_ascii(cleaned) {
+                    return Err("Start the commit message with an uppercase ASCII letter.")
+                }
+                if String::contains(cleaned, ":") {
+                    return Err("Remove colons (:) from the commit message.")
+                }
+                recur(i + 1, true)
+            }
+        }
+    } else {
+        saw_first
+    }
+    if !saw_first {
+        return Err("Start the commit message with an uppercase ASCII letter.")
+    }
+    Ok()
+}
+
+-- Effect-polymorphic CLI entry point testable purely with `Env::with_fake`,
+-- `Fs::with_memory`, and `Io::with_capture` (no `@io` required).
+pkg fn run_cli() @Env::Ops @Fs::Read @Io::Ops -> int {
+    let args = Env::args()
+    if len(args) < 2 {
+        Io::eprintln("Usage: commit_msg <COMMIT_MSG_FILE>")
+        return 2
+    }
+    let text = match Fs::read_text(args[1]) {
+        Ok(s) -> s
+        Err(e) -> {
+            Io::eprintln("commit_msg: {e}")
+            return 2
+        }
+    }
+    let strip_comments = Env::get("GIT_EDITOR") != Some(":")
+    match validate(text, strip_comments) {
+        Ok() -> 0
+        Err(msg) -> {
+            Io::eprintln(msg)
+            1
+        }
+    }
+}

@@ -426,6 +426,29 @@ impl Analyzer<'_> {
         }
     }
 
+    #[inline]
+    pub(super) fn eval_expr_or_exit(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        id: ExprId,
+        exit: Option<ExitContext<'_>>,
+    ) -> Datum {
+        if let Some(ex) = exit {
+            self.eval_exit_expr(
+                ctx,
+                ledger,
+                id,
+                ex.prior_slots,
+                ex.prior_holds,
+                ex.prior_defers,
+                ex.exiting_function,
+            )
+        } else {
+            self.expr(ctx, ledger, id)
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn eval_exit_expr(
         &mut self,
@@ -589,6 +612,12 @@ impl Analyzer<'_> {
                     ) {
                         promoted_origins.push((idx, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if value.requires_new {
+                        let new_origins: Vec<_> =
+                            value.origins().filter(|o| o.new).cloned().collect();
+                        if !new_origins.is_empty() {
+                            promoted_origins.push((idx, new_origins));
+                        }
                     }
                     let field_is_linear = self.program.is_must_consume(self.ty(field_span));
                     if field_is_linear {
@@ -640,6 +669,12 @@ impl Analyzer<'_> {
                     ) {
                         promoted_origins.push((i, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if value.requires_new {
+                        let new_origins: Vec<_> =
+                            value.origins().filter(|o| o.new).cloned().collect();
+                        if !new_origins.is_empty() {
+                            promoted_origins.push((i, new_origins));
+                        }
                     }
                     if self.program.is_must_consume(self.ty(item_span)) {
                         self.consume_linear(ctx, ledger, &mut value);
@@ -706,6 +741,12 @@ impl Analyzer<'_> {
                     ) {
                         promoted_origins.push((index, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if value.requires_new {
+                        let new_origins: Vec<_> =
+                            value.origins().filter(|o| o.new).cloned().collect();
+                        if !new_origins.is_empty() {
+                            promoted_origins.push((index, new_origins));
+                        }
                     }
                     if self.program.is_must_consume(self.ty(val_span)) {
                         self.consume_linear(ctx, ledger, &mut value);
@@ -813,6 +854,12 @@ impl Analyzer<'_> {
                     {
                         promoted_origins.push((index, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if arg.mode == Mode::Plain && value.requires_new {
+                        let new_origins: Vec<_> =
+                            value.origins().filter(|o| o.new).cloned().collect();
+                        if !new_origins.is_empty() {
+                            promoted_origins.push((index, new_origins));
+                        }
                     }
                     let mut value =
                         self.receive_member(ctx, ledger, value, Access::Immutable, arg_span);
@@ -887,6 +934,12 @@ impl Analyzer<'_> {
                     {
                         promoted_origins.push((index, value.roots.clone()));
                         Self::promote_datum_to_new(&mut value);
+                    } else if arg.mode == Mode::Plain && value.requires_new {
+                        let new_origins: Vec<_> =
+                            value.origins().filter(|o| o.new).cloned().collect();
+                        if !new_origins.is_empty() {
+                            promoted_origins.push((index, new_origins));
+                        }
                     }
                     let inferred = sig
                         .and_then(|s| s.parameters.get(index))
@@ -927,6 +980,82 @@ impl Analyzer<'_> {
                 self.finish_exit_composite(ctx, ledger, span, &mut result);
                 result
             }
+            Expr::With {
+                handlers,
+                statements,
+                helpers,
+            } => self.check_with_access(
+                ctx,
+                ledger,
+                handlers,
+                statements,
+                helpers,
+                span,
+                Some(ExitContext {
+                    prior_slots,
+                    prior_holds,
+                    prior_defers,
+                    exiting_function,
+                }),
+            ),
+            Expr::If {
+                is_meta,
+                condition,
+                yes,
+                no,
+            } => self.check_if_access(
+                ctx,
+                ledger,
+                *is_meta,
+                condition,
+                *yes,
+                *no,
+                span,
+                Some(ExitContext {
+                    prior_slots,
+                    prior_holds,
+                    prior_defers,
+                    exiting_function,
+                }),
+            ),
+            Expr::Match {
+                is_meta,
+                mode,
+                value,
+                arms,
+            } => self.check_match_access(
+                ctx,
+                ledger,
+                *is_meta,
+                *mode,
+                *value,
+                arms,
+                span,
+                Some(ExitContext {
+                    prior_slots,
+                    prior_holds,
+                    prior_defers,
+                    exiting_function,
+                }),
+            ),
+            Expr::GuardMatch {
+                is_meta,
+                arms,
+                helpers,
+            } => self.check_guard_match_access(
+                ctx,
+                ledger,
+                *is_meta,
+                arms,
+                helpers,
+                span,
+                Some(ExitContext {
+                    prior_slots,
+                    prior_holds,
+                    prior_defers,
+                    exiting_function,
+                }),
+            ),
             _ => self.expr(ctx, ledger, id),
         }
     }
@@ -937,13 +1066,30 @@ impl Analyzer<'_> {
         evaluated: &[(Coordinate, Datum, Span)],
         promoted_origins: &[(usize, Vec<Origin>)],
     ) {
+        let mut reported = BTreeSet::new();
         for (idx, roots) in promoted_origins {
+            let promoted_sources: BTreeSet<Span> = roots.iter().map(|r| r.region.source).collect();
             for (other_idx, (_, other_val, other_span)) in evaluated.iter().enumerate() {
                 if *idx == other_idx {
                     continue;
                 }
                 let snap = ledger.loop_snapshot(other_val);
-                if roots.iter().any(|r| snap.origins().any(|o| r.overlaps(o))) {
+                let value_overlaps = roots.iter().any(|r| snap.origins().any(|o| r.overlaps(o)));
+                let later_ref_overlaps = other_idx > *idx
+                    && self
+                        .program
+                        .hir
+                        .references_within(*other_span)
+                        .any(|(_, def_id)| {
+                            let decl = self.program.hir.definition(def_id).name.span;
+                            promoted_sources.contains(&decl)
+                                || ledger.slots.get(&decl).is_some_and(|slot| {
+                                    slot.value
+                                        .origins()
+                                        .any(|o| promoted_sources.contains(&o.region.source))
+                                })
+                        });
+                if (value_overlaps || later_ref_overlaps) && reported.insert(*other_span) {
                     self.error(
                         Code::E0510,
                         *other_span,

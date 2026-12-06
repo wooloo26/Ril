@@ -120,7 +120,7 @@ pub fn get_or<K, V>(via map: [K: V], key: K, via fallback: V) &return(map, fallb
 }
 
 -- Calls `f(k, v)` for each entry of `map` in insertion order.
-pub fn each<K, V>(map: [K: V], via f: fn(K, V) @& -> ()) -> () {
+pub fn each<K, V>(via map: [K: V], via f: fn(K, V) @& -> ()) -> () {
     let es = entries(map)
     recur 0..len(es) as i {
         let (k, v) = es[i]

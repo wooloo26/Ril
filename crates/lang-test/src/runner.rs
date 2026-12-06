@@ -304,6 +304,15 @@ fn check_output(case: &Case, output: &ExecOutput) -> Result<(), String> {
             String::from_utf8_lossy(&output.stdout)
         ));
     }
+    if let Some(expected) = &case.stderr
+        && *expected != output.stderr
+    {
+        return Err(format!(
+            "expected stderr {:?}, got {:?}",
+            String::from_utf8_lossy(expected),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
     Ok(())
 }
 

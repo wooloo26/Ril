@@ -10,7 +10,7 @@ use std/core::(
     Ordering,
     SameLen,
     Some,
-    TrueAtLeastLen,
+    ImpliesAtLeastLen,
     WithinLen,
     len,
 )
@@ -42,7 +42,12 @@ pub fn encode_utf8(text: str) -> bytes
 pub fn decode_utf8(data: bytes) -> new ?str
 
 -- Concatenates all strings in `parts` in a single allocation.
-pub fn concat_many(via parts: []str) -> str
+pub fn concat_all(via parts: []str) -> str
+
+-- Concatenates `a` and `b` into a single `str`.
+pub fn concat(a: str, b: str) -> str {
+    "{a}{b}"
+}
 
 -- Mutable incremental string builder backed by a chunk list (`opaque(pkg)` so stdlib
 -- formatters and codecs can append efficiently without exposing internals).
@@ -54,7 +59,7 @@ pub fn builder() -> new Builder {
 }
 
 -- Appends `chunk` to `b`.
-pub fn push_str(mut b: Builder, chunk: str) -> () {
+pub fn push(mut b: Builder, chunk: str) -> () {
     Array::push(mut b.chunks, chunk)
 }
 
@@ -65,8 +70,8 @@ pub fn push_line(mut b: Builder, line: str) -> () {
 }
 
 -- Materializes all pushed chunks in `b` into a single `str`.
-pub fn finish_builder(via b: Builder) -> str {
-    concat_many(ref b.chunks)
+pub fn finish(via b: Builder) -> str {
+    concat_all(ref b.chunks)
 }
 
 -- Builds a 1-scalar `str` from a Unicode scalar code point, or `None` if invalid.
@@ -74,14 +79,14 @@ pub fn from_scalar(ch: int) -> new ?str {
     from_scalars([ch])
 }
 
--- Reports whether scalar `ch` is an ASCII decimal digit (`0`..=`9`).
+-- Reports whether scalar `ch` is an ASCII decimal digit (`'0'`..=`'9'`).
 pub fn is_ascii_digit(ch: int) -> bool {
-    in(ch, 48..=57)
+    in(ch, '0'..='9')
 }
 
--- Reports whether scalar `ch` is an ASCII letter (`A`..=`Z` or `a`..=`z`).
+-- Reports whether scalar `ch` is an ASCII letter (`'A'`..=`'Z'` or `'a'`..=`'z'`).
 pub fn is_ascii_alpha(ch: int) -> bool {
-    in(ch, 65..=90) || in(ch, 97..=122)
+    in(ch, 'A'..='Z') || in(ch, 'a'..='z')
 }
 
 -- Reports whether scalar `ch` is an ASCII letter or decimal digit.
@@ -91,12 +96,12 @@ pub fn is_ascii_alnum(ch: int) -> bool {
 
 -- Reports whether scalar `ch` is an ASCII hexadecimal digit.
 pub fn is_ascii_hex(ch: int) -> bool {
-    is_ascii_digit(ch) || in(ch, 65..=70) || in(ch, 97..=102)
+    is_ascii_digit(ch) || in(ch, 'A'..='F') || in(ch, 'a'..='f')
 }
 
--- Reports whether scalar `ch` is ASCII whitespace (` `, `\t`, `\n`, `\r`, `\x0c`, `\x0b`).
+-- Reports whether scalar `ch` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`, `\x0b`, `\x0c`).
 pub fn is_ascii_whitespace(ch: int) -> bool {
-    ch == 32 || in(ch, 9..=13)
+    ch == ' ' || in(ch, '\t'..='\r')
 }
 
 -- Lexicographic ordering on `str`.
@@ -118,7 +123,7 @@ pub fn join(via parts: []str, separator: str) -> str {
         Array::push(mut chunks, parts[i])
         recur(i + 1)
     }
-    concat_many(ref chunks)
+    concat_all(ref chunks)
 }
 
 fn bytes_match_at(hay: bytes, pos: int, needle: bytes) -> bool {
@@ -252,7 +257,7 @@ pub fn split_once(text: str, separator: str) -> new ?(str, str) {
 }
 
 -- Splits `text` on the last occurrence of `separator`, returning `(before, after)` or `None`.
-pub fn rsplit_once(text: str, separator: str) -> new ?(str, str) {
+pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
     let tb = encode_utf8(text)
     let sb = encode_utf8(separator)
     match byte_last_index_of(tb, sb) {
@@ -296,7 +301,7 @@ pub fn split_whitespace(text: str) -> new []str {
 }
 
 -- Reports whether `text` begins with `prefix`.
-pub fn starts_with(text: str, prefix: str) -> |> TrueAtLeastLen<text, prefix> {
+pub fn starts_with(text: str, prefix: str) -> |> ImpliesAtLeastLen<text, prefix> {
     if len(prefix) > len(text) {
         return false
     }
@@ -304,7 +309,7 @@ pub fn starts_with(text: str, prefix: str) -> |> TrueAtLeastLen<text, prefix> {
 }
 
 -- Reports whether `text` ends with `suffix`.
-pub fn ends_with(text: str, suffix: str) -> |> TrueAtLeastLen<text, suffix> {
+pub fn ends_with(text: str, suffix: str) -> |> ImpliesAtLeastLen<text, suffix> {
     if len(suffix) > len(text) {
         return false
     }
@@ -356,7 +361,7 @@ pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
 }
 
 -- Reports whether `needle` occurs anywhere inside `text`.
-pub fn contains(text: str, needle: str) -> |> TrueAtLeastLen<text, needle> {
+pub fn contains(text: str, needle: str) -> |> ImpliesAtLeastLen<text, needle> {
     if len(needle) > len(text) {
         return false
     }
@@ -486,8 +491,8 @@ pub fn lines(text: str) -> new []str {
         return out
     }
     let final_start = recur 0..n as i, 0 as start {
-        if tb[i] == 10 {
-            let line_end = if i > start && i - 1 >= 0 && i - 1 < n && tb[i - 1] == 13 {
+        if tb[i] == '\n' {
+            let line_end = if i > start && i - 1 >= 0 && i - 1 < n && tb[i - 1] == '\r' {
                 i - 1
             } else {
                 i
@@ -507,17 +512,17 @@ pub fn lines(text: str) -> new []str {
 
 -- Returns `text` repeated `count` times.
 pub fn repeat(text: str, count |> Nat) -> str {
-    concat_many(Array::repeat(text, count))
+    concat_all(Array::repeat(text, count))
 }
 
--- Returns a copy of `text` with ASCII uppercase letters (`A`..=`Z`) converted to lowercase.
+-- Returns a copy of `text` with ASCII uppercase letters (`'A'`..=`'Z'`) converted to lowercase.
 pub fn to_ascii_lower(text: str) -> str {
     let mut out: []int = []
     let sc = scalars(text)
     recur 0..len(sc) as i {
         let ch = sc[i]
-        if in(ch, 65..=90) {
-            Array::push(mut out, ch + 32)
+        if in(ch, 'A'..='Z') {
+            Array::push(mut out, ch + ('a' - 'A'))
         } else {
             Array::push(mut out, ch)
         }
@@ -526,14 +531,14 @@ pub fn to_ascii_lower(text: str) -> str {
     from_scalars(ref out) ?? text
 }
 
--- Returns a copy of `text` with ASCII lowercase letters (`a`..=`z`) converted to uppercase.
+-- Returns a copy of `text` with ASCII lowercase letters (`'a'`..=`'z'`) converted to uppercase.
 pub fn to_ascii_upper(text: str) -> str {
     let mut out: []int = []
     let sc = scalars(text)
     recur 0..len(sc) as i {
         let ch = sc[i]
-        if in(ch, 97..=122) {
-            Array::push(mut out, ch - 32)
+        if in(ch, 'a'..='z') {
+            Array::push(mut out, ch - ('a' - 'A'))
         } else {
             Array::push(mut out, ch)
         }

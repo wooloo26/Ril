@@ -1211,9 +1211,10 @@ fn lsp_hover_shows_evaluated_type_alias_and_preserves_diagnostic_notes()
     let uri = "file:///meta_hover.ril";
     let source = "\
 type User = .{ id: int, name: str }
-type ReadonlyUser = User |> Meta::Readonly
+type Identity<T> = T
+type UserView = User |> Identity
 fn main() -> () {
-    let u: ReadonlyUser = .{ id: 1, name: \"ok\" }
+    let u: UserView = .{ id: 1, name: \"ok\" }
     let _ = u.id
 }
 ";
@@ -1241,14 +1242,14 @@ fn main() -> () {
             }
         }
     })));
-    // Hover over `ReadonlyUser` on line 1 (`type ReadonlyUser = ...`)
+    // Hover over `UserView` on line 2 (`type UserView = ...`)
     input.extend(frame_lsp(&json!({
         "jsonrpc": "2.0",
         "id": 2,
         "method": "textDocument/hover",
         "params": {
             "textDocument": { "uri": uri },
-            "position": { "line": 1, "character": 7 }
+            "position": { "line": 2, "character": 7 }
         }
     })));
     input.extend(frame_lsp(

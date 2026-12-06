@@ -565,151 +565,13 @@ impl Analyzer<'_> {
                 handlers,
                 statements,
                 helpers,
-            } => {
-                let mut local_ctx = ctx.clone();
-                local_ctx.scope = span;
-                for &helper in helpers {
-                    if let StmtKind::Effect { name, .. } = &ast.stmt(helper).value.kind
-                        && let Some(effect) = self.definition(name.span)
-                    {
-                        local_ctx
-                            .local_effects
-                            .insert(self.program.hir.effect_label(effect));
-                    }
-                }
-                let start_returns = local_ctx.return_values.len();
-                let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
-                let prior_holds = ledger.holds.len();
-                let prior_defers = local_ctx.defers.len();
-                let has_ctl = handlers.iter().any(|h| h.is_ctl);
-                self.handlers(&mut local_ctx, ledger, handlers);
-                if has_ctl {
-                    local_ctx.ctl_boundary = Some(span);
-                }
-                let mut result = Datum::default();
-                for (i, &item) in statements.iter().enumerate() {
-                    let is_tail = i + 1 == statements.len();
-                    if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
-                        result = self.eval_exit_expr(
-                            &mut local_ctx,
-                            ledger,
-                            desugared,
-                            &prior,
-                            prior_holds,
-                            prior_defers,
-                            false,
-                        );
-                        if self.ty(ast.expr(desugared).span) == &Ty::Never {
-                            local_ctx.reachable = false;
-                        }
-                        break;
-                    }
-                    if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
-                        result = self.eval_exit_expr(
-                            &mut local_ctx,
-                            ledger,
-                            tail_expr,
-                            &prior,
-                            prior_holds,
-                            prior_defers,
-                            false,
-                        );
-                        if self.ty(ast.expr(tail_expr).span) == &Ty::Never {
-                            local_ctx.reachable = false;
-                        }
-                    } else {
-                        result = self.statement(&mut local_ctx, ledger, item, is_tail);
-                        if let StmtKind::Expr(expr) = ast.stmt(item).value.kind
-                            && self.ty(ast.expr(expr).span) == &Ty::Never
-                        {
-                            local_ctx.reachable = false;
-                        }
-                    }
-                }
-                for &helper in helpers {
-                    self.statement(&mut local_ctx, ledger, helper, false);
-                }
-                if local_ctx.reachable && !ledger.no_continuation {
-                    self.run_defers(&mut local_ctx, ledger, prior_defers);
-                    ledger.holds.truncate(prior_holds);
-                    self.try_promote_exit_new(
-                        &local_ctx,
-                        ledger,
-                        &mut result,
-                        &prior,
-                        prior_holds,
-                        false,
-                    );
-                } else if local_ctx.defers.len() > prior_defers {
-                    let unchecked = local_ctx
-                        .defers
-                        .get(prior_defers..)
-                        .unwrap_or_default()
-                        .iter()
-                        .any(|d| !self.checked_defers.contains(&d.span));
-                    if unchecked {
-                        let mut unwind_ledger = ledger.clone();
-                        self.run_defers(&mut local_ctx, &mut unwind_ledger, prior_defers);
-                    }
-                }
-                local_ctx.defers.truncate(prior_defers);
-                if has_ctl && Self::ty_contains_ctl(self.program, self.ty(span)) {
-                    let outer_refs: Vec<(Span, Span)> = self
-                        .program
-                        .hir
-                        .references_within(span)
-                        .filter_map(|(ref_span, def_id)| {
-                            let def = self.program.hir.definition(def_id);
-                            (def.kind == DefinitionKind::Local
-                                && (def.name.span.start < span.start
-                                    || def.name.span.end > span.end))
-                                .then_some((ref_span, def.name.span))
-                        })
-                        .collect();
-                    for (ref_span, decl) in outer_refs {
-                        if let Some(slot) = ledger.slots.get(&decl) {
-                            if slot.variable {
-                                self.error(
-                                    Code::E0528,
-                                    ref_span,
-                                    "escaping ctl continuation cannot capture a reassignable var slot",
-                                );
-                            } else if slot.mode == Mode::Ref {
-                                self.error(
-                                    Code::E0604,
-                                    ref_span,
-                                    "escaping ctl continuation cannot capture a ref binding",
-                                );
-                            } else if slot.mode == Mode::Mut && !ledger.has_direct_revocation(decl)
-                            {
-                                self.error(
-                                    Code::E0528,
-                                    ref_span,
-                                    "escaping ctl continuation cannot capture an unshared mut binding",
-                                );
-                            }
-                        }
-                    }
-                }
-                if result.origins().any(|origin| {
-                    origin
-                        .confined
-                        .is_some_and(|id| span.start <= id.start && id.end <= span.end)
-                }) {
-                    self.error(Code::E0604, span, "resource or draft escapes its block");
-                }
-                ledger.slots.retain(|id, _| prior.contains(id));
-                ledger.holds.truncate(prior_holds);
-                ctx.return_values
-                    .extend(local_ctx.return_values.into_iter().skip(start_returns));
-                result
-            }
+            } => self.check_with_access(ctx, ledger, handlers, statements, helpers, span, None),
             Expr::If {
                 is_meta,
                 condition,
                 yes,
                 no,
-            } => self.check_if_access(ctx, ledger, *is_meta, condition, *yes, *no, span),
+            } => self.check_if_access(ctx, ledger, *is_meta, condition, *yes, *no, span, None),
             Expr::RecurLoop {
                 inits, body, exit, ..
             } => self.check_recur_loop(ctx, ledger, inits, *body, *exit, span),
@@ -719,59 +581,12 @@ impl Analyzer<'_> {
                 mode,
                 value,
                 arms,
-            } => {
-                let val_span = ast.expr(*value).span;
-                let mut value = if *is_meta {
-                    let mut meta_ctx = Context::new(val_span);
-                    meta_ctx.file = ctx.file;
-                    meta_ctx.hir_scope = ctx.hir_scope;
-                    meta_ctx.runtime = false;
-                    let mut meta_ledger = Ledger::default();
-                    let _ = self.expr(&mut meta_ctx, &mut meta_ledger, *value);
-                    self.snapshot_value(val_span)
-                } else {
-                    self.expr(ctx, ledger, *value)
-                };
-                if !*is_meta
-                    && *mode == Mode::Plain
-                    && self.program.is_must_consume(self.ty(val_span))
-                {
-                    self.consume_linear(ctx, ledger, &mut value);
-                }
-                if *is_meta
-                    && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
-                    && let Some(arm) = arms.get(chosen)
-                {
-                    let single = std::slice::from_ref(arm);
-                    return self.match_value(ctx, ledger, *mode, &value, single, span);
-                }
-                let paths = ledger.variant_paths(&value);
-                if paths.is_empty() {
-                    self.match_value(ctx, ledger, *mode, &value, arms, span)
-                } else {
-                    let before = ledger.clone();
-                    let mut alternatives = Vec::with_capacity(paths.len());
-                    let mut output = None;
-                    for (mut branch, selected) in paths {
-                        let value =
-                            self.match_value(ctx, &mut branch, *mode, &selected, arms, span);
-                        if !branch.no_continuation {
-                            output = Some(match output {
-                                Some(previous) => value.joined(previous),
-                                None => value,
-                            });
-                            alternatives.push(branch);
-                        }
-                    }
-                    ledger.merge(&before, &alternatives);
-                    output.unwrap_or_default()
-                }
-            }
+            } => self.check_match_access(ctx, ledger, *is_meta, *mode, *value, arms, span, None),
             Expr::GuardMatch {
                 is_meta,
                 arms,
                 helpers,
-            } => self.check_guard_match_access(ctx, ledger, *is_meta, arms, helpers, span),
+            } => self.check_guard_match_access(ctx, ledger, *is_meta, arms, helpers, span, None),
             Expr::Call { callee, args } => self.call(ctx, ledger, *callee, args, span),
             Expr::Wrap { path, args } => self.wrap(ctx, ledger, path, args, span),
             Expr::Pipeline {
@@ -1341,7 +1156,212 @@ impl Analyzer<'_> {
 
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn check_if_access(
+    pub(super) fn check_with_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        handlers: &[lang_syntax::syntax::Handler],
+        statements: &[StmtId],
+        helpers: &[StmtId],
+        span: Span,
+        exit: Option<ExitContext<'_>>,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let mut local_ctx = ctx.clone();
+        local_ctx.scope = span;
+        for &helper in helpers {
+            if let StmtKind::Effect { name, .. } = &ast.stmt(helper).value.kind
+                && let Some(effect) = self.definition(name.span)
+            {
+                local_ctx
+                    .local_effects
+                    .insert(self.program.hir.effect_label(effect));
+            }
+        }
+        let start_returns = local_ctx.return_values.len();
+        let prior = ledger.slots.keys().copied().collect::<BTreeSet<_>>();
+        let prior_holds = ledger.holds.len();
+        let prior_defers = local_ctx.defers.len();
+        let tail_prior_slots = exit.map_or(&prior, |ex| ex.prior_slots);
+        let tail_prior_holds = exit.map_or(prior_holds, |ex| ex.prior_holds);
+        let tail_prior_defers = exit.map_or(prior_defers, |ex| ex.prior_defers);
+        let tail_exiting_fn = exit.is_some_and(|ex| ex.exiting_function);
+        let has_ctl = handlers.iter().any(|h| h.is_ctl);
+        self.handlers(&mut local_ctx, ledger, handlers);
+        if has_ctl {
+            local_ctx.ctl_boundary = Some(span);
+        }
+        let mut result = Datum::default();
+        for (i, &item) in statements.iter().enumerate() {
+            let is_tail = i + 1 == statements.len();
+            if let StmtKind::WithExpr { desugared, .. } = ast.stmt(item).value.kind {
+                result = self.eval_exit_expr(
+                    &mut local_ctx,
+                    ledger,
+                    desugared,
+                    tail_prior_slots,
+                    tail_prior_holds,
+                    tail_prior_defers,
+                    tail_exiting_fn,
+                );
+                if self.ty(ast.expr(desugared).span) == &Ty::Never {
+                    local_ctx.reachable = false;
+                }
+                break;
+            }
+            if is_tail && let StmtKind::Expr(tail_expr) = ast.stmt(item).value.kind {
+                result = self.eval_exit_expr(
+                    &mut local_ctx,
+                    ledger,
+                    tail_expr,
+                    tail_prior_slots,
+                    tail_prior_holds,
+                    tail_prior_defers,
+                    tail_exiting_fn,
+                );
+                if self.ty(ast.expr(tail_expr).span) == &Ty::Never {
+                    local_ctx.reachable = false;
+                }
+            } else {
+                result = self.statement(&mut local_ctx, ledger, item, is_tail);
+                if let StmtKind::Expr(expr) = ast.stmt(item).value.kind
+                    && self.ty(ast.expr(expr).span) == &Ty::Never
+                {
+                    local_ctx.reachable = false;
+                }
+            }
+        }
+        for &helper in helpers {
+            self.statement(&mut local_ctx, ledger, helper, false);
+        }
+        if local_ctx.reachable && !ledger.no_continuation {
+            self.run_defers(&mut local_ctx, ledger, prior_defers);
+            ledger.holds.truncate(prior_holds);
+            self.try_promote_exit_new(&local_ctx, ledger, &mut result, &prior, prior_holds, false);
+        } else if local_ctx.defers.len() > prior_defers {
+            let unchecked = local_ctx
+                .defers
+                .get(prior_defers..)
+                .unwrap_or_default()
+                .iter()
+                .any(|d| !self.checked_defers.contains(&d.span));
+            if unchecked {
+                let mut unwind_ledger = ledger.clone();
+                self.run_defers(&mut local_ctx, &mut unwind_ledger, prior_defers);
+            }
+        }
+        local_ctx.defers.truncate(prior_defers);
+        if has_ctl && Self::ty_contains_ctl(self.program, self.ty(span)) {
+            let outer_refs: Vec<(Span, Span)> = self
+                .program
+                .hir
+                .references_within(span)
+                .filter_map(|(ref_span, def_id)| {
+                    let def = self.program.hir.definition(def_id);
+                    (def.kind == DefinitionKind::Local
+                        && (def.name.span.start < span.start || def.name.span.end > span.end))
+                        .then_some((ref_span, def.name.span))
+                })
+                .collect();
+            for (ref_span, decl) in outer_refs {
+                if let Some(slot) = ledger.slots.get(&decl) {
+                    if slot.variable {
+                        self.error(
+                            Code::E0528,
+                            ref_span,
+                            "escaping ctl continuation cannot capture a reassignable var slot",
+                        );
+                    } else if slot.mode == Mode::Ref {
+                        self.error(
+                            Code::E0604,
+                            ref_span,
+                            "escaping ctl continuation cannot capture a ref binding",
+                        );
+                    } else if slot.mode == Mode::Mut && !ledger.has_direct_revocation(decl) {
+                        self.error(
+                            Code::E0528,
+                            ref_span,
+                            "escaping ctl continuation cannot capture an unshared mut binding",
+                        );
+                    }
+                }
+            }
+        }
+        if result.origins().any(|origin| {
+            origin
+                .confined
+                .is_some_and(|id| span.start <= id.start && id.end <= span.end)
+        }) {
+            self.error(Code::E0604, span, "resource or draft escapes its block");
+        }
+        ledger.slots.retain(|id, _| prior.contains(id));
+        ledger.holds.truncate(prior_holds);
+        ctx.return_values
+            .extend(local_ctx.return_values.into_iter().skip(start_returns));
+        result
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_match_access(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        is_meta: bool,
+        mode: Mode,
+        value: ExprId,
+        arms: &[lang_syntax::syntax::MatchArm],
+        span: Span,
+        exit: Option<ExitContext<'_>>,
+    ) -> Datum {
+        let ast = self.ast(ctx.file);
+        let val_span = ast.expr(value).span;
+        let mut value = if is_meta {
+            let mut meta_ctx = Context::new(val_span);
+            meta_ctx.file = ctx.file;
+            meta_ctx.hir_scope = ctx.hir_scope;
+            meta_ctx.runtime = false;
+            let mut meta_ledger = Ledger::default();
+            let _ = self.expr(&mut meta_ctx, &mut meta_ledger, value);
+            self.snapshot_value(val_span)
+        } else {
+            self.expr(ctx, ledger, value)
+        };
+        if !is_meta && mode == Mode::Plain && self.program.is_must_consume(self.ty(val_span)) {
+            self.consume_linear(ctx, ledger, &mut value);
+        }
+        if is_meta
+            && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+            && let Some(arm) = arms.get(chosen)
+        {
+            let single = std::slice::from_ref(arm);
+            return self.match_value(ctx, ledger, mode, &value, single, span, exit);
+        }
+        let paths = ledger.variant_paths(&value);
+        if paths.is_empty() {
+            self.match_value(ctx, ledger, mode, &value, arms, span, exit)
+        } else {
+            let before = ledger.clone();
+            let mut alternatives = Vec::with_capacity(paths.len());
+            let mut output = None;
+            for (mut branch, selected) in paths {
+                let value = self.match_value(ctx, &mut branch, mode, &selected, arms, span, exit);
+                if !branch.no_continuation {
+                    output = Some(match output {
+                        Some(previous) => value.joined(previous),
+                        None => value,
+                    });
+                    alternatives.push(branch);
+                }
+            }
+            ledger.merge(&before, &alternatives);
+            output.unwrap_or_default()
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_if_access(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
@@ -1350,6 +1370,7 @@ impl Analyzer<'_> {
         yes: ExprId,
         no: Option<ExprId>,
         span: Span,
+        exit: Option<ExitContext<'_>>,
     ) -> Datum {
         let ast = self.ast(ctx.file);
         if is_meta && let Some(&taken) = self.program.meta_if_decisions.get(&span) {
@@ -1392,13 +1413,13 @@ impl Analyzer<'_> {
                         );
                     }
                 }
-                let val = self.expr(&mut yes_ctx, ledger, yes);
+                let val = self.eval_expr_or_exit(&mut yes_ctx, ledger, yes, exit);
                 let count = ctx.return_values.len();
                 ctx.return_values
                     .extend(yes_ctx.return_values.into_iter().skip(count));
                 val
             } else if let Some(no_expr) = no {
-                self.expr(ctx, ledger, no_expr)
+                self.eval_expr_or_exit(ctx, ledger, no_expr, exit)
             } else {
                 Datum::default()
             };
@@ -1417,7 +1438,7 @@ impl Analyzer<'_> {
             self.consume_dbm_drained_containers(&mut then_ledger, ast.expr(yes).span);
         }
         let yes_value = if takes_yes {
-            self.expr(&mut yes_ctx, &mut then_ledger, yes)
+            self.eval_expr_or_exit(&mut yes_ctx, &mut then_ledger, yes, exit)
         } else {
             Datum::default()
         };
@@ -1432,7 +1453,7 @@ impl Analyzer<'_> {
         }
         let no_value = no
             .filter(|_| takes_no)
-            .map(|expr| self.expr(&mut no_ctx, &mut else_ledger, expr))
+            .map(|expr| self.eval_expr_or_exit(&mut no_ctx, &mut else_ledger, expr, exit))
             .unwrap_or_default();
         let count = ctx.return_values.len();
         ctx.return_values
@@ -1468,7 +1489,8 @@ impl Analyzer<'_> {
     }
 
     #[inline(never)]
-    fn check_guard_match_access(
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_guard_match_access(
         &mut self,
         ctx: &mut Context,
         ledger: &mut Ledger,
@@ -1476,6 +1498,7 @@ impl Analyzer<'_> {
         arms: &[lang_syntax::syntax::GuardArm],
         helpers: &[lang_syntax::syntax::StmtId],
         span: Span,
+        exit: Option<ExitContext<'_>>,
     ) -> Datum {
         let mut inner = Box::new(ctx.clone());
         inner.scope = span;
@@ -1488,7 +1511,7 @@ impl Analyzer<'_> {
         {
             return match arm {
                 lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                    let val = self.expr(&mut inner, ledger, *body);
+                    let val = self.eval_expr_or_exit(&mut inner, ledger, *body, exit);
                     ctx.return_values = inner.return_values;
                     val
                 }
@@ -1496,7 +1519,7 @@ impl Analyzer<'_> {
                     if condition.has_let() {
                         let _ = self.condition(&mut inner, ledger, condition, true);
                     }
-                    let val = self.expr(&mut inner, ledger, *body);
+                    let val = self.eval_expr_or_exit(&mut inner, ledger, *body, exit);
                     ctx.return_values = inner.return_values;
                     val
                 }
@@ -1519,7 +1542,7 @@ impl Analyzer<'_> {
                         &mut arm_ledger,
                         self.ast(ctx.file).expr(*body).span,
                     );
-                    let val = self.expr(&mut arm_ctx, &mut arm_ledger, *body);
+                    let val = self.eval_expr_or_exit(&mut arm_ctx, &mut arm_ledger, *body, exit);
                     ctx.return_values = arm_ctx.return_values;
                     if !arm_ledger.no_continuation {
                         output = Some(match output {
@@ -1540,7 +1563,8 @@ impl Analyzer<'_> {
                             &mut arm_ledger,
                             self.ast(ctx.file).expr(*body).span,
                         );
-                        let val = self.expr(&mut arm_ctx, &mut arm_ledger, *body);
+                        let val =
+                            self.eval_expr_or_exit(&mut arm_ctx, &mut arm_ledger, *body, exit);
                         ctx.return_values = arm_ctx.return_values;
                         if !arm_ledger.no_continuation {
                             output = Some(match output {

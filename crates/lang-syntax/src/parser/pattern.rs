@@ -332,6 +332,7 @@ impl Parser<'_> {
                     || matches!(
                         self.current().kind,
                         Kind::Int
+                            | Kind::Char
                             | Kind::Float
                             | Kind::Bool
                             | Kind::RawString

@@ -83,6 +83,14 @@ pub fn literal(literal: &Literal) -> Result<Value, LiteralError> {
                 BigInt::parse_bytes(digits.replace('_', "").as_bytes(), base).ok_or(invalid)?;
             Value::Int(if negative { -int } else { int })
         }
+        LiteralKind::Char => {
+            let body = text
+                .strip_prefix('\'')
+                .and_then(|s| s.strip_suffix('\''))
+                .ok_or(invalid)?;
+            let ch = decode_char(body)?;
+            Value::Int(BigInt::from(u32::from(ch)))
+        }
         LiteralKind::F64 => {
             let float = text.replace('_', "").parse::<f64>().map_err(|_| invalid)?;
             if !float.is_finite() {
@@ -107,6 +115,47 @@ pub fn literal(literal: &Literal) -> Result<Value, LiteralError> {
                 .to_vec(),
         ),
     })
+}
+
+fn decode_char(body: &str) -> Result<char, LiteralError> {
+    let invalid = LiteralError::Invalid;
+    let mut chars = body.chars();
+    let ch = match chars.next().ok_or(invalid)? {
+        '\\' => match chars.next().ok_or(invalid)? {
+            '\\' => '\\',
+            '\'' => '\'',
+            '"' => '"',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            '0' => '\0',
+            'u' if chars.next() == Some('{') => {
+                let mut value = 0_u32;
+                let mut digits = 0_u32;
+                loop {
+                    let next = chars.next().ok_or(invalid)?;
+                    if next == '}' {
+                        break;
+                    }
+                    digits += 1;
+                    if digits > 6 {
+                        return Err(invalid);
+                    }
+                    value = (value * 16) + next.to_digit(16).ok_or(invalid)?;
+                }
+                if digits == 0 {
+                    return Err(invalid);
+                }
+                char::from_u32(value).ok_or(invalid)?
+            }
+            _ => return Err(invalid),
+        },
+        scalar => scalar,
+    };
+    if chars.next().is_some() {
+        return Err(invalid);
+    }
+    Ok(ch)
 }
 
 fn raw_body(source: &str) -> Result<&str, LiteralError> {

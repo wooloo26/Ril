@@ -48,7 +48,7 @@ type EmitOp {
 }
 
 fn lower_ascii(b: int) -> int {
-    if in(b, 65..=90) {
+    if in(b, 'A'..='Z') {
         b + 32
     } else {
         b
@@ -57,77 +57,77 @@ fn lower_ascii(b: int) -> int {
 
 fn escape_node(esc: int) -> new Node {
     match esc {
-        115 -> Node::Cls(false, [CharRange.{ lo: 9, hi: 13 }, CharRange.{ lo: 32, hi: 32 }])
-        83 -> Node::Cls(true, [CharRange.{ lo: 9, hi: 13 }, CharRange.{ lo: 32, hi: 32 }])
-        100 -> Node::Cls(false, [CharRange.{ lo: 48, hi: 57 }])
-        68 -> Node::Cls(true, [CharRange.{ lo: 48, hi: 57 }])
-        119 ->
+        's' -> Node::Cls(false, [CharRange.{ lo: '\t', hi: '\r' }, CharRange.{ lo: ' ', hi: ' ' }])
+        'S' -> Node::Cls(true, [CharRange.{ lo: '\t', hi: '\r' }, CharRange.{ lo: ' ', hi: ' ' }])
+        'd' -> Node::Cls(false, [CharRange.{ lo: '0', hi: '9' }])
+        'D' -> Node::Cls(true, [CharRange.{ lo: '0', hi: '9' }])
+        'w' ->
             Node::Cls(
                 false,
                 [
-                    CharRange.{ lo: 48, hi: 57 },
-                    CharRange.{ lo: 65, hi: 90 },
-                    CharRange.{ lo: 95, hi: 95 },
-                    CharRange.{ lo: 97, hi: 122 },
+                    CharRange.{ lo: '0', hi: '9' },
+                    CharRange.{ lo: 'A', hi: 'Z' },
+                    CharRange.{ lo: '_', hi: '_' },
+                    CharRange.{ lo: 'a', hi: 'z' },
                 ],
             )
-        87 ->
+        'W' ->
             Node::Cls(
                 true,
                 [
-                    CharRange.{ lo: 48, hi: 57 },
-                    CharRange.{ lo: 65, hi: 90 },
-                    CharRange.{ lo: 95, hi: 95 },
-                    CharRange.{ lo: 97, hi: 122 },
+                    CharRange.{ lo: '0', hi: '9' },
+                    CharRange.{ lo: 'A', hi: 'Z' },
+                    CharRange.{ lo: '_', hi: '_' },
+                    CharRange.{ lo: 'a', hi: 'z' },
                 ],
             )
-        110 -> Node::Lit(10)
-        114 -> Node::Lit(13)
-        116 -> Node::Lit(9)
+        'n' -> Node::Lit('\n')
+        'r' -> Node::Lit('\r')
+        't' -> Node::Lit('\t')
         _ -> Node::Lit(esc)
     }
 }
 
 fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
     let n = len(pat)
-    let neg = start + 1 >= 0 && start + 1 < n && pat[start + 1] == 94
+    let neg = start + 1 >= 0 && start + 1 < n && pat[start + 1] == '^'
     let init_pos = if neg { start + 2 } else { start + 1 }
     let mut ranges: []CharRange = []
     recur init_pos as pos {
         if in(pos, 0..n) {
             let ch = pat[pos]
-            if ch == 93 && len(ref ranges) > 0 {
+            if ch == ']' && len(ref ranges) > 0 {
                 return Ok((Node::Cls(neg, ranges), pos + 1))
             }
             var cur = pos + 1
             var lo = ch
-            if ch == 92 {
+            if ch == '\\' {
                 if cur >= n {
                     return Err("unterminated escape in regex character class")
                 }
                 let esc = pat[cur]
                 cur += 1
                 match esc {
-                    115 -> {
-                        Array::push(mut ranges, CharRange.{ lo: 9, hi: 13 })
-                        Array::push(mut ranges, CharRange.{ lo: 32, hi: 32 })
+                    's' -> {
+                        Array::push(mut ranges, CharRange.{ lo: '\t', hi: '\r' })
+                        Array::push(mut ranges, CharRange.{ lo: ' ', hi: ' ' })
                         recur(cur)
                     }
-                    100 -> {
-                        Array::push(mut ranges, CharRange.{ lo: 48, hi: 57 })
+                    'd' -> {
+                        Array::push(mut ranges, CharRange.{ lo: '0', hi: '9' })
                         recur(cur)
                     }
-                    110 -> lo = 10
-                    114 -> lo = 13
-                    116 -> lo = 9
+                    'n' -> lo = '\n'
+                    'r' -> lo = '\r'
+                    't' -> lo = '\t'
                     _ -> lo = esc
                 }
             }
-            if cur >= 0 && cur + 1 < n && pat[cur] == 45 && pat[cur + 1] != 93 {
+            if cur >= 0 && cur + 1 < n && pat[cur] == '-' && pat[cur + 1] != ']' {
                 cur += 1
                 var hi = pat[cur]
                 cur += 1
-                if hi == 92 && cur >= 0 && cur < n {
+                if hi == '\\' && cur >= 0 && cur < n {
                     hi = pat[cur]
                     cur += 1
                 }
@@ -179,25 +179,25 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
         if in(pos, 0..n) {
             let ch = pat[pos]
             match ch {
-                40 -> {
+                '(' -> {
                     Array::push(mut alt_stack, cur_alts)
                     Array::push(mut seq_stack, cur_seq)
                     cur_alts = []
                     cur_seq = []
                     let next_pos = pos + 1
-                    if next_pos >= 0 && next_pos + 1 < n && pat[next_pos] == 63 &&
-                        pat[next_pos + 1] == 58 {
+                    if next_pos >= 0 && next_pos + 1 < n && pat[next_pos] == '?' &&
+                        pat[next_pos + 1] == ':' {
                         recur(next_pos + 2)
                     }
                     recur(next_pos)
                 }
-                124 -> {
+                '|' -> {
                     let seq_id = finish_seq(mut nodes, cur_seq)
                     cur_alts = Array::concat(cur_alts, [seq_id])
                     cur_seq = []
                     recur(pos + 1)
                 }
-                41 -> {
+                ')' -> {
                     let seq_id = finish_seq(mut nodes, cur_seq)
                     let group_alts = Array::concat(cur_alts, [seq_id])
                     let group_id = finish_alts(mut nodes, group_alts)
@@ -210,42 +210,42 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
                     }
                     recur(pos + 1)
                 }
-                42 | 43 | 63 -> {
+                '*' | '+' | '?' -> {
                     let slen = len(cur_seq)
                     if slen == 0 {
                         return Err("nothing to repeat in regex at byte {pos}")
                     }
                     let target = cur_seq[slen - 1]
                     let wrapped = match ch {
-                        42 -> push_node(mut nodes, Node::Star(target))
-                        43 -> push_node(mut nodes, Node::Plus(target))
+                        '*' -> push_node(mut nodes, Node::Star(target))
+                        '+' -> push_node(mut nodes, Node::Plus(target))
                         _ -> push_node(mut nodes, Node::Quest(target))
                     }
                     cur_seq = Array::concat(cur_seq[0..(slen - 1)], [wrapped])
                     recur(pos + 1)
                 }
-                91 -> {
+                '[' -> {
                     let (cls_node, next_pos) = parse_class(pat, pos)?
                     let id = push_node(mut nodes, cls_node)
                     cur_seq = Array::concat(cur_seq, [id])
                     recur(next_pos)
                 }
-                46 -> {
+                '.' -> {
                     let id = push_node(mut nodes, Node::Dot)
                     cur_seq = Array::concat(cur_seq, [id])
                     recur(pos + 1)
                 }
-                94 -> {
+                '^' -> {
                     let id = push_node(mut nodes, Node::Start)
                     cur_seq = Array::concat(cur_seq, [id])
                     recur(pos + 1)
                 }
-                36 -> {
+                '$' -> {
                     let id = push_node(mut nodes, Node::End)
                     cur_seq = Array::concat(cur_seq, [id])
                     recur(pos + 1)
                 }
-                92 -> {
+                '\\' -> {
                     if pos + 1 >= n {
                         return Err("trailing '\\' in regex")
                     }
@@ -271,80 +271,6 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     Ok((nodes, root))
 }
 
-fn emit_visit(nodes: []Node, id: int, mut out: []Inst, mut work: []EmitOp) -> () {
-    if !in(id, 0..len(nodes)) {
-        return ()
-    }
-    match nodes[id] {
-        Node::Empty -> ()
-        Node::Lit(b) -> Array::push(mut out, Inst::Byte(b))
-        Node::Dot -> Array::push(mut out, Inst::Any)
-        Node::Cls(neg, ranges) -> Array::push(mut out, Inst::Class(neg, ranges))
-        Node::Start -> Array::push(mut out, Inst::AnchorStart)
-        Node::End -> Array::push(mut out, Inst::AnchorEnd)
-        Node::Seq(items) -> {
-            recur (len(items) - 1) as i {
-                if in(i, 0..len(items)) {
-                    Array::push(mut work, EmitOp::Visit(items[i]))
-                    recur(i - 1)
-                }
-            }
-        }
-        Node::Alts(items) -> {
-            let m = len(items)
-            match {
-                m == 1 -> Array::push(mut work, EmitOp::Visit(items[0]))
-                m > 1 -> Array::push(mut work, EmitOp::AltBranch(id, 0))
-                _ -> ()
-            }
-        }
-        Node::Star(inner) -> {
-            let split_idx = len(ref out)
-            Array::push(mut out, Inst::Split(split_idx + 1, 0))
-            Array::push(mut work, EmitOp::EmitStarBack(split_idx, split_idx + 1))
-            Array::push(mut work, EmitOp::Visit(inner))
-        }
-        Node::Plus(inner) -> {
-            let body_start = len(ref out)
-            Array::push(mut work, EmitOp::EmitPlusBack(body_start))
-            Array::push(mut work, EmitOp::Visit(inner))
-        }
-        Node::Quest(inner) -> {
-            let split_idx = len(ref out)
-            Array::push(mut out, Inst::Split(split_idx + 1, 0))
-            Array::push(mut work, EmitOp::PatchSplitSecond(split_idx))
-            Array::push(mut work, EmitOp::Visit(inner))
-        }
-    }
-}
-
-fn emit_alt_branch(
-    nodes: []Node,
-    alt_id: int,
-    idx: int,
-    mut out: []Inst,
-    mut work: []EmitOp,
-) -> () {
-    if !in(alt_id, 0..len(nodes)) {
-        return ()
-    }
-    let Node::Alts(items) = nodes[alt_id] else {
-        return ()
-    }
-    let m = len(items)
-    if !in(idx, 0..m) {
-        return ()
-    }
-    if idx + 1 == m {
-        Array::push(mut work, EmitOp::Visit(items[idx]))
-        return ()
-    }
-    let split_idx = len(ref out)
-    Array::push(mut out, Inst::Split(split_idx + 1, 0))
-    Array::push(mut work, EmitOp::AltNext(alt_id, idx + 1, split_idx))
-    Array::push(mut work, EmitOp::Visit(items[idx]))
-}
-
 fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
     let mut out: []Inst = []
     let mut work: []EmitOp = [EmitOp::Visit(root)]
@@ -352,9 +278,8 @@ fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
     recur {
         if let Some(op) = Array::pop(mut work) {
             match op {
-                EmitOp::Visit(id) -> emit_visit(nodes, id, mut out, mut work)
-                EmitOp::AltBranch(alt_id, idx) ->
-                    emit_alt_branch(nodes, alt_id, idx, mut out, mut work)
+                EmitOp::Visit(id) -> emit_visit(id)
+                EmitOp::AltBranch(alt_id, idx) -> emit_alt_branch(alt_id, idx)
                 EmitOp::AltNext(alt_id, next_idx, split_idx) -> {
                     let jmp_idx = len(ref out)
                     Array::push(mut out, Inst::Jmp(0))
@@ -395,6 +320,74 @@ fn emit_all(nodes: []Node, root: int) &return(nodes) -> new []Inst {
 
     Array::push(mut out, Inst::Match)
     out
+where
+    fn emit_visit(id: int) &up(mut out, mut work) -> () {
+        if !in(id, 0..len(nodes)) {
+            return ()
+        }
+        match nodes[id] {
+            Node::Empty -> ()
+            Node::Lit(b) -> Array::push(mut out, Inst::Byte(b))
+            Node::Dot -> Array::push(mut out, Inst::Any)
+            Node::Cls(neg, ranges) -> Array::push(mut out, Inst::Class(neg, ranges))
+            Node::Start -> Array::push(mut out, Inst::AnchorStart)
+            Node::End -> Array::push(mut out, Inst::AnchorEnd)
+            Node::Seq(items) -> {
+                recur (len(items) - 1) as i {
+                    if in(i, 0..len(items)) {
+                        Array::push(mut work, EmitOp::Visit(items[i]))
+                        recur(i - 1)
+                    }
+                }
+            }
+            Node::Alts(items) -> {
+                let m = len(items)
+                match {
+                    m == 1 -> Array::push(mut work, EmitOp::Visit(items[0]))
+                    m > 1 -> Array::push(mut work, EmitOp::AltBranch(id, 0))
+                    _ -> ()
+                }
+            }
+            Node::Star(inner) -> {
+                let split_idx = len(ref out)
+                Array::push(mut out, Inst::Split(split_idx + 1, 0))
+                Array::push(mut work, EmitOp::EmitStarBack(split_idx, split_idx + 1))
+                Array::push(mut work, EmitOp::Visit(inner))
+            }
+            Node::Plus(inner) -> {
+                let body_start = len(ref out)
+                Array::push(mut work, EmitOp::EmitPlusBack(body_start))
+                Array::push(mut work, EmitOp::Visit(inner))
+            }
+            Node::Quest(inner) -> {
+                let split_idx = len(ref out)
+                Array::push(mut out, Inst::Split(split_idx + 1, 0))
+                Array::push(mut work, EmitOp::PatchSplitSecond(split_idx))
+                Array::push(mut work, EmitOp::Visit(inner))
+            }
+        }
+    }
+
+    fn emit_alt_branch(alt_id: int, idx: int) &up(mut out, mut work) -> () {
+        if !in(alt_id, 0..len(nodes)) {
+            return ()
+        }
+        let Node::Alts(items) = nodes[alt_id] else {
+            return ()
+        }
+        let m = len(items)
+        if !in(idx, 0..m) {
+            return ()
+        }
+        if idx + 1 == m {
+            Array::push(mut work, EmitOp::Visit(items[idx]))
+            return ()
+        }
+        let split_idx = len(ref out)
+        Array::push(mut out, Inst::Split(split_idx + 1, 0))
+        Array::push(mut work, EmitOp::AltNext(alt_id, idx + 1, split_idx))
+        Array::push(mut work, EmitOp::Visit(items[idx]))
+    }
 }
 
 -- Compiles `pattern` into a linear-time NFA `Regex`.

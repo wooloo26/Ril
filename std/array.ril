@@ -351,6 +351,20 @@ pub fn concat<T>(via a: []T, via b: []T) &return(a, b) -> new []T {
     out
 }
 
+-- Concatenates all sub-arrays in `parts` into a single new array.
+pub fn concat_all<T>(via parts: [][]T) &return(parts) -> new []T {
+    let mut out: []T = []
+    recur 0..Core::len(parts) as p {
+        let chunk = parts[p]
+        recur 0..Core::len(chunk) as i {
+            push(mut out, chunk[i])
+            recur(i + 1)
+        }
+        recur(p + 1)
+    }
+    out
+}
+
 -- Appends all elements of `src` to the end of `dst` in place.
 pub fn extend<T>(mut dst: []T, via src: []T) -> () {
     recur 0..Core::len(src) as i {

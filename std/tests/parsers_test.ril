@@ -9,9 +9,11 @@ use std/toml
 meta(Test, tag("json"))
 fn json_roundtrip_escapes_and_errors() -> new !<(), str> {
     eq(meta len(Meta::sum_tags(<Json::Value>)), 7)
-    let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
+    let src = "{{\"name\":\"ril\\nlang\",\"nums\":[1,2,3],\"pi\":3.5,\"ok\":true,\"nil\":null,\"nested\":{{\"k\":\"\\u0041\"}}}}"
     let val = Json::parse(src)?
     eq(Json::get(val, "name"), Some(Json::Value::Str("ril\nlang")))
+    eq(Json::as_float(some(Json::get(val, "pi"))), Some(3.5))
+    eq(Json::escape_str("a\"b"), "\"a\\\"b\"")
     eq(Json::get(val, "ok"), Some(Json::Value::Bool(true)))
     eq(Json::get(val, "nil"), Some(Json::Value::Null))
     let compact = Json::stringify(val)
@@ -34,6 +36,8 @@ fn toml_tables_arrays_and_errors() -> new !<(), str> {
             "# Comment line",
             "name = \"ril\"",
             "port = 8080",
+            "ratio = 1.25",
+            "nums = [1, 2]",
             "",
             "[tool.doc_check]",
             "strict = true",
@@ -53,6 +57,8 @@ fn toml_tables_arrays_and_errors() -> new !<(), str> {
     let t = Toml::parse(src)?
     eq(Toml::get_str(t, "name"), Some("ril"))
     eq(Toml::get_int(t, "port"), Some(8080))
+    eq(Toml::get_float(t, "ratio"), Some(1.25))
+    eq(len(some(Toml::get_array(t, "nums"))), 2)
     let tool = some(Toml::get_table(t, "tool"))
     let dc = some(Toml::get_table(tool, "doc_check"))
     eq(Toml::get_bool(dc, "strict"), Some(true))

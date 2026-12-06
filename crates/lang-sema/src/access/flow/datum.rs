@@ -136,6 +136,21 @@ impl Datum {
     }
 
     pub(in crate::access) fn joined(mut self, mut other: Self) -> Self {
+        if self.requires_new
+            && !other.requires_new
+            && !other.roots.is_empty()
+            && other.roots.iter().all(|r| r.mode == Access::Immutable)
+            && self.accepts_snapshot_sources(&mut |_| false)
+        {
+            self.freeze();
+        } else if other.requires_new
+            && !self.requires_new
+            && !self.roots.is_empty()
+            && self.roots.iter().all(|r| r.mode == Access::Immutable)
+            && other.accepts_snapshot_sources(&mut |_| false)
+        {
+            other.freeze();
+        }
         self.materialize_range_alternatives(&other);
         other.materialize_range_alternatives(&self);
         if self.roots.is_empty() {
@@ -178,8 +193,15 @@ impl Datum {
             });
         }
         for (coordinate, value) in other.members {
-            let slot = self.members.entry(coordinate).or_default();
-            *slot = std::mem::take(slot).joined(value);
+            match self.members.entry(coordinate) {
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    let prev = std::mem::take(entry.get_mut());
+                    *entry.get_mut() = prev.joined(value);
+                }
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(value);
+                }
+            }
         }
         self.results.append(&mut other.results);
         self.linear.append(&mut other.linear);

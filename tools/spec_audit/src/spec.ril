@@ -1,0 +1,211 @@
+-- Pure-Ril specification, diagnostic code table, and stdlib doc-comment auditor.
+
+use std/array
+use std/string
+
+pub type SpecReport = .{
+    codes: []str,
+    code_fences: int,
+    ebnf_fences: int,
+    errors: []str,
+}
+
+fn is_digit(b: int) -> bool {
+    in(b, '0'..='9')
+}
+
+-- Extracts an `E0xxx` diagnostic code starting at byte index `pos` if present.
+pub fn code_at(data: bytes, pos: int) -> new ?str {
+    let n = len(data)
+    if pos < 0 || pos + 5 > n {
+        return None
+    }
+    if data[pos] != 'E' || data[pos + 1] != '0' {
+        return None
+    }
+    if !is_digit(data[pos + 2]) || !is_digit(data[pos + 3]) || !is_digit(data[pos + 4]) {
+        return None
+    }
+    if pos > 0 {
+        let prev = data[pos - 1]
+        if String::is_ascii_alnum(prev) || prev == '_' {
+            return None
+        }
+    }
+    if pos + 5 < n {
+        let next = data[pos + 5]
+        if String::is_ascii_alnum(next) || next == '_' {
+            return None
+        }
+    }
+    match data?[pos..pos + 5] {
+        Some(chunk) -> String::decode_utf8(chunk)
+        None -> None
+    }
+}
+
+-- Scans arbitrary text and returns all distinct `E0xxx` codes in order of appearance.
+pub fn scan_codes(text: str) -> new []str {
+    let data = String::encode_utf8(text)
+    let n = len(data)
+    let mut seen: Set<str> = Set::empty<str>()
+    let mut out: []str = []
+    recur 0..n as i..end_n {
+        if i + 5 <= end_n {
+            if data[i] == 'E' && data[i + 1] == '0' && let Some(code) = code_at(data, i) {
+                if !in(code, seen) {
+                    Set::insert(mut seen, code)
+                    Array::push(mut out, code)
+                }
+                recur((i + 5)..end_n)
+            }
+            recur((i + 1)..end_n)
+        }
+    }
+    out
+}
+
+-- Extracts all `(E0xxx, ...)` diagnostic codes defined in `crates/lang-source/src/codes.rs`.
+pub fn extract_rust_codes(src: str) -> new []str {
+    let lines = String::lines(src)
+    let mut seen: Set<str> = Set::empty<str>()
+    let mut out: []str = []
+    recur 0..len(lines) as i {
+        let line = String::trim(lines[i])
+        if String::starts_with(line, "(E0") {
+            let data = String::encode_utf8(line)
+            if let Some(code) = code_at(data, 1) && !in(code, seen) {
+                Set::insert(mut seen, code)
+                Array::push(mut out, code)
+            }
+        }
+        recur(i + 1)
+    }
+    out
+}
+
+fn fence_language(info: str) -> str {
+    match String::split_once(info, " ") {
+        Some((first, _)) -> first
+        None -> info
+    }
+}
+
+-- Audits `doc/SPEC.md`: extracts canonical `E0xxx` table entries and validates code fences.
+pub fn audit_spec(spec_text: str) -> new SpecReport {
+    let lines = String::lines(spec_text)
+    let mut codes: []str = []
+    let mut code_seen: Set<str> = Set::empty<str>()
+    let mut errors: []str = []
+
+    let (
+        in_fence,
+        fence_open_line,
+        code_fences,
+        ebnf_fences,
+    ) = recur 0..len(
+        lines,
+    ) as li, false as in_fence, 0 as fence_ticks, 0 as fence_open_line, 0 as code_fences, 0 as ebnf_fences {
+        let raw = lines[li]
+        let line_no = li + 1
+        let trimmed = String::trim_start(raw)
+        if String::starts_with(trimmed, "```") {
+            let data = String::encode_utf8(trimmed)
+            let ticks = recur 0..len(data) as t..tn {
+                if t < tn && data[t] == '`' {
+                    recur((t + 1)..tn)
+                } else {
+                    t
+                }
+            }
+            let info = match data?[ticks..len(data)] {
+                Some(rest) -> String::trim(String::decode_utf8(rest) ?? "")
+                None -> ""
+            }
+            match {
+                !in_fence -> {
+                    let (next_cf, next_ef) = match fence_language(info) {
+                        "" -> {
+                            Array::push(
+                                mut errors,
+                                "doc/SPEC.md:{line_no}: code fence missing language tag",
+                            )
+                            (code_fences, ebnf_fences)
+                        }
+                        "ril" -> (code_fences + 1, ebnf_fences)
+                        "ebnf" -> (code_fences, ebnf_fences + 1)
+                        _ -> (code_fences, ebnf_fences)
+                    }
+                    recur(li + 1, true, ticks, line_no, next_cf, next_ef)
+                }
+                ticks >= fence_ticks &&
+                    info ==
+                        "" -> recur(
+                    li: li + 1,
+                    in_fence: false,
+                    fence_ticks: 0,
+                )
+                _ -> recur(li: li + 1)
+            }
+        }
+        if in_fence {
+            recur(li: li + 1)
+        }
+        if String::starts_with(trimmed, "| **`E0") &&
+            let Some(code) = code_at(String::encode_utf8(trimmed), 5) {
+            if in(code, code_seen) {
+                Array::push(
+                    mut errors,
+                    "doc/SPEC.md:{line_no}: duplicate diagnostic code {code}",
+                )
+            } else {
+                Set::insert(mut code_seen, code)
+                Array::push(mut codes, code)
+            }
+        }
+        recur(li: li + 1)
+    } else {
+        (in_fence, fence_open_line, code_fences, ebnf_fences)
+    }
+
+    if in_fence {
+        Array::push(mut errors, "doc/SPEC.md:{fence_open_line}: unclosed code fence")
+    }
+
+    SpecReport.{ codes, code_fences, ebnf_fences, errors }
+}
+
+-- Audits a `std/*.ril` file, ensuring every public top-level declaration has a `--` doc comment.
+pub fn audit_std_docs(path: str, src: str) -> new []str {
+    let lines = String::lines(src)
+    let mut errors: []str = []
+    recur 0..len(lines) as li, false as prev_is_doc {
+        let raw = lines[li]
+        let line_no = li + 1
+        let trimmed = String::trim(raw)
+        if String::starts_with(trimmed, "--") {
+            recur(li + 1, true)
+        }
+        if String::starts_with(trimmed, "meta(") {
+            recur(li: li + 1)
+        }
+        let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
+            String::starts_with(trimmed, "pub meta fn ") ||
+            String::starts_with(trimmed, "pub proof fn ") ||
+            String::starts_with(trimmed, "pub type ") ||
+            String::starts_with(trimmed, "pub proof type ") ||
+            String::starts_with(trimmed, "pub opaque ") ||
+            String::starts_with(trimmed, "pub linear ") ||
+            String::starts_with(trimmed, "pub eff ") ||
+            String::starts_with(trimmed, "pub let ") ||
+            String::starts_with(trimmed, "pub meta let ")
+        if is_pub_decl && !prev_is_doc {
+            Array::push(
+                mut errors,
+                "{path}:{line_no}: public stdlib item missing leading '--' doc comment",
+            )
+        }
+        recur(li + 1, false)
+    }
+    errors
+}

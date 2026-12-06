@@ -11,30 +11,6 @@ pub type LineOp {
     Insert(str)
 }
 
-fn fill_dp_row(mut dp: []int, left_line: str, right: []str, i: int, stride: int) -> () {
-    let m = len(right)
-    recur (m - 1) as j {
-        if in(j, 0..m) {
-            let idx = i * stride + j
-            let down = (i + 1) * stride + j
-            let right_i = i * stride + (j + 1)
-            let diag = (i + 1) * stride + (j + 1)
-            if in(idx, 0..len(ref dp)) && diag >= 0 && diag < len(ref dp) && down >= 0 &&
-                down < len(ref dp) &&
-                right_i >= 0 &&
-                right_i < len(ref dp) {
-                dp[idx] =
-                    match {
-                        left_line == right[j] -> dp[diag] + 1
-                        dp[down] >= dp[right_i] -> dp[down]
-                        _ -> dp[right_i]
-                    }
-            }
-            recur(j - 1)
-        }
-    }
-}
-
 -- Computes a longest-common-subsequence line diff between `left` and `right`.
 pub fn lines(left: []str, right: []str) -> new []LineOp {
     let n = len(left)
@@ -44,7 +20,7 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
 
     recur (n - 1) as i {
         if in(i, 0..n) {
-            fill_dp_row(mut dp, left[i], right, i, stride)
+            fill_dp_row(left[i], i)
             recur(i - 1)
         }
     }
@@ -82,6 +58,29 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
         }
     }
     ops
+where
+    fn fill_dp_row(left_line: str, i: int) &up(mut dp) -> () {
+        recur (m - 1) as j {
+            if in(j, 0..m) {
+                let idx = i * stride + j
+                let down = (i + 1) * stride + j
+                let right_i = i * stride + (j + 1)
+                let diag = (i + 1) * stride + (j + 1)
+                if in(idx, 0..len(ref dp)) && diag >= 0 && diag < len(ref dp) && down >= 0 &&
+                    down < len(ref dp) &&
+                    right_i >= 0 &&
+                    right_i < len(ref dp) {
+                    dp[idx] =
+                        match {
+                            left_line == right[j] -> dp[diag] + 1
+                            dp[down] >= dp[right_i] -> dp[down]
+                            _ -> dp[right_i]
+                        }
+                }
+                recur(j - 1)
+            }
+        }
+    }
 }
 
 -- Renders a compact unified-style text diff between `expected` and `actual`.
@@ -103,5 +102,5 @@ pub fn unified(
         }
         recur(i + 1)
     }
-    String::finish_builder(ref b)
+    String::finish(ref b)
 }

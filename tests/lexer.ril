@@ -58,3 +58,30 @@ fn main() -> () {
     let s: HTTPServer = .{ port: max_size + badCamel }
     let _ = (user__name, s)
 }
+
+-- @case char_literals_lex compile-pass
+let a = 'a'
+let q = '\''
+let dq = '"'
+let uni = '\u{3bb}'
+let raw_uni = 'λ'
+
+-- @case char_literal_empty compile-fail E0107
+let bad = ''
+-- ^ E0107
+
+-- @case char_literal_multi compile-fail E0107
+let bad = 'ab'
+-- ^ E0107
+
+-- @case char_literal_bad_escape compile-fail E0108
+let bad = '\q'
+-- ^ E0108
+
+-- @case char_literal_surrogate compile-fail E0109
+let bad = '\u{D800}'
+-- ^ E0109
+
+-- @case string_rejects_single_quote_escape compile-fail E0108
+let bad = "don\'t"
+-- ^ E0108

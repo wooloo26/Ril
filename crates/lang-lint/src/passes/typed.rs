@@ -496,7 +496,7 @@ fn walk_expr(
                         "repeated string interpolation onto an outer `var` in a loop is O(n²)",
                     )
                     .with_help(
-                        "use `let mut b = String::builder()`, `String::push_str(mut b, ...)`, and `String::finish_builder(b)`",
+                        "use `let mut b = String::builder()`, `String::push(mut b, ...)`, and `String::finish(ref b)`",
                     );
                 }
             }
@@ -4081,7 +4081,7 @@ fn check_recur_string_accum(
                         ),
                     )
                     .with_help(
-                        "use `let mut b = String::builder()`, `String::push_str(mut b, ...)`, and `String::finish_builder(b)`",
+                        "use `let mut b = String::builder()`, `String::push(mut b, ...)`, and `String::finish(ref b)`",
                     );
                     return;
                 }

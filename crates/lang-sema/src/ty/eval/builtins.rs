@@ -34,7 +34,7 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
                 let Value::Str(part) = item else {
                     return Some(Err(defect(
                         span,
-                        "static String::concat_many requires []str",
+                        "static String::concat_all requires []str",
                     )));
                 };
                 out.push_str(part);

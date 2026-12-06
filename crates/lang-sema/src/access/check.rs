@@ -249,6 +249,14 @@ struct OuterSlotInfo {
     live: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct ExitContext<'a> {
+    pub(super) prior_slots: &'a BTreeSet<Span>,
+    pub(super) prior_holds: usize,
+    pub(super) prior_defers: usize,
+    pub(super) exiting_function: bool,
+}
+
 struct DefinitionCheck {
     owner: Span,
     id: DefinitionId,
@@ -263,6 +271,7 @@ struct DefinitionCheck {
     member_axes: Vec<(usize, Region)>,
     returned_new: bool,
     capture_names: BTreeSet<Span>,
+    capture_decls: BTreeMap<Span, (bool, Mode)>,
     outer_slots: BTreeMap<Span, OuterSlotInfo>,
     is_meta: bool,
     has_holes: bool,
@@ -779,6 +788,117 @@ mod stdlib_verification_tests {
         assert!(
             err.iter().any(|d| d.code == Some(Code::E0301)),
             "expected E0301 in modified std/math.ril, got {err:?}"
+        );
+    }
+
+    fn check_module_access(src: &str) -> Vec<Diagnostic> {
+        let path = std::path::PathBuf::from("pkg/step2_test.ril");
+        let id = FileId::from_path(&path);
+        let source = lang_source::span::SourceFile::from_bytes(id, path, src.as_bytes())
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        let typed = match crate::ty::check(hir, None) {
+            Ok(t) => t,
+            Err(ds) => return ds,
+        };
+        analyze_with_mode_impl(&typed, crate::access::AnalysisMode::Check, true).1
+    }
+
+    #[test]
+    fn e0510_and_e0529_name_exact_up_captures_and_modes() {
+        let missing = check_module_access(
+            "pub fn f() -> int {\n\
+             \x20   let mut state = .{ var n: 0 }\n\
+             \x20   var pos = 0\n\
+             \x20   step()\n\
+             \x20   state.n + pos\n\
+             where\n\
+             \x20   fn step() -> () {\n\
+             \x20       state.n += 1\n\
+             \x20       pos += 1\n\
+             \x20   }\n\
+             }\n",
+        );
+        assert!(
+            missing.iter().any(|d| d.code == Some(Code::E0510)
+                && d.message.contains("missing &up(mut state, var pos)")),
+            "expected named missing &up diagnostic, got {missing:?}"
+        );
+
+        let unused = check_module_access(
+            "pub fn f() -> int {\n\
+             \x20   let mut state = .{ var n: 0 }\n\
+             \x20   noop()\n\
+             \x20   state.n\n\
+             where\n\
+             \x20   fn noop() &up(mut state) -> () { () }\n\
+             }\n",
+        );
+        assert!(
+            unused
+                .iter()
+                .any(|d| d.code == Some(Code::E0529)
+                    && d.message.contains("unused &up(mut state)")),
+            "expected named unused &up diagnostic, got {unused:?}"
+        );
+    }
+
+    #[test]
+    fn exit_promotion_forwards_through_if_match_and_rejects_later_sibling_mutation() {
+        let ok_if = check_module_access(
+            "pub fn build(flag: bool) -> new !<[]int, str> {\n\
+             \x20   let mut out: []int = []\n\
+             \x20   Array::push(mut out, 1)\n\
+             \x20   if flag {\n\
+             \x20       Ok(out)\n\
+             \x20   } else {\n\
+             \x20       Err(\"nope\")\n\
+             \x20   }\n\
+             }\n",
+        );
+        assert!(
+            ok_if.is_empty(),
+            "exit promotion through if/Ok should succeed, got {ok_if:?}"
+        );
+
+        let unsound_sibling = check_module_access(
+            "pub type NonEmptyArr([]int) |> NonEmpty\n\
+             pub fn bad() -> new (NonEmptyArr, int) {\n\
+             \x20   let mut out: []int = [1]\n\
+             \x20   (NonEmptyArr::(out), { let _ = Array::pop(mut out); 0 })\n\
+             }\n",
+        );
+        assert!(
+            unsound_sibling.iter().any(|d| d.code == Some(Code::E0510)),
+            "expected E0510 on post-promotion sibling mutation, got {unsound_sibling:?}"
+        );
+    }
+
+    #[test]
+    fn syntactic_nonneg_retention_in_recur_and_confined_var() {
+        let ok = check_module_access(
+            "pub fn sum_indices(xs: []int) -> int |> Nat {\n\
+             \x20   var count = 0\n\
+             \x20   let n = len(xs)\n\
+             \x20   recur 0 as i {\n\
+             \x20       if i < n {\n\
+             \x20           let _ = xs[i]\n\
+             \x20           count += 1\n\
+             \x20           recur(i + 1)\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   count\n\
+             }\n",
+        );
+        assert!(
+            ok.is_empty(),
+            "monotonic recur slot and confined var += 1 should retain Nat, got {ok:?}"
         );
     }
 }

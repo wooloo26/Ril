@@ -925,6 +925,54 @@ impl TypedProgram {
         self.unwrap_wrapper(ty).is_primitive_value()
     }
 
+    pub fn is_shared_object(&self, ty: &Ty) -> Option<bool> {
+        let mut cur = ty.clone();
+        let mut active: Vec<Arc<Adt>> = Vec::new();
+        loop {
+            match &cur {
+                Ty::Refined(base, _) => {
+                    cur = (**base).clone();
+                }
+                Ty::Literal(_)
+                | Ty::Unit
+                | Ty::Bool
+                | Ty::Int
+                | Ty::F64
+                | Ty::Str
+                | Ty::Bytes
+                | Ty::Never
+                | Ty::Callable(_)
+                | Ty::TypeFn { .. }
+                | Ty::Draft(_)
+                | Ty::TypeValue(_) => return Some(false),
+                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown | Ty::Domain(_) => {
+                    return None;
+                }
+                Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
+                Ty::Tuple(items) => return Some(!items.is_empty()),
+                Ty::Adt(adt) => match adt.kind {
+                    AdtKind::Sum | AdtKind::OpaqueSum => return Some(true),
+                    AdtKind::Nominal | AdtKind::Opaque => {
+                        if self.hir.unit_constructor(adt.definition) {
+                            return Some(false);
+                        }
+                        if active
+                            .iter()
+                            .rev()
+                            .find(|outer| outer.definition == adt.definition)
+                            .is_some_and(|outer| !nested_type_argument(outer, adt))
+                        {
+                            return None;
+                        }
+                        active.push(Arc::clone(adt));
+                        let rep = self.nominal_layout(adt)?;
+                        cur = rep;
+                    }
+                },
+            }
+        }
+    }
+
     pub fn is_ctl_ty(&self, ty: &Ty) -> bool {
         matches!(self.unwrap_wrapper(ty), Ty::Callable(c) if c.is_ctl)
     }

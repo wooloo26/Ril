@@ -54,9 +54,17 @@ pub fn ok<T, E>(via res: !<T, E>) &return(res) -> new ?T {
     }
 }
 
+-- Explicitly discards a unit-payload fallible result (useful for best-effort `defer` cleanup).
+pub fn ignore<E>(via res: !<(), E>) -> () {
+    match res {
+        Ok() -> ()
+        Err(_) -> ()
+    }
+}
+
 -- Collects an array of fallible results into `Ok(values)`, or returns the first `Err(e)`,
 -- inspecting every element to satisfy `E0720`.
-pub fn all<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
+pub fn collect<T, E>(via xs: []!<T, E>) &return(xs) -> new !<[]T, E> {
     let mut out: []T = []
     var first_err: ?E = None
     recur 0..len(xs) as i {

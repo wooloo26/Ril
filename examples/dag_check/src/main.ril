@@ -33,30 +33,37 @@ fn extract_std_imports(text: str) -> new []str {
     deps
 }
 
-fn visit(
-    node: str,
-    graph: [str: []str],
-    mut visiting: Set<str>,
-    mut visited: Set<str>,
-) @Cycle -> () {
-    if in(node, visited) {
-        return ()
-    }
-    if in(node, visiting) {
-        Cycle::found(node)
-    }
-    Set::insert(mut visiting, node)
-    defer {
-        let _ = Set::remove(mut visiting, node)
-    }
-    if let Some(deps) = graph?[node] {
-        recur 0..len(deps) as i {
-            let dep = deps[i]
-            visit(dep, graph, mut visiting, mut visited)
+fn find_cycle(graph: [str: []str], names: []str) -> new ?str {
+    with {
+        ctl Cycle::found = \edge -> Some(edge)
+        let mut visiting: Set<str> = Set::empty()
+        let mut visited: Set<str> = Set::empty()
+        recur 0..len(names) as i {
+            visit(names[i])
             recur(i + 1)
         }
+        None
+    where
+        fn visit(node: str) @Cycle &up(mut visiting, mut visited) -> () {
+            if in(node, ref visited) {
+                return ()
+            }
+            if in(node, ref visiting) {
+                Cycle::found(node)
+            }
+            Set::insert(mut visiting, node)
+            defer {
+                let _ = Set::remove(mut visiting, node)
+            }
+            if let Some(deps) = graph?[node] {
+                recur 0..len(deps) as i {
+                    visit(deps[i])
+                    recur(i + 1)
+                }
+            }
+            Set::insert(mut visited, node)
+        }
     }
-    Set::insert(mut visited, node)
 }
 
 fn main() @io -> () {
@@ -86,17 +93,7 @@ fn main() @io -> () {
     }
     assert(len(names) >= 20)
 
-    let cycle_node: ?str = with {
-        ctl Cycle::found = \edge -> Some(edge)
-        let mut visiting: Set<str> = Set::empty()
-        let mut visited: Set<str> = Set::empty()
-        recur 0..len(names) as i {
-            visit(names[i], graph, mut visiting, mut visited)
-            recur(i + 1)
-        }
-        None
-    }
-    match cycle_node {
+    match find_cycle(graph, names) {
         Some(node) -> panic("cycle detected in stdlib DAG at module: {node}")
         None -> Io::println("dag-check-ok ({len(names)} std modules acyclic)")
     }
