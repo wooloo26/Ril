@@ -1,9 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
-use lang_hir::{DefinitionKind, PrimitivePhase};
+use lang_hir::{DefinitionId, DefinitionKind, PrimitivePhase};
 use lang_source::{diag::Code, span::Span};
 use lang_syntax::syntax::{self, Argument, Expr, ExprId, Mode};
 
@@ -11,6 +11,34 @@ use crate::ty::{
     AdtKind, Callable, Member, Parameter, Ty,
     check::{Checker, Env, ImplicitExits, Phase, substitute, unknown_callable},
 };
+
+enum ResolvedCallee {
+    EarlyReturn(Ty),
+    Callable {
+        call: Arc<Callable>,
+        generics: HashMap<DefinitionId, crate::ty::GenericValue>,
+        def_id: Option<DefinitionId>,
+    },
+}
+
+struct BoundCallArgs {
+    used: Vec<bool>,
+    arg_by_formal: Vec<Option<ExprId>>,
+    metadata: BTreeMap<usize, crate::ty::staging::StaticInput>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum CallMutationKind {
+    ArrayPushOrInsert,
+    ArrayPopOrRemove,
+    ArrayClear,
+    MapInsert,
+    MapRemove,
+    MapPopEntry,
+    MapClear,
+    LengthPreserving,
+    General,
+}
 
 impl Checker<'_> {
     pub(super) fn propagate(&mut self, env: &Env, actual: Ty, span: Span) -> Ty {
@@ -594,6 +622,173 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
+        let (call, generics, def_id) =
+            match self.resolve_call_callee(env, callee_id, args, expected, span) {
+                ResolvedCallee::EarlyReturn(ty) => return ty,
+                ResolvedCallee::Callable {
+                    call,
+                    generics,
+                    def_id,
+                } => (call, generics, def_id),
+            };
+
+        let result = substitute(&call.result, &generics);
+        let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta);
+        if let Some(expect) = expected {
+            self.fits(env, &result, expect);
+        }
+        if def_id
+            .is_some_and(|id| matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)))
+            && (args.is_empty()
+                && matches!(call.parameters.as_slice(), [parameter] if {
+                    let norm = self.normalize(&parameter.ty);
+                    norm == Ty::Unit || (matches!(norm, Ty::Infer(_)) && self.fits(env, &Ty::Unit, &norm))
+                })
+                || self.check_tuple_payload(
+                    env,
+                    args,
+                    &call
+                        .parameters
+                        .iter()
+                        .map(|p| p.ty.clone())
+                        .collect::<Vec<_>>(),
+                    span,
+                ))
+        {
+            return self.normalize(&result);
+        }
+
+        let bound = self.check_call_arguments(env, &call, &generics, def_id, args, span);
+        let mutation_kind = self.classify_call_mutation(def_id);
+
+        // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
+        self.check_call_preconditions(env, &call, def_id, &bound.arg_by_formal, span);
+
+        let needs_entry_snaps = !env.flags.shadow
+            && call.postconditions.iter().any(|p| {
+                p.pred.as_ref().is_some_and(|pred| {
+                    pred.any_atom(&mut |a| match a {
+                        crate::ty::dbm::ProofAtom::Val(pp) | crate::ty::dbm::ProofAtom::Len(pp) => {
+                            pp.is_entry
+                        }
+                        crate::ty::dbm::ProofAtom::Const(_) => false,
+                    })
+                })
+            });
+        let entry_snaps = if needs_entry_snaps {
+            self.snapshot_call_entry_atoms(env, &bound.arg_by_formal)
+        } else {
+            Vec::new()
+        };
+
+        // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
+        self.apply_call_invalidation(env, &call, mutation_kind, args, &bound.arg_by_formal, span);
+
+        // 3. Seed return static proofs AFTER call invalidation!
+        if !env.flags.shadow {
+            if let Some(id) = def_id
+                && matches!(
+                    self.hir.definition(id).kind,
+                    DefinitionKind::Function | DefinitionKind::Primitive(_)
+                )
+            {
+                self.seed_call_return_proofs(env, id, &bound.arg_by_formal, call_expr);
+                if needs_entry_snaps {
+                    self.apply_callable_postconditions(
+                        env,
+                        &call,
+                        &bound.arg_by_formal,
+                        &entry_snaps,
+                        call_expr,
+                    );
+                }
+            } else if !call.postconditions.is_empty() {
+                self.apply_callable_postconditions(
+                    env,
+                    &call,
+                    &bound.arg_by_formal,
+                    &entry_snaps,
+                    call_expr,
+                );
+            }
+            if !entry_snaps.is_empty() {
+                env.flow.refinements.dbm.forget_temps();
+            }
+        }
+
+        // 4. Effects, direct-only effect bounds, and built-in callee constraints.
+        self.record_call_effects_and_constraints(
+            env,
+            &call,
+            &generics,
+            def_id,
+            args,
+            &bound.arg_by_formal,
+            &result,
+            span,
+        );
+
+        // 5. Generic staging & meta specialization.
+        if !env.flags.shadow && !generics.is_empty() {
+            self.generic_arguments.insert(span, generics.clone());
+        }
+        let callee_node = self.ast(env.ctx.file).expr(callee_id);
+        let result = if (has_meta || (!generics.is_empty() && env.ctx.phase == Phase::Runtime))
+            && !env.flags.shadow
+        {
+            let application = crate::ty::staging::Application {
+                span,
+                supplied: &bound.used,
+                inputs: &bound.metadata,
+            };
+            if let Some(id) = def_id {
+                self.specialize_meta_call(env, id, &generics, &application, &result)
+            } else if let Expr::Closure { params, .. } = &callee_node.value {
+                self.specialize_meta_parameters(
+                    env,
+                    env.clone(),
+                    callee_node.span,
+                    params,
+                    &application,
+                    &result,
+                )
+            } else {
+                result
+            }
+        } else {
+            result
+        };
+        if env.ctx.phase == Phase::TypeEval
+            && def_id.is_some_and(|id| self.is_meta_fn(id))
+            && !self.staging.static_values.contains_key(&span)
+        {
+            let mut eval_env = env.clone();
+            eval_env.flags.shadow = false;
+            eval_env.flags.require_concrete_types = true;
+            if let Ok(val) = self.evaluate_static(&eval_env, call_expr)
+                && matches!(
+                    val,
+                    crate::ty::Value::Bool(_)
+                        | crate::ty::Value::Int(_)
+                        | crate::ty::Value::F64(_)
+                        | crate::ty::Value::Str(_)
+                        | crate::ty::Value::Bytes(_)
+                )
+            {
+                self.staging.static_values.insert(span, val);
+            }
+        }
+        self.finalize(&result)
+    }
+
+    fn resolve_call_callee(
+        &mut self,
+        env: &mut Env,
+        callee_id: ExprId,
+        args: &[Argument],
+        expected: Option<&Ty>,
+        span: Span,
+    ) -> ResolvedCallee {
         let ast = self.ast(env.ctx.file);
         let callee = ast.expr(callee_id);
         let path = match &callee.value {
@@ -631,25 +826,7 @@ impl Checker<'_> {
                             );
                         } else if phase == PrimitivePhase::Static && env.ctx.phase == Phase::Runtime
                         {
-                            let insert_span = Span::new(span.file, span.start, span.start);
-                            let fix = lang_source::fix::Fix {
-                                id: format!("E0810:meta_prefix:{}:{}", span.file.0, span.start),
-                                title: "Insert `meta ` prefix".to_owned(),
-                                safety: lang_source::fix::FixSafety::Safe,
-                                kind: lang_source::fix::FixKind::SyntaxForm,
-                                is_preferred: true,
-                                is_organize_imports: false,
-                                edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
-                                delta: None,
-                            };
-                            self.error_diag(
-                                lang_source::diag::Diagnostic::error(
-                                    Code::E0810,
-                                    callee.span,
-                                    "calling a meta fn in runtime code requires 'meta'",
-                                )
-                                .with_fix(fix),
-                            );
+                            self.emit_missing_meta_prefix_error(callee.span, span);
                         }
                     }
                     if self
@@ -671,16 +848,18 @@ impl Checker<'_> {
                             | lang_hir::Intrinsic::ReflectSubFnAttrs),
                         ) = self.hir.intrinsic(id)
                         {
-                            return self.check_tier2_reflect_call(env, intrinsic, args, span);
+                            return ResolvedCallee::EarlyReturn(
+                                self.check_tier2_reflect_call(env, intrinsic, args, span),
+                            );
                         }
-                        return self.primitive_call(
+                        return ResolvedCallee::EarlyReturn(self.primitive_call(
                             env,
                             self.hir.intrinsic(id),
                             &def.name.value,
                             args,
                             expected,
                             span,
-                        );
+                        ));
                     }
                 }
                 DefinitionKind::Type => {
@@ -709,30 +888,12 @@ impl Checker<'_> {
                         )
                         .with_fix(fix),
                     );
-                    return Ty::Unknown;
+                    return ResolvedCallee::EarlyReturn(Ty::Unknown);
                 }
                 DefinitionKind::Function => {
                     let is_stdlib = self.hir.is_stdlib_file(def.name.span.file);
                     if !env.flags.shadow && self.is_meta_fn(id) && env.ctx.phase == Phase::Runtime {
-                        let insert_span = Span::new(span.file, span.start, span.start);
-                        let fix = lang_source::fix::Fix {
-                            id: format!("E0810:meta_prefix:{}:{}", span.file.0, span.start),
-                            title: "Insert `meta ` prefix".to_owned(),
-                            safety: lang_source::fix::FixSafety::Safe,
-                            kind: lang_source::fix::FixKind::SyntaxForm,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
-                            delta: None,
-                        };
-                        self.error_diag(
-                            lang_source::diag::Diagnostic::error(
-                                Code::E0810,
-                                callee.span,
-                                "calling a meta fn in runtime code requires 'meta'",
-                            )
-                            .with_fix(fix),
-                        );
+                        self.emit_missing_meta_prefix_error(callee.span, span);
                     }
                     if !env.flags.shadow
                         && !self.is_meta_fn(id)
@@ -787,34 +948,47 @@ impl Checker<'_> {
             if ty != Ty::Unknown && ty != Ty::Never {
                 self.error(Code::E0338, callee.span, "expression is not callable");
             }
-            return Ty::Unknown;
+            return ResolvedCallee::EarlyReturn(Ty::Unknown);
         };
+        ResolvedCallee::Callable {
+            call,
+            generics,
+            def_id,
+        }
+    }
 
-        let result = substitute(&call.result, &generics);
-        let has_meta = call.parameters.iter().any(|parameter| parameter.is_meta);
-        if let Some(expect) = expected {
-            self.fits(env, &result, expect);
-        }
-        if def_id
-            .is_some_and(|id| matches!(self.hir.definition(id).kind, DefinitionKind::Variant(_)))
-            && (args.is_empty()
-                && matches!(call.parameters.as_slice(), [parameter] if {
-                    let norm = self.normalize(&parameter.ty);
-                    norm == Ty::Unit || (matches!(norm, Ty::Infer(_)) && self.fits(env, &Ty::Unit, &norm))
-                })
-                || self.check_tuple_payload(
-                    env,
-                    args,
-                    &call
-                        .parameters
-                        .iter()
-                        .map(|p| p.ty.clone())
-                        .collect::<Vec<_>>(),
-                    span,
-                ))
-        {
-            return self.normalize(&result);
-        }
+    fn emit_missing_meta_prefix_error(&mut self, callee_span: Span, call_span: Span) {
+        let insert_span = Span::new(call_span.file, call_span.start, call_span.start);
+        let fix = lang_source::fix::Fix {
+            id: format!("E0810:meta_prefix:{}:{}", call_span.file.0, call_span.start),
+            title: "Insert `meta ` prefix".to_owned(),
+            safety: lang_source::fix::FixSafety::Safe,
+            kind: lang_source::fix::FixKind::SyntaxForm,
+            is_preferred: true,
+            is_organize_imports: false,
+            edits: vec![lang_source::fix::TextEdit::new(insert_span, "meta ")],
+            delta: None,
+        };
+        self.error_diag(
+            lang_source::diag::Diagnostic::error(
+                Code::E0810,
+                callee_span,
+                "calling a meta fn in runtime code requires 'meta'",
+            )
+            .with_fix(fix),
+        );
+    }
+
+    fn check_call_arguments(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        generics: &HashMap<DefinitionId, crate::ty::GenericValue>,
+        def_id: Option<DefinitionId>,
+        args: &[Argument],
+        span: Span,
+    ) -> BoundCallArgs {
+        let ast = self.ast(env.ctx.file);
         let mut used = vec![false; call.parameters.len()];
         let mut arg_by_formal: Vec<Option<ExprId>> = vec![None; call.parameters.len()];
         let mut metadata = BTreeMap::new();
@@ -853,7 +1027,7 @@ impl Checker<'_> {
                 .parameters
                 .get(index)
                 .unwrap_or_else(|| lang_source::ice!("bound argument without parameter"));
-            let param_ty = substitute(&parameter.ty, &generics);
+            let param_ty = substitute(&parameter.ty, generics);
             if matches!(arg.mode, Mode::Mut | Mode::Shared)
                 && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(arg.value).value
             {
@@ -923,49 +1097,13 @@ impl Checker<'_> {
                 }
                 self.expect(&mut arg_env, arg.value, &param_ty);
             } else {
-                // D6: if passing an anonymous closure to a HOF parameter whose `CallableType`
-                // carries static parameter proofs, seed those proofs into the closure's entry DBM.
-                if !env.flags.shadow
-                    && matches!(
-                        self.ast(env.ctx.file).expr(arg.value).value,
-                        Expr::Closure { .. }
-                    )
-                    && let Some(callee_id) = def_id
-                    && let Some(stmt) = self.hir.definition(callee_id).stmt
-                {
-                    let def_file = self.hir.definition(callee_id).name.span.file;
-                    if let lang_syntax::syntax::StmtKind::Function(fun) =
-                        &self.ast(def_file).stmt(stmt).value.kind
-                        && let Some(fp) = fun.signature.params.get(index)
-                        && let Some(ty_id) = fp.ty
-                        && let lang_syntax::syntax::Type::Callable(cb_sig) =
-                            &self.ast(def_file).ty(ty_id).value
-                    {
-                        let cb_sig = (**cb_sig).clone();
-                        let mut formal_to_caller = std::collections::HashMap::new();
-                        for (fidx, fparam) in fun.signature.params.iter().enumerate() {
-                            if let Some(fname) = &fparam.name
-                                && let Some(fid) = self.resolve(fname.span)
-                                && let Some(Some(caller_arg)) = arg_by_formal.get(fidx)
-                            {
-                                formal_to_caller.insert(fid, *caller_arg);
-                            }
-                        }
-                        for (cb_idx, cb_param) in cb_sig.params.iter().enumerate() {
-                            for (tf_id, extra, _) in self.param_static_proofs(def_file, cb_param) {
-                                self.proof_scratch.pending_closure_param_proofs.push(
-                                    crate::ty::check::PendingClosureParamProof {
-                                        cb_param_idx: cb_idx,
-                                        tf_id,
-                                        extra,
-                                        def_file,
-                                        formal_to_caller: formal_to_caller.clone(),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
+                self.seed_pending_closure_param_proofs(
+                    env,
+                    def_id,
+                    index,
+                    arg.value,
+                    &arg_by_formal,
+                );
                 self.expect(env, arg.value, &param_ty);
                 self.proof_scratch.pending_closure_param_proofs.clear();
                 if matches!(effective_mode, Mode::Mut | Mode::Shared)
@@ -985,131 +1123,7 @@ impl Checker<'_> {
                     );
                 }
             }
-            if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
-                && let Some(arg_ty) = self.types.get(&arg_span).cloned()
-            {
-                let is_ctl = self.is_ctl_ty(env, &arg_ty);
-                let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
-                let is_user_linear = is_linear_root && !is_ctl;
-                if is_ctl {
-                    self.error(
-                        Code::E0401,
-                        arg_span,
-                        "ctl continuation cannot carry live authority",
-                    );
-                } else if is_user_linear && arg.mode == Mode::Shared {
-                    self.error(
-                        Code::E0401,
-                        arg_span,
-                        "linear type cannot carry shared ^mut authority",
-                    );
-                } else if !is_user_linear && self.is_value_ty(env, &arg_ty) {
-                    self.error(
-                        Code::E0401,
-                        arg_span,
-                        "value-type argument cannot carry live authority",
-                    );
-                }
-            }
-            let expected_arg_mode = if parameter.mode == Mode::New {
-                Mode::Plain
-            } else {
-                parameter.mode
-            };
-            if !parameter.is_meta && parameter.mode != Mode::Via && expected_arg_mode != arg.mode {
-                let code = if arg.mode == Mode::Plain {
-                    Code::E0405
-                } else {
-                    Code::E0406
-                };
-                let mut diag = lang_source::diag::Diagnostic::error(
-                    code,
-                    arg_span,
-                    "required explicit argument mode does not match",
-                );
-                let mode_fix = if arg.mode == Mode::Plain {
-                    expected_arg_mode.as_str().map(|mode_str| {
-                        let (edit_span, replacement) = if let Some(pipe_span) = arg.pipe_span {
-                            (
-                                Span::new(pipe_span.file, pipe_span.end, pipe_span.end),
-                                format!(" {mode_str}"),
-                            )
-                        } else {
-                            (
-                                Span::new(arg_span.file, arg_span.start, arg_span.start),
-                                format!("{mode_str} "),
-                            )
-                        };
-                        lang_source::fix::Fix {
-                            id: format!(
-                                "{}:call_mode:{}:{}",
-                                code.as_str(),
-                                edit_span.file.0,
-                                edit_span.start
-                            ),
-                            title: format!("Insert `{mode_str}` mode marker"),
-                            safety: lang_source::fix::FixSafety::Safe,
-                            kind: lang_source::fix::FixKind::CallSiteMode,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![lang_source::fix::TextEdit::new(edit_span, replacement)],
-                            delta: None,
-                        }
-                    })
-                } else if let Some(mode_span) = arg.mode_span {
-                    if let Some(expected_str) = expected_arg_mode.as_str() {
-                        Some(lang_source::fix::Fix {
-                            id: format!(
-                                "{}:call_mode:{}:{}",
-                                code.as_str(),
-                                mode_span.file.0,
-                                mode_span.start
-                            ),
-                            title: format!("Replace mode marker with `{expected_str}`"),
-                            safety: lang_source::fix::FixSafety::Safe,
-                            kind: lang_source::fix::FixKind::CallSiteMode,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![lang_source::fix::TextEdit::new(mode_span, expected_str)],
-                            delta: None,
-                        })
-                    } else {
-                        let file_text = self.hir.file(mode_span.file).source_text();
-                        let remove_end =
-                            file_text
-                                .get(mode_span.end..)
-                                .map_or(mode_span.end, |rest| {
-                                    let ws: usize = rest
-                                        .bytes()
-                                        .take_while(|b| *b == b' ' || *b == b'\t')
-                                        .count();
-                                    mode_span.end + ws
-                                });
-                        let remove_span = Span::new(mode_span.file, mode_span.start, remove_end);
-                        Some(lang_source::fix::Fix {
-                            id: format!(
-                                "{}:call_mode:{}:{}",
-                                code.as_str(),
-                                remove_span.file.0,
-                                remove_span.start
-                            ),
-                            title: "Remove unnecessary mode marker".to_owned(),
-                            safety: lang_source::fix::FixSafety::Safe,
-                            kind: lang_source::fix::FixKind::CallSiteMode,
-                            is_preferred: true,
-                            is_organize_imports: false,
-                            edits: vec![lang_source::fix::TextEdit::new(remove_span, "")],
-                            delta: None,
-                        })
-                    }
-                } else {
-                    None
-                };
-                if let Some(fix) = mode_fix {
-                    diag = diag.with_fix(fix);
-                }
-                self.error_diag(diag);
-            }
+            self.check_call_arg_mode(env, arg, parameter, arg_span);
             if parameter.is_meta
                 && !env.flags.shadow
                 && let Some(value) = self.stage_static_argument(env, arg.value, true)
@@ -1125,36 +1139,245 @@ impl Checker<'_> {
         {
             self.error(Code::E0314, span, "required argument is missing");
         }
-        let is_len_preserving = def_id.is_some_and(|id| self.is_length_preserving_callee(id));
-        let is_array_push_or_insert = def_id.is_some_and(|id| {
-            self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush)
-                || self.is_array_stdlib_callee(id, "insert")
-        });
-        let is_array_pop_or_remove = def_id.is_some_and(|id| {
-            matches!(
-                self.hir.intrinsic(id),
-                Some(lang_hir::Intrinsic::ArrayPop | lang_hir::Intrinsic::ArrayRemove)
-            ) || self.is_array_stdlib_callee(id, "pop_front")
-        });
-        let is_array_clear = def_id.is_some_and(|id| self.is_array_clear_callee(id));
-        let is_map_insert = def_id.is_some_and(|id| {
-            self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapReplace)
-                || self.is_map_stdlib_callee(id, "insert")
-                || self.is_set_stdlib_callee(id, "insert")
-        });
-        let is_map_remove = def_id.is_some_and(|id| {
-            self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapRemove)
-                || self.is_set_stdlib_callee(id, "remove")
-        });
-        let is_map_pop_entry = def_id
-            .is_some_and(|id| self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapPopEntry));
-        let is_map_clear = def_id.is_some_and(|id| {
-            self.is_map_clear_callee(id) || self.is_set_stdlib_callee(id, "clear")
-        });
-        // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
+        BoundCallArgs {
+            used,
+            arg_by_formal,
+            metadata,
+        }
+    }
+
+    fn seed_pending_closure_param_proofs(
+        &mut self,
+        env: &Env,
+        def_id: Option<DefinitionId>,
+        index: usize,
+        arg_value: ExprId,
+        arg_by_formal: &[Option<ExprId>],
+    ) {
         if !env.flags.shadow
-            && let Some(id) = def_id
+            && matches!(
+                self.ast(env.ctx.file).expr(arg_value).value,
+                Expr::Closure { .. }
+            )
+            && let Some(callee_id) = def_id
+            && let Some(stmt) = self.hir.definition(callee_id).stmt
         {
+            let def_file = self.hir.definition(callee_id).name.span.file;
+            if let lang_syntax::syntax::StmtKind::Function(fun) =
+                &self.ast(def_file).stmt(stmt).value.kind
+                && let Some(fp) = fun.signature.params.get(index)
+                && let Some(ty_id) = fp.ty
+                && let lang_syntax::syntax::Type::Callable(cb_sig) =
+                    &self.ast(def_file).ty(ty_id).value
+            {
+                let cb_sig = (**cb_sig).clone();
+                let mut formal_to_caller = HashMap::new();
+                for (fidx, fparam) in fun.signature.params.iter().enumerate() {
+                    if let Some(fname) = &fparam.name
+                        && let Some(fid) = self.resolve(fname.span)
+                        && let Some(Some(caller_arg)) = arg_by_formal.get(fidx)
+                    {
+                        formal_to_caller.insert(fid, *caller_arg);
+                    }
+                }
+                for (cb_idx, cb_param) in cb_sig.params.iter().enumerate() {
+                    for (tf_id, extra, _) in self.param_static_proofs(def_file, cb_param) {
+                        self.proof_scratch.pending_closure_param_proofs.push(
+                            crate::ty::check::PendingClosureParamProof {
+                                cb_param_idx: cb_idx,
+                                tf_id,
+                                extra,
+                                def_file,
+                                formal_to_caller: formal_to_caller.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_call_arg_mode(
+        &mut self,
+        env: &Env,
+        arg: &Argument,
+        parameter: &crate::ty::Parameter,
+        arg_span: Span,
+    ) {
+        if matches!(arg.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+            && let Some(arg_ty) = self.types.get(&arg_span).cloned()
+        {
+            let is_ctl = self.is_ctl_ty(env, &arg_ty);
+            let is_linear_root = self.is_linear_root_ty(env, &arg_ty);
+            let is_user_linear = is_linear_root && !is_ctl;
+            if is_ctl {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "ctl continuation cannot carry live authority",
+                );
+            } else if is_user_linear && arg.mode == Mode::Shared {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "linear type cannot carry shared ^mut authority",
+                );
+            } else if !is_user_linear && self.is_value_ty(env, &arg_ty) {
+                self.error(
+                    Code::E0401,
+                    arg_span,
+                    "value-type argument cannot carry live authority",
+                );
+            }
+        }
+        let expected_arg_mode = if parameter.mode == Mode::New {
+            Mode::Plain
+        } else {
+            parameter.mode
+        };
+        if !parameter.is_meta && parameter.mode != Mode::Via && expected_arg_mode != arg.mode {
+            let code = if arg.mode == Mode::Plain {
+                Code::E0405
+            } else {
+                Code::E0406
+            };
+            let mut diag = lang_source::diag::Diagnostic::error(
+                code,
+                arg_span,
+                "required explicit argument mode does not match",
+            );
+            let mode_fix = if arg.mode == Mode::Plain {
+                expected_arg_mode.as_str().map(|mode_str| {
+                    let (edit_span, replacement) = if let Some(pipe_span) = arg.pipe_span {
+                        (
+                            Span::new(pipe_span.file, pipe_span.end, pipe_span.end),
+                            format!(" {mode_str}"),
+                        )
+                    } else {
+                        (
+                            Span::new(arg_span.file, arg_span.start, arg_span.start),
+                            format!("{mode_str} "),
+                        )
+                    };
+                    lang_source::fix::Fix {
+                        id: format!(
+                            "{}:call_mode:{}:{}",
+                            code.as_str(),
+                            edit_span.file.0,
+                            edit_span.start
+                        ),
+                        title: format!("Insert `{mode_str}` mode marker"),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(edit_span, replacement)],
+                        delta: None,
+                    }
+                })
+            } else if let Some(mode_span) = arg.mode_span {
+                if let Some(expected_str) = expected_arg_mode.as_str() {
+                    Some(lang_source::fix::Fix {
+                        id: format!(
+                            "{}:call_mode:{}:{}",
+                            code.as_str(),
+                            mode_span.file.0,
+                            mode_span.start
+                        ),
+                        title: format!("Replace mode marker with `{expected_str}`"),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(mode_span, expected_str)],
+                        delta: None,
+                    })
+                } else {
+                    let file_text = self.hir.file(mode_span.file).source_text();
+                    let remove_end = file_text
+                        .get(mode_span.end..)
+                        .map_or(mode_span.end, |rest| {
+                            let ws: usize = rest
+                                .bytes()
+                                .take_while(|b| *b == b' ' || *b == b'\t')
+                                .count();
+                            mode_span.end + ws
+                        });
+                    let remove_span = Span::new(mode_span.file, mode_span.start, remove_end);
+                    Some(lang_source::fix::Fix {
+                        id: format!(
+                            "{}:call_mode:{}:{}",
+                            code.as_str(),
+                            remove_span.file.0,
+                            remove_span.start
+                        ),
+                        title: "Remove unnecessary mode marker".to_owned(),
+                        safety: lang_source::fix::FixSafety::Safe,
+                        kind: lang_source::fix::FixKind::CallSiteMode,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![lang_source::fix::TextEdit::new(remove_span, "")],
+                        delta: None,
+                    })
+                }
+            } else {
+                None
+            };
+            if let Some(fix) = mode_fix {
+                diag = diag.with_fix(fix);
+            }
+            self.error_diag(diag);
+        }
+    }
+
+    fn classify_call_mutation(&self, def_id: Option<DefinitionId>) -> CallMutationKind {
+        let Some(id) = def_id else {
+            return CallMutationKind::General;
+        };
+        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush)
+            || self.is_array_stdlib_callee(id, "insert")
+        {
+            CallMutationKind::ArrayPushOrInsert
+        } else if matches!(
+            self.hir.intrinsic(id),
+            Some(lang_hir::Intrinsic::ArrayPop | lang_hir::Intrinsic::ArrayRemove)
+        ) || self.is_array_stdlib_callee(id, "pop_front")
+        {
+            CallMutationKind::ArrayPopOrRemove
+        } else if self.is_array_clear_callee(id) {
+            CallMutationKind::ArrayClear
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapReplace)
+            || self.is_map_stdlib_callee(id, "insert")
+            || self.is_set_stdlib_callee(id, "insert")
+        {
+            CallMutationKind::MapInsert
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapRemove)
+            || self.is_set_stdlib_callee(id, "remove")
+        {
+            CallMutationKind::MapRemove
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::MapPopEntry) {
+            CallMutationKind::MapPopEntry
+        } else if self.is_map_clear_callee(id) || self.is_set_stdlib_callee(id, "clear") {
+            CallMutationKind::MapClear
+        } else if self.is_length_preserving_callee(id) {
+            CallMutationKind::LengthPreserving
+        } else {
+            CallMutationKind::General
+        }
+    }
+
+    fn check_call_preconditions(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        def_id: Option<DefinitionId>,
+        arg_by_formal: &[Option<ExprId>],
+        span: Span,
+    ) {
+        if env.flags.shadow {
+            return;
+        }
+        if let Some(id) = def_id {
             if let Some(ctl_proof) = env.fn_ctx.ctl_resume_proofs.get(&id).cloned() {
                 if let Some(Some(resume_arg)) = arg_by_formal.first() {
                     let arg_span = self.ast(env.ctx.file).expr(*resume_arg).span;
@@ -1193,40 +1416,32 @@ impl Checker<'_> {
                     }
                 }
             } else {
-                self.check_call_param_proofs(env, id, &arg_by_formal, span);
+                self.check_call_param_proofs(env, id, arg_by_formal, span);
             }
-        } else if !env.flags.shadow && !call.preconditions.is_empty() {
-            self.verify_callable_preconditions(env, &call, &arg_by_formal, span);
-        }
-        if !env.flags.shadow
-            && let Some(id) = def_id
-            && !matches!(
+            if !matches!(
                 self.hir.definition(id).kind,
                 DefinitionKind::Function | DefinitionKind::Primitive(_)
-            )
-            && !env.fn_ctx.ctl_resume_proofs.contains_key(&id)
-            && !env.fn_ctx.callback_param_sigs.contains_key(&id)
-            && !call.preconditions.is_empty()
-        {
-            self.verify_callable_preconditions(env, &call, &arg_by_formal, span);
+            ) && !env.fn_ctx.ctl_resume_proofs.contains_key(&id)
+                && !env.fn_ctx.callback_param_sigs.contains_key(&id)
+                && !call.preconditions.is_empty()
+            {
+                self.verify_callable_preconditions(env, call, arg_by_formal, span);
+            }
+        } else if !call.preconditions.is_empty() {
+            self.verify_callable_preconditions(env, call, arg_by_formal, span);
         }
-        let needs_entry_snaps = !env.flags.shadow
-            && call.postconditions.iter().any(|p| {
-                p.pred.as_ref().is_some_and(|pred| {
-                    pred.any_atom(&mut |a| match a {
-                        crate::ty::dbm::ProofAtom::Val(pp) | crate::ty::dbm::ProofAtom::Len(pp) => {
-                            pp.is_entry
-                        }
-                        crate::ty::dbm::ProofAtom::Const(_) => false,
-                    })
-                })
-            });
-        let entry_snaps = if needs_entry_snaps {
-            self.snapshot_call_entry_atoms(env, &arg_by_formal)
-        } else {
-            Vec::new()
-        };
-        // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
+    }
+
+    fn apply_call_invalidation(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        mutation_kind: CallMutationKind,
+        args: &[Argument],
+        arg_by_formal: &[Option<ExprId>],
+        span: Span,
+    ) {
+        let ast = self.ast(env.ctx.file);
         if call.is_ctl
             || call.open_effects
             || call.direct_open_effects
@@ -1247,7 +1462,8 @@ impl Checker<'_> {
                 crate::ty::NarrowDropCause::OpenStateCall,
             );
             for argument in args {
-                if argument.mode == Mode::Mut && is_len_preserving {
+                if argument.mode == Mode::Mut && mutation_kind == CallMutationKind::LengthPreserving
+                {
                     self.writes_place_preserving_len(env, argument.value, span);
                 } else if matches!(argument.mode, Mode::Mut | Mode::Shared) {
                     self.writes_place(env, argument.value, span);
@@ -1259,6 +1475,8 @@ impl Checker<'_> {
                 .iter()
                 .any(|p| matches!(p.mode, Mode::Mut | Mode::Shared))
         {
+            let first_arg = arg_by_formal.first().copied().flatten();
+            let second_arg = arg_by_formal.get(1).copied().flatten();
             for argument in args {
                 let arg_ty = self
                     .types
@@ -1281,82 +1499,57 @@ impl Checker<'_> {
                         crate::ty::NarrowDropCause::AliasingMut,
                     );
                 } else if argument.mode == Mode::Mut {
-                    if is_array_push_or_insert {
-                        self.note_array_push(env, argument.value, span);
-                    } else if is_array_pop_or_remove {
-                        self.note_array_pop(env, argument.value, span);
-                    } else if is_array_clear {
-                        self.note_array_clear(env, argument.value, span);
-                    } else if is_map_insert
-                        && arg_by_formal.first().copied().flatten() == Some(argument.value)
-                    {
-                        self.note_map_insert(
-                            env,
-                            argument.value,
-                            arg_by_formal.get(1).copied().flatten(),
-                            span,
-                        );
-                    } else if is_map_remove
-                        && arg_by_formal.first().copied().flatten() == Some(argument.value)
-                    {
-                        self.note_map_remove(
-                            env,
-                            argument.value,
-                            arg_by_formal.get(1).copied().flatten(),
-                            span,
-                        );
-                    } else if is_map_pop_entry
-                        && arg_by_formal.first().copied().flatten() == Some(argument.value)
-                    {
-                        self.note_map_pop_entry(env, argument.value, span);
-                    } else if is_map_clear
-                        && arg_by_formal.first().copied().flatten() == Some(argument.value)
-                    {
-                        self.note_map_clear(env, argument.value, span);
-                    } else if is_len_preserving {
-                        self.writes_place_preserving_len(env, argument.value, span);
-                    } else {
-                        self.writes_place(env, argument.value, span);
+                    let is_first = first_arg == Some(argument.value);
+                    match mutation_kind {
+                        CallMutationKind::ArrayPushOrInsert => {
+                            self.note_array_push(env, argument.value, span);
+                        }
+                        CallMutationKind::ArrayPopOrRemove => {
+                            self.note_array_pop(env, argument.value, span);
+                        }
+                        CallMutationKind::ArrayClear => {
+                            self.note_array_clear(env, argument.value, span);
+                        }
+                        CallMutationKind::MapInsert if is_first => {
+                            self.note_map_insert(env, argument.value, second_arg, span);
+                        }
+                        CallMutationKind::MapRemove if is_first => {
+                            self.note_map_remove(env, argument.value, second_arg, span);
+                        }
+                        CallMutationKind::MapPopEntry if is_first => {
+                            self.note_map_pop_entry(env, argument.value, span);
+                        }
+                        CallMutationKind::MapClear if is_first => {
+                            self.note_map_clear(env, argument.value, span);
+                        }
+                        CallMutationKind::LengthPreserving => {
+                            self.writes_place_preserving_len(env, argument.value, span);
+                        }
+                        _ => self.writes_place(env, argument.value, span),
                     }
                 } else if argument.mode == Mode::Plain && has_writable_schema {
                     self.writes_place(env, argument.value, span);
                 }
             }
         }
-        // 3. Seed return static proofs AFTER call invalidation!
-        if !env.flags.shadow {
-            if let Some(id) = def_id
-                && matches!(
-                    self.hir.definition(id).kind,
-                    DefinitionKind::Function | DefinitionKind::Primitive(_)
-                )
-            {
-                self.seed_call_return_proofs(env, id, &arg_by_formal, call_expr);
-                if needs_entry_snaps {
-                    self.apply_callable_postconditions(
-                        env,
-                        &call,
-                        &arg_by_formal,
-                        &entry_snaps,
-                        call_expr,
-                    );
-                }
-            } else if !call.postconditions.is_empty() {
-                self.apply_callable_postconditions(
-                    env,
-                    &call,
-                    &arg_by_formal,
-                    &entry_snaps,
-                    call_expr,
-                );
-            }
-            if !entry_snaps.is_empty() {
-                env.flow.refinements.dbm.forget_temps();
-            }
-        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_call_effects_and_constraints(
+        &mut self,
+        env: &mut Env,
+        call: &Callable,
+        generics: &HashMap<DefinitionId, crate::ty::GenericValue>,
+        def_id: Option<DefinitionId>,
+        args: &[Argument],
+        arg_by_formal: &[Option<ExprId>],
+        result: &Ty,
+        span: Span,
+    ) {
+        let ast = self.ast(env.ctx.file);
         let (effects, effect_vars) = if (!call.effects.is_empty() || !call.effect_vars.is_empty())
             && let Some(id) = def_id
-            && let Some(row) = self.call_effect_row(id, &generics)
+            && let Some(row) = self.call_effect_row(id, generics)
         {
             if !row.concrete.is_empty() {
                 self.effects
@@ -1433,7 +1626,7 @@ impl Checker<'_> {
             }
         }
         if let Some(known) = def_id {
-            self.validate_generic_uses(env, known, &generics, span);
+            self.validate_generic_uses(env, known, generics, span);
             if self.hir.intrinsic(known) == Some(lang_hir::Intrinsic::StringRepr) {
                 if let Some(arg) = args.first() {
                     let arg_span = ast.expr(arg.value).span;
@@ -1474,7 +1667,7 @@ impl Checker<'_> {
                     self.hir.definition(known).name.value.as_str(),
                     "empty" | "from_array"
                 )
-                && let Some(elem) = self.normalize(&result).as_set(self.hir)
+                && let Some(elem) = self.normalize(result).as_set(self.hir)
                 && !self.eligible_key(env, elem, &mut HashSet::new())
             {
                 self.error(
@@ -1484,55 +1677,6 @@ impl Checker<'_> {
                 );
             }
         }
-        if !env.flags.shadow && !generics.is_empty() {
-            self.generic_arguments.insert(span, generics.clone());
-        }
-        let result = if (has_meta || (!generics.is_empty() && env.ctx.phase == Phase::Runtime))
-            && !env.flags.shadow
-        {
-            let application = crate::ty::staging::Application {
-                span,
-                supplied: &used,
-                inputs: &metadata,
-            };
-            if let Some(id) = def_id {
-                self.specialize_meta_call(env, id, &generics, &application, &result)
-            } else if let Expr::Closure { params, .. } = &callee.value {
-                self.specialize_meta_parameters(
-                    env,
-                    env.clone(),
-                    callee.span,
-                    params,
-                    &application,
-                    &result,
-                )
-            } else {
-                result
-            }
-        } else {
-            result
-        };
-        if env.ctx.phase == Phase::TypeEval
-            && def_id.is_some_and(|id| self.is_meta_fn(id))
-            && !self.staging.static_values.contains_key(&span)
-        {
-            let mut eval_env = env.clone();
-            eval_env.flags.shadow = false;
-            eval_env.flags.require_concrete_types = true;
-            if let Ok(val) = self.evaluate_static(&eval_env, call_expr)
-                && matches!(
-                    val,
-                    crate::ty::Value::Bool(_)
-                        | crate::ty::Value::Int(_)
-                        | crate::ty::Value::F64(_)
-                        | crate::ty::Value::Str(_)
-                        | crate::ty::Value::Bytes(_)
-                )
-            {
-                self.staging.static_values.insert(span, val);
-            }
-        }
-        self.finalize(&result)
     }
 
     pub(super) fn wrap(

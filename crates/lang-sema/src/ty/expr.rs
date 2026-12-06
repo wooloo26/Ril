@@ -885,7 +885,6 @@ impl Checker<'_> {
             return Ty::Unknown;
         };
         let def_file = def.name.span.file;
-        let def_scope = def.scope;
         let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
             return Ty::Unknown;
         };
@@ -944,80 +943,28 @@ impl Checker<'_> {
         value_params.push(subject_param);
         value_params.extend(trailing_params.iter());
 
-        let mut tf_env = Env::new(def_file, def_scope);
-        tf_env.ctx.phase = Phase::TypeEval;
-        tf_env.ctx.caller_scope = Some(env.effective_scope());
-        tf_env.ctx.error_span = Some(path.span);
-
         let value_arg_count = angle_args.len().min(value_params.len());
         let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
-        if explicit_type_args.len() > type_params.len() {
-            self.error(
-                Code::E0340,
-                path.span,
-                "too many arguments for static type function",
-            );
-        }
-        let mut subst = std::collections::HashMap::new();
-        let mut type_param_ids = Vec::new();
-        for (idx, tp) in type_params.iter().enumerate() {
-            let Some(pid) = self.resolve(tp.name.span) else {
-                continue;
-            };
-            let gv = if let Some(arg) = explicit_type_args.get(idx) {
-                self.generic_argument(env, tp, arg, path.span)
-            } else {
-                super::GenericValue::Type(self.fresh())
-            };
-            subst.insert(pid, gv.clone());
-            tf_env.generics_mut().values.insert(pid, gv);
-            type_param_ids.push((idx, pid));
-        }
+        let mut state = self.init_style_a_tf_env(
+            env,
+            id,
+            type_params,
+            explicit_type_args,
+            path.span,
+            Some("too many arguments for static type function"),
+        );
         let mut deferred_checks: Vec<(usize, syntax::ExprId)> = Vec::new();
         for (idx, param) in value_params.iter().enumerate() {
             if let Some(arg) = angle_args.get(idx) {
-                let param_ty = self
-                    .value_generic_param_type(&mut tf_env, param)
-                    .unwrap_or(Ty::Unknown);
-                let expected_arg = substitute(&param_ty, &subst);
-                match arg {
-                    syntax::GenericArg::Value(arg_expr) => {
-                        if param_ty == Ty::Unknown
-                            && (!param.bound.is_empty() || !param.guards.is_empty())
-                        {
-                            deferred_checks.push((idx, *arg_expr));
-                        } else {
-                            let _ = self.expect(env, *arg_expr, &expected_arg);
-                        }
-                    }
-                    syntax::GenericArg::Type(ty_id)
-                        if let Some((sub_id, sub_path)) =
-                            self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
-                    {
-                        let actual = self.check_inline_value_tf_call(env, sub_id, &sub_path);
-                        self.require(env, sub_path.span, &actual, &expected_arg);
-                    }
-                    syntax::GenericArg::Type(ty_id)
-                        if let Some((sub_id, sub_span)) =
-                            self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
-                    {
-                        if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
-                            self.require(env, sub_span, &actual, &expected_arg);
-                        } else {
-                            self.error(
-                                Code::E0314,
-                                sub_span,
-                                "expected value argument for static type function parameter",
-                            );
-                        }
-                    }
-                    _ => {
-                        self.error(
-                            Code::E0314,
-                            path.span,
-                            "expected value argument for static type function parameter",
-                        );
-                    }
+                if let Some(deferred) = self.check_style_a_value_arg(
+                    env,
+                    &mut state,
+                    param,
+                    arg,
+                    super::forms::proof_forms::StyleAArgMode::InlineExpr,
+                    path.span,
+                ) {
+                    deferred_checks.push((idx, deferred));
                 }
             } else if param.default.is_none() {
                 self.error(
@@ -1027,37 +974,25 @@ impl Checker<'_> {
                 );
             }
         }
-        for (idx, pid) in type_param_ids {
-            let Some(tp) = type_params.get(idx) else {
-                continue;
-            };
-            if let Some(super::GenericValue::Type(actual)) = subst.get(&pid) {
-                let actual = self.normalize(actual);
-                tf_env
-                    .generics_mut()
-                    .values
-                    .insert(pid, super::GenericValue::Type(actual.clone()));
-                if !matches!(actual, Ty::Infer(_) | Ty::Unknown) {
-                    self.validate_static_checks(
-                        &mut tf_env,
-                        tp,
-                        &super::GenericValue::Type(actual),
-                        path.span,
-                    );
-                }
-            }
-        }
+        self.finalize_style_a_type_params(
+            env,
+            &mut state,
+            type_params,
+            &def.name.value,
+            path.span,
+            false,
+        );
         for (idx, arg_expr) in deferred_checks {
             if let Some(param) = value_params.get(idx) {
                 let param_ty = self
-                    .value_generic_param_type(&mut tf_env, param)
+                    .value_generic_param_type(&mut state.tf_env, param)
                     .unwrap_or(Ty::Unknown);
                 let _ = self.expect(env, arg_expr, &param_ty);
             }
         }
         if let Some(ret_id) = builtin_ret {
-            let ret_ty = self.type_expr(&mut tf_env, ret_id);
-            let resolved = substitute(&ret_ty, &subst);
+            let ret_ty = self.type_expr(&mut state.tf_env, ret_id);
+            let resolved = substitute(&ret_ty, &state.subst);
             return self.normalize(&resolved);
         }
         if let Some(span) = body_span

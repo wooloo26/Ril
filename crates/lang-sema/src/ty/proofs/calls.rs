@@ -2787,21 +2787,38 @@ impl Checker<'_> {
         guard_arg: ProofAstArg,
         formal_to_caller: &HashMap<DefinitionId, ExprId>,
     ) -> Option<ProofArgVal> {
+        self.eval_guard_arg(
+            def_file,
+            guard_arg,
+            GuardArgMap::Caller {
+                env,
+                map: formal_to_caller,
+            },
+        )
+    }
+
+    pub(in crate::ty) fn eval_mapped_guard_arg(
+        &self,
+        def_file: FileId,
+        guard_arg: ProofAstArg,
+        formal_to_local: &HashMap<DefinitionId, DefinitionId>,
+    ) -> Option<ProofArgVal> {
+        self.eval_guard_arg(def_file, guard_arg, GuardArgMap::Local(formal_to_local))
+    }
+
+    fn eval_guard_arg(
+        &self,
+        def_file: FileId,
+        guard_arg: ProofAstArg,
+        mapping: GuardArgMap<'_>,
+    ) -> Option<ProofArgVal> {
         let guard_arg = match guard_arg {
             ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
             ProofAstArg::Expr(e) => e,
         };
         let ast = self.ast(def_file);
         if let Some(val) = self.staging.static_values.get(&ast.expr(guard_arg).span) {
-            return match val {
-                Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
-                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
-                Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
-                Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
-                Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
-                _ => None,
-            };
+            return value_to_proof_arg_val(val);
         }
         match &ast.expr(guard_arg).value {
             Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
@@ -2816,20 +2833,18 @@ impl Checker<'_> {
                         .is_some_and(|t| t.erased_base() == Ty::F64)
                 });
                 let lo = match start {
-                    Some(e) => Some(Box::new(self.eval_callee_guard_arg(
-                        env,
+                    Some(e) => Some(Box::new(self.eval_guard_arg(
                         def_file,
                         ProofAstArg::Expr(*e),
-                        formal_to_caller,
+                        mapping,
                     )?)),
                     None => None,
                 };
                 let hi = match end {
-                    Some(e) => Some(Box::new(self.eval_callee_guard_arg(
-                        env,
+                    Some(e) => Some(Box::new(self.eval_guard_arg(
                         def_file,
                         ProofAstArg::Expr(*e),
-                        formal_to_caller,
+                        mapping,
                     )?)),
                     None => None,
                 };
@@ -2840,58 +2855,48 @@ impl Checker<'_> {
                     is_float,
                 })
             }
-            Expr::Literal(lit) => match crate::ty::literal(lit).ok()? {
-                Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
-                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(bits))),
-                Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s))),
-                Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(b))),
-                Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b))),
-                _ => None,
-            },
+            Expr::Literal(lit) => value_to_proof_arg_val(&crate::ty::literal(lit).ok()?),
             Expr::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
             Expr::Path(path) => {
                 let id = self.resolve(path.span)?;
-                if let Some(&caller_expr) = formal_to_caller.get(&id) {
-                    return Some(ProofArgVal::Expr(caller_expr));
+                match mapping {
+                    GuardArgMap::Caller { map, .. } => {
+                        if let Some(&caller_expr) = map.get(&id) {
+                            return Some(ProofArgVal::Expr(caller_expr));
+                        }
+                        if let Some(val) = self.static_constant_value(id) {
+                            return value_to_proof_arg_val(val);
+                        }
+                        if self.hir.definition(id).kind == lang_hir::DefinitionKind::Local {
+                            return Some(ProofArgVal::Place(Place::local(id)));
+                        }
+                        None
+                    }
+                    GuardArgMap::Local(map) => {
+                        if let Some(&local_id) = map.get(&id) {
+                            return Some(ProofArgVal::Place(Place::local(local_id)));
+                        }
+                        value_to_proof_arg_val(self.static_constant_value(id)?)
+                    }
                 }
-                if let Some(val) = self.static_constant_value(id) {
-                    return match val {
-                        Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
-                        Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
-                        Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
-                        Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
-                        Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
-                        _ => None,
-                    };
-                }
-                if self.hir.definition(id).kind == lang_hir::DefinitionKind::Local {
-                    return Some(ProofArgVal::Place(Place::local(id)));
-                }
-                None
             }
             Expr::Member {
                 base,
                 member,
                 safe: false,
             } => {
-                let base_val = self.eval_callee_guard_arg(
-                    env,
-                    def_file,
-                    ProofAstArg::Expr(*base),
-                    formal_to_caller,
-                )?;
+                let base_val = self.eval_guard_arg(def_file, ProofAstArg::Expr(*base), mapping)?;
                 let seg = match member {
                     Member::Name(n) => PathStep::Field(n.value.clone()),
                     Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
                     Member::Computed(_) => return None,
                 };
-                match base_val {
-                    ProofArgVal::Place(mut p) => {
+                match (base_val, mapping) {
+                    (ProofArgVal::Place(mut p), _) => {
                         p.path.push(seg);
                         Some(ProofArgVal::Place(p))
                     }
-                    ProofArgVal::Expr(e) => {
+                    (ProofArgVal::Expr(e), GuardArgMap::Caller { env, .. }) => {
                         if let Some(mut p) = self.resolve_place(env, e) {
                             p.path.push(seg);
                             Some(ProofArgVal::Place(p))
@@ -2904,134 +2909,7 @@ impl Checker<'_> {
                 }
             }
             Expr::Unary { op, value } if op.value == "-" => {
-                let inner = self.eval_callee_guard_arg(
-                    env,
-                    def_file,
-                    ProofAstArg::Expr(*value),
-                    formal_to_caller,
-                )?;
-                match inner {
-                    ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
-                    ProofArgVal::KeyConst(KeyConst::F64(bits)) => Some(ProofArgVal::KeyConst(
-                        KeyConst::F64((-f64::from_bits(bits)).to_bits()),
-                    )),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    pub(in crate::ty) fn eval_mapped_guard_arg(
-        &self,
-        def_file: FileId,
-        guard_arg: ProofAstArg,
-        formal_to_local: &HashMap<DefinitionId, DefinitionId>,
-    ) -> Option<ProofArgVal> {
-        let guard_arg = match guard_arg {
-            ProofAstArg::TypeFnRef(id) => return Some(ProofArgVal::TypeFnRef(id)),
-            ProofAstArg::Expr(e) => e,
-        };
-        let ast = self.ast(def_file);
-        if let Some(val) = self.staging.static_values.get(&ast.expr(guard_arg).span) {
-            return match val {
-                Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
-                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
-                Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
-                Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
-                Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
-                _ => None,
-            };
-        }
-        match &ast.expr(guard_arg).value {
-            Expr::Closure { .. } => Some(ProofArgVal::Closure(def_file, guard_arg)),
-            Expr::Range {
-                start,
-                end,
-                inclusive,
-            } => {
-                let is_float = (*start).into_iter().chain(*end).any(|b| {
-                    self.types
-                        .get(&ast.expr(b).span)
-                        .is_some_and(|t| t.erased_base() == Ty::F64)
-                });
-                let lo = match start {
-                    Some(e) => Some(Box::new(self.eval_mapped_guard_arg(
-                        def_file,
-                        ProofAstArg::Expr(*e),
-                        formal_to_local,
-                    )?)),
-                    None => None,
-                };
-                let hi = match end {
-                    Some(e) => Some(Box::new(self.eval_mapped_guard_arg(
-                        def_file,
-                        ProofAstArg::Expr(*e),
-                        formal_to_local,
-                    )?)),
-                    None => None,
-                };
-                Some(ProofArgVal::Range {
-                    lo,
-                    hi,
-                    inclusive: *inclusive,
-                    is_float,
-                })
-            }
-            Expr::Literal(lit) => match crate::ty::literal(lit).ok()? {
-                Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
-                Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(bits))),
-                Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s))),
-                Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(b))),
-                Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b))),
-                _ => None,
-            },
-            Expr::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
-            Expr::Path(path) => {
-                let id = self.resolve(path.span)?;
-                if let Some(&local_id) = formal_to_local.get(&id) {
-                    return Some(ProofArgVal::Place(Place::local(local_id)));
-                }
-                match self.static_constant_value(id)? {
-                    Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
-                    Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
-                    Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
-                    Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
-                    Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
-                    Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
-                    _ => None,
-                }
-            }
-            Expr::Member {
-                base,
-                member,
-                safe: false,
-            } => {
-                let base_val = self.eval_mapped_guard_arg(
-                    def_file,
-                    ProofAstArg::Expr(*base),
-                    formal_to_local,
-                )?;
-                let seg = match member {
-                    Member::Name(n) => PathStep::Field(n.value.clone()),
-                    Member::Index(n) => PathStep::Tuple(n.value.parse().ok()?),
-                    Member::Computed(_) => return None,
-                };
-                match base_val {
-                    ProofArgVal::Place(mut p) => {
-                        p.path.push(seg);
-                        Some(ProofArgVal::Place(p))
-                    }
-                    _ => None,
-                }
-            }
-            Expr::Unary { op, value } if op.value == "-" => {
-                let inner = self.eval_mapped_guard_arg(
-                    def_file,
-                    ProofAstArg::Expr(*value),
-                    formal_to_local,
-                )?;
+                let inner = self.eval_guard_arg(def_file, ProofAstArg::Expr(*value), mapping)?;
                 match inner {
                     ProofArgVal::Const(c) => Some(ProofArgVal::Const(c.checked_neg()?)),
                     ProofArgVal::KeyConst(KeyConst::F64(bits)) => Some(ProofArgVal::KeyConst(
@@ -3471,5 +3349,26 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GuardArgMap<'a> {
+    Caller {
+        env: &'a Env,
+        map: &'a HashMap<DefinitionId, ExprId>,
+    },
+    Local(&'a HashMap<DefinitionId, DefinitionId>),
+}
+
+fn value_to_proof_arg_val(val: &Value) -> Option<ProofArgVal> {
+    match val {
+        Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
+        Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
+        Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+        Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+        Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+        Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+        _ => None,
     }
 }

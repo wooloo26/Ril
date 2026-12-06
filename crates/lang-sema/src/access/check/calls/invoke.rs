@@ -1,6 +1,9 @@
 use super::*;
 
-impl Analyzer<'_> {
+type AliasMap<'a> = BTreeMap<Span, (DefinitionId, &'a Function)>;
+type ClosureMap = BTreeMap<Span, ClosureModes>;
+
+impl<'p> Analyzer<'p> {
     pub(in crate::access::check) fn wrap(
         &mut self,
         ctx: &mut Context,
@@ -82,8 +85,7 @@ impl Analyzer<'_> {
         span: Span,
         id: Option<DefinitionId>,
     ) -> Datum {
-        let ast = self.ast(ctx.file);
-        let callee = ast.expr(callee_id);
+        let callee = self.ast(ctx.file).expr(callee_id);
         let def = id.map(|id| self.program.hir.definition(id));
         let name = def.map_or("", |def| def.name.value.as_str());
         let primitive = def.is_some_and(|def| matches!(def.kind, DefinitionKind::Primitive(_)));
@@ -109,29 +111,7 @@ impl Analyzer<'_> {
                     .iter()
                     .all(|root| Self::known_closure(&closures, root).is_some())
         });
-        let aliases: BTreeMap<_, _> = target
-            .iter()
-            .flat_map(|target| &target.roots)
-            .filter(|root| root.region.selection.is_empty() && root.storage_read.is_none())
-            .filter_map(|root| {
-                let owner = root.region.source;
-                let id = self.definition(owner)?;
-                if self.program.hir.definition(id).kind != DefinitionKind::Function {
-                    return None;
-                }
-                let fun = self.function_syntax(id)?;
-                // The body can be replayed without resolving a captured environment.
-                ((fun.body.is_some() || self.program.imported.functions.contains_key(&id))
-                    && !fun.is_meta
-                    && fun
-                        .signature
-                        .obligations
-                        .state
-                        .iter()
-                        .all(|clause| clause.kind != StateKind::Environment))
-                .then_some((owner, (id, fun)))
-            })
-            .collect();
+        let aliases = self.collect_callable_aliases(target.as_ref());
         let all_aliases_known = !aliases.is_empty()
             && target.as_ref().is_some_and(|target| {
                 target.roots.iter().all(|root| {
@@ -143,10 +123,8 @@ impl Analyzer<'_> {
             });
         let mut consume_oneshot_target = false;
         if let Some(target) = &target {
-            let is_oneshot = sig.is_some_and(|sig| sig.is_ctl);
-            if is_oneshot {
-                let projected = matches!(callee.value, Expr::Member { .. } | Expr::Index { .. });
-                if projected {
+            if sig.is_some_and(|sig| sig.is_ctl) {
+                if matches!(callee.value, Expr::Member { .. } | Expr::Index { .. }) {
                     self.error(
                         Code::E0548,
                         callee.span,
@@ -179,142 +157,28 @@ impl Analyzer<'_> {
             })
         });
         let is_constructor = def.is_some_and(data_constructor);
-        let mut given = vec![false; sig.map_or(args.len(), |signature| signature.parameters.len())];
-        let mut values = Vec::new();
-        let mut value_spans = Vec::new();
-        let mut choices = Vec::new();
-        let refining_assert = (primitive
-            || def.is_some_and(|def| self.program.hir.is_stdlib_file(def.name.span.file)))
-            && name == "assert"
-            && args
-                .get(1)
-                .is_none_or(|arg| matches!(ast.expr(arg.value).value, Expr::Literal(_)));
-        for (position, arg) in args.iter().enumerate() {
-            let node = ast.expr(arg.value);
-            let Some(index) = arg
-                .name
-                .as_ref()
-                .and_then(|name| {
-                    sig.and_then(|sig| {
-                        sig.parameters
-                            .iter()
-                            .position(|p| p.label.as_deref() == Some(&name.value))
-                    })
-                })
-                .or_else(|| given.iter().position(|given| !given))
-            else {
-                continue;
-            };
-            if let Some(given) = given.get_mut(index) {
-                *given = true;
-            }
-            let parameter = sig.and_then(|sig| sig.parameters.get(index));
-            let value = if matches!(node.value, Expr::Closure { .. }) {
-                if parameter.is_some_and(|p| p.mode == Mode::New) {
-                    let mut arg_ctx = ctx.clone();
-                    arg_ctx.expected = Mode::New;
-                    self.closure(&arg_ctx, ledger, arg.value, true)
-                } else {
-                    self.closure(ctx, ledger, arg.value, true)
-                }
-            } else if refining_assert && position == 0 {
-                self.expr_with_truth(ctx, ledger, arg.value, Some(true))
-            } else {
-                self.expr(ctx, ledger, arg.value)
-            };
-            let inferred = parameter.is_some_and(|p| p.mode == Mode::Via);
-            let mode = if inferred {
-                let mode = match arg.mode {
-                    Mode::Plain if value.requires_new => Mode::New,
-                    Mode::Plain
-                        if (syntax.is_some_and(|fun| fun.body.is_some())
-                            || (primitive && name != "derive")
-                            || id.is_some_and(|id| {
-                                self.program.imported.functions.contains_key(&id)
-                            })
-                            || has_via_closures
-                            || all_aliases_known
-                            || indirect_template)
-                            && Self::forwards_via(ctx, &value) =>
-                    {
-                        Mode::Via
-                    }
-                    Mode::Plain
-                        if indirect_template
-                            && !value.roots.is_empty()
-                            && value.roots.iter().all(|root| root.inherits_mode) =>
-                    {
-                        Mode::Via
-                    }
-                    mode => mode,
-                };
-                if mode != Mode::Via {
-                    choices.push((
-                        index,
-                        Input::from_mode(mode).unwrap_or(Input::Plain),
-                        node.span,
-                    ));
-                }
-                mode
-            } else {
-                parameter.map_or(arg.mode, |p| p.mode)
-            };
-            let mut value = if primitive && name == "derive" && index == 0 {
-                let mut snapshot = ledger.snapshot(&value);
-                let message = "derive requires an immutable snapshot";
-                if mode != Mode::Plain {
-                    self.error(Code::E0536, node.span, message);
-                } else {
-                    self.require_snapshot(
-                        (ctx, ledger),
-                        &snapshot,
-                        Code::E0536,
-                        node.span,
-                        message,
-                    );
-                }
-                snapshot.freeze();
-                snapshot
-            } else {
-                self.prepare_argument(ctx, ledger, arg, value, node.span, mode)
-            };
-            // Packing preserves inspection in the payload; passing a must-consume value
-            // by value (plain/new/via) consumes its linear binding (constructors mint a new
-            // LinearOccurrence on the constructed composite in expr.rs).
-            let arg_is_linear = self.program.is_must_consume(self.ty(node.span));
-            if arg_is_linear
-                && !matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared)
-                && !(primitive && matches!(name, "len" | "repr"))
-            {
-                self.consume_linear(ctx, ledger, &mut value);
-            }
-            if !is_constructor {
-                let callee_scope = def.map_or_else(|| self.hir_scope(ctx), |d| d.scope);
-                if parameter.is_some_and(|p| {
-                    crate::access::check::results::carries_result(self.program, callee_scope, &p.ty)
-                }) {
-                    ledger.inspect(&value);
-                } else if !value.results().is_empty()
-                    && (!primitive || !matches!(name, "len" | "entries"))
-                {
-                    self.discard(ledger, &value);
-                }
-            }
-            if parameter.is_some_and(|p| p.is_meta) && !ctx.probing_defer {
-                ledger.inspect(&value);
-            }
-            for (_, _, previous) in &values {
-                self.check_live(
-                    ctx,
-                    ledger,
-                    previous,
-                    node.span,
-                    "argument handoff ended an earlier argument path",
-                );
-            }
-            values.push((index, mode, value));
-            value_spans.push(node.span);
-        }
+        let EvaluatedCallArgs {
+            mut values,
+            value_spans,
+            choices,
+        } = self.evaluate_call_arguments(
+            ctx,
+            ledger,
+            &CallTargetMeta {
+                id,
+                def,
+                name,
+                primitive,
+                sig,
+                syntax,
+                has_via_closures,
+                all_aliases_known,
+                indirect_template,
+                is_constructor,
+            },
+            args,
+        );
+
         // Constructors store identities. Materialize the argument graph for
         // overlap checks, but keep the original edges in the constructed value.
         let fields = is_constructor.then(|| values.clone());
@@ -334,138 +198,17 @@ impl Analyzer<'_> {
                 environment: None,
             },
         );
-        let may_perform_unhandled_effect = sig.is_some_and(|sig| {
-            sig.open_effects
-                || sig.direct_open_effects
-                || !sig.effect_vars.is_empty()
-                || sig.effects.iter().any(|eff| {
-                    eff != "io"
-                        && self
-                            .effect_operations(eff)
-                            .iter()
-                            .any(|op| !ctx.handlers.contains_key(op))
-                })
-        }) || self
-            .program
-            .effects
-            .effect_applications
-            .get(&span)
-            .is_some_and(|effects| {
-                effects.iter().any(|eff| {
-                    eff != "io"
-                        && self
-                            .effect_operations(eff)
-                            .iter()
-                            .any(|op| !ctx.handlers.contains_key(op))
-                })
-            })
-            || self
-                .program
-                .effects
-                .effect_var_applications
-                .get(&span)
-                .is_some_and(|vars| !vars.is_empty())
-            || target.as_ref().is_some_and(|t| {
-                t.latent_effects.iter().any(|eff| {
-                    eff != "io"
-                        && self
-                            .effect_operations(eff)
-                            .iter()
-                            .any(|op| !ctx.handlers.contains_key(op))
-                }) || t.latent_operations.iter().any(|(op_id, eff)| {
-                    !ctx.handlers.contains_key(&crate::access::check::Operation {
-                        id: *op_id,
-                        effect: eff.clone(),
-                    })
-                })
-            })
-            || id.is_some_and(|id| {
-                if let Expr::Path(path) = &callee.value
-                    && let Some(op) = self.operation(id, path.span)
-                {
-                    !ctx.handlers.contains_key(&op)
-                } else {
-                    false
-                }
-            });
-        if may_perform_unhandled_effect && ctx.reachable && !ctx.probing_defer {
-            for ((_, mode, value), &argument_span) in values.iter().zip(&value_spans) {
-                if matches!(mode, Mode::Mut | Mode::Ref)
-                    && value.roots.iter().any(|root| root.mode == Access::Shared)
-                {
-                    self.error(
-                        if *mode == Mode::Mut {
-                            Code::E0523
-                        } else {
-                            Code::E0524
-                        },
-                        argument_span,
-                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
-                    );
-                }
-            }
-        }
-        for (i, ((_, mode, value), &argument_span)) in values.iter().zip(&value_spans).enumerate() {
-            for conflict in ledger.hold_conflicts(value, *mode) {
-                self.check_conflict(
-                    ctx,
-                    conflict,
-                    None,
-                    argument_span,
-                    "argument authority overlaps an active handler hold",
-                );
-            }
-            for (_, previous_mode, previous) in values.iter().take(i) {
-                for conflict in conflicts(value, *mode, previous, *previous_mode) {
-                    self.check_conflict(
-                        ctx,
-                        conflict,
-                        None,
-                        argument_span,
-                        "argument source overlaps incompatible live authority",
-                    );
-                }
-                for (closure_arg, other_mode, other_arg) in
-                    [(value, *previous_mode, previous), (previous, *mode, value)]
-                {
-                    for (&owner, captures) in &closure_arg.invocations {
-                        for &source in captures.keys() {
-                            let Some(slot) = ledger.slots.get(&source) else {
-                                continue;
-                            };
-                            let captured = ledger.snapshot(&slot.value);
-                            if !captured.writers() {
-                                continue;
-                            }
-                            let writable = if captured
-                                .roots
-                                .iter()
-                                .all(|root| root.mode == Access::Shared)
-                            {
-                                Mode::Shared
-                            } else {
-                                Mode::Mut
-                            };
-                            for conflict in conflicts(other_arg, other_mode, &captured, writable) {
-                                self.check_conflict(
-                                    ctx,
-                                    conflict,
-                                    Some((
-                                        Fact {
-                                            owner,
-                                            obligation: Obligation::Write(source),
-                                        },
-                                        true,
-                                    )),
-                                    argument_span,
-                                    "argument source overlaps incompatible live authority",
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        self.check_unhandled_effect_downgrades(
+            ctx,
+            sig,
+            target.as_ref(),
+            id,
+            &callee.value,
+            (&values, &value_spans),
+            span,
+        );
+        self.check_argument_authority_conflicts(ctx, ledger, &values, &value_spans);
+
         if !choices.is_empty() {
             if all_aliases_known {
                 self.mode_uses
@@ -557,114 +300,14 @@ impl Analyzer<'_> {
             return result;
         }
         if primitive {
-            let inserted = match (module, name) {
-                (Some("Array"), "push") => Some(1),
-                (Some("Array"), "insert") | (Some("Map"), "replace") => Some(2),
-                _ => None,
-            };
-            if let Some(inserted) = inserted
-                && let Some(((.., mode, value), &value_span)) = values
-                    .iter()
-                    .zip(&value_spans)
-                    .find(|((index, _, _), _)| *index == inserted)
-            {
-                self.check_stored_views(value, *mode == Mode::Ref, value_span);
-                if let Some(((.., target), &target_span)) = values
-                    .iter()
-                    .zip(&value_spans)
-                    .find(|((index, ..), _)| *index == 0)
-                {
-                    self.check_draft_insertion(ctx, ledger, target, value, value_span);
-                    if self.program.is_must_consume(self.ty(value_span)) {
-                        for decl in target.root_dependencies().collect::<BTreeSet<_>>() {
-                            if let Some(slot) = ledger.slots.get(&decl).cloned()
-                                && (!ctx.formals.contains(&Some(decl))
-                                    || !matches!(slot.mode, Mode::Mut | Mode::Ref))
-                                && slot
-                                    .value
-                                    .all_linear()
-                                    .iter()
-                                    .all(|occ| ledger.linear_consumed.contains(occ))
-                            {
-                                let mut updated = slot.value;
-                                ledger.record_linear(&mut updated, target_span, true);
-                                if let Some(slot_mut) = ledger.slots.get_mut(&decl) {
-                                    slot_mut.value = updated;
-                                }
-                            }
-                        }
-                    }
-                    let is_array_push = module == Some("Array") && name == "push";
-                    if is_array_push {
-                        self.mutate(ctx, ledger, target, span);
-                    }
-                    if ctx.reachable
-                        && let Some(member) =
-                            self.schema_member(self.ty(target_span), &Coordinate::Dynamic)
-                        && !self.program.is_must_consume(&member.ty)
-                    {
-                        let coordinate = if is_array_push {
-                            ledger.append_coordinate(target, true)
-                        } else {
-                            Coordinate::Dynamic
-                        };
-                        let place = target.slot_projection(coordinate);
-                        if matches!(
-                            member.mode.mode,
-                            Mode::Plain | Mode::Ref | Mode::Shared | Mode::Mut
-                        ) {
-                            let mut stored = value.clone();
-                            if *mode == Mode::Shared {
-                                for root in &mut stored.roots {
-                                    root.explicit_share = true;
-                                }
-                            }
-                            if member.mode.mode == Mode::Mut
-                                && !stored.roots.is_empty()
-                                && stored.roots.iter().all(|origin| origin.new)
-                            {
-                                stored.requires_new = true;
-                            }
-                            self.store_member(
-                                (ctx, ledger),
-                                &place,
-                                stored,
-                                Access::from_mode(member.mode.mode),
-                                value_span,
-                            );
-                        } else {
-                            if ledger
-                                .loop_snapshot(value)
-                                .origins()
-                                .any(|origin| origin.confined.is_some())
-                            {
-                                self.error(
-                                    Code::E0604,
-                                    value_span,
-                                    "confined value cannot be stored in an outer object",
-                                );
-                            }
-                            if place.origins().any(|origin| {
-                                let source = origin.region.source;
-                                ctx.caller_sources.contains(&source)
-                                    || ctx.formals.contains(&Some(source))
-                                        && (!ctx.new_formals.contains(&source) || !origin.new)
-                            }) {
-                                self.check_publication_source(ctx, ledger, value, value_span);
-                            }
-                            if !value.roots.is_empty() {
-                                let mut stored = value.clone();
-                                stored
-                                    .publications
-                                    .insert(ctx.owner, place.roots.iter().any(|root| !root.new));
-                                ledger.replace_member(&place, stored, false);
-                            }
-                        }
-                    }
-                    if is_array_push {
-                        return Datum::default();
-                    }
-                }
+            if self.dispatch_primitive_insertion(
+                ctx,
+                ledger,
+                (module, name),
+                (&values, &value_spans),
+                span,
+            ) {
+                return Datum::default();
             }
             let intrinsic = id.and_then(|id| self.program.hir.intrinsic(id));
             return self.primitive(ctx, ledger, (intrinsic, sig), &values, args, span);
@@ -729,67 +372,509 @@ impl Analyzer<'_> {
         let carries_callable =
             crate::access::check::higher_order::carries_callable(self.program, self.ty(span));
         if all_aliases_known && let Some(receiver) = &target {
-            let before = ledger.clone();
-            let mut alternatives = Vec::new();
-            let mut outputs = Vec::new();
-            for &(id, fun) in aliases.values() {
-                let mut after = before.clone();
-                let actual = self
-                    .program
-                    .callables
-                    .get(&id)
-                    .map(|signature| signature.as_ref());
-                let mut result = self.named_call(
-                    ctx,
-                    &mut after,
-                    fun,
-                    actual,
-                    (&values, &value_spans),
-                    (span, &[]),
-                );
-                if !after.no_continuation {
-                    if sig.is_some_and(|signature| signature.result_mode == Mode::Plain)
-                        && fun.signature.result_mode == Mode::New
+            return self.dispatch_known_aliases(
+                ctx,
+                ledger,
+                sig,
+                receiver,
+                (&aliases, &closures),
+                (&values, &value_spans),
+                (carries_callable, span),
+            );
+        }
+        self.resolve_indirect_call_return(
+            ctx,
+            ledger,
+            sig,
+            target,
+            &closures,
+            (values, value_spans),
+            (has_via_closures, all_closures_known, carries_callable, span),
+        )
+    }
+
+    fn collect_callable_aliases(&self, target: Option<&Datum>) -> AliasMap<'p> {
+        target
+            .iter()
+            .flat_map(|target| &target.roots)
+            .filter(|root| root.region.selection.is_empty() && root.storage_read.is_none())
+            .filter_map(|root| {
+                let owner = root.region.source;
+                let id = self.definition(owner)?;
+                if self.program.hir.definition(id).kind != DefinitionKind::Function {
+                    return None;
+                }
+                let fun = self.function_syntax(id)?;
+                // The body can be replayed without resolving a captured environment.
+                ((fun.body.is_some() || self.program.imported.functions.contains_key(&id))
+                    && !fun.is_meta
+                    && fun
+                        .signature
+                        .obligations
+                        .state
+                        .iter()
+                        .all(|clause| clause.kind != StateKind::Environment))
+                .then_some((owner, (id, fun)))
+            })
+            .collect()
+    }
+
+    fn evaluate_call_arguments(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        meta: &CallTargetMeta<'_>,
+        args: &[Argument],
+    ) -> EvaluatedCallArgs {
+        let ast = self.ast(ctx.file);
+        let mut given = vec![
+            false;
+            meta.sig
+                .map_or(args.len(), |signature| signature.parameters.len())
+        ];
+        let mut values = Vec::new();
+        let mut value_spans = Vec::new();
+        let mut choices = Vec::new();
+        let refining_assert = (meta.primitive
+            || meta
+                .def
+                .is_some_and(|def| self.program.hir.is_stdlib_file(def.name.span.file)))
+            && meta.name == "assert"
+            && args
+                .get(1)
+                .is_none_or(|arg| matches!(ast.expr(arg.value).value, Expr::Literal(_)));
+        for (position, arg) in args.iter().enumerate() {
+            let node = ast.expr(arg.value);
+            let Some(index) = arg
+                .name
+                .as_ref()
+                .and_then(|name| {
+                    meta.sig.and_then(|sig| {
+                        sig.parameters
+                            .iter()
+                            .position(|p| p.label.as_deref() == Some(&name.value))
+                    })
+                })
+                .or_else(|| given.iter().position(|given| !given))
+            else {
+                continue;
+            };
+            if let Some(given) = given.get_mut(index) {
+                *given = true;
+            }
+            let parameter = meta.sig.and_then(|sig| sig.parameters.get(index));
+            let value = if matches!(node.value, Expr::Closure { .. }) {
+                if parameter.is_some_and(|p| p.mode == Mode::New) {
+                    let mut arg_ctx = ctx.clone();
+                    arg_ctx.expected = Mode::New;
+                    self.closure(&arg_ctx, ledger, arg.value, true)
+                } else {
+                    self.closure(ctx, ledger, arg.value, true)
+                }
+            } else if refining_assert && position == 0 {
+                self.expr_with_truth(ctx, ledger, arg.value, Some(true))
+            } else {
+                self.expr(ctx, ledger, arg.value)
+            };
+            let inferred = parameter.is_some_and(|p| p.mode == Mode::Via);
+            let mode = if inferred {
+                let mode = match arg.mode {
+                    Mode::Plain if value.requires_new => Mode::New,
+                    Mode::Plain
+                        if (meta.syntax.is_some_and(|fun| fun.body.is_some())
+                            || (meta.primitive && meta.name != "derive")
+                            || meta.id.is_some_and(|id| {
+                                self.program.imported.functions.contains_key(&id)
+                            })
+                            || meta.has_via_closures
+                            || meta.all_aliases_known
+                            || meta.indirect_template)
+                            && Self::forwards_via(ctx, &value) =>
                     {
-                        if carries_callable {
-                            self.freeze_value(ctx, &after, &mut result, span);
-                        } else {
-                            result = self.snapshot_value(span);
-                        }
+                        Mode::Via
                     }
-                    outputs.push(result);
-                    alternatives.push(after);
+                    Mode::Plain
+                        if meta.indirect_template
+                            && !value.roots.is_empty()
+                            && value.roots.iter().all(|root| root.inherits_mode) =>
+                    {
+                        Mode::Via
+                    }
+                    mode => mode,
+                };
+                if mode != Mode::Via {
+                    choices.push((
+                        index,
+                        Input::from_mode(mode).unwrap_or(Input::Plain),
+                        node.span,
+                    ));
+                }
+                mode
+            } else {
+                parameter.map_or(arg.mode, |p| p.mode)
+            };
+            let mut value = if meta.primitive && meta.name == "derive" && index == 0 {
+                let mut snapshot = ledger.snapshot(&value);
+                let message = "derive requires an immutable snapshot";
+                if mode != Mode::Plain {
+                    self.error(Code::E0536, node.span, message);
+                } else {
+                    self.require_snapshot(
+                        (ctx, ledger),
+                        &snapshot,
+                        Code::E0536,
+                        node.span,
+                        message,
+                    );
+                }
+                snapshot.freeze();
+                snapshot
+            } else {
+                self.prepare_argument(ctx, ledger, arg, value, node.span, mode)
+            };
+            // Packing preserves inspection in the payload; passing a must-consume value
+            // by value (plain/new/via) consumes its linear binding (constructors mint a new
+            // LinearOccurrence on the constructed composite in expr.rs).
+            let arg_is_linear = self.program.is_must_consume(self.ty(node.span));
+            if arg_is_linear
+                && !matches!(mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                && !(meta.primitive && matches!(meta.name, "len" | "repr"))
+            {
+                self.consume_linear(ctx, ledger, &mut value);
+            }
+            if !meta.is_constructor {
+                let callee_scope = meta.def.map_or_else(|| self.hir_scope(ctx), |d| d.scope);
+                if parameter.is_some_and(|p| {
+                    crate::access::check::results::carries_result(self.program, callee_scope, &p.ty)
+                }) {
+                    ledger.inspect(&value);
+                } else if !value.results().is_empty()
+                    && (!meta.primitive || !matches!(meta.name, "len" | "entries"))
+                {
+                    self.discard(ledger, &value);
                 }
             }
-            if !closures.is_empty() {
-                let entry = CallEntry {
-                    arguments: &values,
-                    spans: &value_spans,
-                    ledger: &before,
-                    span,
-                    invocation: &[],
-                    environment: None,
-                };
-                let mut receiver = receiver.clone();
-                receiver
-                    .roots
-                    .retain(|root| Self::known_closure(&closures, root).is_some());
-                let after = self
-                    .closure_storage(ctx, &closures, &receiver, &entry, false)
-                    .unwrap_or_else(|| before.clone());
-                let observed = before.with_storage_samples(&after);
-                let entry = CallEntry {
-                    ledger: &observed,
-                    ..entry
-                };
-                let mut result = self
-                    .callback_return(&receiver, &entry)
-                    .unwrap_or_else(|| self.snapshot_value(span));
+            if parameter.is_some_and(|p| p.is_meta) && !ctx.probing_defer {
+                ledger.inspect(&value);
+            }
+            for (_, _, previous) in &values {
+                self.check_live(
+                    ctx,
+                    ledger,
+                    previous,
+                    node.span,
+                    "argument handoff ended an earlier argument path",
+                );
+            }
+            values.push((index, mode, value));
+            value_spans.push(node.span);
+        }
+        EvaluatedCallArgs {
+            values,
+            value_spans,
+            choices,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_unhandled_effect_downgrades(
+        &mut self,
+        ctx: &Context,
+        sig: Option<&Callable>,
+        target: Option<&Datum>,
+        id: Option<DefinitionId>,
+        callee_expr: &Expr,
+        (values, value_spans): (&[(usize, Mode, Datum)], &[Span]),
+        span: Span,
+    ) {
+        let has_unhandled = |eff: &str| {
+            eff != "io"
+                && self
+                    .effect_operations(eff)
+                    .iter()
+                    .any(|op| !ctx.handlers.contains_key(op))
+        };
+        let may_perform_unhandled_effect = sig.is_some_and(|sig| {
+            sig.open_effects
+                || sig.direct_open_effects
+                || !sig.effect_vars.is_empty()
+                || sig.effects.iter().any(|eff| has_unhandled(eff))
+        }) || self
+            .program
+            .effects
+            .effect_applications
+            .get(&span)
+            .is_some_and(|effects| effects.iter().any(|eff| has_unhandled(eff)))
+            || self
+                .program
+                .effects
+                .effect_var_applications
+                .get(&span)
+                .is_some_and(|vars| !vars.is_empty())
+            || target.is_some_and(|t| {
+                t.latent_effects.iter().any(|eff| has_unhandled(eff))
+                    || t.latent_operations.iter().any(|(op_id, eff)| {
+                        !ctx.handlers.contains_key(&crate::access::check::Operation {
+                            id: *op_id,
+                            effect: eff.clone(),
+                        })
+                    })
+            })
+            || id.is_some_and(|id| {
+                if let Expr::Path(path) = callee_expr
+                    && let Some(op) = self.operation(id, path.span)
+                {
+                    !ctx.handlers.contains_key(&op)
+                } else {
+                    false
+                }
+            });
+        if may_perform_unhandled_effect && ctx.reachable && !ctx.probing_defer {
+            for ((_, mode, value), &argument_span) in values.iter().zip(value_spans) {
+                if matches!(mode, Mode::Mut | Mode::Ref)
+                    && value.roots.iter().any(|root| root.mode == Access::Shared)
+                {
+                    self.error(
+                        if *mode == Mode::Mut {
+                            Code::E0523
+                        } else {
+                            Code::E0524
+                        },
+                        argument_span,
+                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_argument_authority_conflicts(
+        &mut self,
+        ctx: &Context,
+        ledger: &Ledger,
+        values: &[(usize, Mode, Datum)],
+        value_spans: &[Span],
+    ) {
+        for (i, ((_, mode, value), &argument_span)) in values.iter().zip(value_spans).enumerate() {
+            for conflict in ledger.hold_conflicts(value, *mode) {
+                self.check_conflict(
+                    ctx,
+                    conflict,
+                    None,
+                    argument_span,
+                    "argument authority overlaps an active handler hold",
+                );
+            }
+            for (_, previous_mode, previous) in values.iter().take(i) {
+                for conflict in conflicts(value, *mode, previous, *previous_mode) {
+                    self.check_conflict(
+                        ctx,
+                        conflict,
+                        None,
+                        argument_span,
+                        "argument source overlaps incompatible live authority",
+                    );
+                }
+                for (closure_arg, other_mode, other_arg) in
+                    [(value, *previous_mode, previous), (previous, *mode, value)]
+                {
+                    for (&owner, captures) in &closure_arg.invocations {
+                        for &source in captures.keys() {
+                            let Some(slot) = ledger.slots.get(&source) else {
+                                continue;
+                            };
+                            let captured = ledger.snapshot(&slot.value);
+                            if !captured.writers() {
+                                continue;
+                            }
+                            let writable = if captured
+                                .roots
+                                .iter()
+                                .all(|root| root.mode == Access::Shared)
+                            {
+                                Mode::Shared
+                            } else {
+                                Mode::Mut
+                            };
+                            for conflict in conflicts(other_arg, other_mode, &captured, writable) {
+                                self.check_conflict(
+                                    ctx,
+                                    conflict,
+                                    Some((
+                                        Fact {
+                                            owner,
+                                            obligation: Obligation::Write(source),
+                                        },
+                                        true,
+                                    )),
+                                    argument_span,
+                                    "argument source overlaps incompatible live authority",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Handles element insertion semantics for `Array::push`, `Array::insert`, and `Map::replace`.
+    /// Returns `true` when the call is completely handled (`Array::push`).
+    fn dispatch_primitive_insertion(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        (module, name): (Option<&str>, &str),
+        (values, value_spans): (&[(usize, Mode, Datum)], &[Span]),
+        span: Span,
+    ) -> bool {
+        let inserted = match (module, name) {
+            (Some("Array"), "push") => Some(1),
+            (Some("Array"), "insert") | (Some("Map"), "replace") => Some(2),
+            _ => None,
+        };
+        let Some(inserted) = inserted else {
+            return false;
+        };
+        let Some(((.., mode, value), &value_span)) = values
+            .iter()
+            .zip(value_spans)
+            .find(|((index, _, _), _)| *index == inserted)
+        else {
+            return false;
+        };
+        self.check_stored_views(value, *mode == Mode::Ref, value_span);
+        let Some(((.., target), &target_span)) = values
+            .iter()
+            .zip(value_spans)
+            .find(|((index, ..), _)| *index == 0)
+        else {
+            return false;
+        };
+        self.check_draft_insertion(ctx, ledger, target, value, value_span);
+        if self.program.is_must_consume(self.ty(value_span)) {
+            for decl in target.root_dependencies().collect::<BTreeSet<_>>() {
+                if let Some(slot) = ledger.slots.get(&decl).cloned()
+                    && (!ctx.formals.contains(&Some(decl))
+                        || !matches!(slot.mode, Mode::Mut | Mode::Ref))
+                    && slot
+                        .value
+                        .all_linear()
+                        .iter()
+                        .all(|occ| ledger.linear_consumed.contains(occ))
+                {
+                    let mut updated = slot.value;
+                    ledger.record_linear(&mut updated, target_span, true);
+                    if let Some(slot_mut) = ledger.slots.get_mut(&decl) {
+                        slot_mut.value = updated;
+                    }
+                }
+            }
+        }
+        let is_array_push = module == Some("Array") && name == "push";
+        if is_array_push {
+            self.mutate(ctx, ledger, target, span);
+        }
+        if ctx.reachable
+            && let Some(member) = self.schema_member(self.ty(target_span), &Coordinate::Dynamic)
+            && !self.program.is_must_consume(&member.ty)
+        {
+            let coordinate = if is_array_push {
+                ledger.append_coordinate(target, true)
+            } else {
+                Coordinate::Dynamic
+            };
+            let place = target.slot_projection(coordinate);
+            if matches!(
+                member.mode.mode,
+                Mode::Plain | Mode::Ref | Mode::Shared | Mode::Mut
+            ) {
+                let mut stored = value.clone();
+                if *mode == Mode::Shared {
+                    for root in &mut stored.roots {
+                        root.explicit_share = true;
+                    }
+                }
+                if member.mode.mode == Mode::Mut
+                    && !stored.roots.is_empty()
+                    && stored.roots.iter().all(|origin| origin.new)
+                {
+                    stored.requires_new = true;
+                }
+                self.store_member(
+                    (ctx, ledger),
+                    &place,
+                    stored,
+                    Access::from_mode(member.mode.mode),
+                    value_span,
+                );
+            } else {
+                if ledger
+                    .loop_snapshot(value)
+                    .origins()
+                    .any(|origin| origin.confined.is_some())
+                {
+                    self.error(
+                        Code::E0604,
+                        value_span,
+                        "confined value cannot be stored in an outer object",
+                    );
+                }
+                if place.origins().any(|origin| {
+                    let source = origin.region.source;
+                    ctx.caller_sources.contains(&source)
+                        || ctx.formals.contains(&Some(source))
+                            && (!ctx.new_formals.contains(&source) || !origin.new)
+                }) {
+                    self.check_publication_source(ctx, ledger, value, value_span);
+                }
+                if !value.roots.is_empty() {
+                    let mut stored = value.clone();
+                    stored
+                        .publications
+                        .insert(ctx.owner, place.roots.iter().any(|root| !root.new));
+                    ledger.replace_member(&place, stored, false);
+                }
+            }
+        }
+        is_array_push
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dispatch_known_aliases(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        sig: Option<&Callable>,
+        receiver: &Datum,
+        (aliases, closures): (&AliasMap<'_>, &ClosureMap),
+        (values, value_spans): (&[(usize, Mode, Datum)], &[Span]),
+        (carries_callable, span): (bool, Span),
+    ) -> Datum {
+        let before = ledger.clone();
+        let mut alternatives = Vec::new();
+        let mut outputs = Vec::new();
+        for &(id, fun) in aliases.values() {
+            let mut after = before.clone();
+            let actual = self
+                .program
+                .callables
+                .get(&id)
+                .map(|signature| signature.as_ref());
+            let mut result = self.named_call(
+                ctx,
+                &mut after,
+                fun,
+                actual,
+                (values, value_spans),
+                (span, &[]),
+            );
+            if !after.no_continuation {
                 if sig.is_some_and(|signature| signature.result_mode == Mode::Plain)
-                    && result.requires_new
+                    && fun.signature.result_mode == Mode::New
                 {
                     if carries_callable {
-                        self.freeze_value(ctx, &before, &mut result, span);
+                        self.freeze_value(ctx, &after, &mut result, span);
                     } else {
                         result = self.snapshot_value(span);
                     }
@@ -797,16 +882,65 @@ impl Analyzer<'_> {
                 outputs.push(result);
                 alternatives.push(after);
             }
-            ledger.merge(&before, &alternatives);
-            return outputs
-                .into_iter()
-                .reduce(Datum::joined)
-                .unwrap_or_default();
         }
+        if !closures.is_empty() {
+            let entry = CallEntry {
+                arguments: values,
+                spans: value_spans,
+                ledger: &before,
+                span,
+                invocation: &[],
+                environment: None,
+            };
+            let mut receiver = receiver.clone();
+            receiver
+                .roots
+                .retain(|root| Self::known_closure(closures, root).is_some());
+            let after = self
+                .closure_storage(ctx, closures, &receiver, &entry, false)
+                .unwrap_or_else(|| before.clone());
+            let observed = before.with_storage_samples(&after);
+            let entry = CallEntry {
+                ledger: &observed,
+                ..entry
+            };
+            let mut result = self
+                .callback_return(&receiver, &entry)
+                .unwrap_or_else(|| self.snapshot_value(span));
+            if sig.is_some_and(|signature| signature.result_mode == Mode::Plain)
+                && result.requires_new
+            {
+                if carries_callable {
+                    self.freeze_value(ctx, &before, &mut result, span);
+                } else {
+                    result = self.snapshot_value(span);
+                }
+            }
+            outputs.push(result);
+            alternatives.push(after);
+        }
+        ledger.merge(&before, &alternatives);
+        outputs
+            .into_iter()
+            .reduce(Datum::joined)
+            .unwrap_or_default()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_indirect_call_return(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        sig: Option<&Callable>,
+        target: Option<Datum>,
+        closures: &BTreeMap<Span, ClosureModes>,
+        (values, value_spans): (Vec<(usize, Mode, Datum)>, Vec<Span>),
+        (has_via_closures, all_closures_known, carries_callable, span): (bool, bool, bool, Span),
+    ) -> Datum {
         let before_updates = if let Some(receiver) = &target {
             self.closure_storage(
                 ctx,
-                &closures,
+                closures,
                 receiver,
                 &CallEntry {
                     arguments: &values,
@@ -911,4 +1045,23 @@ impl Analyzer<'_> {
         }
         self.snapshot_value(span)
     }
+}
+
+struct CallTargetMeta<'a> {
+    id: Option<DefinitionId>,
+    def: Option<&'a lang_hir::Definition>,
+    name: &'a str,
+    primitive: bool,
+    sig: Option<&'a Callable>,
+    syntax: Option<&'a Function>,
+    has_via_closures: bool,
+    all_aliases_known: bool,
+    indirect_template: bool,
+    is_constructor: bool,
+}
+
+struct EvaluatedCallArgs {
+    values: Vec<(usize, Mode, Datum)>,
+    value_spans: Vec<Span>,
+    choices: Vec<(usize, Input, Span)>,
 }

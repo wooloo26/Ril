@@ -817,8 +817,6 @@ impl Analyzer<'_> {
         body: ExprId,
         summary: &Summary,
     ) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
-        let file = fun.name.span.file;
-        let ast = self.ast(file);
         let generic_index: BTreeMap<DefinitionId, usize> = fun
             .generics
             .iter()
@@ -828,18 +826,14 @@ impl Analyzer<'_> {
         if generic_index.is_empty() {
             return (Vec::new(), Vec::new(), Vec::new());
         }
-        let mut forbids_drop = BTreeSet::new();
-        let mut forbids_dup = BTreeSet::new();
-        let mut forbids_suspend = BTreeSet::new();
 
-        let mark_ty = |ty: &Ty, out: &mut BTreeSet<usize>| {
-            let mut params = BTreeSet::new();
-            self.program.collect_type_params(ty, &mut params);
-            for pid in params {
-                if let Some(&idx) = generic_index.get(&pid) {
-                    out.insert(idx);
-                }
-            }
+        let mut walker = GenericLinearityWalker {
+            analyzer: self,
+            ast: self.ast(fun.name.span.file),
+            generic_index: &generic_index,
+            forbids_drop: BTreeSet::new(),
+            forbids_dup: BTreeSet::new(),
+            local_generics: BTreeMap::new(),
         };
 
         let mut param_defs: BTreeMap<DefinitionId, (Mode, BTreeSet<usize>)> = BTreeMap::new();
@@ -851,950 +845,40 @@ impl Analyzer<'_> {
                 && let Some(def_id) = self.definition(name.span)
                 && let Some(ty) = self.program.bindings.get(&def_id)
             {
-                let mut indices = BTreeSet::new();
-                mark_ty(ty, &mut indices);
+                let indices = walker.collect_generic_indices(ty);
                 if !indices.is_empty() {
                     if name.value == "_" {
                         if matches!(p.mode, Mode::Plain | Mode::New | Mode::Via) {
-                            forbids_drop.extend(indices.iter().copied());
+                            walker.forbids_drop.extend(indices.iter().copied());
                         }
                     } else {
+                        if matches!(p.mode, Mode::Plain | Mode::New | Mode::Via) {
+                            walker.local_generics.insert(def_id, indices.clone());
+                        }
                         param_defs.insert(def_id, (p.mode, indices));
                     }
                 }
             }
         }
 
-        fn walk_pattern(
-            this: &Analyzer<'_>,
-            ast: &Ast,
-            pat: PatternId,
-            mark_ty: &impl Fn(&Ty, &mut BTreeSet<usize>),
-            forbids_drop: &mut BTreeSet<usize>,
-            local_generics: &mut BTreeMap<DefinitionId, BTreeSet<usize>>,
-        ) {
-            let node = ast.pattern(pat);
-            match &node.value {
-                Pattern::Wildcard => {
-                    mark_ty(this.ty(node.span), forbids_drop);
-                }
-                Pattern::Binding(_, name) => {
-                    if let Some(id) = this.definition(name.span)
-                        && let Some(ty) = this.program.bindings.get(&id)
-                    {
-                        let mut set = BTreeSet::new();
-                        mark_ty(ty, &mut set);
-                        if !set.is_empty() {
-                            local_generics.insert(id, set);
-                        }
-                    }
-                }
-                Pattern::Tuple(items) | Pattern::Wrap(_, items) | Pattern::Or(items) => {
-                    for &item in items {
-                        walk_pattern(this, ast, item, mark_ty, forbids_drop, local_generics);
-                    }
-                }
-                Pattern::Constructor(_, Some(items)) => {
-                    for &item in items {
-                        walk_pattern(this, ast, item, mark_ty, forbids_drop, local_generics);
-                    }
-                }
-                Pattern::Slice { elements, .. } => {
-                    for &item in elements {
-                        walk_pattern(this, ast, item, mark_ty, forbids_drop, local_generics);
-                    }
-                }
-                Pattern::Record { fields, .. } => {
-                    for field in fields {
-                        if let Some(p) = field.pattern {
-                            walk_pattern(this, ast, p, mark_ty, forbids_drop, local_generics);
-                        } else if let Some(id) = this.definition(field.name.span)
-                            && let Some(ty) = this.program.bindings.get(&id)
-                        {
-                            let mut set = BTreeSet::new();
-                            mark_ty(ty, &mut set);
-                            if !set.is_empty() {
-                                local_generics.insert(id, set);
-                            }
-                        }
-                    }
-                }
-                Pattern::Subset { binding, .. }
-                | Pattern::Typed {
-                    pattern: binding, ..
-                } => {
-                    walk_pattern(this, ast, *binding, mark_ty, forbids_drop, local_generics);
-                }
-                _ => {}
-            }
-        }
-
-        fn merge_sum(dst: &mut BTreeMap<DefinitionId, usize>, src: BTreeMap<DefinitionId, usize>) {
-            for (k, v) in src {
-                *dst.entry(k).or_insert(0) += v;
-            }
-        }
-        fn merge_max(dst: &mut BTreeMap<DefinitionId, usize>, src: BTreeMap<DefinitionId, usize>) {
-            for (k, v) in src {
-                let entry = dst.entry(k).or_insert(0);
-                *entry = (*entry).max(v);
-            }
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn walk_expr(
-            this: &Analyzer<'_>,
-            ast: &Ast,
-            id: ExprId,
-            mark_ty: &impl Fn(&Ty, &mut BTreeSet<usize>),
-            forbids_drop: &mut BTreeSet<usize>,
-            forbids_dup: &mut BTreeSet<usize>,
-            local_generics: &mut BTreeMap<DefinitionId, BTreeSet<usize>>,
-        ) -> BTreeMap<DefinitionId, usize> {
-            let node = ast.expr(id);
-            let mut reads = BTreeMap::new();
-            match &node.value {
-                Expr::Path(path) => {
-                    if let Some(def_id) = this.definition(path.span) {
-                        *reads.entry(def_id).or_insert(0) += 1;
-                    }
-                }
-                Expr::Unary { value, .. } | Expr::Cast { value, .. } => {
-                    reads = walk_expr(
-                        this,
-                        ast,
-                        *value,
-                        mark_ty,
-                        forbids_drop,
-                        forbids_dup,
-                        local_generics,
-                    );
-                }
-                Expr::Binary { op, left, right } => {
-                    if op.value == "=" && matches!(ast.expr(*left).value, Expr::Index { .. }) {
-                        mark_ty(this.ty(ast.expr(*left).span), forbids_drop);
-                    }
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *left,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *right,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                }
-                Expr::Block { statements, .. } | Expr::With { statements, .. } => {
-                    for (i, &stmt_id) in statements.iter().enumerate() {
-                        let is_tail = i + 1 == statements.len();
-                        let stmt = ast.stmt(stmt_id);
-                        match &stmt.value.kind {
-                            StmtKind::Binding(binding) if let Some(expr) = binding.value => {
-                                let pattern = &binding.pattern;
-                                let fallback = &binding.fallback;
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        expr,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                                walk_pattern(
-                                    this,
-                                    ast,
-                                    *pattern,
-                                    mark_ty,
-                                    forbids_drop,
-                                    local_generics,
-                                );
-                                if let Some(fb) = fallback {
-                                    merge_sum(
-                                        &mut reads,
-                                        walk_expr(
-                                            this,
-                                            ast,
-                                            *fb,
-                                            mark_ty,
-                                            forbids_drop,
-                                            forbids_dup,
-                                            local_generics,
-                                        ),
-                                    );
-                                }
-                            }
-                            StmtKind::Expr(expr) => {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *expr,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                                if !is_tail {
-                                    mark_ty(this.ty(ast.expr(*expr).span), forbids_drop);
-                                }
-                            }
-                            StmtKind::Defer(expr) => {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *expr,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                            StmtKind::WithExpr { desugared, .. } => {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *desugared,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Expr::If {
-                    condition, yes, no, ..
-                } => {
-                    for item in &condition.items {
-                        match item {
-                            lang_syntax::syntax::ConditionItem::Expr(e) => {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *e,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *value,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                                walk_pattern(
-                                    this,
-                                    ast,
-                                    *pattern,
-                                    mark_ty,
-                                    forbids_drop,
-                                    local_generics,
-                                );
-                            }
-                        }
-                    }
-                    let mut branch_reads = walk_expr(
-                        this,
-                        ast,
-                        *yes,
-                        mark_ty,
-                        forbids_drop,
-                        forbids_dup,
-                        local_generics,
-                    );
-                    let yes_span = ast.expr(*yes).span;
-                    if let Some(no_expr) = no {
-                        let no_reads = walk_expr(
-                            this,
-                            ast,
-                            *no_expr,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        );
-                        let no_span = ast.expr(*no_expr).span;
-                        for &def_id in branch_reads.keys() {
-                            if !no_reads.contains_key(&def_id) {
-                                let dspan = this.program.hir.definition(def_id).name.span;
-                                let inside = dspan.file == yes_span.file
-                                    && dspan.start >= yes_span.start
-                                    && dspan.end <= yes_span.end;
-                                if !inside
-                                    && local_generics.contains_key(&def_id)
-                                    && let Some(ty) = this.program.bindings.get(&def_id)
-                                {
-                                    mark_ty(ty, forbids_drop);
-                                }
-                            }
-                        }
-                        for &def_id in no_reads.keys() {
-                            if !branch_reads.contains_key(&def_id) {
-                                let dspan = this.program.hir.definition(def_id).name.span;
-                                let inside = dspan.file == no_span.file
-                                    && dspan.start >= no_span.start
-                                    && dspan.end <= no_span.end;
-                                if !inside
-                                    && local_generics.contains_key(&def_id)
-                                    && let Some(ty) = this.program.bindings.get(&def_id)
-                                {
-                                    mark_ty(ty, forbids_drop);
-                                }
-                            }
-                        }
-                        merge_max(&mut branch_reads, no_reads);
-                    } else {
-                        for &def_id in branch_reads.keys() {
-                            let dspan = this.program.hir.definition(def_id).name.span;
-                            let inside = dspan.file == yes_span.file
-                                && dspan.start >= yes_span.start
-                                && dspan.end <= yes_span.end;
-                            if !inside
-                                && local_generics.contains_key(&def_id)
-                                && let Some(ty) = this.program.bindings.get(&def_id)
-                            {
-                                mark_ty(ty, forbids_drop);
-                            }
-                        }
-                    }
-                    merge_sum(&mut reads, branch_reads);
-                }
-                Expr::RecurLoop {
-                    inits, body, exit, ..
-                } => {
-                    for init in inits {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                init.value,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                        walk_pattern(
-                            this,
-                            ast,
-                            init.pattern,
-                            mark_ty,
-                            forbids_drop,
-                            local_generics,
-                        );
-                    }
-                    let loop_reads = walk_expr(
-                        this,
-                        ast,
-                        *body,
-                        mark_ty,
-                        forbids_drop,
-                        forbids_dup,
-                        local_generics,
-                    );
-                    for &def_id in loop_reads.keys() {
-                        let dspan = this.program.hir.definition(def_id).name.span;
-                        let inside = dspan.file == node.span.file
-                            && dspan.start >= node.span.start
-                            && dspan.end <= node.span.end;
-                        if !inside
-                            && local_generics.contains_key(&def_id)
-                            && let Some(ty) = this.program.bindings.get(&def_id)
-                        {
-                            mark_ty(ty, forbids_drop);
-                            mark_ty(ty, forbids_dup);
-                        }
-                    }
-                    merge_sum(&mut reads, loop_reads);
-                    if let Some(exit) = exit {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                *exit,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                    }
-                }
-                Expr::RecurJump { args } => {
-                    for arg in args {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                arg.value,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                    }
-                }
-                Expr::Match { value, arms, .. } => {
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *value,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    let mut arm_reads = BTreeMap::new();
-                    for arm in arms {
-                        walk_pattern(
-                            this,
-                            ast,
-                            arm.pattern,
-                            mark_ty,
-                            forbids_drop,
-                            local_generics,
-                        );
-                        let mut one = BTreeMap::new();
-                        if let Some(g) = &arm.guard {
-                            for item in &g.items {
-                                match item {
-                                    lang_syntax::syntax::ConditionItem::Expr(e) => {
-                                        merge_sum(
-                                            &mut one,
-                                            walk_expr(
-                                                this,
-                                                ast,
-                                                *e,
-                                                mark_ty,
-                                                forbids_drop,
-                                                forbids_dup,
-                                                local_generics,
-                                            ),
-                                        );
-                                    }
-                                    lang_syntax::syntax::ConditionItem::Let {
-                                        pattern,
-                                        value,
-                                        ..
-                                    } => {
-                                        merge_sum(
-                                            &mut one,
-                                            walk_expr(
-                                                this,
-                                                ast,
-                                                *value,
-                                                mark_ty,
-                                                forbids_drop,
-                                                forbids_dup,
-                                                local_generics,
-                                            ),
-                                        );
-                                        walk_pattern(
-                                            this,
-                                            ast,
-                                            *pattern,
-                                            mark_ty,
-                                            forbids_drop,
-                                            local_generics,
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        merge_sum(
-                            &mut one,
-                            walk_expr(
-                                this,
-                                ast,
-                                arm.body,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                        merge_max(&mut arm_reads, one);
-                    }
-                    merge_sum(&mut reads, arm_reads);
-                }
-                Expr::GuardMatch { arms, helpers, .. } => {
-                    for &h in helpers {
-                        if let StmtKind::Binding(binding) = &ast.stmt(h).value.kind {
-                            let pattern = &binding.pattern;
-                            let value = &binding.value;
-                            let fallback = &binding.fallback;
-                            walk_pattern(
-                                this,
-                                ast,
-                                *pattern,
-                                mark_ty,
-                                forbids_drop,
-                                local_generics,
-                            );
-                            if let Some(v) = value {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *v,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                            if let Some(fb) = fallback {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *fb,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                    let mut arm_reads = BTreeMap::new();
-                    for arm in arms {
-                        let mut one = BTreeMap::new();
-                        match arm {
-                            lang_syntax::syntax::GuardArm::Wildcard(body) => {
-                                merge_sum(
-                                    &mut one,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *body,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                            lang_syntax::syntax::GuardArm::Cond { condition, body } => {
-                                for item in &condition.items {
-                                    match item {
-                                        lang_syntax::syntax::ConditionItem::Expr(e) => {
-                                            merge_sum(
-                                                &mut one,
-                                                walk_expr(
-                                                    this,
-                                                    ast,
-                                                    *e,
-                                                    mark_ty,
-                                                    forbids_drop,
-                                                    forbids_dup,
-                                                    local_generics,
-                                                ),
-                                            );
-                                        }
-                                        lang_syntax::syntax::ConditionItem::Let {
-                                            pattern,
-                                            value,
-                                            ..
-                                        } => {
-                                            merge_sum(
-                                                &mut one,
-                                                walk_expr(
-                                                    this,
-                                                    ast,
-                                                    *value,
-                                                    mark_ty,
-                                                    forbids_drop,
-                                                    forbids_dup,
-                                                    local_generics,
-                                                ),
-                                            );
-                                            walk_pattern(
-                                                this,
-                                                ast,
-                                                *pattern,
-                                                mark_ty,
-                                                forbids_drop,
-                                                local_generics,
-                                            );
-                                        }
-                                    }
-                                }
-                                merge_sum(
-                                    &mut one,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *body,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                        }
-                        merge_max(&mut arm_reads, one);
-                    }
-                    merge_sum(&mut reads, arm_reads);
-                }
-                Expr::Member { base, .. } => {
-                    mark_ty(this.ty(node.span), forbids_dup);
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *base,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                }
-                Expr::Index { base, index, .. } => {
-                    match this.ty(ast.expr(*base).span) {
-                        Ty::Array(item) => mark_ty(&item.ty, forbids_dup),
-                        Ty::Map(_, item) => mark_ty(&item.ty, forbids_dup),
-                        _ => mark_ty(this.ty(node.span), forbids_dup),
-                    }
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *base,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *index,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                }
-                Expr::Tuple(items) | Expr::Array(items) => {
-                    for &item in items {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                item,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                    }
-                }
-                Expr::Record { fields, .. } => {
-                    for f in fields {
-                        if let Some(expr) = f.value {
-                            merge_sum(
-                                &mut reads,
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    expr,
-                                    mark_ty,
-                                    forbids_drop,
-                                    forbids_dup,
-                                    local_generics,
-                                ),
-                            );
-                        } else if let Some(def_id) = this.definition(f.name.span) {
-                            *reads.entry(def_id).or_insert(0) += 1;
-                        }
-                    }
-                }
-                Expr::Map(entries) => {
-                    for &(k, v) in entries {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                k,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                v,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                    }
-                }
-                Expr::Call { callee, args } => {
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *callee,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    for arg in args {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                arg.value,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                    }
-                }
-                Expr::Wrap { args, .. } => {
-                    for arg in args {
-                        merge_sum(
-                            &mut reads,
-                            walk_expr(
-                                this,
-                                ast,
-                                arg.value,
-                                mark_ty,
-                                forbids_drop,
-                                forbids_dup,
-                                local_generics,
-                            ),
-                        );
-                    }
-                }
-                Expr::Pipeline { value, target, .. } => {
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *value,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *target,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                }
-                Expr::Transfer {
-                    value: Some(expr), ..
-                } => {
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *expr,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                }
-                Expr::In { value, target, .. } => {
-                    merge_sum(
-                        &mut reads,
-                        walk_expr(
-                            this,
-                            ast,
-                            *value,
-                            mark_ty,
-                            forbids_drop,
-                            forbids_dup,
-                            local_generics,
-                        ),
-                    );
-                    match target {
-                        lang_syntax::syntax::InTarget::Expr(target_expr) => {
-                            merge_sum(
-                                &mut reads,
-                                walk_expr(
-                                    this,
-                                    ast,
-                                    *target_expr,
-                                    mark_ty,
-                                    forbids_drop,
-                                    forbids_dup,
-                                    local_generics,
-                                ),
-                            );
-                        }
-                        lang_syntax::syntax::InTarget::Range { start, end, .. } => {
-                            if let Some(lo) = start {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *lo,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                            if let Some(hi) = end {
-                                merge_sum(
-                                    &mut reads,
-                                    walk_expr(
-                                        this,
-                                        ast,
-                                        *hi,
-                                        mark_ty,
-                                        forbids_drop,
-                                        forbids_dup,
-                                        local_generics,
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-                Expr::Closure { body, .. } => {
-                    let body_span = ast.expr(*body).span;
-                    for (_, ref_id) in this.program.hir.references_within(body_span) {
-                        let def = this.program.hir.definition(ref_id);
-                        if def.kind == DefinitionKind::Local
-                            && (def.name.span.start < node.span.start
-                                || def.name.span.end > node.span.end)
-                            && let Some(ty) = this.program.bindings.get(&ref_id)
-                        {
-                            mark_ty(ty, forbids_dup);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            reads
-        }
-
-        let mut local_generics: BTreeMap<DefinitionId, BTreeSet<usize>> = param_defs
-            .iter()
-            .filter(|(_, (mode, _))| matches!(mode, Mode::Plain | Mode::New | Mode::Via))
-            .map(|(&id, (_, indices))| (id, indices.clone()))
-            .collect();
-        let reads = walk_expr(
-            self,
-            ast,
-            body,
-            &mark_ty,
-            &mut forbids_drop,
-            &mut forbids_dup,
-            &mut local_generics,
-        );
+        let reads = walker.walk_expr(body);
         for (def_id, (mode, indices)) in &param_defs {
             let count = reads.get(def_id).copied().unwrap_or(0);
             if matches!(mode, Mode::Plain | Mode::New | Mode::Via) {
                 if count == 0 {
-                    forbids_drop.extend(indices.iter().copied());
+                    walker.forbids_drop.extend(indices.iter().copied());
                 } else if count > 1 {
-                    forbids_dup.extend(indices.iter().copied());
+                    walker.forbids_dup.extend(indices.iter().copied());
                 }
             }
         }
-        for (def_id, indices) in &local_generics {
-            let count = reads.get(def_id).copied().unwrap_or(0);
-            if count > 1 {
-                forbids_dup.extend(indices.iter().copied());
+        for (def_id, indices) in &walker.local_generics {
+            if reads.get(def_id).copied().unwrap_or(0) > 1 {
+                walker.forbids_dup.extend(indices.iter().copied());
             }
         }
+
+        let mut forbids_suspend = BTreeSet::new();
         let has_ctl = summary
             .effects
             .iter()
@@ -1807,8 +891,8 @@ impl Analyzer<'_> {
             }
         }
         (
-            forbids_drop.into_iter().collect(),
-            forbids_dup.into_iter().collect(),
+            walker.forbids_drop.into_iter().collect(),
+            walker.forbids_dup.into_iter().collect(),
             forbids_suspend.into_iter().collect(),
         )
     }
@@ -2111,5 +1195,353 @@ impl Analyzer<'_> {
         };
         scanner.visit_expr(self.ast(file), body);
         (scanner.holes, scanner.meta)
+    }
+}
+
+struct GenericLinearityWalker<'a> {
+    analyzer: &'a Analyzer<'a>,
+    ast: &'a Ast,
+    generic_index: &'a BTreeMap<DefinitionId, usize>,
+    forbids_drop: BTreeSet<usize>,
+    forbids_dup: BTreeSet<usize>,
+    local_generics: BTreeMap<DefinitionId, BTreeSet<usize>>,
+}
+
+impl GenericLinearityWalker<'_> {
+    fn collect_generic_indices(&self, ty: &Ty) -> BTreeSet<usize> {
+        let mut params = BTreeSet::new();
+        self.analyzer.program.collect_type_params(ty, &mut params);
+        params
+            .into_iter()
+            .filter_map(|pid| self.generic_index.get(&pid).copied())
+            .collect()
+    }
+
+    fn mark_drop(&mut self, ty: &Ty) {
+        self.forbids_drop.extend(self.collect_generic_indices(ty));
+    }
+
+    fn mark_dup(&mut self, ty: &Ty) {
+        self.forbids_dup.extend(self.collect_generic_indices(ty));
+    }
+
+    fn record_local_binding(&mut self, id: DefinitionId) {
+        if let Some(ty) = self.analyzer.program.bindings.get(&id) {
+            let set = self.collect_generic_indices(ty);
+            if !set.is_empty() {
+                self.local_generics.insert(id, set);
+            }
+        }
+    }
+
+    fn is_defined_inside(&self, def_id: DefinitionId, span: Span) -> bool {
+        let dspan = self.analyzer.program.hir.definition(def_id).name.span;
+        dspan.file == span.file && dspan.start >= span.start && dspan.end <= span.end
+    }
+
+    fn mark_outer_drop_if_absent(
+        &mut self,
+        branch: &BTreeMap<DefinitionId, usize>,
+        other: Option<&BTreeMap<DefinitionId, usize>>,
+        branch_span: Span,
+    ) {
+        for &def_id in branch.keys() {
+            if other.is_some_and(|o| o.contains_key(&def_id)) {
+                continue;
+            }
+            if !self.is_defined_inside(def_id, branch_span)
+                && self.local_generics.contains_key(&def_id)
+                && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+            {
+                self.mark_drop(ty);
+            }
+        }
+    }
+
+    fn walk_pattern(&mut self, pat: PatternId) {
+        let node = self.ast.pattern(pat);
+        match &node.value {
+            Pattern::Wildcard => self.mark_drop(self.analyzer.ty(node.span)),
+            Pattern::Binding(_, name) => {
+                if let Some(id) = self.analyzer.definition(name.span) {
+                    self.record_local_binding(id);
+                }
+            }
+            Pattern::Tuple(items)
+            | Pattern::Wrap(_, items)
+            | Pattern::Or(items)
+            | Pattern::Constructor(_, Some(items))
+            | Pattern::Slice {
+                elements: items, ..
+            } => {
+                for &item in items {
+                    self.walk_pattern(item);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(p) = field.pattern {
+                        self.walk_pattern(p);
+                    } else if let Some(id) = self.analyzer.definition(field.name.span) {
+                        self.record_local_binding(id);
+                    }
+                }
+            }
+            Pattern::Subset { binding, .. }
+            | Pattern::Typed {
+                pattern: binding, ..
+            } => self.walk_pattern(*binding),
+            _ => {}
+        }
+    }
+
+    fn walk_condition(
+        &mut self,
+        condition: &lang_syntax::syntax::Condition,
+        reads: &mut BTreeMap<DefinitionId, usize>,
+    ) {
+        for item in &condition.items {
+            match item {
+                lang_syntax::syntax::ConditionItem::Expr(e) => {
+                    merge_read_sum(reads, self.walk_expr(*e));
+                }
+                lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                    merge_read_sum(reads, self.walk_expr(*value));
+                    self.walk_pattern(*pattern);
+                }
+            }
+        }
+    }
+
+    fn walk_expr(&mut self, id: ExprId) -> BTreeMap<DefinitionId, usize> {
+        let node = self.ast.expr(id);
+        let mut reads = BTreeMap::new();
+        match &node.value {
+            Expr::Path(path) => {
+                if let Some(def_id) = self.analyzer.definition(path.span) {
+                    *reads.entry(def_id).or_insert(0) += 1;
+                }
+            }
+            Expr::Unary { value, .. } | Expr::Cast { value, .. } => {
+                reads = self.walk_expr(*value);
+            }
+            Expr::Binary { op, left, right } => {
+                if op.value == "=" && matches!(self.ast.expr(*left).value, Expr::Index { .. }) {
+                    self.mark_drop(self.analyzer.ty(self.ast.expr(*left).span));
+                }
+                merge_read_sum(&mut reads, self.walk_expr(*left));
+                merge_read_sum(&mut reads, self.walk_expr(*right));
+            }
+            Expr::Block { statements, .. } | Expr::With { statements, .. } => {
+                for (i, &stmt_id) in statements.iter().enumerate() {
+                    let is_tail = i + 1 == statements.len();
+                    match &self.ast.stmt(stmt_id).value.kind {
+                        StmtKind::Binding(binding) if let Some(expr) = binding.value => {
+                            merge_read_sum(&mut reads, self.walk_expr(expr));
+                            self.walk_pattern(binding.pattern);
+                            if let Some(fb) = binding.fallback {
+                                merge_read_sum(&mut reads, self.walk_expr(fb));
+                            }
+                        }
+                        StmtKind::Expr(expr) => {
+                            merge_read_sum(&mut reads, self.walk_expr(*expr));
+                            if !is_tail {
+                                self.mark_drop(self.analyzer.ty(self.ast.expr(*expr).span));
+                            }
+                        }
+                        StmtKind::Defer(expr) => {
+                            merge_read_sum(&mut reads, self.walk_expr(*expr));
+                        }
+                        StmtKind::WithExpr { desugared, .. } => {
+                            merge_read_sum(&mut reads, self.walk_expr(*desugared));
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                self.walk_condition(condition, &mut reads);
+                let mut branch_reads = self.walk_expr(*yes);
+                let yes_span = self.ast.expr(*yes).span;
+                if let Some(no_expr) = no {
+                    let no_reads = self.walk_expr(*no_expr);
+                    let no_span = self.ast.expr(*no_expr).span;
+                    self.mark_outer_drop_if_absent(&branch_reads, Some(&no_reads), yes_span);
+                    self.mark_outer_drop_if_absent(&no_reads, Some(&branch_reads), no_span);
+                    merge_read_max(&mut branch_reads, no_reads);
+                } else {
+                    self.mark_outer_drop_if_absent(&branch_reads, None, yes_span);
+                }
+                merge_read_sum(&mut reads, branch_reads);
+            }
+            Expr::RecurLoop {
+                inits, body, exit, ..
+            } => {
+                for init in inits {
+                    merge_read_sum(&mut reads, self.walk_expr(init.value));
+                    self.walk_pattern(init.pattern);
+                }
+                let loop_reads = self.walk_expr(*body);
+                for &def_id in loop_reads.keys() {
+                    if !self.is_defined_inside(def_id, node.span)
+                        && self.local_generics.contains_key(&def_id)
+                        && let Some(ty) = self.analyzer.program.bindings.get(&def_id)
+                    {
+                        self.mark_drop(ty);
+                        self.mark_dup(ty);
+                    }
+                }
+                merge_read_sum(&mut reads, loop_reads);
+                if let Some(exit) = exit {
+                    merge_read_sum(&mut reads, self.walk_expr(*exit));
+                }
+            }
+            Expr::RecurJump { args } => {
+                for arg in args {
+                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                }
+            }
+            Expr::Match { value, arms, .. } => {
+                merge_read_sum(&mut reads, self.walk_expr(*value));
+                let mut arm_reads = BTreeMap::new();
+                for arm in arms {
+                    self.walk_pattern(arm.pattern);
+                    let mut one = BTreeMap::new();
+                    if let Some(g) = &arm.guard {
+                        self.walk_condition(g, &mut one);
+                    }
+                    merge_read_sum(&mut one, self.walk_expr(arm.body));
+                    merge_read_max(&mut arm_reads, one);
+                }
+                merge_read_sum(&mut reads, arm_reads);
+            }
+            Expr::GuardMatch { arms, helpers, .. } => {
+                for &h in helpers {
+                    if let StmtKind::Binding(binding) = &self.ast.stmt(h).value.kind {
+                        self.walk_pattern(binding.pattern);
+                        if let Some(v) = binding.value {
+                            merge_read_sum(&mut reads, self.walk_expr(v));
+                        }
+                        if let Some(fb) = binding.fallback {
+                            merge_read_sum(&mut reads, self.walk_expr(fb));
+                        }
+                    }
+                }
+                let mut arm_reads = BTreeMap::new();
+                for arm in arms {
+                    let mut one = BTreeMap::new();
+                    match arm {
+                        lang_syntax::syntax::GuardArm::Wildcard(body) => {
+                            merge_read_sum(&mut one, self.walk_expr(*body));
+                        }
+                        lang_syntax::syntax::GuardArm::Cond { condition, body } => {
+                            self.walk_condition(condition, &mut one);
+                            merge_read_sum(&mut one, self.walk_expr(*body));
+                        }
+                    }
+                    merge_read_max(&mut arm_reads, one);
+                }
+                merge_read_sum(&mut reads, arm_reads);
+            }
+            Expr::Member { base, .. } => {
+                self.mark_dup(self.analyzer.ty(node.span));
+                merge_read_sum(&mut reads, self.walk_expr(*base));
+            }
+            Expr::Index { base, index, .. } => {
+                match self.analyzer.ty(self.ast.expr(*base).span) {
+                    Ty::Array(item) | Ty::Map(_, item) => self.mark_dup(&item.ty),
+                    _ => self.mark_dup(self.analyzer.ty(node.span)),
+                }
+                merge_read_sum(&mut reads, self.walk_expr(*base));
+                merge_read_sum(&mut reads, self.walk_expr(*index));
+            }
+            Expr::Tuple(items) | Expr::Array(items) => {
+                for &item in items {
+                    merge_read_sum(&mut reads, self.walk_expr(item));
+                }
+            }
+            Expr::Record { fields, .. } => {
+                for f in fields {
+                    if let Some(expr) = f.value {
+                        merge_read_sum(&mut reads, self.walk_expr(expr));
+                    } else if let Some(def_id) = self.analyzer.definition(f.name.span) {
+                        *reads.entry(def_id).or_insert(0) += 1;
+                    }
+                }
+            }
+            Expr::Map(entries) => {
+                for &(k, v) in entries {
+                    merge_read_sum(&mut reads, self.walk_expr(k));
+                    merge_read_sum(&mut reads, self.walk_expr(v));
+                }
+            }
+            Expr::Call { callee, args } => {
+                merge_read_sum(&mut reads, self.walk_expr(*callee));
+                for arg in args {
+                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                }
+            }
+            Expr::Wrap { args, .. } => {
+                for arg in args {
+                    merge_read_sum(&mut reads, self.walk_expr(arg.value));
+                }
+            }
+            Expr::Pipeline { value, target, .. } => {
+                merge_read_sum(&mut reads, self.walk_expr(*value));
+                merge_read_sum(&mut reads, self.walk_expr(*target));
+            }
+            Expr::Transfer {
+                value: Some(expr), ..
+            } => {
+                merge_read_sum(&mut reads, self.walk_expr(*expr));
+            }
+            Expr::In { value, target, .. } => {
+                merge_read_sum(&mut reads, self.walk_expr(*value));
+                match target {
+                    lang_syntax::syntax::InTarget::Expr(target_expr) => {
+                        merge_read_sum(&mut reads, self.walk_expr(*target_expr));
+                    }
+                    lang_syntax::syntax::InTarget::Range { start, end, .. } => {
+                        if let Some(lo) = start {
+                            merge_read_sum(&mut reads, self.walk_expr(*lo));
+                        }
+                        if let Some(hi) = end {
+                            merge_read_sum(&mut reads, self.walk_expr(*hi));
+                        }
+                    }
+                }
+            }
+            Expr::Closure { body, .. } => {
+                let body_span = self.ast.expr(*body).span;
+                for (_, ref_id) in self.analyzer.program.hir.references_within(body_span) {
+                    let def = self.analyzer.program.hir.definition(ref_id);
+                    if def.kind == DefinitionKind::Local
+                        && (def.name.span.start < node.span.start
+                            || def.name.span.end > node.span.end)
+                        && let Some(ty) = self.analyzer.program.bindings.get(&ref_id)
+                    {
+                        self.mark_dup(ty);
+                    }
+                }
+            }
+            _ => {}
+        }
+        reads
+    }
+}
+
+fn merge_read_sum(dst: &mut BTreeMap<DefinitionId, usize>, src: BTreeMap<DefinitionId, usize>) {
+    for (k, v) in src {
+        *dst.entry(k).or_insert(0) += v;
+    }
+}
+
+fn merge_read_max(dst: &mut BTreeMap<DefinitionId, usize>, src: BTreeMap<DefinitionId, usize>) {
+    for (k, v) in src {
+        let entry = dst.entry(k).or_insert(0);
+        *entry = (*entry).max(v);
     }
 }

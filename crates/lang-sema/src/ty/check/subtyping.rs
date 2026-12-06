@@ -1,0 +1,1027 @@
+use std::collections::HashSet;
+
+use lang_hir::DefinitionId;
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::Span,
+};
+use lang_syntax::syntax::{Mode, StmtKind};
+
+use crate::ty::{Adt, AdtKind, Callable, GenericValue, Member, Ty, env::Phase};
+
+use super::{Checker, Env};
+
+impl Checker<'_> {
+    pub(in crate::ty) fn fits(&mut self, env: &Env, actual: &Ty, expected: &Ty) -> bool {
+        let actual = self.normalize(actual);
+        let expected = self.normalize(expected);
+        if actual == expected
+            || matches!(actual, Ty::Unknown | Ty::Never)
+            || matches!(expected, Ty::Unknown)
+        {
+            return true;
+        }
+        match (&actual, &expected) {
+            (Ty::Infer(var), _) => self.bind_variable(*var, &expected),
+            (_, Ty::Infer(var)) => self.bind_variable(*var, &actual),
+            (Ty::Literal(a), Ty::Literal(b)) => a == b,
+            (Ty::Literal(a), _) => self.fits(env, &Ty::literal_base(a), &expected),
+            (_, Ty::Literal(b)) => self.fits(env, &actual, &Ty::literal_base(b)),
+            (Ty::Refined(a_base, _), Ty::Refined(b_base, _)) => self.fits(env, a_base, b_base),
+            (Ty::Refined(a_base, _), _) => self.fits(env, a_base, &expected),
+            (_, Ty::Refined(b_base, _)) => self.fits(env, &actual, b_base),
+            (Ty::Param(id), _) => env
+                .generics
+                .values
+                .get(id)
+                .and_then(|arg| match arg {
+                    GenericValue::Type(ty) => Some(ty),
+                    _ => None,
+                })
+                .is_some_and(|found| found != &actual && self.fits(env, found, &expected)),
+            (_, Ty::Param(id)) => env
+                .generics
+                .values
+                .get(id)
+                .and_then(|arg| match arg {
+                    GenericValue::Type(ty) => Some(ty),
+                    _ => None,
+                })
+                .is_some_and(|found| found != &expected && self.fits(env, &actual, found)),
+            (Ty::Draft(a), Ty::Draft(b)) => self.equiv(env, a, b),
+            (Ty::TypeValue(Some(a)), Ty::TypeValue(Some(b))) => {
+                self.equiv(env, a, b) && self.normalize(a) == self.normalize(b)
+            }
+            (Ty::TypeValue(Some(_)), Ty::TypeValue(None)) => true,
+            (Ty::Domain(a), Ty::Domain(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.equiv(env, x, y))
+            }
+            (Ty::Array(a), Ty::Array(b)) => self.member_fits(env, a, b, true),
+            (Ty::Map(ak, a), Ty::Map(bk, b)) => {
+                self.equiv(env, ak, bk) && self.member_fits(env, a, b, true)
+            }
+            (Ty::Tuple(a), Ty::Tuple(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b)
+                        .all(|(a, b)| self.member_fits(env, a, b, false))
+            }
+            (Ty::Record(a, a_open), Ty::Record(b, b_open)) => {
+                (*b_open || !a_open && a.len() == b.len())
+                    && b.iter().all(|(name, b)| {
+                        a.get(name)
+                            .is_some_and(|a| self.member_fits(env, a, b, false))
+                    })
+            }
+            (Ty::Callable(a), Ty::Callable(b)) => self.callable_fits(env, a, b),
+            (
+                Ty::TypeFn {
+                    params: ap,
+                    result: ar,
+                },
+                Ty::TypeFn {
+                    params: ep,
+                    result: er,
+                },
+            ) => {
+                ap.len() == ep.len()
+                    && ap.iter().zip(ep).all(|(a, e)| self.fits(env, e, a))
+                    && self.fits(env, ar, er)
+            }
+            (Ty::Adt(a), Ty::Adt(b)) if a.definition == b.definition => {
+                a.arguments.len() == b.arguments.len()
+                    && a.arguments.iter().zip(&b.arguments).enumerate().all(
+                        |(idx, (actual, expected))| match (actual, expected) {
+                            (GenericValue::Type(actual), GenericValue::Type(expected)) => {
+                                if self.adt_param_is_covariant(env, a, idx) {
+                                    self.fits(env, actual, expected)
+                                } else {
+                                    self.equiv(env, actual, expected)
+                                }
+                            }
+                            (GenericValue::Effects(actual), GenericValue::Effects(expected)) => {
+                                if !expected.infers.is_empty() {
+                                    for &eid in &expected.infers {
+                                        if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
+                                            slot.merge(actual);
+                                        }
+                                    }
+                                    true
+                                } else {
+                                    actual == expected
+                                }
+                            }
+                            _ => actual == expected,
+                        },
+                    )
+            }
+            (Ty::Adt(adt), _)
+                if adt.kind == AdtKind::Opaque
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
+                    && !self.has_type_invariants(adt.definition) =>
+            {
+                self.representation(env, adt)
+                    .is_some_and(|ty| self.fits(env, &ty, &expected))
+            }
+            (_, Ty::Adt(adt))
+                if adt.kind == AdtKind::Opaque
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
+                    && !self.has_type_invariants(adt.definition) =>
+            {
+                self.representation(env, adt)
+                    .is_some_and(|ty| self.fits(env, &actual, &ty))
+            }
+            _ => false,
+        }
+    }
+
+    fn adt_param_is_covariant(&mut self, env: &Env, adt: &Adt, param_idx: usize) -> bool {
+        let mut active = HashSet::new();
+        self.adt_param_is_covariant_inner(env, adt.definition, adt.kind, param_idx, &mut active)
+    }
+
+    fn adt_param_is_covariant_inner(
+        &mut self,
+        env: &Env,
+        def_id: DefinitionId,
+        kind: AdtKind,
+        param_idx: usize,
+        active: &mut HashSet<(DefinitionId, usize)>,
+    ) -> bool {
+        if !active.insert((def_id, param_idx)) {
+            return true;
+        }
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            active.remove(&(def_id, param_idx));
+            return matches!(
+                self.hir.std_type(def_id),
+                Some(lang_hir::StdType::Option | lang_hir::StdType::Result)
+            );
+        };
+        let def_file = def.name.span.file;
+        let Some(decl) = (match &self.ast(def_file).stmt(stmt).value.kind {
+            StmtKind::Type(decl) => Some(decl.clone()),
+            _ => None,
+        }) else {
+            active.remove(&(def_id, param_idx));
+            return false;
+        };
+        let make_adt = |arguments: Vec<GenericValue>| Adt {
+            definition: def_id,
+            kind,
+            pkg_opaque: decl.pkg_opaque,
+            is_linear: decl.is_linear,
+            defining_scope: def.scope,
+            visibility: def.visibility,
+            arguments,
+        };
+        if matches!(kind, AdtKind::Opaque | AdtKind::OpaqueSum) {
+            let dummy = make_adt(Vec::new());
+            if !dummy.is_transparent_in(self.hir, env.ctx.scope) {
+                active.remove(&(def_id, param_idx));
+                return false;
+            }
+        }
+        let Some(param_id) = decl
+            .generics
+            .get(param_idx)
+            .and_then(|p| self.resolve(p.name.span))
+        else {
+            active.remove(&(def_id, param_idx));
+            return false;
+        };
+        let result = match kind {
+            AdtKind::Nominal | AdtKind::Opaque => {
+                if let Some(layout) = self.adts.nominal_layouts.get(&def_id).cloned() {
+                    self.ty_is_covariant_in(env, &layout, param_id, active)
+                } else if let lang_syntax::syntax::TypeDefinition::Data(ty_id) = decl.definition {
+                    let mut local = Env::new(def_file, def.scope);
+                    local.flags.shadow = true;
+                    for gp in &decl.generics {
+                        if let Some(pid) = self.resolve(gp.name.span) {
+                            local
+                                .generics_mut()
+                                .values
+                                .insert(pid, GenericValue::Type(Ty::Param(pid)));
+                        }
+                    }
+                    let layout = self.type_expr(&mut local, ty_id);
+                    self.ty_is_covariant_in(env, &layout, param_id, active)
+                } else {
+                    false
+                }
+            }
+            AdtKind::Sum | AdtKind::OpaqueSum => {
+                let payloads: Vec<Ty> =
+                    if let Some(variants) = self.adts.sum_variant_payloads.get(&def_id) {
+                        variants.values().flatten().cloned().collect()
+                    } else {
+                        let args = decl
+                            .generics
+                            .iter()
+                            .filter_map(|p| self.resolve(p.name.span))
+                            .map(|pid| GenericValue::Type(Ty::Param(pid)))
+                            .collect();
+                        let temp_adt = make_adt(args);
+                        self.sum_variants(&temp_adt)
+                            .into_values()
+                            .flatten()
+                            .collect()
+                    };
+                payloads
+                    .iter()
+                    .all(|ty| self.ty_is_covariant_in(env, ty, param_id, active))
+            }
+        };
+        active.remove(&(def_id, param_idx));
+        result
+    }
+
+    fn ty_mentions_param(&self, ty: &Ty, param_id: DefinitionId) -> bool {
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Param(id) => *id == param_id,
+            Ty::Projection(base, _) | Ty::Draft(base) | Ty::Refined(base, _) => {
+                self.ty_mentions_param(base, param_id)
+            }
+            Ty::TypeValue(Some(inner)) => self.ty_mentions_param(inner, param_id),
+            Ty::Array(m) => self.ty_mentions_param(&m.ty, param_id),
+            Ty::Map(k, m) => {
+                self.ty_mentions_param(k, param_id) || self.ty_mentions_param(&m.ty, param_id)
+            }
+            Ty::Tuple(ms) => ms.iter().any(|m| self.ty_mentions_param(&m.ty, param_id)),
+            Ty::Record(fs, _) => fs.values().any(|m| self.ty_mentions_param(&m.ty, param_id)),
+            Ty::Domain(ms) => ms.iter().any(|m| self.ty_mentions_param(m, param_id)),
+            Ty::Callable(sig) => {
+                sig.parameters
+                    .iter()
+                    .any(|p| self.ty_mentions_param(&p.ty, param_id))
+                    || self.ty_mentions_param(&sig.result, param_id)
+            }
+            Ty::TypeFn { params, result } => {
+                params.iter().any(|p| self.ty_mentions_param(p, param_id))
+                    || self.ty_mentions_param(result, param_id)
+            }
+            Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+                GenericValue::Type(t) => self.ty_mentions_param(t, param_id),
+                _ => false,
+            }),
+            _ => false,
+        }
+    }
+
+    fn ty_is_covariant_in(
+        &mut self,
+        env: &Env,
+        ty: &Ty,
+        param_id: DefinitionId,
+        active: &mut HashSet<(DefinitionId, usize)>,
+    ) -> bool {
+        let norm = self.normalize(ty);
+        match &norm {
+            Ty::Param(_) => true,
+            Ty::Draft(inner) | Ty::Refined(inner, _) => {
+                self.ty_is_covariant_in(env, inner, param_id, active)
+            }
+            Ty::Array(m) => {
+                if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !self.ty_mentions_param(&m.ty, param_id)
+                } else {
+                    self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                }
+            }
+            Ty::Map(k, m) => {
+                !self.ty_mentions_param(k, param_id)
+                    && if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                        !self.ty_mentions_param(&m.ty, param_id)
+                    } else {
+                        self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                    }
+            }
+            Ty::Tuple(ms) => ms.iter().all(|m| {
+                if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !self.ty_mentions_param(&m.ty, param_id)
+                } else {
+                    self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                }
+            }),
+            Ty::Record(fs, _) => fs.values().all(|m| {
+                if m.mode.variable || matches!(m.mode.mode, Mode::Mut | Mode::Shared) {
+                    !self.ty_mentions_param(&m.ty, param_id)
+                } else {
+                    self.ty_is_covariant_in(env, &m.ty, param_id, active)
+                }
+            }),
+            Ty::Callable(sig) => {
+                !sig.parameters
+                    .iter()
+                    .any(|p| self.ty_mentions_param(&p.ty, param_id))
+                    && self.ty_is_covariant_in(env, &sig.result, param_id, active)
+            }
+            Ty::TypeFn { params, result } => {
+                !params.iter().any(|p| self.ty_mentions_param(p, param_id))
+                    && self.ty_is_covariant_in(env, result, param_id, active)
+            }
+            Ty::Adt(adt) => adt
+                .arguments
+                .iter()
+                .enumerate()
+                .all(|(idx, arg)| match arg {
+                    GenericValue::Type(t) if self.ty_mentions_param(t, param_id) => {
+                        self.adt_param_is_covariant_inner(
+                            env,
+                            adt.definition,
+                            adt.kind,
+                            idx,
+                            active,
+                        ) && self.ty_is_covariant_in(env, t, param_id, active)
+                    }
+                    _ => true,
+                }),
+            Ty::Projection(base, _) => !self.ty_mentions_param(base, param_id),
+            _ => true,
+        }
+    }
+
+    pub(in crate::ty) fn equiv(&mut self, env: &Env, a: &Ty, b: &Ty) -> bool {
+        let a = self.normalize(a);
+        let b = self.normalize(b);
+        if a == b || matches!(a, Ty::Unknown) || matches!(b, Ty::Unknown) {
+            return true;
+        }
+        match (&a, &b) {
+            (Ty::Infer(var), _) => self.bind_variable(*var, &b),
+            (_, Ty::Infer(var)) => self.bind_variable(*var, &a),
+            (Ty::Literal(x), Ty::Literal(y)) => x == y,
+            (Ty::Refined(xb, xr), Ty::Refined(yb, yr)) => {
+                self.equiv(env, xb, yb) && self.refinements_equiv(xr, yr)
+            }
+            (Ty::Literal(_), _) | (_, Ty::Literal(_)) => false,
+            (Ty::Refined(..), _) | (_, Ty::Refined(..)) => false,
+            (Ty::Param(id), _) => env
+                .generics
+                .values
+                .get(id)
+                .and_then(|arg| match arg {
+                    GenericValue::Type(ty) => Some(ty),
+                    _ => None,
+                })
+                .is_some_and(|found| found != &a && self.equiv(env, found, &b)),
+            (_, Ty::Param(id)) => env
+                .generics
+                .values
+                .get(id)
+                .and_then(|arg| match arg {
+                    GenericValue::Type(ty) => Some(ty),
+                    _ => None,
+                })
+                .is_some_and(|found| found != &b && self.equiv(env, &a, found)),
+            (Ty::Draft(x), Ty::Draft(y)) => self.equiv(env, x, y),
+            (Ty::TypeValue(Some(x)), Ty::TypeValue(Some(y))) => self.equiv(env, x, y),
+            (Ty::Domain(x), Ty::Domain(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(a, b)| self.equiv(env, a, b))
+            }
+            (Ty::Array(x), Ty::Array(y)) => self.member_equiv(env, x, y),
+            (Ty::Map(xk, x), Ty::Map(yk, y)) => {
+                self.equiv(env, xk, yk) && self.member_equiv(env, x, y)
+            }
+            (Ty::Tuple(x), Ty::Tuple(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(x, y)| self.member_equiv(env, x, y))
+            }
+            (Ty::Record(x, x_open), Ty::Record(y, y_open)) => {
+                x_open == y_open
+                    && x.len() == y.len()
+                    && x.iter()
+                        .all(|(k, xv)| y.get(k).is_some_and(|yv| self.member_equiv(env, xv, yv)))
+            }
+            (Ty::Callable(x), Ty::Callable(y)) => self.callable_equiv(env, x, y),
+            (
+                Ty::TypeFn {
+                    params: xp,
+                    result: xr,
+                },
+                Ty::TypeFn {
+                    params: yp,
+                    result: yr,
+                },
+            ) => {
+                xp.len() == yp.len()
+                    && xp.iter().zip(yp).all(|(a, b)| self.equiv(env, a, b))
+                    && self.equiv(env, xr, yr)
+            }
+            (Ty::Adt(x), Ty::Adt(y)) if x.definition == y.definition => {
+                x.arguments.len() == y.arguments.len()
+                    && x.arguments
+                        .iter()
+                        .zip(&y.arguments)
+                        .all(|(xa, ya)| match (xa, ya) {
+                            (GenericValue::Type(xt), GenericValue::Type(yt)) => {
+                                self.equiv(env, xt, yt)
+                            }
+                            _ => xa == ya,
+                        })
+            }
+            (Ty::Adt(adt), _)
+                if adt.kind == AdtKind::Opaque
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
+                    && !self.has_type_invariants(adt.definition) =>
+            {
+                self.representation(env, adt)
+                    .is_some_and(|ty| self.equiv(env, &ty, &b))
+            }
+            (_, Ty::Adt(adt))
+                if adt.kind == AdtKind::Opaque
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
+                    && !self.has_type_invariants(adt.definition) =>
+            {
+                self.representation(env, adt)
+                    .is_some_and(|ty| self.equiv(env, &a, &ty))
+            }
+            _ => false,
+        }
+    }
+
+    fn refinements_equiv(
+        &self,
+        xr: &[crate::ty::TypeRefinement],
+        yr: &[crate::ty::TypeRefinement],
+    ) -> bool {
+        if xr.len() != yr.len() {
+            return false;
+        }
+        xr.iter().zip(yr).all(|(a, b)| self.refinement_equiv(a, b))
+    }
+
+    fn refinement_equiv(
+        &self,
+        a: &crate::ty::TypeRefinement,
+        b: &crate::ty::TypeRefinement,
+    ) -> bool {
+        use crate::ty::TypeRefinement;
+        match (a, b) {
+            (
+                TypeRefinement::IntRange {
+                    lo: xlo,
+                    hi: xhi,
+                    inclusive: xinc,
+                },
+                TypeRefinement::IntRange {
+                    lo: ylo,
+                    hi: yhi,
+                    inclusive: yinc,
+                },
+            )
+            | (
+                TypeRefinement::ArrayLen {
+                    lo: xlo,
+                    hi: xhi,
+                    inclusive: xinc,
+                },
+                TypeRefinement::ArrayLen {
+                    lo: ylo,
+                    hi: yhi,
+                    inclusive: yinc,
+                },
+            ) => xlo == ylo && xhi == yhi && xinc == yinc,
+            (
+                TypeRefinement::FloatRange {
+                    lo: xlo,
+                    hi: xhi,
+                    inclusive: xinc,
+                },
+                TypeRefinement::FloatRange {
+                    lo: ylo,
+                    hi: yhi,
+                    inclusive: yinc,
+                },
+            ) => xlo == ylo && xhi == yhi && xinc == yinc,
+            (TypeRefinement::ValueUnion(xs), TypeRefinement::ValueUnion(ys)) => xs == ys,
+            (TypeRefinement::SingletonExpr(x), TypeRefinement::SingletonExpr(y)) => x == y,
+            (
+                TypeRefinement::BoolSingleton { file: xf, pred: xp },
+                TypeRefinement::BoolSingleton { file: yf, pred: yp },
+            ) => match (xp, yp) {
+                (
+                    crate::ty::BoolSingletonPred::Has {
+                        container: xc,
+                        key: xk,
+                    },
+                    crate::ty::BoolSingletonPred::Has {
+                        container: yc,
+                        key: yk,
+                    },
+                ) => xc == yc && self.ast_exprs_equiv(*xf, *xk, *yf, *yk),
+                (
+                    crate::ty::BoolSingletonPred::Named {
+                        tf_id: xid,
+                        value_args: xargs,
+                    },
+                    crate::ty::BoolSingletonPred::Named {
+                        tf_id: yid,
+                        value_args: yargs,
+                    },
+                ) => xid == yid && self.proof_ast_args_equiv(*xf, xargs, *yf, yargs),
+                (
+                    crate::ty::BoolSingletonPred::Expr(xe),
+                    crate::ty::BoolSingletonPred::Expr(ye),
+                ) => self.ast_exprs_equiv(*xf, *xe, *yf, *ye),
+                _ => false,
+            },
+            (
+                TypeRefinement::NamedGuard {
+                    tf_id: xid,
+                    file: xf,
+                    value_args: xargs,
+                    ..
+                },
+                TypeRefinement::NamedGuard {
+                    tf_id: yid,
+                    file: yf,
+                    value_args: yargs,
+                    ..
+                },
+            ) => xid == yid && self.proof_ast_args_equiv(*xf, xargs, *yf, yargs),
+            (
+                TypeRefinement::ExprGuard {
+                    file: xf, expr: xe, ..
+                },
+                TypeRefinement::ExprGuard {
+                    file: yf, expr: ye, ..
+                },
+            ) => self.ast_exprs_equiv(*xf, *xe, *yf, *ye),
+            _ => false,
+        }
+    }
+
+    fn proof_ast_args_equiv(
+        &self,
+        xf: lang_source::span::FileId,
+        xargs: &[Option<crate::ty::ProofAstArg>],
+        yf: lang_source::span::FileId,
+        yargs: &[Option<crate::ty::ProofAstArg>],
+    ) -> bool {
+        if xargs.len() != yargs.len() {
+            return false;
+        }
+        xargs.iter().zip(yargs).all(|(xa, ya)| match (xa, ya) {
+            (None, None) => true,
+            (
+                Some(crate::ty::ProofAstArg::TypeFnRef(xi)),
+                Some(crate::ty::ProofAstArg::TypeFnRef(yi)),
+            ) => xi == yi,
+            (Some(crate::ty::ProofAstArg::Expr(xe)), Some(crate::ty::ProofAstArg::Expr(ye))) => {
+                self.ast_exprs_equiv(xf, *xe, yf, *ye)
+            }
+            _ => false,
+        })
+    }
+
+    fn ast_exprs_equiv(
+        &self,
+        xf: lang_source::span::FileId,
+        xe: lang_syntax::syntax::ExprId,
+        yf: lang_source::span::FileId,
+        ye: lang_syntax::syntax::ExprId,
+    ) -> bool {
+        use lang_syntax::syntax::Expr;
+        if xf == yf && xe == ye {
+            return true;
+        }
+        let xnode = self.ast(xf).expr(xe);
+        let ynode = self.ast(yf).expr(ye);
+        match (&xnode.value, &ynode.value) {
+            (Expr::Literal(xl), Expr::Literal(yl)) => {
+                crate::ty::literal(xl).ok() == crate::ty::literal(yl).ok()
+            }
+            (Expr::Unit, Expr::Unit) => true,
+            (Expr::Path(xp), Expr::Path(yp)) => {
+                self.resolve(xp.span) == self.resolve(yp.span) && self.resolve(xp.span).is_some()
+            }
+            (Expr::Unary { op: xo, value: xv }, Expr::Unary { op: yo, value: yv }) => {
+                xo.value == yo.value && self.ast_exprs_equiv(xf, *xv, yf, *yv)
+            }
+            (
+                Expr::Binary {
+                    op: xo,
+                    left: xl,
+                    right: xr,
+                },
+                Expr::Binary {
+                    op: yo,
+                    left: yl,
+                    right: yr,
+                },
+            ) => {
+                xo.value == yo.value
+                    && self.ast_exprs_equiv(xf, *xl, yf, *yl)
+                    && self.ast_exprs_equiv(xf, *xr, yf, *yr)
+            }
+            (
+                Expr::Range {
+                    start: xs,
+                    end: xe2,
+                    inclusive: xi,
+                },
+                Expr::Range {
+                    start: ys,
+                    end: ye2,
+                    inclusive: yi,
+                },
+            ) => {
+                xi == yi
+                    && match (xs, ys) {
+                        (Some(a), Some(b)) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                    && match (xe2, ye2) {
+                        (Some(a), Some(b)) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
+            (
+                Expr::Call {
+                    callee: xc,
+                    args: xa,
+                },
+                Expr::Call {
+                    callee: yc,
+                    args: ya,
+                },
+            ) => {
+                xa.len() == ya.len()
+                    && self.ast_exprs_equiv(xf, *xc, yf, *yc)
+                    && xa.iter().zip(ya).all(|(a, b)| {
+                        a.mode == b.mode && self.ast_exprs_equiv(xf, a.value, yf, b.value)
+                    })
+            }
+            (
+                Expr::Member {
+                    base: xb,
+                    member: xm,
+                    safe: xs,
+                },
+                Expr::Member {
+                    base: yb,
+                    member: ym,
+                    safe: ys,
+                },
+            ) => {
+                xs == ys
+                    && self.ast_exprs_equiv(xf, *xb, yf, *yb)
+                    && match (xm, ym) {
+                        (
+                            lang_syntax::syntax::Member::Name(a),
+                            lang_syntax::syntax::Member::Name(b),
+                        )
+                        | (
+                            lang_syntax::syntax::Member::Index(a),
+                            lang_syntax::syntax::Member::Index(b),
+                        ) => a.value == b.value,
+                        (
+                            lang_syntax::syntax::Member::Computed(a),
+                            lang_syntax::syntax::Member::Computed(b),
+                        ) => self.ast_exprs_equiv(xf, *a, yf, *b),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+
+    fn member_equiv(&mut self, env: &Env, a: &Member, b: &Member) -> bool {
+        a.mode.variable == b.mode.variable
+            && (a.mode.mode == b.mode.mode || a.mode.mode == Mode::Via || b.mode.mode == Mode::Via)
+            && self.equiv(env, &a.ty, &b.ty)
+    }
+
+    fn callable_equiv(&mut self, env: &Env, a: &Callable, b: &Callable) -> bool {
+        let effects_eq = if !b.effect_infers.is_empty() && a.effect_infers.is_empty() {
+            for &eid in &b.effect_infers {
+                if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
+                    slot.merge(&crate::ty::EffectRow {
+                        concrete: a.effects.clone(),
+                        vars: a.effect_vars.clone(),
+                        infers: Vec::new(),
+                        open: a.open_effects,
+                        direct_open: a.direct_open_effects,
+                    });
+                }
+            }
+            true
+        } else if !a.effect_infers.is_empty() && b.effect_infers.is_empty() {
+            for &eid in &a.effect_infers {
+                if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
+                    slot.merge(&crate::ty::EffectRow {
+                        concrete: b.effects.clone(),
+                        vars: b.effect_vars.clone(),
+                        infers: Vec::new(),
+                        open: b.open_effects,
+                        direct_open: b.direct_open_effects,
+                    });
+                }
+            }
+            true
+        } else {
+            a.open_effects == b.open_effects
+                && a.direct_open_effects == b.direct_open_effects
+                && a.effects == b.effects
+                && a.effect_vars == b.effect_vars
+        };
+        let param_modes: Vec<Mode> = a
+            .parameters
+            .iter()
+            .map(|p| self.parameter_callable_mode(env, p))
+            .collect();
+        let proofs_equiv = (a.preconditions.is_empty() && b.preconditions.is_empty()
+            || (crate::ty::proofs::export_proofs_entail(&a.preconditions, &b.preconditions)
+                && crate::ty::proofs::export_proofs_entail(&b.preconditions, &a.preconditions)))
+            && (a.postconditions.is_empty() && b.postconditions.is_empty()
+                || (crate::ty::proofs::export_proofs_entail_post(
+                    &b.preconditions,
+                    &param_modes,
+                    &a.postconditions,
+                    &b.postconditions,
+                ) && crate::ty::proofs::export_proofs_entail_post(
+                    &a.preconditions,
+                    &param_modes,
+                    &b.postconditions,
+                    &a.postconditions,
+                )));
+        a.is_ctl == b.is_ctl
+            && a.parameters.len() == b.parameters.len()
+            && effects_eq
+            && a.open_state == b.open_state
+            && a.state == b.state
+            && (a.result_mode == b.result_mode
+                || a.result_mode == Mode::Infer
+                || b.result_mode == Mode::Infer)
+            && a.parameters.iter().zip(&b.parameters).all(|(p, q)| {
+                self.parameter_callable_mode(env, p) == self.parameter_callable_mode(env, q)
+                    && self.equiv(env, &p.ty, &q.ty)
+            })
+            && self.equiv(env, &a.result, &b.result)
+            && proofs_equiv
+    }
+
+    fn member_fits(&mut self, env: &Env, a: &Member, b: &Member, container: bool) -> bool {
+        a.mode.variable == b.mode.variable
+            && (a.mode.mode == b.mode.mode || b.mode.mode == Mode::Via)
+            && if container || a.mode.variable || matches!(a.mode.mode, Mode::Mut | Mode::Shared) {
+                self.equiv(env, &a.ty, &b.ty)
+            } else {
+                self.fits(env, &a.ty, &b.ty)
+            }
+    }
+
+    pub(in crate::ty) fn state_clause_fits(expected: &[String], clause: &str) -> bool {
+        if expected.iter().any(|e| e == clause) {
+            return true;
+        }
+        if clause == "up" || clause == "up(ref)" || clause.starts_with("up(") {
+            if expected.iter().any(|e| e == "up") {
+                return true;
+            }
+            if clause != "up" && expected.iter().any(|e| e == "up(ref)") {
+                let inner = clause
+                    .strip_prefix("up(")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .unwrap_or("");
+                return inner.split(',').all(|binding| {
+                    let b = binding.trim();
+                    !b.starts_with("mut ") && !b.starts_with("^mut ")
+                });
+            }
+        }
+        false
+    }
+
+    fn callable_fits(&mut self, env: &Env, actual: &Callable, expected: &Callable) -> bool {
+        if actual.is_ctl != expected.is_ctl || actual.parameters.len() != expected.parameters.len()
+        {
+            return false;
+        }
+        let effects_ok = if !expected.effect_infers.is_empty() {
+            // Union any effects of `actual` not already covered by `expected`'s explicit effects/vars
+            // into each effect inference variable on `expected`. Pure-spread composite effects
+            // expand into their constituent leaf effects so partial handlers discharge subsets.
+            let mut extra_concrete: Vec<String> = actual
+                .effects
+                .iter()
+                .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                .filter(|eff| {
+                    !expected
+                        .effects
+                        .iter()
+                        .any(|cover| self.effect_covers(cover, eff))
+                })
+                .collect();
+            extra_concrete.sort();
+            extra_concrete.dedup();
+            let extra_vars: Vec<DefinitionId> = actual
+                .effect_vars
+                .iter()
+                .filter(|v| !expected.effect_vars.contains(v))
+                .copied()
+                .collect();
+            let extra_infers: Vec<usize> = actual
+                .effect_infers
+                .iter()
+                .filter(|i| !expected.effect_infers.contains(i))
+                .copied()
+                .collect();
+            for &eid in &expected.effect_infers {
+                if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
+                    slot.merge(&crate::ty::EffectRow {
+                        concrete: extra_concrete.clone(),
+                        vars: extra_vars.clone(),
+                        infers: extra_infers.clone(),
+                        open: actual.open_effects,
+                        direct_open: actual.direct_open_effects,
+                    });
+                }
+            }
+            true
+        } else if expected.open_effects {
+            true
+        } else if expected.direct_open_effects {
+            !actual.open_effects
+                && actual
+                    .effects
+                    .iter()
+                    .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                    .all(|eff| {
+                        expected
+                            .effects
+                            .iter()
+                            .any(|cover| self.effect_covers(cover, &eff))
+                            || !self.effect_label_has_ctl(&eff)
+                    })
+                && actual.effect_vars.iter().all(|v| {
+                    expected.effect_vars.contains(v) || self.hir.is_direct_effect_param(*v)
+                })
+        } else {
+            !actual.open_effects
+                && !actual.direct_open_effects
+                && actual
+                    .effects
+                    .iter()
+                    .flat_map(|effect| self.expand_pure_spread_effect(effect))
+                    .all(|effect| {
+                        expected
+                            .effects
+                            .iter()
+                            .any(|cover| self.effect_covers(cover, &effect))
+                    })
+                && actual
+                    .effect_vars
+                    .iter()
+                    .all(|v| expected.effect_vars.contains(v))
+        };
+        let param_modes: Vec<Mode> = expected
+            .parameters
+            .iter()
+            .map(|p| self.parameter_callable_mode(env, p))
+            .collect();
+        let pre_ok = actual.preconditions.is_empty()
+            || crate::ty::proofs::export_proofs_entail(
+                &expected.preconditions,
+                &actual.preconditions,
+            );
+        let post_ok = expected.postconditions.is_empty()
+            || crate::ty::proofs::export_proofs_entail_post(
+                &expected.preconditions,
+                &param_modes,
+                &actual.postconditions,
+                &expected.postconditions,
+            );
+        effects_ok
+            && (expected.open_state
+                || !actual.open_state
+                    && actual
+                        .state
+                        .iter()
+                        .all(|clause| Self::state_clause_fits(&expected.state, clause)))
+            && (actual.result_mode == expected.result_mode
+                || expected.result_mode == Mode::Infer
+                || actual.result_mode == Mode::New && expected.result_mode == Mode::Plain)
+            && actual
+                .parameters
+                .iter()
+                .zip(&expected.parameters)
+                .all(|(a, b)| {
+                    self.parameter_callable_mode(env, a) == self.parameter_callable_mode(env, b)
+                        && self.fits(env, &b.ty, &a.ty)
+                })
+            && self.fits(env, &actual.result, &expected.result)
+            && pre_ok
+            && post_ok
+    }
+
+    pub(in crate::ty) fn require(
+        &mut self,
+        env: &Env,
+        span: Span,
+        actual: &Ty,
+        expected: &Ty,
+    ) -> bool {
+        if self.fits(env, actual, expected) {
+            return true;
+        }
+        if let Some((code, cause_span)) = self.proof_scratch.narrow_errors.get(&span).copied() {
+            self.error_diag(
+                Diagnostic::error(code, span, "previous narrowing no longer holds")
+                    .with_label(cause_span, "narrowing invalidated here"),
+            );
+            return false;
+        }
+        let actual = self.normalize(actual);
+        let expected = self.normalize(expected);
+        if let (Ty::Callable(actual), Ty::Callable(expected)) = (&actual, &expected) {
+            let direct_ctl_mismatch = expected.direct_open_effects
+                && !expected.open_effects
+                && (actual.open_effects
+                    || actual
+                        .effects
+                        .iter()
+                        .flat_map(|eff| self.expand_pure_spread_effect(eff))
+                        .any(|eff| {
+                            !expected
+                                .effects
+                                .iter()
+                                .any(|cover| self.effect_covers(cover, &eff))
+                                && self.effect_label_has_ctl(&eff)
+                        })
+                    || actual.effect_vars.iter().any(|v| {
+                        !expected.effect_vars.contains(v) && !self.hir.is_direct_effect_param(*v)
+                    }));
+            let code = if actual.parameters.len() != expected.parameters.len() {
+                Code::E0314
+            } else if actual
+                .parameters
+                .iter()
+                .zip(&expected.parameters)
+                .any(|(a, b)| {
+                    self.parameter_callable_mode(env, a) != self.parameter_callable_mode(env, b)
+                })
+            {
+                Code::E0407
+            } else if direct_ctl_mismatch {
+                Code::E0616
+            } else {
+                Code::E0534
+            };
+            let msg = if code == Code::E0616 {
+                "callable using ctl effect cannot be passed to a '@fn' target"
+            } else {
+                "callable is incompatible with the target signature"
+            };
+            self.error(code, span, msg);
+            return false;
+        }
+        let code = if matches!((&actual, &expected), (Ty::Adt(a), Ty::Adt(b)) if a.definition != b.definition
+            && a.kind == AdtKind::Nominal && b.kind == AdtKind::Nominal)
+        {
+            Code::E0305
+        } else {
+            Code::E0301
+        };
+        self.error(
+            code,
+            span,
+            format!(
+                "expected {}, found {}",
+                expected.display(self.hir),
+                actual.display(self.hir)
+            ),
+        );
+        false
+    }
+
+    pub(in crate::ty) fn join(&mut self, env: &Env, span: Span, one: Ty, two: Ty) -> Ty {
+        if matches!(one, Ty::Never) {
+            two
+        } else if matches!(two, Ty::Never) || self.fits(env, &two, &one) {
+            self.normalize(&one)
+        } else if self.fits(env, &one, &two) {
+            self.normalize(&two)
+        } else if env.ctx.phase != Phase::Runtime
+            && matches!((&one, &two), (Ty::TypeValue(_), Ty::TypeValue(_)))
+        {
+            Ty::TypeValue(None)
+        } else {
+            self.error(
+                Code::E0351,
+                span,
+                format!(
+                    "branch types {} and {} cannot join",
+                    one.display(self.hir),
+                    two.display(self.hir)
+                ),
+            );
+            Ty::Unknown
+        }
+    }
+}
