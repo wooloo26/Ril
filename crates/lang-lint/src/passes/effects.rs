@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 
 use lang_hir::{DefinitionId, Resolution};
-use lang_sema::ty::TypedProgram;
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
@@ -11,6 +10,7 @@ use lang_source::{
 use lang_syntax::syntax::{
     Ast, Expr, ExprId, Function, GuardArm, Mode, Pattern, StmtId, StmtKind, Type, Visibility,
 };
+use lang_ty::TypedProgram;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
 

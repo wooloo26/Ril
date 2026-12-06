@@ -1,0 +1,921 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use lang_hir::{DefinitionId, DefinitionKind, Resolution};
+use lang_source::{
+    diag::{Code, Diagnostic},
+    span::{FileId, Span},
+};
+use lang_syntax::syntax::{
+    Ast, Condition, Expr, ExprId, Function, LiteralKind, MatchArm, Member, Mode, Path, Pattern,
+    PatternId, Signature, StateKind, StmtId, StmtKind, Storage, Transfer,
+};
+
+use super::{
+    Access, Analysis, CallbackModeCall, EffectUse, Input, Invocation, InvocationMode, ReturnSource,
+    StorageUpdate, Summary, ViaDomain,
+    flow::{
+        AccessConflict, ConflictKind, Coordinate, Datum, Ledger, LinearOccurrence, Origin,
+        Reception, Region, Replacement, ResultOccurrence, Slot, StorageFlow, conflicts,
+    },
+    horn::{self, Rule},
+};
+use lang_ty::{self as ty, AdtKind, Callable, Ty, TypedProgram, Value};
+
+mod calls;
+mod domains;
+mod higher_order;
+mod results;
+mod snapshots;
+mod storage;
+
+mod control;
+mod effects;
+mod expr;
+mod functions;
+mod places;
+mod reception;
+mod via_summary;
+use via_summary::{collect_axes, member_axes};
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum Obligation {
+    Write(Span),
+    WriteExisting(Span),
+    Schema(Region, SchemaRequirement),
+    Replace(Span),
+    SharedReception(Span),
+    Retain(Span),
+    Share(Span),
+    StoreShare(Span),
+    NeedsSharing(Span),
+    ReadUp(Span),
+    Invoke(Span),
+    Capture,
+    StatefulHandler,
+    CtlHandler,
+    Effect(String),
+    EffectVar(DefinitionId),
+    OpenEffect,
+    DirectOpenEffect,
+    Operation(Operation),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum SchemaRequirement {
+    Writable,
+    Exclusive,
+    Shared,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum BindingSite {
+    Declaration,
+    ScopedPattern,
+}
+
+impl SchemaRequirement {
+    fn accepts(self, access: Access) -> bool {
+        match self {
+            Self::Writable => access.writes(),
+            Self::Exclusive => access == Access::Mut,
+            Self::Shared => access == Access::Shared,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Operation {
+    id: DefinitionId,
+    effect: String,
+}
+
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct Fact {
+    owner: Span,
+    obligation: Obligation,
+}
+
+#[derive(Clone)]
+struct DeferredAction {
+    expr: ExprId,
+    span: Span,
+    file: FileId,
+    handlers: BTreeMap<Operation, Datum>,
+    holds_len: usize,
+    ctl_boundary: Option<Span>,
+}
+
+#[derive(Clone)]
+struct RecurCollectionTraversal {
+    slot_index: usize,
+    single_cursor: bool,
+    coll_decl: Span,
+    lo_decl: Span,
+    hi_decl: Option<Span>,
+    lo_name: String,
+    guard_if_span: Option<Span>,
+    covered: Vec<ResultOccurrence>,
+    collections: BTreeSet<ResultOccurrence>,
+}
+
+#[derive(Clone)]
+struct RecurSlotAccess {
+    is_range: bool,
+    single_cursor: bool,
+    mode: Mode,
+    name: Option<String>,
+    lo_name: Option<String>,
+    hi_name: Option<String>,
+    decl: Option<Span>,
+    is_must_consume: bool,
+}
+
+#[derive(Clone)]
+struct Context {
+    owner: Span,
+    file: FileId,
+    scope: Span,
+    hir_scope: Option<lang_hir::ScopeId>,
+    formals: Vec<Option<Span>>,
+    caller_slots: BTreeSet<Span>,
+    caller_sources: BTreeSet<Span>,
+    capture_modes: Option<BTreeMap<Span, Mode>>,
+    new_formals: BTreeSet<Span>,
+    via: BTreeSet<Span>,
+    member_via: bool,
+    handlers: BTreeMap<Operation, Datum>,
+    local_effects: BTreeSet<String>,
+    defers: Vec<DeferredAction>,
+    no_ctl: Option<Span>,
+    ctl_boundary: Option<Span>,
+    recur_defer_depth: Option<usize>,
+    expected: Mode,
+    returns: Vec<Span>,
+    declared_contained: Vec<(Access, Span)>,
+    return_values: Vec<Datum>,
+    return_guards: Vec<lang_syntax::syntax::Path>,
+    recur_owner: Option<Span>,
+    recur_slots: Vec<RecurSlotAccess>,
+    recur_traversal: Option<RecurCollectionTraversal>,
+    reachable: bool,
+    probing_defer: bool,
+    in_function: bool,
+    runtime: bool,
+}
+
+impl Context {
+    fn new(owner: Span) -> Self {
+        Self {
+            owner,
+            file: owner.file,
+            scope: owner,
+            hir_scope: None,
+            formals: Vec::new(),
+            caller_slots: BTreeSet::new(),
+            caller_sources: BTreeSet::new(),
+            capture_modes: None,
+            new_formals: BTreeSet::new(),
+            via: BTreeSet::new(),
+            member_via: false,
+            handlers: BTreeMap::new(),
+            local_effects: BTreeSet::new(),
+            defers: Vec::new(),
+            no_ctl: None,
+            ctl_boundary: None,
+            recur_defer_depth: None,
+            expected: Mode::Plain,
+            returns: Vec::new(),
+            declared_contained: Vec::new(),
+            return_values: Vec::new(),
+            return_guards: Vec::new(),
+            recur_owner: None,
+            recur_slots: Vec::new(),
+            recur_traversal: None,
+            reachable: true,
+            probing_defer: false,
+            in_function: false,
+            runtime: true,
+        }
+    }
+
+    fn set_caller_storage(&mut self, outer: &Ledger) {
+        self.caller_slots.extend(outer.slots.keys().copied());
+        for slot in outer.slots.values() {
+            self.caller_sources.extend(
+                outer
+                    .loop_snapshot(&slot.value)
+                    .origins()
+                    .map(|origin| origin.region.source),
+            );
+        }
+    }
+
+    fn mark_capture(&self, slot: &Slot, value: &mut Datum) {
+        if !self.caller_slots.contains(&slot.decl) {
+            return;
+        }
+        let mode = match &self.capture_modes {
+            Some(modes) => modes.get(&slot.decl).copied(),
+            None => Some(slot.mode),
+        };
+        if let Some(mode @ (Mode::Mut | Mode::Shared)) = mode {
+            value.enter_capture(
+                self.owner,
+                slot.decl,
+                mode,
+                self.capture_modes.is_none(),
+                &self.caller_sources,
+            );
+        }
+    }
+}
+
+struct Requirement {
+    fact: Fact,
+    span: Span,
+    message: &'static str,
+}
+
+struct CaptureConflict {
+    conditions: Vec<(Fact, bool)>,
+    code: Code,
+    span: Span,
+    message: &'static str,
+}
+
+#[derive(Clone, Copy)]
+struct OuterSlotInfo {
+    mode: Mode,
+    live: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct ExitContext<'a> {
+    pub(super) prior_slots: &'a BTreeSet<Span>,
+    pub(super) prior_holds: usize,
+    pub(super) prior_defers: usize,
+    pub(super) exiting_function: bool,
+}
+
+struct DefinitionCheck {
+    owner: Span,
+    id: DefinitionId,
+    formals: Vec<Option<Span>>,
+    declared: Callable,
+    return_sources: Vec<ReturnSource>,
+    returns: Vec<Datum>,
+    updates: BTreeMap<Region, Replacement>,
+    storage_flow: Option<StorageFlow>,
+    normal_exit: bool,
+    via: BTreeSet<Span>,
+    member_axes: Vec<(usize, Region)>,
+    returned_new: bool,
+    capture_names: BTreeSet<Span>,
+    capture_decls: BTreeMap<Span, (bool, Mode)>,
+    outer_slots: BTreeMap<Span, OuterSlotInfo>,
+    is_meta: bool,
+    has_holes: bool,
+    has_pruned_meta: bool,
+}
+
+#[derive(Clone, Debug)]
+struct CallEdge {
+    caller_owner: Span,
+    callee_owner: Span,
+    handled_ops: BTreeSet<Operation>,
+}
+
+struct ModeUse {
+    span: Span,
+    callee: DefinitionId,
+    choices: Vec<(usize, Input, Span)>,
+}
+
+#[derive(Clone)]
+struct ClosureModes {
+    formals: Vec<Option<Span>>,
+    via: BTreeSet<Span>,
+    member_axes: Vec<(usize, Region)>,
+    returns: Vec<Datum>,
+    updates: BTreeMap<Region, Replacement>,
+    storage_flow: Option<StorageFlow>,
+    models_publication: bool,
+    captures: Vec<(Span, bool)>,
+}
+
+struct Analyzer<'a> {
+    program: &'a TypedProgram,
+    imports: &'a super::ImportedAccess,
+    diagnostics: Vec<Diagnostic>,
+    rules: Vec<Rule<Fact>>,
+    requirements: Vec<Requirement>,
+    deferred_errors: Vec<(Vec<Fact>, Diagnostic)>,
+    capture_conflicts: Vec<CaptureConflict>,
+    mode_constraints: Vec<domains::ModeConstraint>,
+    mode_applications: Vec<domains::Application>,
+    mode_uses: Vec<ModeUse>,
+    member_schemas: BTreeMap<Span, Vec<Region>>,
+    closure_modes: BTreeMap<Span, ClosureModes>,
+    closure_captures: BTreeMap<Span, Vec<(Span, Mode)>>,
+    higher_order: higher_order::Calls,
+    snapshots: snapshots::Checks,
+    snapshot_invocations: Vec<calls::SnapshotInvocation>,
+    snapshot_call_summaries: BTreeMap<Span, BTreeSet<super::SnapshotCall>>,
+    snapshot_providers: calls::SnapshotProviders,
+    invocation_summaries: BTreeMap<Span, BTreeSet<Invocation>>,
+    mode_call_summaries: BTreeMap<Span, BTreeSet<CallbackModeCall>>,
+    callback_results: Vec<calls::CallbackResult>,
+    recur_jumps: BTreeMap<Span, Vec<(Ledger, Vec<Datum>)>>,
+    recur_traversal_samples: BTreeMap<Span, BTreeSet<ResultOccurrence>>,
+    recur_traversal_invalid: BTreeSet<Span>,
+    binding_scopes: BTreeMap<Span, Span>,
+    storage_exits: BTreeMap<Span, Vec<storage::StorageExit>>,
+    recursive_storage: BTreeMap<Span, storage::CallStorage>,
+    recursive_calls: BTreeSet<Span>,
+    resolving_callback_results: BTreeSet<usize>,
+    resolving_interface_results: BTreeSet<Span>,
+    replaying_storage: BTreeSet<(Span, storage::ReplaySite)>,
+    storage_read_sites: BTreeMap<storage::ReadSite, usize>,
+    functions: Vec<DefinitionCheck>,
+    call_edges: Vec<CallEdge>,
+    done: BTreeSet<DefinitionId>,
+    checked_defers: BTreeSet<Span>,
+    generic_linear_calls: Vec<(DefinitionId, Span)>,
+}
+
+fn collect<'a>(
+    program: &'a TypedProgram,
+    imports: &'a super::ImportedAccess,
+    reachable_stdlib: Option<&std::collections::HashSet<DefinitionId>>,
+    recursive_storage: BTreeMap<Span, storage::CallStorage>,
+    storage_read_sites: BTreeMap<storage::ReadSite, usize>,
+) -> Analyzer<'a> {
+    let mut analyzer = Analyzer {
+        program,
+        imports,
+        diagnostics: Vec::new(),
+        rules: Vec::new(),
+        requirements: Vec::new(),
+        deferred_errors: Vec::new(),
+        capture_conflicts: Vec::new(),
+        mode_constraints: Vec::new(),
+        mode_applications: Vec::new(),
+        mode_uses: Vec::new(),
+        member_schemas: BTreeMap::new(),
+        closure_modes: BTreeMap::new(),
+        closure_captures: BTreeMap::new(),
+        higher_order: higher_order::Calls::default(),
+        snapshots: snapshots::Checks::default(),
+        snapshot_invocations: Vec::new(),
+        snapshot_call_summaries: BTreeMap::new(),
+        snapshot_providers: calls::SnapshotProviders::default(),
+        invocation_summaries: BTreeMap::new(),
+        mode_call_summaries: BTreeMap::new(),
+        callback_results: Vec::new(),
+        recur_jumps: BTreeMap::new(),
+        recur_traversal_samples: BTreeMap::new(),
+        recur_traversal_invalid: BTreeSet::new(),
+        binding_scopes: BTreeMap::new(),
+        storage_exits: BTreeMap::new(),
+        recursive_storage,
+        recursive_calls: BTreeSet::new(),
+        resolving_callback_results: BTreeSet::new(),
+        resolving_interface_results: BTreeSet::new(),
+        replaying_storage: BTreeSet::new(),
+        storage_read_sites,
+        functions: Vec::new(),
+        call_edges: Vec::new(),
+        done: BTreeSet::new(),
+        checked_defers: BTreeSet::new(),
+        generic_linear_calls: Vec::new(),
+    };
+    analyzer.load_interface_calls();
+    for file in program.hir.files() {
+        let is_pruned_stdlib =
+            reachable_stdlib.is_some() && program.hir.is_embedded_stdlib_file(file.id);
+        let mut ledger = Ledger::default();
+        let mut context = Context::new(Span::new(file.id, 0, 0));
+        for &item in &file.ast.items {
+            if is_pruned_stdlib
+                && let StmtKind::Function(fun) = &file.ast.stmt(item).value.kind
+                && fun.body.is_some()
+                && let Some(fn_id) = program
+                    .hir
+                    .resolve(fun.name.span)
+                    .and_then(Resolution::definition)
+                && reachable_stdlib.is_some_and(|set| !set.contains(&fn_id))
+            {
+                continue;
+            }
+            analyzer.statement(&mut context, &mut ledger, item, false);
+        }
+        analyzer.check_results(&ledger, &BTreeSet::new());
+        analyzer.check_linear(&ledger, &BTreeSet::new());
+    }
+    analyzer
+}
+
+pub(super) fn analyze_with_mode(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+    mode: super::AnalysisMode,
+) -> (Analysis, Vec<Diagnostic>) {
+    analyze_with_mode_impl(program, imports, mode, true)
+}
+
+fn analyze_with_mode_impl(
+    program: &TypedProgram,
+    imports: &super::ImportedAccess,
+    mode: super::AnalysisMode,
+    prune_unreachable_stdlib: bool,
+) -> (Analysis, Vec<Diagnostic>) {
+    let reachable_stdlib = prune_unreachable_stdlib.then(|| program.hir.reachable_stdlib_defs());
+    let mut analyzer =
+        storage::solve_recursive_storage(program, imports, reachable_stdlib.as_ref());
+    analyzer.link_higher_order_calls();
+    analyzer.check_snapshot_calls();
+    let facts = horn::solve(&analyzer.rules);
+    let fix_closure = if mode == super::AnalysisMode::Fix {
+        Some(analyzer.solve_fix_effect_closure(&facts))
+    } else {
+        None
+    };
+    for conflict in std::mem::take(&mut analyzer.capture_conflicts) {
+        if conflict
+            .conditions
+            .iter()
+            .all(|(fact, expected)| facts.contains(fact) == *expected)
+        {
+            analyzer.error(conflict.code, conflict.span, conflict.message);
+        }
+    }
+    for (premises, diagnostic) in std::mem::take(&mut analyzer.deferred_errors) {
+        if premises.iter().all(|fact| facts.contains(fact))
+            && !analyzer.diagnostics.iter().any(|reported| {
+                reported.code == diagnostic.code && reported.primary == diagnostic.primary
+            })
+        {
+            analyzer.diagnostics.push(diagnostic);
+        }
+    }
+    let mut analysis = Analysis {
+        horn_rules: horn::oracle_input(&analyzer.rules),
+        imported_functions: imports.functions.keys().copied().collect(),
+        ..Analysis::default()
+    };
+    for (&definition, import) in &imports.functions {
+        analysis
+            .summaries
+            .insert(definition, import.summary.clone());
+        if !import.domain.is_empty() {
+            analysis.via.insert(definition, import.domain.clone());
+        }
+    }
+    for requirement in std::mem::take(&mut analyzer.requirements) {
+        if !facts.contains(&requirement.fact) {
+            analyzer.error(Code::E0527, requirement.span, requirement.message);
+        }
+    }
+    let mut sharing_inputs = BTreeMap::new();
+    let mut domains = domains::Domains::default();
+    let functions = std::mem::take(&mut analyzer.functions);
+    let owner_names: BTreeMap<Span, String> = if fix_closure.is_some() {
+        functions
+            .iter()
+            .map(|f| (f.owner, program.hir.definition(f.id).name.value.clone()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    for function in functions {
+        let summary = analyzer.finish_function(&facts, &function);
+        if let Some((fix_rules, fix_facts, derived_by)) = &fix_closure
+            && !program.hir.is_embedded_stdlib_file(function.owner.file)
+        {
+            let inferred = analyzer.build_inferred_signature(
+                &function,
+                &summary,
+                &facts,
+                fix_rules,
+                fix_facts,
+                derived_by,
+                &owner_names,
+            );
+            analysis
+                .fix_meta
+                .inferred_sigs
+                .insert(function.id, inferred);
+        }
+        let instances = analyzer.via_table(&function, &summary, &facts);
+        let sharing: BTreeSet<_> = function
+            .formals
+            .iter()
+            .enumerate()
+            .filter_map(|(index, formal)| {
+                formal
+                    .filter(|&span| {
+                        facts.contains(&Fact {
+                            owner: function.owner,
+                            obligation: Obligation::NeedsSharing(span),
+                        })
+                    })
+                    .map(|_| index)
+            })
+            .collect();
+        sharing_inputs.insert(function.id, sharing);
+        if !instances.is_empty() {
+            domains.register_function(program, &function, &instances);
+            analysis.via.insert(function.id, instances);
+        }
+        analysis.summaries.insert(function.id, summary);
+    }
+    for use_site in std::mem::take(&mut analyzer.mode_uses) {
+        if !program.hir.is_embedded_stdlib_file(use_site.span.file) {
+            analysis.via_calls.push(super::ViaCallSite {
+                span: use_site.span,
+                callee: use_site.callee,
+                choices: use_site
+                    .choices
+                    .iter()
+                    .map(|&(idx, mode, _)| (idx, mode))
+                    .collect(),
+            });
+        }
+        let Some(summary) = analysis.summaries.get(&use_site.callee) else {
+            continue;
+        };
+        for (index, mode, span) in use_site.choices {
+            if mode != Input::Shared
+                && (summary.retained.contains(&index)
+                    || sharing_inputs
+                        .get(&use_site.callee)
+                        .is_some_and(|indices| indices.contains(&index)))
+            {
+                analyzer.error(
+                    Code::E0520,
+                    span,
+                    "via application requires shared writable reception",
+                );
+            } else if summary.writes.contains(&index) && matches!(mode, Input::Plain | Input::Ref) {
+                analyzer.error(
+                    Code::E0520,
+                    span,
+                    "via application requires a writable source",
+                );
+            }
+        }
+    }
+    for (callee_id, call_span) in std::mem::take(&mut analyzer.generic_linear_calls) {
+        let Some(summary) = analysis.summaries.get(&callee_id) else {
+            continue;
+        };
+        if summary.forbids_linear_drop.is_empty()
+            && summary.forbids_linear_dup.is_empty()
+            && summary.forbids_linear_suspend.is_empty()
+        {
+            continue;
+        }
+        let Some(type_args) = program.type_arguments.get(&call_span) else {
+            continue;
+        };
+        let Some(fun) = analyzer.function_syntax(callee_id) else {
+            continue;
+        };
+        for (idx, param) in fun.generics.iter().enumerate() {
+            let Some(param_id) = analyzer.definition(param.name.span) else {
+                continue;
+            };
+            let Some(concrete) = type_args.get(&param_id) else {
+                continue;
+            };
+            if !program.is_must_consume(concrete) {
+                continue;
+            }
+            if summary.forbids_linear_dup.contains(&idx) {
+                analyzer.error(
+                    Code::E0548,
+                    call_span,
+                    "cannot instantiate generic parameter with must-consume type where value may be duplicated or projected",
+                );
+            } else if summary.forbids_linear_drop.contains(&idx) {
+                analyzer.error(
+                    Code::E0625,
+                    call_span,
+                    "cannot instantiate generic parameter with must-consume type where value may be dropped",
+                );
+            } else if summary.forbids_linear_suspend.contains(&idx) {
+                analyzer.error(
+                    Code::E0625,
+                    call_span,
+                    "cannot instantiate generic parameter with must-consume type held across unhandled ctl",
+                );
+            }
+        }
+    }
+    analyzer.restrict_mode_domains(&facts, &mut domains, &mut analysis);
+    analysis.closure_captures = std::mem::take(&mut analyzer.closure_captures);
+    analysis.behavior = crate::behavior::analyze(program, &analysis, imports);
+    for site in &analysis.behavior.defer_panics {
+        let mut diag = Diagnostic::error(
+            Code::E0627,
+            site.defer_span,
+            "defer body may panic (risk of uncatchable double-panic abort)",
+        );
+        if let Some(step) = site.witness.first()
+            && let Some(at) = step.at
+        {
+            let detail = match (&step.call, step.cause) {
+                (Some(call), Some(cause)) => {
+                    format!("panic originates via `{call}` ({})", cause.as_str())
+                }
+                (Some(call), None) => format!("panic originates via `{call}`"),
+                (None, Some(cause)) => format!("panic originates here ({})", cause.as_str()),
+                (None, None) => "panic originates here".into(),
+            };
+            diag = diag.with_label(at, detail);
+        }
+        analyzer.error_diag(diag);
+    }
+    (analysis, analyzer.diagnostics)
+}
+
+impl<'a> Analyzer<'a> {
+    fn ast(&self, file: FileId) -> &'a Ast {
+        &self.program.hir.file(file).ast
+    }
+
+    fn ty(&self, span: Span) -> &'a Ty {
+        self.program.types.get(&span).unwrap_or(&Ty::Unknown)
+    }
+
+    fn definition(&self, span: Span) -> Option<DefinitionId> {
+        self.program
+            .hir
+            .resolve(span)
+            .and_then(Resolution::definition)
+    }
+
+    fn declaration(&self, span: Span) -> Option<Span> {
+        self.definition(span)
+            .map(|id| self.program.hir.definition(id).name.span)
+    }
+
+    fn error(&mut self, code: Code, span: Span, message: impl Into<String>) {
+        self.error_diag(Diagnostic::error(code, span, message));
+    }
+
+    fn error_diag(&mut self, diagnostic: Diagnostic) {
+        if !self
+            .diagnostics
+            .iter()
+            .any(|diag| diag.code == diagnostic.code && diag.primary == diagnostic.primary)
+        {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    fn check_conflict(
+        &mut self,
+        ctx: &Context,
+        conflict: AccessConflict,
+        condition: Option<(Fact, bool)>,
+        span: Span,
+        message: &'static str,
+    ) {
+        let mut conditions: Vec<_> = condition.into_iter().collect();
+        if let Some(capture) = conflict.capture.filter(|capture| capture.inferred) {
+            conditions.push((
+                Fact {
+                    owner: capture.callable,
+                    obligation: Obligation::Write(capture.binding),
+                },
+                true,
+            ));
+        }
+        let code = match conflict.kind {
+            ConflictKind::Direct { writable } => {
+                if writable {
+                    Code::E0523
+                } else {
+                    Code::E0524
+                }
+            }
+            ConflictKind::Via(via) => {
+                if !ctx.reachable || ctx.probing_defer {
+                    return;
+                }
+                self.mode_constraints.push(domains::ModeConstraint {
+                    owner: via.mode_owner().unwrap_or(ctx.owner),
+                    conditions,
+                    test: domains::ModeTest::Overlap(via),
+                    span,
+                    message,
+                });
+                return;
+            }
+        };
+        if conditions.is_empty() {
+            self.error(code, span, message);
+        } else {
+            self.capture_conflicts.push(CaptureConflict {
+                conditions,
+                code,
+                span,
+                message,
+            });
+        }
+    }
+
+    fn seed(&mut self, ctx: &Context, obligation: Obligation) {
+        if ctx.reachable && !ctx.probing_defer {
+            self.rules.push(Rule {
+                premises: Vec::new(),
+                conclusion: Fact {
+                    owner: ctx.owner,
+                    obligation,
+                },
+            });
+        }
+    }
+}
+
+fn is_assignment(token: &str) -> bool {
+    matches!(
+        token,
+        "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "&=" | "|=" | "^=" | "<<=" | ">>="
+    )
+}
+
+#[cfg(test)]
+mod stdlib_verification_tests {
+    use super::*;
+
+    #[test]
+    fn all_embedded_stdlib_modules_pass_full_type_and_access_checks() {
+        let path = std::path::PathBuf::from("__stdlib_full_check__.ril");
+        let id = FileId::from_path(&path);
+        let source = lang_source::span::SourceFile::from_bytes(id, path, b"")
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        let typed = lang_ty::check_full_stdlib(hir, None)
+            .unwrap_or_else(|e| panic!("stdlib typecheck failed: {e:?}"));
+        let (_analysis, diags) = analyze_with_mode_impl(
+            &typed,
+            &crate::access::ImportedAccess::default(),
+            crate::access::AnalysisMode::Check,
+            false,
+        );
+        assert!(diags.is_empty(), "stdlib access check failed: {diags:?}");
+    }
+
+    #[test]
+    fn pruning_never_skips_modified_on_disk_stdlib_file() {
+        let path = std::path::PathBuf::from("std/math.ril");
+        let id = FileId::from_path(&path);
+        let mut broken = include_str!("../../../../std/math.ril").to_owned();
+        broken.push_str("\npub fn broken_probe() -> int { \"not_an_int\" }\n");
+        let source = lang_source::span::SourceFile::from_bytes(id, path, broken.as_bytes())
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        assert!(
+            !hir.is_embedded_stdlib_file(id),
+            "on-disk std/math.ril must not be treated as embedded"
+        );
+        let Err(err) = lang_ty::check(hir, None) else {
+            panic!("pruned typecheck must still catch errors in on-disk stdlib files");
+        };
+        assert!(
+            err.iter().any(|d| d.code == Some(Code::E0301)),
+            "expected E0301 in modified std/math.ril, got {err:?}"
+        );
+    }
+
+    fn check_module_access(src: &str) -> Vec<Diagnostic> {
+        let path = std::path::PathBuf::from("pkg/step2_test.ril");
+        let id = FileId::from_path(&path);
+        let source = lang_source::span::SourceFile::from_bytes(id, path, src.as_bytes())
+            .unwrap_or_else(|e| panic!("source failed: {e}"));
+        let tokens = lang_syntax::lexer::lex(&source).unwrap_or_else(|e| panic!("lex failed: {e}"));
+        let ast =
+            lang_syntax::parser::parse(&source, &tokens, lang_syntax::parser::FileKind::Module)
+                .unwrap_or_else(|e| panic!("parse failed: {e}"));
+        let file = lang_hir::File::new(source, lang_syntax::parser::FileKind::Module, ast, tokens);
+        let hir =
+            lang_hir::lower(vec![file], id).unwrap_or_else(|e| panic!("hir lower failed: {e:?}"));
+        let typed = match lang_ty::check(hir, None) {
+            Ok(t) => t,
+            Err(ds) => return ds,
+        };
+        analyze_with_mode_impl(
+            &typed,
+            &crate::access::ImportedAccess::default(),
+            crate::access::AnalysisMode::Check,
+            true,
+        )
+        .1
+    }
+
+    #[test]
+    fn e0510_and_e0529_name_exact_up_captures_and_modes() {
+        let missing = check_module_access(
+            "pub fn f() -> int {\n\
+             \x20   let mut state = .{ var n: 0 }\n\
+             \x20   var pos = 0\n\
+             \x20   step()\n\
+             \x20   state.n + pos\n\
+             where\n\
+             \x20   fn step() -> () {\n\
+             \x20       state.n += 1\n\
+             \x20       pos += 1\n\
+             \x20   }\n\
+             }\n",
+        );
+        assert!(
+            missing.iter().any(|d| d.code == Some(Code::E0510)
+                && d.message.contains("missing &up(mut state, var pos)")),
+            "expected named missing &up diagnostic, got {missing:?}"
+        );
+
+        let unused = check_module_access(
+            "pub fn f() -> int {\n\
+             \x20   let mut state = .{ var n: 0 }\n\
+             \x20   noop()\n\
+             \x20   state.n\n\
+             where\n\
+             \x20   fn noop() &up(mut state) -> () { () }\n\
+             }\n",
+        );
+        assert!(
+            unused
+                .iter()
+                .any(|d| d.code == Some(Code::E0529)
+                    && d.message.contains("unused &up(mut state)")),
+            "expected named unused &up diagnostic, got {unused:?}"
+        );
+    }
+
+    #[test]
+    fn exit_promotion_forwards_through_if_match_and_rejects_later_sibling_mutation() {
+        let ok_if = check_module_access(
+            "pub fn build(flag: bool) -> new !<[]int, str> {\n\
+             \x20   let mut out: []int = []\n\
+             \x20   Array::push(mut out, 1)\n\
+             \x20   if flag {\n\
+             \x20       Ok(out)\n\
+             \x20   } else {\n\
+             \x20       Err(\"nope\")\n\
+             \x20   }\n\
+             }\n",
+        );
+        assert!(
+            ok_if.is_empty(),
+            "exit promotion through if/Ok should succeed, got {ok_if:?}"
+        );
+
+        let unsound_sibling = check_module_access(
+            "pub type NonEmptyArr([]int) |> NonEmpty\n\
+             pub fn bad() -> new (NonEmptyArr, int) {\n\
+             \x20   let mut out: []int = [1]\n\
+             \x20   (NonEmptyArr::(out), { let _ = Array::pop(mut out); 0 })\n\
+             }\n",
+        );
+        assert!(
+            unsound_sibling.iter().any(|d| d.code == Some(Code::E0510)),
+            "expected E0510 on post-promotion sibling mutation, got {unsound_sibling:?}"
+        );
+    }
+
+    #[test]
+    fn syntactic_nonneg_retention_in_recur_and_confined_var() {
+        let ok = check_module_access(
+            "pub fn sum_indices(xs: []int) -> int |> Nat {\n\
+             \x20   var count = 0\n\
+             \x20   let n = len(xs)\n\
+             \x20   recur 0 as i {\n\
+             \x20       if i < n {\n\
+             \x20           let _ = xs[i]\n\
+             \x20           count += 1\n\
+             \x20           recur(i + 1)\n\
+             \x20       }\n\
+             \x20   }\n\
+             \x20   count\n\
+             }\n",
+        );
+        assert!(
+            ok.is_empty(),
+            "monotonic recur slot and confined var += 1 should retain Nat, got {ok:?}"
+        );
+    }
+}

@@ -1,10 +1,10 @@
 use lang_hir::{DefinitionKind, Intrinsic};
-use lang_sema::ty::Ty;
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::Span,
 };
 use lang_syntax::syntax::{Expr, ExprId, LiteralKind, Mode, StringPart};
+use lang_ty::Ty;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
 

@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 
-use lang_sema::{
-    hir::{DefinitionId, DefinitionKind},
-    syntax::{Argument, Expr, ExprId, Parameter},
-    ty::{Ty, Value},
-};
+use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::span::{FileId, Span};
+use lang_syntax::syntax::{Argument, Expr, ExprId, Parameter};
+use lang_ty::{Ty, Value};
 
 use super::{Builder, Result, Work};
 use crate::{Instruction, Register, Target};
@@ -13,7 +11,7 @@ use crate::{Instruction, Register, Target};
 impl Builder<'_, '_> {
     pub(super) fn wrap(
         &mut self,
-        path: &lang_sema::syntax::Path,
+        path: &lang_syntax::syntax::Path,
         args: &[Argument],
         _span: Span,
     ) -> Result<Register> {

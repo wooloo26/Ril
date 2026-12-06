@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::{DefinitionId, DefinitionKind};
-use lang_sema::ty::TypedProgram;
 use lang_source::span::{FileId, Span};
+use lang_ty::TypedProgram;
 use serde_json::{Value, json};
 
 use crate::{

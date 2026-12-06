@@ -1,16 +1,16 @@
 //! Access & Behavior lint pass: Ril-specific snapshot/mode/effect-handler/totality rules.
 
-use lang_hir::{DefinitionKind, Intrinsic};
-use lang_sema::{
+use lang_access::{
     access::Analysis,
     behavior::{self, WitnessStep},
-    ty::{Ty, TypedProgram},
 };
+use lang_hir::{DefinitionKind, Intrinsic};
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{Ast, Expr, ExprId, Mode, StmtId, StmtKind, Visibility};
+use lang_ty::{Ty, TypedProgram};
 
 use crate::{LintContext, passes::util::AccessEnv, registry};
 
@@ -656,13 +656,13 @@ fn check_redundant_clone(
             && vc
                 .choices
                 .iter()
-                .any(|&(idx, inp)| idx == 0 && inp != lang_sema::access::Input::Plain)
+                .any(|&(idx, inp)| idx == 0 && inp != lang_access::access::Input::Plain)
     }) {
         return;
     }
     let arg_span = ast.expr(arg0.value).span;
     if typed.types.get(&arg_span).is_some_and(|ty| {
-        ty.contains_writable_member_schema() || matches!(ty, lang_sema::ty::Ty::Draft(_))
+        ty.contains_writable_member_schema() || matches!(ty, lang_ty::Ty::Draft(_))
     }) {
         return;
     }

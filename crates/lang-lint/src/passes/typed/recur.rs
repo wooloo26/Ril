@@ -1,7 +1,7 @@
 use lang_hir::{DefinitionId, Intrinsic};
-use lang_sema::ty::{Ty, TypedProgram};
 use lang_source::span::Span;
 use lang_syntax::syntax::{Ast, Expr, ExprId, Mode, Pattern, StmtId, StmtKind, StringPart};
+use lang_ty::{Ty, TypedProgram};
 
 use crate::{
     LintContext,

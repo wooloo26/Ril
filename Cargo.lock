@@ -522,6 +522,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "lang-access"
+version = "0.1.0"
+dependencies = [
+ "lang-dbm",
+ "lang-hir",
+ "lang-source",
+ "lang-syntax",
+ "lang-ty",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "lang-cli"
 version = "0.1.0"
 dependencies = [
@@ -562,14 +577,15 @@ dependencies = [
 name = "lang-driver"
 version = "0.1.0"
 dependencies = [
+ "lang-access",
  "lang-codegen",
  "lang-hir",
  "lang-lint",
  "lang-mir",
- "lang-sema",
  "lang-source",
  "lang-syntax",
  "lang-test",
+ "lang-ty",
  "serde",
  "serde_json",
  "sha2",
@@ -589,10 +605,11 @@ name = "lang-lint"
 version = "0.1.0"
 dependencies = [
  "ariadne",
+ "lang-access",
  "lang-hir",
- "lang-sema",
  "lang-source",
  "lang-syntax",
+ "lang-ty",
  "serde",
  "serde_json",
 ]
@@ -601,13 +618,14 @@ dependencies = [
 name = "lang-lsp"
 version = "0.1.0"
 dependencies = [
+ "lang-access",
  "lang-driver",
  "lang-hir",
  "lang-lint",
- "lang-sema",
  "lang-source",
  "lang-syntax",
  "lang-test",
+ "lang-ty",
  "serde_json",
 ]
 
@@ -616,9 +634,9 @@ name = "lang-mir"
 version = "0.1.0"
 dependencies = [
  "lang-hir",
- "lang-sema",
  "lang-source",
  "lang-syntax",
+ "lang-ty",
  "sha2",
 ]
 
@@ -629,21 +647,6 @@ dependencies = [
  "corosensei",
  "num-bigint",
  "num-traits",
-]
-
-[[package]]
-name = "lang-sema"
-version = "0.1.0"
-dependencies = [
- "lang-dbm",
- "lang-hir",
- "lang-source",
- "lang-syntax",
- "num-bigint",
- "num-traits",
- "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -666,12 +669,27 @@ dependencies = [
 name = "lang-test"
 version = "0.1.0"
 dependencies = [
+ "lang-access",
  "lang-driver",
- "lang-sema",
  "lang-source",
+ "lang-ty",
  "libtest-mimic",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "lang-ty"
+version = "0.1.0"
+dependencies = [
+ "lang-dbm",
+ "lang-hir",
+ "lang-source",
+ "lang-syntax",
+ "num-bigint",
+ "num-traits",
+ "serde",
+ "sha2",
 ]
 
 [[package]]

@@ -550,6 +550,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-access"
+version = "0.1.0"
+dependencies = [
+ "lang-dbm",
+ "lang-hir",
+ "lang-source",
+ "lang-syntax",
+ "lang-ty",
+ "num-traits",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "lang-codegen"
 version = "0.1.0"
 dependencies = [
@@ -565,17 +580,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "lang-dbm"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "lang-driver"
 version = "0.1.0"
 dependencies = [
+ "lang-access",
  "lang-codegen",
  "lang-hir",
  "lang-lint",
  "lang-mir",
- "lang-sema",
  "lang-source",
  "lang-syntax",
  "lang-test",
+ "lang-ty",
  "serde",
  "serde_json",
  "sha2",
@@ -586,15 +609,16 @@ dependencies = [
 name = "lang-fuzz"
 version = "0.1.0"
 dependencies = [
+ "lang-access",
  "lang-codegen",
  "lang-driver",
  "lang-hir",
  "lang-mir",
  "lang-rt",
- "lang-sema",
  "lang-source",
  "lang-syntax",
  "lang-test",
+ "lang-ty",
  "libfuzzer-sys",
 ]
 
@@ -611,10 +635,11 @@ name = "lang-lint"
 version = "0.1.0"
 dependencies = [
  "ariadne",
+ "lang-access",
  "lang-hir",
- "lang-sema",
  "lang-source",
  "lang-syntax",
+ "lang-ty",
  "serde",
  "serde_json",
 ]
@@ -624,9 +649,9 @@ name = "lang-mir"
 version = "0.1.0"
 dependencies = [
  "lang-hir",
- "lang-sema",
  "lang-source",
  "lang-syntax",
+ "lang-ty",
  "sha2",
 ]
 
@@ -637,20 +662,6 @@ dependencies = [
  "corosensei",
  "num-bigint",
  "num-traits",
-]
-
-[[package]]
-name = "lang-sema"
-version = "0.1.0"
-dependencies = [
- "lang-hir",
- "lang-source",
- "lang-syntax",
- "num-bigint",
- "num-traits",
- "serde",
- "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -676,6 +687,20 @@ dependencies = [
  "lang-source",
  "libtest-mimic",
  "tempfile",
+]
+
+[[package]]
+name = "lang-ty"
+version = "0.1.0"
+dependencies = [
+ "lang-dbm",
+ "lang-hir",
+ "lang-source",
+ "lang-syntax",
+ "num-bigint",
+ "num-traits",
+ "serde",
+ "sha2",
 ]
 
 [[package]]

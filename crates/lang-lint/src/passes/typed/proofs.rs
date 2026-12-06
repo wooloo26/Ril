@@ -1,10 +1,10 @@
 use lang_hir::{DefinitionId, DefinitionKind};
-use lang_sema::ty::{Callable, TypedProgram};
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{Ast, Expr, ExprId, Function, Pattern, StmtKind, Type, TypeDefinition};
+use lang_ty::{Callable, TypedProgram};
 
 use crate::{LintContext, ProofPlacement, passes::util::TypedEnv, registry};
 

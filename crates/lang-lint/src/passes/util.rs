@@ -1,11 +1,12 @@
+use lang_access::access::Analysis;
 use lang_hir::Program;
-use lang_sema::{access::Analysis, ty::TypedProgram};
 use lang_source::span::{FileId, Span};
 use lang_syntax::{
     lexer::Token,
     syntax::{Ast, Expr, ExprId, StmtId, StmtKind},
     visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt},
 };
+use lang_ty::TypedProgram;
 
 #[derive(Clone, Copy)]
 pub(super) struct SyntaxEnv<'a> {

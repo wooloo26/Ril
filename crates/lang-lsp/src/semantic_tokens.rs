@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 
 use lang_hir::{DefinitionId, DefinitionKind, Program};
-use lang_sema::ty::TypedProgram;
 use lang_source::span::{FileId, SourceFile, Span};
 use lang_syntax::{
     lexer::{
@@ -10,6 +9,7 @@ use lang_syntax::{
     },
     syntax::{Expr, Member, Pattern, StmtKind, Type},
 };
+use lang_ty::TypedProgram;
 use serde_json::{Value, json};
 
 use crate::{analysis::LspState, protocol::uri_to_logical_path};

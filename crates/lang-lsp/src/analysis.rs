@@ -4,15 +4,13 @@ use std::{
     sync::Arc,
 };
 
+use lang_access::access::Analysis;
 use lang_driver::{CompileOptions, Compiler, PartialAnalysis};
-use lang_sema::{
-    access::Analysis,
-    ty::{Ty, TypedProgram},
-};
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, SourceMap, Span},
 };
+use lang_ty::{Ty, TypedProgram};
 
 use crate::workspace::{LspConfig, WorkspacePackage, build_package_with_override};
 

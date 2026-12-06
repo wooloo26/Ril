@@ -6,13 +6,12 @@ use std::{
     sync::Arc,
 };
 
-use lang_hir::{self as hir, Program};
-use lang_sema::{
+use lang_access::{
     access::{self, Analysis},
     behavior::BehaviorSummary,
     iface::{self, Export, Interface},
-    ty::{self, TypedProgram},
 };
+use lang_hir::{self as hir, Program};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceMap, Span},
@@ -22,6 +21,7 @@ use lang_syntax::{
     parser::{self, FileKind},
 };
 use lang_test::{CheckResult, ExecOutput, Stage, TestDriver, Unit, VirtualPackage};
+use lang_ty::{self as ty, TypedProgram};
 
 pub mod fix;
 mod incremental;
@@ -207,11 +207,12 @@ impl Compiler {
                 budget: pkg.budget,
             };
             let codegen_hashes = prepared.codegen_hashes.clone();
-            let typed = self.typed_with(pkg, prepared, type_key.clone())?;
+            let (typed, imports) = self.typed_with(pkg, prepared, type_key.clone())?;
             if stage == Stage::Access {
-                self.analyze_with(typed.clone(), type_key)?;
+                self.analyze_with(typed.clone(), &imports, type_key)?;
             } else if stage >= Stage::Mir {
-                let (typed, analysis) = self.analyze_with(typed.clone(), type_key.clone())?;
+                let (typed, analysis) =
+                    self.analyze_with(typed.clone(), &imports, type_key.clone())?;
                 let mir_key = MirKey {
                     access: type_key,
                     codegen_hashes,
@@ -241,7 +242,7 @@ impl Compiler {
             run_frontend_full(pkg, Stage::Hir, prepared, self.cache())?;
         let program =
             program.ok_or_else(|| vec![Diagnostic::unsupported("missing frontend program")])?;
-        let typed = check_types(
+        let (typed, imported_access) = check_types(
             program,
             pkg.budget,
             imports,
@@ -249,7 +250,7 @@ impl Compiler {
             &must_consume,
             &must_consume_params,
         )?;
-        let analysis = access::check(&typed)?;
+        let analysis = access::check_with_imports(&typed, &imported_access)?;
         Ok((typed, analysis))
     }
 
@@ -419,9 +420,10 @@ impl Compiler {
         let (mut typed, type_diags) = ty::check_partial(hir_prog, pkg.budget);
         let had_type_errors = !type_diags.is_empty();
         diagnostics.extend(type_diags);
+        let mut imported_access = access::ImportedAccess::default();
         if !imports.is_empty() {
             let mut imports = imports;
-            typed.imported.functions = typed
+            imported_access.functions = typed
                 .callables
                 .keys()
                 .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -434,7 +436,7 @@ impl Compiler {
         }
         if !behaviors.is_empty() {
             let mut behaviors = behaviors;
-            typed.imported.behaviors = typed
+            imported_access.behaviors = typed
                 .callables
                 .keys()
                 .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -465,7 +467,8 @@ impl Compiler {
                 .collect();
         }
         let (analysis, stage) = if !had_syntax_errors && !had_hir_errors && !had_type_errors {
-            let (analysis, access_diags) = access::check_with_mode(&typed, mode);
+            let (analysis, access_diags) =
+                access::check_with_mode_and_imports(&typed, &imported_access, mode);
             diagnostics.extend(access_diags);
             (Some(Arc::new(analysis)), "access")
         } else if had_syntax_errors {
@@ -495,8 +498,8 @@ impl Compiler {
             package: prepared.package_key.clone(),
             budget: pkg.budget,
         };
-        let typed = self.typed_with(pkg, prepared, key.clone())?;
-        let (typed, analysis) = self.analyze_with(typed, key.clone())?;
+        let (typed, imports) = self.typed_with(pkg, prepared, key.clone())?;
+        let (typed, analysis) = self.analyze_with(typed, &imports, key.clone())?;
         Ok((typed, analysis, key, codegen_hashes))
     }
 
@@ -505,7 +508,7 @@ impl Compiler {
         pkg: &VirtualPackage,
         prepared: PreparedInputs,
         key: TypeKey,
-    ) -> Result<Arc<TypedProgram>, Vec<Diagnostic>> {
+    ) -> Result<(Arc<TypedProgram>, Arc<access::ImportedAccess>), Vec<Diagnostic>> {
         if let Some(cache) = &self.cache
             && let Some(hit) = cache.get_typed(&key)
         {
@@ -516,15 +519,15 @@ impl Compiler {
                 run_frontend_full(pkg, Stage::Hir, prepared, self.cache())?;
             let program =
                 program.ok_or_else(|| vec![Diagnostic::unsupported("missing frontend program")])?;
-            check_types(
+            let (typed, imported_access) = check_types(
                 program,
                 pkg.budget,
                 imports,
                 behaviors,
                 &must_consume,
                 &must_consume_params,
-            )
-            .map(Arc::new)
+            )?;
+            Ok((Arc::new(typed), Arc::new(imported_access)))
         })();
         if let Some(cache) = &self.cache {
             cache.put_typed(key, result.clone());
@@ -535,6 +538,7 @@ impl Compiler {
     fn analyze_with(
         &self,
         typed: Arc<TypedProgram>,
+        imports: &access::ImportedAccess,
         key: TypeKey,
     ) -> Result<(Arc<TypedProgram>, Arc<Analysis>), Vec<Diagnostic>> {
         if let Some(cache) = &self.cache
@@ -542,7 +546,8 @@ impl Compiler {
         {
             return hit;
         }
-        let result = access::check(&typed).map(|analysis| (typed, Arc::new(analysis)));
+        let result =
+            access::check_with_imports(&typed, imports).map(|analysis| (typed, Arc::new(analysis)));
         if let Some(cache) = &self.cache {
             cache.put_analysis(key, result.clone());
         }
@@ -552,7 +557,7 @@ impl Compiler {
     pub(crate) fn lower_with(
         &self,
         typed: Arc<TypedProgram>,
-        analysis: Arc<Analysis>,
+        _analysis: Arc<Analysis>,
         key: MirKey,
     ) -> Result<Arc<lang_mir::Program>, Vec<Diagnostic>> {
         if let Some(cache) = &self.cache
@@ -560,7 +565,7 @@ impl Compiler {
         {
             return hit;
         }
-        let result = lang_mir::lower_with_options(&typed, &analysis, self.options.lower_options())
+        let result = lang_mir::lower_with_options(&typed, self.options.lower_options())
             .map(Arc::new)
             .map_err(|err| vec![err]);
         if let Some(cache) = &self.cache {
@@ -578,8 +583,8 @@ impl Compiler {
             package: prepared.package_key.clone(),
             budget: pkg.budget,
         };
-        let typed = self.typed_with(pkg, prepared, key)?;
-        Ok(access::horn_rules(&typed))
+        let (typed, imports) = self.typed_with(pkg, prepared, key)?;
+        Ok(access::horn_rules_with_imports(&typed, &imports))
     }
 
     pub fn interface(&self, pkg: &VirtualPackage) -> Result<Interface, Vec<Diagnostic>> {
@@ -598,8 +603,8 @@ impl Compiler {
             return hit;
         }
         let result = (|| {
-            let typed = self.typed_with(pkg, prepared, key.clone())?;
-            let (typed, analysis) = self.analyze_with(typed, key.clone())?;
+            let (typed, imports) = self.typed_with(pkg, prepared, key.clone())?;
+            let (typed, analysis) = self.analyze_with(typed, &imports, key.clone())?;
             Ok(Arc::new(Interface::build(&typed, &analysis)))
         })();
         if let Some(cache) = &self.cache {
@@ -672,11 +677,12 @@ fn check_types(
     behaviors: BTreeMap<String, BehaviorSummary>,
     must_consume: &BTreeSet<String>,
     must_consume_params: &BTreeMap<String, Vec<usize>>,
-) -> Result<TypedProgram, Vec<Diagnostic>> {
+) -> Result<(TypedProgram, access::ImportedAccess), Vec<Diagnostic>> {
     let mut typed = ty::check(program, budget)?;
+    let mut imported_access = access::ImportedAccess::default();
     if !imports.is_empty() {
         let mut imports = imports;
-        typed.imported.functions = typed
+        imported_access.functions = typed
             .callables
             .keys()
             .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -689,7 +695,7 @@ fn check_types(
     }
     if !behaviors.is_empty() {
         let mut behaviors = behaviors;
-        typed.imported.behaviors = typed
+        imported_access.behaviors = typed
             .callables
             .keys()
             .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -719,7 +725,7 @@ fn check_types(
             })
             .collect();
     }
-    Ok(typed)
+    Ok((typed, imported_access))
 }
 
 #[derive(Clone)]

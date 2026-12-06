@@ -1,0 +1,691 @@
+mod instantiate;
+mod predicates;
+mod projection;
+pub(super) mod proof_forms;
+mod resolve;
+
+use std::collections::HashSet;
+
+use lang_hir::DefinitionId;
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{
+    self, GenericArg, GenericParam, Mode, StateKind, Type, TypeDecl, TypeDefinition, TypeKind,
+};
+
+use super::{
+    Callable, GenericValue, Parameter, Ty,
+    check::{Checker, Env, Phase, path_name, transform},
+};
+
+pub(crate) fn is_value_generic_param(param: &GenericParam) -> bool {
+    param
+        .name
+        .value
+        .starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+}
+
+pub(crate) fn partition_type_fn_params(
+    params: &[GenericParam],
+) -> (&[GenericParam], Option<&GenericParam>, &[GenericParam]) {
+    let v = params
+        .iter()
+        .take_while(|p| is_value_generic_param(p))
+        .count();
+    if v == 0 {
+        return (params, None, &[]);
+    }
+    let (value_params, type_params) = params.split_at(v);
+    let Some((subject, trailing)) = value_params.split_first() else {
+        return (type_params, None, &[]);
+    };
+    (type_params, Some(subject), trailing)
+}
+
+fn ty_mentions_any_param(ty: &Ty, params: &HashSet<DefinitionId>) -> bool {
+    if params.is_empty() {
+        return false;
+    }
+    let mut found = false;
+    let _ = transform(ty, &mut |node| {
+        if let Ty::Param(id) = node
+            && params.contains(id)
+        {
+            found = true;
+        }
+        None
+    });
+    found
+}
+
+impl Checker<'_> {
+    pub(super) fn nominal_fields(&self, env: &mut Env, declaration: &TypeDecl) {
+        if declaration.kind != TypeKind::Alias
+            && let TypeDefinition::Data(id) = declaration.definition
+        {
+            let node = self.ast(env.ctx.file).ty(id);
+            if matches!(node.value, Type::Record { .. }) {
+                env.flags.nominal_fields = Some(node.span);
+            }
+        }
+    }
+
+    pub(super) fn validate_defaults(&mut self, env: &Env, parameters: &[GenericParam]) {
+        let mut started = false;
+        for (index, parameter) in parameters.iter().enumerate() {
+            if let Some(default) = &parameter.default {
+                started = true;
+                let span = match default {
+                    GenericArg::Type(ty) => self.ast(env.ctx.file).ty(*ty).span,
+                    GenericArg::Value(expr) => self.ast(env.ctx.file).expr(*expr).span,
+                    GenericArg::Mode(_) => continue,
+                    GenericArg::Effect(_, span) => *span,
+                };
+                let refs: HashSet<_> = self.hir.references_within(span).map(|(_, id)| id).collect();
+                if parameters
+                    .iter()
+                    .skip(index)
+                    .filter_map(|param| self.resolve(param.name.span))
+                    .any(|id| refs.contains(&id))
+                {
+                    self.error(
+                        Code::E0320,
+                        span,
+                        "default refers to itself or a subsequent generic parameter",
+                    );
+                }
+            } else if started {
+                self.error(
+                    Code::E0316,
+                    parameter.name.span,
+                    "required generic parameter follows a default",
+                );
+            }
+        }
+    }
+
+    pub(super) fn check_pure_default(&mut self, env: &Env, expr: syntax::ExprId, expected: &Ty) {
+        let mut local = env.clone();
+        local.clear_effects_seen();
+        self.expect(&mut local, expr, expected);
+        if local.has_effects_seen() {
+            self.error(
+                Code::E0409,
+                self.ast(env.ctx.file).expr(expr).span,
+                "default must be pure",
+            );
+        }
+    }
+
+    pub(crate) fn resolve_domain_bound(
+        &mut self,
+        env: &mut Env,
+        bound: &[syntax::TypeId],
+    ) -> Option<Vec<Ty>> {
+        if bound.is_empty() {
+            return None;
+        }
+        let prev_open = env.flags.allow_open_record;
+        let prev_domain = env.flags.allow_domain;
+        env.flags.allow_open_record = true;
+        env.flags.allow_domain = true;
+        let mut flat = Vec::new();
+        for &ty_id in bound {
+            let ty = self.type_expr(env, ty_id);
+            let norm = self.normalize(&ty);
+            match norm {
+                Ty::Domain(members) => {
+                    for m in members {
+                        if !matches!(m, Ty::Never) && !flat.contains(&m) {
+                            flat.push(m);
+                        }
+                    }
+                }
+                Ty::Never => {}
+                other => {
+                    if !flat.contains(&other) {
+                        flat.push(other);
+                    }
+                }
+            }
+        }
+        env.flags.allow_open_record = prev_open;
+        env.flags.allow_domain = prev_domain;
+        Some(flat)
+    }
+
+    pub(crate) fn check_domain_bound(
+        &mut self,
+        caller: &Env,
+        local: &mut Env,
+        param: &GenericParam,
+        actual: &Ty,
+        span: Span,
+    ) {
+        let Some(domain) = self.resolve_domain_bound(local, &param.bound) else {
+            return;
+        };
+        if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
+            // Dependent bound (e.g. `To: NextState<From>`) where an earlier parameter is still
+            // abstract `Ty::Param`. If `actual` is itself a dependent parameter, defer to concrete
+            // specialization; otherwise universally check against every member of the abstract
+            // parameter's finite domain.
+            if let Ty::Param(actual_id) = actual
+                && caller
+                    .generics
+                    .dependent_bounds
+                    .iter()
+                    .any(|(dep_id, _)| dep_id == actual_id)
+            {
+                return;
+            }
+            let abstract_deps: Vec<(DefinitionId, Vec<Ty>)> = local
+                .generics
+                .values
+                .iter()
+                .filter_map(|(&k, v)| match v {
+                    GenericValue::Type(Ty::Param(cid)) => {
+                        let dom = caller.generics.domains.get(cid)?;
+                        (!dom.is_empty() && dom.len() <= 16).then(|| (k, dom.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if let [(dep_key, dep_members)] = abstract_deps.as_slice() {
+                for member in dep_members {
+                    let mut inst_local = local.clone();
+                    inst_local
+                        .generics_mut()
+                        .values
+                        .insert(*dep_key, GenericValue::Type(member.clone()));
+                    if let Some(inst_dom) = self.resolve_domain_bound(&mut inst_local, &param.bound)
+                        && !inst_dom.iter().any(|t| matches!(t, Ty::Unknown))
+                        && !self.domain_allows(caller, &inst_dom, actual)
+                    {
+                        self.error(
+                            Code::E0306,
+                            span,
+                            format!(
+                                "{} does not satisfy the domain of {}",
+                                actual.display(self.hir),
+                                param.name.value
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+        if !self.domain_allows(caller, &domain, actual) {
+            self.error(
+                Code::E0306,
+                span,
+                format!(
+                    "{} does not satisfy the domain of {}",
+                    actual.display(self.hir),
+                    param.name.value
+                ),
+            );
+        }
+    }
+
+    fn domain_allows(&mut self, caller: &Env, domain: &[Ty], actual: &Ty) -> bool {
+        if domain.iter().any(|ty| {
+            matches!(ty, Ty::TypeValue(None))
+                || matches!(
+                    ty,
+                    Ty::Adt(adt)
+                        if matches!(
+                            self.hir.std_type(adt.definition),
+                            Some(lang_hir::StdType::Slot | lang_hir::StdType::Access)
+                        )
+                )
+        }) {
+            return true;
+        }
+        match actual {
+            Ty::Infer(_) | Ty::Unknown => true,
+            Ty::Param(id) => caller
+                .generics
+                .domains
+                .get(id)
+                .is_some_and(|actual_domain| {
+                    actual_domain
+                        .iter()
+                        .all(|a| domain.iter().any(|ok| self.fits(caller, a, ok)))
+                }),
+            _ => domain.iter().any(|ok| self.fits(caller, actual, ok)),
+        }
+    }
+
+    pub(super) fn generic_env(&mut self, env: &mut Env, params: &[GenericParam]) {
+        // Pass 1: register non-value (type/mode) parameter domains first so leading
+        // value parameters (Style A) may reference trailing type parameters.
+        for param in params {
+            if is_value_generic_param(param) {
+                continue;
+            }
+            if let Some(id) = self.resolve(param.name.span)
+                && !env.generics.values.contains_key(&id)
+                && let Some(domain) = self.resolve_domain_bound(env, &param.bound)
+            {
+                if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
+                    env.generics_mut()
+                        .dependent_bounds
+                        .push((id, param.bound.clone()));
+                    // Compute conservative union over earlier finite-domain parameters so
+                    // downstream ADT bounds (e.g. `Conn<To>` where `To: NextState<From>`)
+                    // know the upper bound of `To`.
+                    let finite_prev: Vec<(DefinitionId, Vec<Ty>)> = env
+                        .generics
+                        .domains
+                        .iter()
+                        .filter(|(_, d)| !d.is_empty() && d.len() <= 16)
+                        .map(|(&k, d)| (k, d.clone()))
+                        .collect();
+                    if let [(prev_id, prev_members)] = finite_prev.as_slice() {
+                        let mut union = Vec::new();
+                        let mut all_resolved = true;
+                        for member in prev_members {
+                            let mut probe = env.clone();
+                            probe
+                                .generics_mut()
+                                .values
+                                .insert(*prev_id, GenericValue::Type(member.clone()));
+                            if let Some(sub) = self.resolve_domain_bound(&mut probe, &param.bound) {
+                                if sub.iter().any(|t| matches!(t, Ty::Unknown)) {
+                                    all_resolved = false;
+                                    break;
+                                }
+                                for item in sub {
+                                    if !union.contains(&item) {
+                                        union.push(item);
+                                    }
+                                }
+                            }
+                        }
+                        if all_resolved {
+                            env.generics_mut().domains.insert(id, union);
+                        }
+                    }
+                } else {
+                    env.generics_mut().domains.insert(id, domain);
+                }
+            }
+        }
+        // Pass 2: resolve value parameter types (explicit `: Type` or omitted base type from leading `|> Proof`).
+        let mut unresolved = Vec::new();
+        for param in params {
+            if !is_value_generic_param(param) {
+                continue;
+            }
+            if let Some(&ty_id) = param.bound.first() {
+                let base = self.type_expr(env, ty_id);
+                let (ty, _) = self.apply_type_pipe_guards(env, base, &param.guards);
+                if let Some(id) = self.resolve(param.name.span) {
+                    self.bindings.insert(id, ty);
+                }
+            } else {
+                unresolved.push(param);
+            }
+        }
+        for param in unresolved {
+            let ty = if let Some(guard) = param.guards.first() {
+                if let Some(inferred) = self.value_generic_param_type(env, param) {
+                    inferred
+                } else {
+                    self.error(
+                        Code::E0344,
+                        guard.span,
+                        "first static proof does not uniquely determine the value parameter type; write the explicit type before '|>'",
+                    );
+                    Ty::Unknown
+                }
+            } else {
+                self.error(
+                    Code::E0544,
+                    param.name.span,
+                    "static value parameter needs a type or leading static proof",
+                );
+                Ty::Unknown
+            };
+            if let Some(id) = self.resolve(param.name.span) {
+                self.bindings.insert(id, ty);
+            }
+        }
+    }
+
+    pub(super) fn state_clauses_from_obligations(
+        &mut self,
+        env: &mut Env,
+        obligations: &syntax::Obligations,
+    ) -> Vec<String> {
+        let mut state = Vec::new();
+        for clause in &obligations.state {
+            let name = match clause.kind {
+                StateKind::Share => "^mut",
+                StateKind::Capture => "capture",
+                StateKind::Environment => "up",
+                StateKind::Return => "return",
+            };
+            if clause.bindings.is_empty() {
+                state.push(name.into());
+            } else {
+                let bindings = clause
+                    .bindings
+                    .iter()
+                    .map(|(storage, path)| {
+                        let mode = super::mode_name(self.member_mode(env, storage));
+                        let name = path_name(path);
+                        if mode.is_empty() {
+                            name
+                        } else if name.is_empty() {
+                            mode.into()
+                        } else {
+                            format!("{mode} {name}")
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                state.push(format!("{name}({bindings})"));
+            }
+        }
+        state
+    }
+
+    pub(super) fn callable(
+        &mut self,
+        env: &mut Env,
+        signature: &syntax::Signature,
+        named: bool,
+    ) -> Callable {
+        // Read the complete signature before deciding which mode parameters
+        // are in scope for a nested callable type.
+        // 2-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
+        // `i |> InBounds<xs>`) can reference sibling parameters even when declared earlier.
+        let enclosing = env.flags.mode_scope.take();
+        let mut resolved_tys: Vec<Option<Ty>> = vec![None; signature.params.len()];
+        let mut saved_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
+        for (idx, param) in signature.params.iter().enumerate() {
+            if let Some(ty_id) = param.ty {
+                if param.name.is_some() {
+                    self.reject_colon_refinement_or_range(env, ty_id);
+                }
+                let prev_open = env.flags.allow_open_record;
+                env.flags.allow_open_record = named;
+                let base_resolved = self.type_expr(env, ty_id);
+                let (resolved, _) = self.apply_type_pipe_guards(env, base_resolved, &param.guards);
+                env.flags.allow_open_record = prev_open;
+                if let Some(name) = &param.name
+                    && let Some(pid) = self.resolve(name.span)
+                {
+                    let prev = self.bindings.insert(pid, resolved.clone());
+                    saved_bindings.push((pid, prev));
+                }
+                if let Some(slot) = resolved_tys.get_mut(idx) {
+                    *slot = Some(resolved);
+                }
+            }
+        }
+        for (idx, param) in signature.params.iter().enumerate() {
+            if resolved_tys.get(idx).and_then(Option::as_ref).is_some() {
+                continue;
+            }
+            let resolved = if let Some(guard) = param.guards.first() {
+                self.guard_parameter(env, guard)
+            } else {
+                if named && let Some(name) = &param.name {
+                    self.error(
+                        Code::E0544,
+                        name.span,
+                        "named parameter needs a type or a first guard",
+                    );
+                }
+                self.fresh()
+            };
+            if let Some(name) = &param.name
+                && let Some(pid) = self.resolve(name.span)
+            {
+                let prev = self.bindings.insert(pid, resolved.clone());
+                saved_bindings.push((pid, prev));
+            }
+            if let Some(slot) = resolved_tys.get_mut(idx) {
+                *slot = Some(resolved);
+            }
+        }
+        let result_span = signature.result.map_or_else(
+            || {
+                signature
+                    .guards
+                    .first()
+                    .map_or(signature.arrow_span, |g| g.span)
+            },
+            |ty| self.ast(env.ctx.file).ty(ty).span,
+        );
+        let params: Vec<_> = signature
+            .params
+            .iter()
+            .zip(resolved_tys)
+            .map(|(param, ty_opt)| {
+                let ty = ty_opt.unwrap_or(Ty::Unknown);
+                if param.is_meta {
+                    self.declare_meta_key(env, param);
+                }
+                let is_ctl = self.is_ctl_ty(env, &ty);
+                let is_linear_root = self.is_linear_root_ty(env, &ty);
+                let is_user_linear = is_linear_root && !is_ctl;
+                if matches!(param.mode, Mode::Ref | Mode::Mut | Mode::Shared)
+                    && (is_ctl
+                        || (is_user_linear && param.mode == Mode::Shared)
+                        || (!is_user_linear && self.is_value_ty(env, &ty)))
+                {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(
+                        Code::E0401,
+                        span,
+                        if is_ctl {
+                            "ctl continuation is linear and cannot carry an access mode"
+                        } else if is_user_linear {
+                            "linear type cannot carry shared ^mut access"
+                        } else {
+                            "value-type parameter cannot carry live access"
+                        },
+                    );
+                }
+                if param.mode == Mode::New && is_linear_root {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(
+                        Code::E0411,
+                        span,
+                        if is_ctl {
+                            "ctl continuation is linear and does not use new mode"
+                        } else {
+                            "linear type does not use new mode"
+                        },
+                    );
+                }
+                if param.mode == Mode::Via && (self.is_value_only_ty(env, &ty) || is_linear_root) {
+                    let span = param.name.as_ref().map_or_else(
+                        || {
+                            param
+                                .ty
+                                .map_or(result_span, |ty| self.ast(env.ctx.file).ty(ty).span)
+                        },
+                        |name| name.span,
+                    );
+                    self.error(
+                        Code::E0550,
+                        span,
+                        if is_ctl {
+                            "via is invalid on a mode-free ctl continuation parameter"
+                        } else if is_user_linear {
+                            "via is invalid on a linear parameter"
+                        } else {
+                            "via is redundant on a value-type parameter"
+                        },
+                    );
+                }
+                if named && ty.contains_type_fn() && env.ctx.phase != Phase::TypeEval {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(
+                        Code::E0810,
+                        span,
+                        "type function type 'type(...) -> ...' is only valid in the static type layer",
+                    );
+                }
+                if named
+                    && !param.is_meta
+                    && env.ctx.phase == Phase::Runtime
+                    && ty.contains_type_value()
+                {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(
+                        Code::E0816,
+                        span,
+                        "runtime parameter cannot contain a type value",
+                    );
+                }
+                if param.default.is_some()
+                    && matches!(param.mode, Mode::Mut | Mode::Shared | Mode::New | Mode::Via)
+                {
+                    let span = param.name.as_ref().map_or(result_span, |name| name.span);
+                    self.error(
+                        Code::E0404,
+                        span,
+                        "a writable, new, or mode-inferred parameter cannot have a default",
+                    );
+                }
+                Parameter {
+                    label: param
+                        .name
+                        .as_ref()
+                        .map(|name| name.value.clone())
+                        .filter(|name| name != "_"),
+                    mode: param.mode,
+                    ty,
+                    optional: param.default.is_some(),
+                    is_meta: param.is_meta,
+                }
+            })
+            .collect();
+        let (result, ret_consumed) = match signature.result {
+            Some(ty) => {
+                let base = self.type_expr(env, ty);
+                self.apply_type_pipe_guards(env, base, &signature.guards)
+            }
+            None => (
+                if let Some(guard) = signature.guards.first() {
+                    self.guard_return(env, guard)
+                } else {
+                    self.error(
+                        Code::E0544,
+                        signature.arrow_span,
+                        "return type requires a type or leading static proof",
+                    );
+                    Ty::Unknown
+                },
+                0,
+            ),
+        };
+        if !named {
+            let result_norm = self.normalize(&result);
+            let check_subject = if let Ty::Adt(adt) = &result_norm
+                && (result_norm.is_option(self.hir) || result_norm.is_result(self.hir))
+                && let Some(crate::GenericValue::Type(inner)) = adt.arguments.first()
+            {
+                inner.clone()
+            } else {
+                result_norm
+            };
+            for guard in signature.guards.get(ret_consumed..).unwrap_or(&[]) {
+                self.check_guard(env, guard, &check_subject);
+            }
+            for wp in &signature.where_proofs {
+                self.check_where_pred(env, &wp.pred);
+            }
+            self.validate_implicit_indices(env.ctx.file, signature);
+        }
+        let (preconditions, postconditions) =
+            self.export_signature_proofs(env.ctx.file, signature, &result);
+        for (pid, prev) in saved_bindings.into_iter().rev() {
+            if let Some(old) = prev {
+                self.bindings.insert(pid, old);
+            } else {
+                self.bindings.remove(&pid);
+            }
+        }
+        env.flags.mode_scope = enclosing;
+        let effect_row = self.effect_row_from_paths(env, &signature.obligations.effects);
+        let effects = effect_row.concrete;
+        let effect_vars = effect_row.vars;
+        let effect_infers = effect_row.infers;
+        let state = self.state_clauses_from_obligations(env, &signature.obligations);
+        if !named && signature.is_ctl && env.ctx.phase != Phase::Runtime && !env.flags.shadow {
+            self.error(
+                Code::E0810,
+                result_span,
+                "ctl(...) continuation types are prohibited in static evaluation",
+            );
+        }
+        if matches!(signature.result_mode, Mode::New | Mode::Ref | Mode::Shared)
+            && self.is_linear_root_ty(env, &result)
+        {
+            self.error(
+                Code::E0546,
+                result_span,
+                "linear type cannot carry a return access mode",
+            );
+        }
+        let callable = Callable {
+            is_ctl: !named && signature.is_ctl,
+            parameters: params,
+            result,
+            result_mode: signature.result_mode,
+            effects,
+            effect_vars,
+            effect_infers,
+            open_effects: signature.obligations.open_effects || effect_row.open,
+            direct_open_effects: signature.obligations.direct_open_effects
+                || effect_row.direct_open,
+            state,
+            open_state: signature.obligations.open_state,
+            preconditions,
+            postconditions,
+        };
+        if let Some(enclosing) = enclosing {
+            let template = callable.has_via_inputs() || enclosing && !named;
+            if signature.result_mode == Mode::Infer && !template {
+                self.error(
+                    Code::E0412,
+                    result_span,
+                    "infer requires a via input in scope",
+                );
+            }
+            for (syntax, param) in signature.params.iter().zip(&callable.parameters) {
+                let span = syntax
+                    .ty
+                    .map_or(result_span, |ty| self.ast(env.ctx.file).ty(ty).span);
+                self.check_nested_callable_modes(&param.ty, template, span);
+            }
+            self.check_nested_callable_modes(&callable.result, template, result_span);
+        }
+        callable
+    }
+
+    fn check_nested_callable_modes(&mut self, ty: &Ty, enclosing: bool, span: Span) {
+        transform(ty, &mut |ty| {
+            let Ty::Callable(callable) = ty else {
+                return None;
+            };
+            let template = enclosing || callable.has_via_inputs();
+            if callable.result_mode == Mode::Infer && !template {
+                self.error(Code::E0412, span, "infer requires a via input in scope");
+            }
+            for param in &callable.parameters {
+                self.check_nested_callable_modes(&param.ty, template, span);
+            }
+            self.check_nested_callable_modes(&callable.result, template, span);
+            Some(Ty::Unknown)
+        });
+    }
+}

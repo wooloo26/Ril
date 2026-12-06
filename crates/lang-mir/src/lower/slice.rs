@@ -1,7 +1,5 @@
-use lang_sema::{
-    syntax::{Pattern, PatternId},
-    ty::text_slice_fragment,
-};
+use lang_syntax::syntax::{Pattern, PatternId};
+use lang_ty::text_slice_fragment;
 
 use super::{BlockId, Builder, Register, Result, Terminator};
 

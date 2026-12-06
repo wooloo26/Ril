@@ -19,8 +19,8 @@ use std::{
     sync::Arc,
 };
 
+use lang_access::access::Analysis;
 use lang_hir as hir;
-use lang_sema::{access::Analysis, ty::TypedProgram};
 use lang_source::{
     diag::SecondaryLabel,
     fix::{DiagnosticTag, Fix},
@@ -31,6 +31,7 @@ use lang_syntax::{
     parser::{self, FileKind},
     syntax::Ast,
 };
+use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 
 pub use config::{
@@ -442,9 +443,9 @@ pub fn lint_source(
     }
     let file = hir::File::new(source.clone(), kind, parsed.ast, lexed.tokens);
     let (hir_prog, hir_diags) = hir::lower_partial(vec![file], id);
-    let (typed, ty_diags) = lang_sema::ty::check_partial(hir_prog, None);
+    let (typed, ty_diags) = lang_ty::check_partial(hir_prog, None);
     let analysis = if hir_diags.is_empty() && ty_diags.is_empty() {
-        Some(lang_sema::access::check_partial(&typed).0)
+        Some(lang_access::access::check_partial(&typed).0)
     } else {
         None
     };

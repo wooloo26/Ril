@@ -5,12 +5,12 @@ mod proofs;
 mod recur;
 mod util;
 
-use lang_sema::ty::Ty;
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{Expr, Mode, Pattern, StmtId, StmtKind, TypeDefinition};
+use lang_ty::Ty;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
 

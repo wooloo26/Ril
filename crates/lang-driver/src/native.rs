@@ -22,9 +22,8 @@ fn failure(error: impl ToString) -> Vec<Diagnostic> {
 
 impl Compiler {
     pub fn lower(&self, package: &VirtualPackage) -> Result<mir::Program> {
-        let (typed, analysis, _, _) = self.analyze_arc(package)?;
-        mir::lower_with_options(&typed, &analysis, self.options().lower_options())
-            .map_err(|error| vec![error])
+        let (typed, _, _, _) = self.analyze_arc(package)?;
+        mir::lower_with_options(&typed, self.options().lower_options()).map_err(|error| vec![error])
     }
 
     pub fn lower_arc(&self, package: &VirtualPackage) -> Result<Arc<mir::Program>> {
@@ -77,8 +76,8 @@ impl Compiler {
             return hit;
         }
         let result = (|| {
-            let typed = self.typed_with(package, prepared, access.clone())?;
-            let (typed, analysis) = self.analyze_with(typed, access)?;
+            let (typed, imports) = self.typed_with(package, prepared, access.clone())?;
+            let (typed, analysis) = self.analyze_with(typed, &imports, access)?;
             let compiled = self.lower_with(typed, analysis, key.clone())?;
             cranelift::object_with_opt(&compiled, self.options().opt_level.to_backend())
                 .map(Arc::new)

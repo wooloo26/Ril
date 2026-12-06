@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use lang_sema::iface::Interface;
+use lang_access::iface::Interface;
 use lang_source::span::{FileId, SourceFile};
 use lang_syntax::lexer::{self, Kind, Kw, Token};
 use lang_test::{Unit, VirtualPackage};

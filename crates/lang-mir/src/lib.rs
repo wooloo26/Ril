@@ -7,8 +7,9 @@ mod promote;
 mod specialize_abort_ctl;
 mod verify;
 
-use lang_sema::{access::Analysis, hir::DefinitionId, ty::TypedProgram};
+use lang_hir::DefinitionId;
 use lang_source::diag::Diagnostic;
+use lang_ty::TypedProgram;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
 pub struct LowerOptions {
@@ -22,27 +23,25 @@ pub struct LoweredTestSuite {
     pub test_fns: Vec<FunctionId>,
 }
 
-pub fn lower(program: &TypedProgram, analysis: &Analysis) -> Result<Program, Diagnostic> {
-    lower_with_options(program, analysis, LowerOptions::default())
+pub fn lower(program: &TypedProgram) -> Result<Program, Diagnostic> {
+    lower_with_options(program, LowerOptions::default())
 }
 
 pub fn lower_with_options(
     program: &TypedProgram,
-    analysis: &Analysis,
     options: LowerOptions,
 ) -> Result<Program, Diagnostic> {
-    let mut lowered = lower::lower(program, analysis)?;
+    let mut lowered = lower::lower(program)?;
     optimize_and_verify(&mut lowered, options)?;
     Ok(lowered)
 }
 
 pub fn lower_tests_with_options(
     program: &TypedProgram,
-    analysis: &Analysis,
     tests: &[DefinitionId],
     options: LowerOptions,
 ) -> Result<LoweredTestSuite, Diagnostic> {
-    let mut suite = lower::lower_tests(program, analysis, tests)?;
+    let mut suite = lower::lower_tests(program, tests)?;
     optimize_and_verify(&mut suite.program, options)?;
     Ok(suite)
 }

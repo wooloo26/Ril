@@ -1,10 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use lang_sema::{
-    hir::DefinitionId,
-    syntax::{Expr, ExprId, StmtKind},
-    ty::Value,
-};
+use lang_hir::DefinitionId;
+use lang_syntax::syntax::{Expr, ExprId, StmtKind};
+use lang_ty::Value;
 
 use super::{Builder, Result, Work};
 use crate::{FunctionId, Instruction, Register, Target};
@@ -60,7 +58,7 @@ impl Builder<'_, '_> {
                     let ref_def = hir.definition(ref_def_id);
                     let rspan = ref_def.name.span;
                     match ref_def.kind {
-                        lang_sema::hir::DefinitionKind::Local => {
+                        lang_hir::DefinitionKind::Local => {
                             let inside_cur = rspan.file == cur_file
                                 && rspan.start >= cur_stmt_span.start
                                 && rspan.end <= cur_stmt_span.end;
@@ -71,7 +69,7 @@ impl Builder<'_, '_> {
                                 captures.insert(ref_def_id);
                             }
                         }
-                        lang_sema::hir::DefinitionKind::Function => {
+                        lang_hir::DefinitionKind::Function => {
                             // Only traverse nested/sibling local functions in the same file.
                             if let Some(target_stmt) = ref_def.stmt
                                 && rspan.file == root_file
@@ -146,7 +144,7 @@ impl Builder<'_, '_> {
                 capture.insert(def);
             } else if visited_fns.insert(def) {
                 let info = self.global.typed.hir.definition(def);
-                if matches!(info.kind, lang_sema::hir::DefinitionKind::Function) {
+                if matches!(info.kind, lang_hir::DefinitionKind::Function) {
                     for up_def in self.named_captures(def) {
                         referenced.push(up_def);
                     }

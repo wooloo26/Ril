@@ -1,7 +1,7 @@
 use std::{fs, process::Command};
 
+use lang_access::iface::Interface;
 use lang_driver::{CompileOptions, Compiler, Driver, load_package};
-use lang_sema::iface::Interface;
 use lang_test::{Stage, Unit, VirtualPackage};
 
 fn bin_package(source: &str) -> VirtualPackage {
@@ -401,7 +401,7 @@ pub fn after_where() -> int { 1 }
 #[test]
 fn type_invariants_check_rili_equivalence_and_opaque_invariants_stay_sealed() -> Result<(), String>
 {
-    let build_iface = |src: &str| -> Result<lang_sema::iface::Interface, String> {
+    let build_iface = |src: &str| -> Result<lang_access::iface::Interface, String> {
         let mut pkg = VirtualPackage::new(Unit::Lib);
         pkg.entry = "pkg/lib.ril".into();
         pkg.insert("pkg/lib.ril".into(), src.as_bytes().to_vec());

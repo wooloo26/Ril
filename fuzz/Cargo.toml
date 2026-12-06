@@ -12,7 +12,8 @@ libfuzzer-sys = "0.4"
 lang-source = { path = "../crates/lang-source" }
 lang-syntax = { path = "../crates/lang-syntax" }
 lang-hir = { path = "../crates/lang-hir" }
-lang-sema = { path = "../crates/lang-sema" }
+lang-ty = { path = "../crates/lang-ty" }
+lang-access = { path = "../crates/lang-access" }
 lang-mir = { path = "../crates/lang-mir" }
 lang-codegen = { path = "../crates/lang-codegen", features = ["native-runtime"] }
 lang-driver = { path = "../crates/lang-driver" }

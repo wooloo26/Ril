@@ -1,9 +1,9 @@
-use lang_sema::{
-    hir::DefinitionId,
-    syntax::{Condition, Expr, ExprId, GuardArm, MatchArm, Name, Pattern, PatternId, StmtId},
-    ty::{self, Ty, Value},
-};
+use lang_hir::DefinitionId;
 use lang_source::span::Span;
+use lang_syntax::syntax::{
+    Condition, Expr, ExprId, GuardArm, MatchArm, Name, Pattern, PatternId, StmtId,
+};
+use lang_ty::{self as ty, Ty, Value};
 
 use super::{
     BlockId, Builder, DraftOp, Instruction, IntBinOp, IntLowering, ManagedInt, Register, Result,
@@ -123,11 +123,11 @@ impl Builder<'_, '_> {
     pub(super) fn in_expr(
         &mut self,
         value: ExprId,
-        target: &lang_sema::syntax::InTarget,
+        target: &lang_syntax::syntax::InTarget,
         _span: Span,
     ) -> Result<Register> {
         match target {
-            lang_sema::syntax::InTarget::Range {
+            lang_syntax::syntax::InTarget::Range {
                 start,
                 end,
                 inclusive,
@@ -191,7 +191,7 @@ impl Builder<'_, '_> {
                     (None, None) => Ok(self.boolean(true)),
                 }
             }
-            lang_sema::syntax::InTarget::Expr(target_expr) => {
+            lang_syntax::syntax::InTarget::Expr(target_expr) => {
                 if let (Some(Value::Type(lhs)), Some(Value::Type(rhs))) =
                     (self.static_expr(value), self.static_expr(*target_expr))
                 {
@@ -467,7 +467,7 @@ impl Builder<'_, '_> {
     pub(super) fn join_with(
         &mut self,
         block: BlockId,
-        names: &[lang_sema::hir::DefinitionId],
+        names: &[lang_hir::DefinitionId],
         value: Register,
     ) {
         let args = std::iter::once(value)
@@ -479,7 +479,7 @@ impl Builder<'_, '_> {
     fn lower_condition_chain(
         &mut self,
         condition: &Condition,
-        outer_names: &[lang_sema::hir::DefinitionId],
+        outer_names: &[lang_hir::DefinitionId],
         yes: BlockId,
         no: BlockId,
     ) -> Result<()> {
@@ -1484,7 +1484,7 @@ impl Builder<'_, '_> {
             }
             Expr::In {
                 value,
-                target: lang_sema::syntax::InTarget::Expr(target_expr),
+                target: lang_syntax::syntax::InTarget::Expr(target_expr),
                 ..
             } => {
                 let (Value::Type(lhs), Value::Type(rhs)) =
@@ -1512,7 +1512,7 @@ impl Builder<'_, '_> {
                 let def = self.global.typed.hir.definition(id);
                 let decl = def.stmt?;
                 let ast = &self.global.typed.hir.file(def.name.span.file).ast;
-                let lang_sema::syntax::StmtKind::Binding(binding) = &ast.stmt(decl).value.kind
+                let lang_syntax::syntax::StmtKind::Binding(binding) = &ast.stmt(decl).value.kind
                 else {
                     return None;
                 };
@@ -1542,6 +1542,6 @@ impl Builder<'_, '_> {
 }
 
 enum Destination {
-    Local(lang_sema::hir::DefinitionId),
+    Local(lang_hir::DefinitionId),
     Object(Register, Register, bool),
 }

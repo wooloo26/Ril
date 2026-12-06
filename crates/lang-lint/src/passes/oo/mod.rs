@@ -8,11 +8,11 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use lang_hir::{DefinitionId, DefinitionKind, Program};
-use lang_sema::ty::{Ty, TypedProgram};
 use lang_source::span::{FileId, Span};
 use lang_syntax::syntax::{
     Argument, Ast, Expr, ExprId, Mode, Parameter, Pattern, StmtId, StmtKind,
 };
+use lang_ty::{Ty, TypedProgram};
 
 mod methods;
 mod receiver;

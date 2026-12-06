@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::{DefinitionId, DefinitionKind, Program, Resolution, ScopeId};
-use lang_sema::ty::{GenericValue, Member, Ty, TypedProgram};
 use lang_source::span::FileId;
 use lang_syntax::syntax::{Function, Mode, StmtKind, Type as AstType};
+use lang_ty::{GenericValue, Member, Ty, TypedProgram};
 use serde_json::{Value, json};
 
 use crate::{

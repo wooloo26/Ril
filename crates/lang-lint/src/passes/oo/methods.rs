@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::{DefinitionId, DefinitionKind, Program};
-use lang_sema::ty::TypedProgram;
 use lang_source::span::Span;
 use lang_syntax::{
     syntax::{Ast, Expr, ExprId, Function, Mode, StmtId, StmtKind, TypeId, Visibility},
     visit::{AstVisitor, WithExprMode, walk_expr, walk_stmt},
 };
+use lang_ty::TypedProgram;
 
 use crate::{LintContext, registry};
 

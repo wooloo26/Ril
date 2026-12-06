@@ -1,11 +1,11 @@
-use lang_hir::{DefinitionId, DefinitionKind};
-use lang_sema::{
+use lang_access::{
     access::Analysis,
     behavior::{WitnessStep, is_pure, is_total},
-    ty::{Ty, TypedProgram},
 };
+use lang_hir::{DefinitionId, DefinitionKind};
 use lang_source::span::FileId;
 use lang_syntax::syntax::{StmtKind, TypeDefinition};
+use lang_ty::{Ty, TypedProgram};
 use serde_json::{Value, json};
 
 use crate::{
@@ -227,7 +227,7 @@ pub(crate) fn render_definition_hover(
             if let Some(val) = typed.staging.static_values.get(&decl.path_span) {
                 extra_sections.push(format!(
                     "**Resource** `{rel_path}` ({byte_len} bytes)\n\n```ril\n{}\n```",
-                    lang_sema::ty::render_preview(val)
+                    lang_ty::render_preview(val)
                 ));
             } else {
                 extra_sections.push(format!("**Resource** `{rel_path}` ({byte_len} bytes)"));
@@ -346,7 +346,7 @@ pub(crate) fn render_definition_hover(
 
 /// Canonical implicit behavioral tags shown inline on the `@Eff` effect row in hover and inlay hints.
 pub(crate) fn implicit_behavior_tags(
-    behavior: &lang_sema::behavior::BehaviorSummary,
+    behavior: &lang_access::behavior::BehaviorSummary,
 ) -> Vec<&'static str> {
     let mut tags = Vec::new();
     if behavior.may_panic {
@@ -365,7 +365,7 @@ pub(crate) fn implicit_behavior_tags(
 /// (right after explicit `@...` effects and before `&...` state clauses or `->`).
 fn attach_inline_behavior_tags(
     sig: &str,
-    behavior: &lang_sema::behavior::BehaviorSummary,
+    behavior: &lang_access::behavior::BehaviorSummary,
 ) -> String {
     let tags = implicit_behavior_tags(behavior);
     if tags.is_empty() {

@@ -3,17 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use lang_hir::{DefinitionId, DefinitionKind, Program};
-use lang_sema::{
+use lang_access::{
     access::{Analysis, Input, Summary},
     behavior::{WitnessStep, is_pure, is_total},
-    ty::{Callable, Ty, TypedProgram},
 };
+use lang_hir::{DefinitionId, DefinitionKind, Program};
 use lang_source::{
     diag::{Diagnostic, Severity},
     span::{FileId, SourceFile, SourceMap, Span},
 };
 use lang_syntax::syntax::{Mode, StmtKind};
+use lang_ty::{Callable, Ty, TypedProgram};
 use serde::Serialize;
 
 use crate::PartialAnalysis;
@@ -1210,7 +1210,7 @@ fn convert_witnesses(index: &mut FileIndex<'_>, steps: &[WitnessStep]) -> Vec<Wi
         .map(|s| WitnessStepJson {
             at: s.at.and_then(|sp| index.format_point(sp)),
             call: s.call.clone(),
-            cause: s.cause.map(lang_sema::behavior::WitnessCause::as_str),
+            cause: s.cause.map(lang_access::behavior::WitnessCause::as_str),
             detail: s.detail.clone(),
         })
         .collect()

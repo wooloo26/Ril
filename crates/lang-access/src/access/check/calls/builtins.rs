@@ -1,0 +1,274 @@
+use super::*;
+
+impl Analyzer<'_> {
+    fn apply_primitive_signature(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        sig: Option<&lang_ty::Callable>,
+        args: &[(usize, Mode, Datum)],
+        span: Span,
+    ) {
+        let Some(sig) = sig else {
+            return;
+        };
+        self.charge_call_effects(ctx, ledger, sig, None, false, span);
+        for (index, _, value) in args {
+            if sig
+                .parameters
+                .get(*index)
+                .is_some_and(|p| matches!(p.mode, Mode::Mut | Mode::Shared))
+            {
+                self.mutate(ctx, ledger, value, span);
+            }
+        }
+    }
+
+    pub(super) fn primitive(
+        &mut self,
+        ctx: &mut Context,
+        ledger: &mut Ledger,
+        (intrinsic, sig): (Option<lang_hir::Intrinsic>, Option<&lang_ty::Callable>),
+        args: &[(usize, Mode, Datum)],
+        syntax: &[Argument],
+        span: Span,
+    ) -> Datum {
+        use lang_hir::Intrinsic;
+        self.apply_primitive_signature(ctx, ledger, sig, args, span);
+        let first = args
+            .iter()
+            .find(|(index, _, _)| *index == 0)
+            .map(|(_, _, v)| v);
+        match intrinsic {
+            Some(Intrinsic::Panic) => {
+                if !ctx.defers.is_empty() && ctx.reachable && !ctx.probing_defer {
+                    let mut unwind_ledger = ledger.clone();
+                    let mut unwind_ctx = ctx.clone();
+                    self.run_defers(&mut unwind_ctx, &mut unwind_ledger, 0);
+                }
+                self.publish_at_exit(ctx, ledger, false);
+            }
+            Some(Intrinsic::UnwindCtl) => {
+                if let Some(k) = first {
+                    self.link_invocation(ctx, k);
+                    ledger.consume_datum_linear(k);
+                }
+                if let Some(arg) = syntax.first()
+                    && let Ty::Callable(c) = self.ty(self.ast(ctx.file).expr(arg.value).span)
+                {
+                    for effect in &c.effects {
+                        if effect == "io" {
+                            self.effect(ctx, ledger, "io", span);
+                        } else {
+                            for op in self.effect_operations(effect) {
+                                if !self.program.hir.is_ctl_operation(op.id) {
+                                    self.use_effect(
+                                        ctx,
+                                        ledger,
+                                        crate::access::check::Obligation::Operation(op),
+                                        span,
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                return Datum::default();
+            }
+            Some(Intrinsic::Clone) => {
+                if let Some(value) = first {
+                    return self.clone_storage(
+                        ctx,
+                        ledger,
+                        value,
+                        (span, &[]),
+                        crate::access::check::storage::ReadSite::Clone(span),
+                    );
+                }
+                return Datum::source(span, Access::Mut, true);
+            }
+            Some(Intrinsic::Derive) => {
+                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                    let cb_ty = syntax.get(1).map_or(&Ty::Unknown, |arg| {
+                        self.ty(self.ast(ctx.file).expr(arg.value).span)
+                    });
+                    if callback.uses_ctl_handler || self.has_unhandled_ctl(ctx, callback, cb_ty) {
+                        self.error(
+                            Code::E0616,
+                            span,
+                            "derive callback cannot invoke outer ctl effects",
+                        );
+                    }
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if let Ty::Callable(actual) = cb_ty.clone() {
+                        for eff in &actual.effects {
+                            self.effect(ctx, ledger, eff, span);
+                        }
+                        for &var in &actual.effect_vars {
+                            self.use_effect_var(ctx, ledger, var, span);
+                        }
+                        if actual.open_effects || actual.direct_open_effects {
+                            self.use_open_effect(
+                                ctx,
+                                ledger,
+                                actual.direct_open_effects && !actual.open_effects,
+                                span,
+                            );
+                        }
+                    }
+                    if let Some(base) = first
+                        && ctx.runtime
+                        && ctx.reachable
+                        && !ctx.probing_defer
+                    {
+                        let index = self.storage_read_index(
+                            crate::access::check::storage::ReadSite::Derive(span),
+                        );
+                        return self.derive_storage(
+                            ctx,
+                            ledger,
+                            (base, callback),
+                            (span, &[], index),
+                        );
+                    }
+                }
+            }
+            Some(Intrinsic::MetaDispatch) => {
+                if let Some(val_arg) = syntax.first() {
+                    let val_span = self.ast(ctx.file).expr(val_arg.value).span;
+                    if let Some(val_datum) = first
+                        && self.program.is_must_consume(self.ty(val_span))
+                    {
+                        ledger.consume_datum_linear(val_datum);
+                    }
+                }
+                if let Some((_, _, callback)) = args.iter().find(|(i, _, _)| *i == 1) {
+                    self.invoke_callable_obligations(ctx, ledger, callback, span);
+                    if callback.result_fresh {
+                        return Datum::source(span, Access::Mut, true);
+                    }
+                }
+                return self.snapshot_value(span);
+            }
+            Some(Intrinsic::RecoverPanic) => {
+                let has_forbidden_outer_handle = syntax.first().is_some_and(|arg| {
+                    let arg_span = self.ast(ctx.file).expr(arg.value).span;
+                    self.program
+                        .hir
+                        .references_within(arg_span)
+                        .any(|(ref_span, def_id)| {
+                            let def = self.program.hir.definition(def_id);
+                            let is_outer = def.name.span.start < arg_span.start
+                                || def.name.span.end > arg_span.end;
+                            is_outer
+                                && self.program.is_must_consume(
+                                    self.program
+                                        .types
+                                        .get(&ref_span)
+                                        .or_else(|| self.program.bindings.get(&def_id))
+                                        .unwrap_or(&Ty::Unknown),
+                                )
+                        })
+                });
+                if has_forbidden_outer_handle
+                    || first.is_some_and(|value| {
+                        !value.latent_effects.is_empty()
+                            || !value.latent_operations.is_empty()
+                            || !value.latent_effect_vars.is_empty()
+                            || value.latent_open_effect
+                            || value.latent_direct_open_effect
+                            || value.live_callable_state
+                            || value.uses_ctl_handler
+                            || value.roots.iter().any(|origin| {
+                                origin.mode != Access::Immutable
+                                    && (!origin.new || !origin.dependencies.is_empty())
+                            })
+                            || value
+                                .members
+                                .values()
+                                .flat_map(Datum::origins)
+                                .any(|origin| origin.mode != Access::Immutable)
+                    })
+                {
+                    self.error(
+                        Code::E0608,
+                        span,
+                        "panic containment cannot capture live state, outer ctl/must-consume handles, invoke ctl handlers, or emit an outward effect",
+                    );
+                }
+                let mut result = Datum::source(span, Access::Mut, true);
+                let fresh = first.is_some_and(|value| value.result_fresh)
+                    || syntax.first().is_some_and(|arg| {
+                        matches!(
+                            self.ty(self.ast(ctx.file).expr(arg.value).span),
+                            Ty::Callable(sig) if sig.result_mode == Mode::New
+                        )
+                    });
+                let payload = if fresh {
+                    Datum::source(span, Access::Mut, true)
+                } else {
+                    self.snapshot_value(span)
+                };
+                result
+                    .members
+                    .insert(Coordinate::Index("0".into()), payload);
+                return result;
+            }
+            Some(Intrinsic::MapKeys) => {
+                let mut out = Datum::source(span, Access::Mut, true);
+                if let Some(map_datum) = first {
+                    let mut key_datum =
+                        ledger.project_schema(map_datum, Coordinate::MapKey, Mode::Plain);
+                    key_datum.freeze();
+                    key_datum.clear_linear();
+                    out.members.insert(Coordinate::Dynamic, key_datum);
+                }
+                return out;
+            }
+            Some(Intrinsic::MapEntries) => {
+                let mut out = Datum::source(span, Access::Mut, true);
+                if let Some(map_datum) = first {
+                    let mut key_datum =
+                        ledger.project_schema(map_datum, Coordinate::MapKey, Mode::Plain);
+                    key_datum.freeze();
+                    key_datum.clear_linear();
+                    if let Some(keys) = &map_datum.map_keys {
+                        out.array_len = Some(keys.len());
+                        for (idx, coord) in keys.iter().enumerate() {
+                            let mut entry_val =
+                                ledger.project_schema(map_datum, coord.clone(), Mode::Plain);
+                            entry_val.freeze();
+                            let mut pair = Datum::source(span, Access::Mut, true);
+                            pair.members
+                                .insert(Coordinate::Index("0".into()), key_datum.clone());
+                            pair.members
+                                .insert(Coordinate::Index("1".into()), entry_val);
+                            out.members.insert(Coordinate::Index(idx.to_string()), pair);
+                        }
+                    } else {
+                        let mut val_datum =
+                            ledger.project_schema(map_datum, Coordinate::Dynamic, Mode::Plain);
+                        val_datum.freeze();
+                        let mut pair = Datum::source(span, Access::Mut, true);
+                        pair.members
+                            .insert(Coordinate::Index("0".into()), key_datum);
+                        pair.members
+                            .insert(Coordinate::Index("1".into()), val_datum);
+                        out.members.insert(Coordinate::Dynamic, pair);
+                    }
+                    out.results.extend(map_datum.results.clone());
+                }
+                return out;
+            }
+            _ => {}
+        }
+        if sig.is_some_and(|sig| sig.result_mode == Mode::New)
+            && (!self.program.is_value(self.ty(span))
+                || self.program.is_must_consume(self.ty(span)))
+        {
+            return Datum::source(span, Access::Mut, true);
+        }
+        self.snapshot_value(span)
+    }
+}

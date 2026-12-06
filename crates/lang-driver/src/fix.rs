@@ -6,11 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use lang_access::access::{Access, AnalysisMode, InferredReturnMode};
 use lang_hir::{DefinitionId, DefinitionKind, Program, Resolution};
-use lang_sema::{
-    access::{Access, AnalysisMode, InferredReturnMode},
-    ty::TypedProgram,
-};
 use lang_source::{
     diag::{Code, Diagnostic, Severity},
     fix::{CapabilityDelta, Fix, FixKind, FixSafety, TextEdit},
@@ -22,6 +19,7 @@ use lang_syntax::{
     syntax::{Ast, Function, Mode, StateKind, StmtKind, Visibility},
 };
 use lang_test::{Unit, VirtualPackage};
+use lang_ty::TypedProgram;
 use serde::Serialize;
 
 use crate::{Compiler, PartialAnalysis, incremental::sha256, load_package_with_paths};

@@ -5,9 +5,9 @@ use std::{
     sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
+use lang_access::{access::Analysis, iface::Interface};
 use lang_hir as hir;
 use lang_mir as mir;
-use lang_sema::{access::Analysis, iface::Interface, ty::TypedProgram};
 use lang_source::{
     diag::{Code, Diagnostic},
     span::{FileId, SourceFile, SourceMap, Span},
@@ -17,6 +17,7 @@ use lang_syntax::{
     parser::{self, FileKind},
 };
 use lang_test::{CheckResult, Stage, Unit};
+use lang_ty::TypedProgram;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -179,6 +180,8 @@ impl CheckKey {
     }
 }
 
+type TypedPair = (Arc<TypedProgram>, Arc<lang_access::access::ImportedAccess>);
+type TypedResult = Result<TypedPair, Vec<Diagnostic>>;
 type AnalysisPair = (Arc<TypedProgram>, Arc<Analysis>);
 type AnalysisResult = Result<AnalysisPair, Vec<Diagnostic>>;
 
@@ -188,7 +191,7 @@ struct CacheState {
     decoded_interfaces: HashMap<ContentDigest, Result<Arc<Interface>, String>>,
     parsed_files: HashMap<ParseKey, Result<hir::File, Vec<Diagnostic>>>,
     checks: HashMap<CheckKey, (SourceMap, CheckResult)>,
-    typed: HashMap<TypeKey, Result<Arc<TypedProgram>, Vec<Diagnostic>>>,
+    typed: HashMap<TypeKey, TypedResult>,
     analysis: HashMap<TypeKey, AnalysisResult>,
     interfaces: HashMap<TypeKey, Result<Arc<Interface>, Vec<Diagnostic>>>,
     mir: HashMap<MirKey, Result<Arc<mir::Program>, Vec<Diagnostic>>>,
@@ -334,10 +337,7 @@ impl IncrementalCache {
         }
     }
 
-    pub(crate) fn get_typed(
-        &self,
-        key: &TypeKey,
-    ) -> Option<Result<Arc<TypedProgram>, Vec<Diagnostic>>> {
+    pub(crate) fn get_typed(&self, key: &TypeKey) -> Option<TypedResult> {
         let mut state = self.lock();
         if let Some(hit) = state.typed.get(key).cloned() {
             state.stats.type_hits += 1;
@@ -347,11 +347,7 @@ impl IncrementalCache {
         None
     }
 
-    pub(crate) fn put_typed(
-        &self,
-        key: TypeKey,
-        value: Result<Arc<TypedProgram>, Vec<Diagnostic>>,
-    ) {
+    pub(crate) fn put_typed(&self, key: TypeKey, value: TypedResult) {
         self.lock().typed.insert(key, value);
     }
 

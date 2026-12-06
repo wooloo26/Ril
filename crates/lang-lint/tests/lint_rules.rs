@@ -451,10 +451,9 @@ fn all_stdlib_modules_pass_default_lints() -> Result<(), String> {
     let entry = entry.ok_or("missing std/prelude.ril")?;
     let hir =
         lang_hir::lower(hir_files, entry).map_err(|diags| format!("hir failed: {diags:?}"))?;
-    let typed =
-        lang_sema::ty::check(hir, None).map_err(|diags| format!("type failed: {diags:?}"))?;
+    let typed = lang_ty::check(hir, None).map_err(|diags| format!("type failed: {diags:?}"))?;
     let analysis =
-        lang_sema::access::check(&typed).map_err(|diags| format!("access failed: {diags:?}"))?;
+        lang_access::access::check(&typed).map_err(|diags| format!("access failed: {diags:?}"))?;
     let report = lang_lint::run_partial(
         &sources,
         &targets,

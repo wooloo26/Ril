@@ -1,0 +1,18 @@
+[package]
+name = "lang-ty"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+lang-dbm.workspace = true
+lang-source.workspace = true
+lang-syntax.workspace = true
+lang-hir.workspace = true
+num-bigint.workspace = true
+num-traits.workspace = true
+serde.workspace = true
+sha2.workspace = true

@@ -1,9 +1,9 @@
-use lang_sema::ty::{Ty, TypedProgram};
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
 };
 use lang_syntax::syntax::{Ast, Expr, ExprId, Mode, StmtId, StmtKind, Transfer};
+use lang_ty::{Ty, TypedProgram};
 
 use crate::{
     LintContext,

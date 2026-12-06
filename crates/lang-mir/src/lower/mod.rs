@@ -6,19 +6,16 @@ mod slice;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use lang_sema::{
-    access::Analysis,
-    hir::{DefinitionId, DefinitionKind, Resolution},
-    syntax::{
-        Argument, Ast, Expr, ExprId, Function as SyntaxFunction, Handler, Member, Name, Pattern,
-        PatternId, StmtId, StmtKind, StringPart, Transfer,
-    },
-    ty::{self, Ty, TypedProgram, Value},
-};
+use lang_hir::{DefinitionId, DefinitionKind, Resolution};
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, Span},
 };
+use lang_syntax::syntax::{
+    Argument, Ast, Expr, ExprId, Function as SyntaxFunction, Handler, Member, Name, Pattern,
+    PatternId, StmtId, StmtKind, StringPart, Transfer,
+};
+use lang_ty::{self as ty, Ty, TypedProgram, Value};
 
 use super::{
     Block, BlockId, DraftOp, Function, FunctionId, Instruction, IntBinOp, IntLowering, IntUnaryOp,
@@ -41,7 +38,7 @@ enum NativeBody<'a> {
     Primitive(&'static str, usize),
 }
 
-pub(super) fn lower(typed: &TypedProgram, _analysis: &Analysis) -> Result<Program> {
+pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
     let file = typed.hir.entry;
     let entry = typed
         .hir
@@ -91,7 +88,6 @@ pub(super) fn lower(typed: &TypedProgram, _analysis: &Analysis) -> Result<Progra
 
 pub(super) fn lower_tests(
     typed: &TypedProgram,
-    _analysis: &Analysis,
     tests: &[DefinitionId],
 ) -> Result<super::LoweredTestSuite> {
     let mut lowering = Lowering {
@@ -874,7 +870,7 @@ struct Builder<'b, 'a> {
     types: BTreeMap<DefinitionId, Ty>,
     statics: BTreeMap<DefinitionId, Value>,
     tail_resume_k: Option<DefinitionId>,
-    overlays: Vec<lang_sema::ty::MappedIterationOverlay>,
+    overlays: Vec<lang_ty::MappedIterationOverlay>,
     inline_return: Option<(BlockId, usize, Vec<DefinitionId>)>,
 }
 
@@ -1534,8 +1530,8 @@ impl<'a> Builder<'_, 'a> {
                 for part in parts {
                     let value = match part {
                         StringPart::Text(text) => self.constant(
-                            &ty::literal(&lang_sema::syntax::Literal {
-                                kind: lang_sema::syntax::LiteralKind::String,
+                            &ty::literal(&lang_syntax::syntax::Literal {
+                                kind: lang_syntax::syntax::LiteralKind::String,
                                 text: text.clone(),
                             })
                             .map_err(|_| self.unsupported(span, "string escape"))?,
@@ -1733,10 +1729,10 @@ impl<'a> Builder<'_, 'a> {
                     return false;
                 }
                 arms.iter().all(|arm| match arm {
-                    lang_sema::syntax::GuardArm::Wildcard(body) => {
+                    lang_syntax::syntax::GuardArm::Wildcard(body) => {
                         self.expr_is_strictly_tail_resumptive(*body, k_id)
                     }
-                    lang_sema::syntax::GuardArm::Cond { condition, body } => {
+                    lang_syntax::syntax::GuardArm::Cond { condition, body } => {
                         self.span_free_of(condition.span, k_id)
                             && self.expr_is_strictly_tail_resumptive(*body, k_id)
                     }
@@ -1908,11 +1904,11 @@ impl<'a> Builder<'_, 'a> {
 
     fn defaults(
         &mut self,
-        name: &lang_sema::syntax::Path,
+        name: &lang_syntax::syntax::Path,
         record: Register,
         fields: &BTreeMap<String, Register>,
     ) -> Result<()> {
-        use lang_sema::syntax::{Type, TypeDefinition};
+        use lang_syntax::syntax::{Type, TypeDefinition};
         let Some(mut id) = self.global.resolve(name.span) else {
             return Ok(());
         };
@@ -2054,10 +2050,10 @@ impl<'a> Builder<'_, 'a> {
                         };
                         let blob_id = self.global.intern_rodata(bytes);
                         Ok(self.instruction(match kind {
-                            lang_sema::syntax::ResourceKind::Str => {
+                            lang_syntax::syntax::ResourceKind::Str => {
                                 Instruction::StaticText(blob_id)
                             }
-                            lang_sema::syntax::ResourceKind::Bytes => {
+                            lang_syntax::syntax::ResourceKind::Bytes => {
                                 Instruction::StaticBytes(blob_id)
                             }
                         }))

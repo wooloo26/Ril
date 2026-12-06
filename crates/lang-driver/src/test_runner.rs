@@ -14,9 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use lang_access::tests::TestCaseDesc;
 use lang_codegen as cranelift;
 use lang_mir as mir;
-use lang_sema::tests::TestCaseDesc;
 use lang_source::{
     diag::Diagnostic,
     span::{FileId, SourceMap},
@@ -252,7 +252,7 @@ pub(crate) fn test_worker_entry(mut args: impl Iterator<Item = std::ffi::OsStrin
         .map(|p| FileId::from_path(p))
         .collect();
     let (all_tests, test_diags) =
-        lang_sema::tests::discover_tests(&typed, &analysis, Some(&only_files));
+        lang_access::tests::discover_tests(&typed, &analysis, Some(&only_files));
     if !test_diags.is_empty() {
         for d in test_diags {
             eprintln!("{d}");
@@ -273,18 +273,14 @@ pub(crate) fn test_worker_entry(mut args: impl Iterator<Item = std::ffi::OsStrin
         def_ids.push(def_id);
     }
 
-    let lowered = match mir::lower_tests_with_options(
-        &typed,
-        &analysis,
-        &def_ids,
-        compile_opts.lower_options(),
-    ) {
-        Ok(s) => s,
-        Err(diag) => {
-            eprintln!("{diag}");
-            return 125;
-        }
-    };
+    let lowered =
+        match mir::lower_tests_with_options(&typed, &def_ids, compile_opts.lower_options()) {
+            Ok(s) => s,
+            Err(diag) => {
+                eprintln!("{diag}");
+                return 125;
+            }
+        };
     let session = match cranelift::JitTestSession::compile(
         &lowered.program,
         compile_opts.opt_level.to_backend(),
@@ -518,7 +514,7 @@ fn build_temp_test_binary(
 }
 
 fn case_file_and_line(
-    typed: &lang_sema::ty::TypedProgram,
+    typed: &lang_ty::TypedProgram,
     disk_paths: &BTreeMap<PathBuf, PathBuf>,
     case: &TestCaseDesc,
 ) -> (String, usize) {
@@ -595,7 +591,7 @@ pub fn run_native_tests(
             .map(|p| FileId::from_path(p))
             .collect();
         let (all_tests, test_diags) =
-            lang_sema::tests::discover_tests(&typed, &analysis, Some(&only_files));
+            lang_access::tests::discover_tests(&typed, &analysis, Some(&only_files));
         if !test_diags.is_empty() {
             let prepared = crate::prepare_inputs(&loaded.package, compiler.cache());
             compile_errors.push(TargetCompileError {
@@ -695,7 +691,6 @@ pub fn run_native_tests(
         let runnable_ids: Vec<String> = runnable.iter().map(|c| c.full_id.clone()).collect();
         let lowered = match mir::lower_tests_with_options(
             &typed,
-            &analysis,
             &runnable_defs,
             compiler.options().lower_options(),
         ) {
@@ -802,7 +797,7 @@ pub fn run_native_tests(
 #[allow(clippy::too_many_arguments)]
 fn execute_aot_indices(
     target_name: &str,
-    typed: &lang_sema::ty::TypedProgram,
+    typed: &lang_ty::TypedProgram,
     disk_paths: &BTreeMap<PathBuf, PathBuf>,
     runnable: &[&TestCaseDesc],
     indices: &[usize],
@@ -886,7 +881,7 @@ fn execute_aot_indices(
 fn execute_jit_two_tier(
     target_name: &str,
     loaded: &LoadedTestTarget,
-    typed: &lang_sema::ty::TypedProgram,
+    typed: &lang_ty::TypedProgram,
     lowered: &mir::LoweredTestSuite,
     runnable: &[&TestCaseDesc],
     runnable_ids: &[String],

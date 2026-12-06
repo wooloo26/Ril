@@ -1,6 +1,6 @@
-use lang_sema::ty::{GenericValue, Ty, TypedProgram};
 use lang_source::span::FileId;
 use lang_syntax::syntax::{Ast, Expr, ExprId, LiteralKind, Mode, Pattern, StmtKind, StringPart};
+use lang_ty::{GenericValue, Ty, TypedProgram};
 
 use super::match_idioms::is_ctor_path_name;
 

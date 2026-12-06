@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 
-use lang_sema::{
-    hir::{DefinitionId, Intrinsic},
-    syntax::{Argument, Expr, ExprId},
-    ty::Value,
-};
+use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::span::Span;
+use lang_syntax::syntax::{Argument, Expr, ExprId};
+use lang_ty::Value;
 
 use super::{Builder, Result};
 use crate::{DraftOp, Register, Target, Terminator};

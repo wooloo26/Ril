@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::{DefinitionId, DefinitionKind, Program};
-use lang_sema::ty::TypedProgram;
 use lang_source::span::Span;
 use lang_syntax::syntax::{Ast, Expr, ExprId, Mode, StmtId, StmtKind, Visibility};
+use lang_ty::TypedProgram;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
 

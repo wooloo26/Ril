@@ -14,7 +14,8 @@ tempfile.workspace = true
 
 [dev-dependencies]
 lang-driver.workspace = true
-lang-sema.workspace = true
+lang-ty.workspace = true
+lang-access.workspace = true
 serde_json.workspace = true
 
 [[test]]

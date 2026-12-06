@@ -1,5 +1,5 @@
-use lang_sema::ty::Ty;
 use lang_syntax::syntax::{Expr, Pattern, StmtKind};
+use lang_ty::Ty;
 use serde_json::{Value, json};
 
 use crate::{

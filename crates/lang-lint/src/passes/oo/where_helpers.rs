@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use lang_hir::{DefinitionId, DefinitionKind};
-use lang_sema::ty::TypedProgram;
 use lang_source::{
     fix::{Fix, FixKind, FixSafety, TextEdit},
     span::{FileId, Span},
@@ -10,6 +9,7 @@ use lang_syntax::syntax::{
     Ast, Condition, ConditionItem, Expr, ExprId, Function, GuardArm, Mode, Pattern, StateKind,
     StmtId, StmtKind,
 };
+use lang_ty::TypedProgram;
 
 use crate::{LintContext, passes::util::TypedEnv, registry};
 
