@@ -15,6 +15,13 @@ pub type TraceReport = .{
     errors: []str,
 }
 
+type ScanState = .{
+    mut covered: Set<str>,
+    mut unknown_seen: Set<str>,
+    mut unknown_codes: []str,
+    mut errors: []str,
+}
+
 pub fn analyze_traceability(
     spec_codes: []str,
     rust_codes: []str,
@@ -23,37 +30,74 @@ pub fn analyze_traceability(
 ) @Fs::Read -> new TraceReport {
     let spec_set = Set::from_array(spec_codes)
     let rust_set = Set::from_array(rust_codes)
-    let mut covered: Set<str> = Set::empty<str>()
-    let mut unknown_seen: Set<str> = Set::empty<str>()
-    let mut unknown_codes: []str = []
-    let mut errors: []str = []
-
-    -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.
-    recur 0..len(rust_codes) as i {
-        let rc = rust_codes[i]
-        if !in(rc, spec_set) {
-            Array::push(mut errors, "codes.rs defines {rc} which is missing from doc/SPEC.md")
+    let (suite_files, rust_test_files, frozen) = {
+        let mut state = ScanState.{
+            covered: Set::empty<str>(),
+            unknown_seen: Set::empty<str>(),
+            unknown_codes: [],
+            errors: [],
         }
-        recur(i + 1)
-    }
-    recur 0..len(spec_codes) as i {
-        let sc = spec_codes[i]
-        if !in(sc, rust_set) {
-            Array::push(
-                mut errors,
-                "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
-            )
-        }
-        recur(i + 1)
-    }
 
-    let suite_files = scan_files(suite_paths, true)
-    let rust_test_files = scan_files(rust_test_paths, false)
+        -- Bidirectional SPEC.md <-> crates/lang-source/src/codes.rs parity check.
+        recur 0..len(rust_codes) as i {
+            let rc = rust_codes[i]
+            if !in(rc, spec_set) {
+                Array::push(
+                    mut state.errors,
+                    "codes.rs defines {rc} which is missing from doc/SPEC.md",
+                )
+            }
+            recur(i + 1)
+        }
+        recur 0..len(spec_codes) as i {
+            let sc = spec_codes[i]
+            if !in(sc, rust_set) {
+                Array::push(
+                    mut state.errors,
+                    "doc/SPEC.md documents {sc} which is missing from crates/lang-source/src/codes.rs",
+                )
+            }
+            recur(i + 1)
+        }
+
+        let sf = scan_files(suite_paths, true)
+        let rf = scan_files(rust_test_paths, false)
+        (sf, rf, state)
+    where
+        fn scan_files(paths: []str, flag_unknown: bool) @Fs::Read &up(mut state) -> int {
+            recur 0..len(paths) as pi {
+                let path = paths[pi]
+                match Fs::read_text(path) {
+                    Ok(text) -> {
+                        let found = Spec::scan_codes(text)
+                        recur 0..len(found) as fi {
+                            let code = found[fi]
+                            match {
+                                in(code, spec_set) -> Set::insert(mut state.covered, code)
+                                flag_unknown && !in(code, ref state.unknown_seen) -> {
+                                    Set::insert(mut state.unknown_seen, code)
+                                    Array::push(
+                                        mut state.unknown_codes,
+                                        "{code} (referenced in {path})",
+                                    )
+                                }
+                                _ -> ()
+                            }
+                            recur(fi + 1)
+                        }
+                    }
+                    Err(err) -> Array::push(mut state.errors, "could not read {path}: {err}")
+                }
+                recur(pi + 1)
+            }
+            len(paths)
+        }
+    }
 
     let mut uncovered_codes: []str = []
     let covered_code_count = recur 0..len(spec_codes) as i, 0 as count {
         let code = spec_codes[i]
-        if in(code, covered) {
+        if in(code, frozen.covered) {
             recur(i + 1, count + 1)
         }
         Array::push(mut uncovered_codes, code)
@@ -69,36 +113,7 @@ pub fn analyze_traceability(
         suite_files,
         rust_test_files,
         uncovered_codes,
-        unknown_codes,
-        errors,
-    }
-where
-    fn scan_files(
-        paths: []str,
-        flag_unknown: bool,
-    ) @Fs::Read &up(mut covered, mut unknown_seen, mut unknown_codes, mut errors) -> int {
-        recur 0..len(paths) as pi {
-            let path = paths[pi]
-            match Fs::read_text(path) {
-                Ok(text) -> {
-                    let found = Spec::scan_codes(text)
-                    recur 0..len(found) as fi {
-                        let code = found[fi]
-                        match {
-                            in(code, spec_set) -> Set::insert(mut covered, code)
-                            flag_unknown && !in(code, unknown_seen) -> {
-                                Set::insert(mut unknown_seen, code)
-                                Array::push(mut unknown_codes, "{code} (referenced in {path})")
-                            }
-                            _ -> ()
-                        }
-                        recur(fi + 1)
-                    }
-                }
-                Err(err) -> Array::push(mut errors, "could not read {path}: {err}")
-            }
-            recur(pi + 1)
-        }
-        len(paths)
+        unknown_codes: frozen.unknown_codes,
+        errors: frozen.errors,
     }
 }

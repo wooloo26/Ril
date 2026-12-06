@@ -106,7 +106,6 @@ pub fn merge<K, V>(via base: [K: V], via overrides: [K: V]) &return(base, overri
 }
 
 -- Removes every entry from `map` in place without allocating an intermediate key array.
--- lint: allow(may_diverge) -- each pop_entry removes one entry from the finite map
 pub fn clear<K, V>(mut map: [K: via V]) -> () {
     recur {
         if let Some(_) = pop_entry(mut map) {

@@ -73,7 +73,7 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                         .body
                         .map_or(stmt.span.end, |b| file.ast.expr(b).span.start);
                     if let Some(behavior) = analysis.behavior.summaries.get(&def_id) {
-                        let implicit = implicit_behavior_tags(behavior);
+                        let implicit = crate::hover::implicit_behavior_tags(behavior);
                         if !implicit.is_empty()
                             && let Some(header) = text.get(function.name.span.end..header_end)
                             && let Some((rel, label)) =
@@ -142,7 +142,7 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
                 for eff in &closure.effect_ops {
                     tail_parts.push(eff.clone());
                 }
-                for tag in implicit_behavior_tags(&closure.behavior) {
+                for tag in crate::hover::implicit_behavior_tags(&closure.behavior) {
                     tail_parts.push(tag.to_owned());
                 }
                 if !closure.captures.is_empty() {
@@ -169,20 +169,6 @@ pub(crate) fn inlay_hints(state: &mut LspState, params: &Value) -> Value {
     }
 
     json!(hints)
-}
-
-fn implicit_behavior_tags(behavior: &lang_sema::behavior::BehaviorSummary) -> Vec<&'static str> {
-    let mut tags = Vec::new();
-    if behavior.may_panic {
-        tags.push("@panic");
-    }
-    if behavior.may_abort {
-        tags.push("@abort");
-    }
-    if behavior.may_diverge {
-        tags.push("@diverge");
-    }
-    tags
 }
 
 fn parse_request_range(text: &str, params: &Value) -> Option<(usize, usize)> {

@@ -19,27 +19,12 @@ pub type Value {
     Object([str: Value])
 }
 
-fn skip_ws(data: bytes, start: int) -> int {
-    let n = len(data)
-    recur start as pos {
-        if in(pos, 0..n) {
-            let b = data[pos]
-            if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
-                recur(pos + 1)
-            }
-            pos
-        } else {
-            pos
-        }
-    }
+fn is_ws(b: int) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r'
 }
 
-fn byte_at(data: bytes, pos: int) -> int {
-    if in(pos, 0..len(data)) {
-        data[pos]
-    } else {
-        -1
-    }
+fn skip_ws(mut c: Bytes::Cursor) -> () {
+    Bytes::skip_while(mut c, is_ws)
 }
 
 fn hex_val(b: int) -> int {
@@ -51,9 +36,10 @@ fn hex_val(b: int) -> int {
     }
 }
 
-fn parse_hex4(data: bytes, pos: int) -> new !<(int, int), str> {
-    let n = len(data)
-    if pos < 0 || pos + 4 > n {
+fn parse_hex4(mut c: Bytes::Cursor) -> new !<int, str> {
+    let data = c.data
+    let pos = c.pos
+    if pos < 0 || pos + 4 > len(data) {
         return Err("unterminated \\u escape in JSON string")
     }
     recur 0..4 as k, 0 as acc {
@@ -64,38 +50,40 @@ fn parse_hex4(data: bytes, pos: int) -> new !<(int, int), str> {
             recur(k + 1, acc * 16 + d)
         }
     } else {
-        Ok((acc, pos + 4))
+        c.pos = pos + 4
+        Ok(acc)
     }
 }
 
-fn parse_unicode_escape(data: bytes, start: int) -> new !<(str, int), str> {
-    let n = len(data)
-    let (cp, after_hi) = parse_hex4(data, start)?
+fn parse_unicode_escape(mut c: Bytes::Cursor) -> new !<str, str> {
+    let cp = parse_hex4(mut c)?
     if !in(cp, 0xD800..=0xDBFF) {
         let Some(s) = String::from_scalar(cp) else {
             return Err("invalid Unicode scalar in JSON string")
         }
-        return Ok((s, after_hi))
+        return Ok(s)
     }
-    if after_hi < 0 || after_hi + 2 > n || data[after_hi] != '\\' || data[after_hi + 1] != 'u' {
+    if !Bytes::eat(mut c, bytes"\\u") {
         return Err("unpaired high surrogate in JSON string")
     }
-    let (lo, after_lo) = parse_hex4(data, after_hi + 2)?
+    let lo = parse_hex4(mut c)?
     if !in(lo, 0xDC00..=0xDFFF) {
         return Err("invalid low surrogate in JSON string")
     }
     let full = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00)
-    Ok((String::from_scalar(full) ?? "", after_lo))
+    Ok(String::from_scalar(full) ?? "")
 }
 
 -- lint: allow(may_diverge) -- each iteration consumes one byte or escape sequence within finite input
-fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
-    if byte_at(data, start) != '"' {
+fn parse_string(mut c: Bytes::Cursor) -> new !<str, str> {
+    let start = c.pos
+    if !Bytes::eat_byte(mut c, '"') {
         return Err("expected '\"' at byte {start}")
     }
+    let data = c.data
     let n = len(data)
     let mut b = String::builder()
-    recur (start + 1) as pos, (start + 1) as seg_start {
+    recur c.pos as pos, c.pos as seg_start {
         if in(pos, 0..n) {
             let ch = data[pos]
             match {
@@ -103,7 +91,8 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
                     if pos > seg_start {
                         String::push(mut b, Bytes::slice_utf8(data, seg_start, pos))
                     }
-                    Ok((String::finish(ref b), pos + 1))
+                    c.pos = pos + 1
+                    Ok(String::finish(ref b))
                 }
                 ch == '\\' -> {
                     if pos > seg_start {
@@ -125,9 +114,9 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
                         'r' -> String::push(mut b, "\r")
                         't' -> String::push(mut b, "\t")
                         'u' -> {
-                            let (s, after_u) = parse_unicode_escape(data, next_pos)?
-                            String::push(mut b, s)
-                            next_pos = after_u
+                            c.pos = next_pos
+                            String::push(mut b, parse_unicode_escape(mut c)?)
+                            next_pos = c.pos
                         }
                         _ -> return Err("invalid JSON escape sequence at byte {next_pos}")
                     }
@@ -142,132 +131,117 @@ fn parse_string(data: bytes, start: int) -> new !<(str, int), str> {
     }
 }
 
-fn skip_digits(data: bytes, start: int) -> int {
-    let n = len(data)
-    recur start as pos {
-        if in(pos, 0..n) && String::is_ascii_digit(data[pos]) {
-            recur(pos + 1)
-        } else {
-            pos
-        }
-    }
-}
-
-fn parse_number(data: bytes, start: int) -> new !<(Value, int), str> {
-    var pos = start
-    let n = len(data)
+fn parse_number(mut c: Bytes::Cursor) -> new !<Value, str> {
+    let start = c.pos
     var is_float = false
-    if in(pos, 0..n) && data[pos] == '-' {
-        pos += 1
-    }
-    pos = skip_digits(data, pos)
-    if in(pos, 0..n) && data[pos] == '.' {
+    let _ = Bytes::eat_byte(mut c, '-')
+    Bytes::skip_while(mut c, String::is_ascii_digit)
+    if Bytes::eat_byte(mut c, '.') {
         is_float = true
-        pos = skip_digits(data, pos + 1)
+        Bytes::skip_while(mut c, String::is_ascii_digit)
     }
-    if in(pos, 0..n) && (data[pos] == 'e' || data[pos] == 'E') {
+    if Bytes::eat_byte(mut c, 'e') || Bytes::eat_byte(mut c, 'E') {
         is_float = true
-        pos += 1
-        if in(pos, 0..n) && (data[pos] == '+' || data[pos] == '-') {
-            pos += 1
+        if !Bytes::eat_byte(mut c, '+') {
+            let _ = Bytes::eat_byte(mut c, '-')
         }
-        pos = skip_digits(data, pos)
+        Bytes::skip_while(mut c, String::is_ascii_digit)
     }
-    let text = Bytes::slice_utf8(data, start, pos)
+    let text = Bytes::slice_from(ref c, start)
     if is_float {
         match Numeric::parse_f64(text) {
-            Some(f) -> Ok((Value::Float(f), pos))
+            Some(f) -> Ok(Value::Float(f))
             None -> Err("invalid JSON float '{text}'")
         }
     } else {
         match Numeric::parse_int(text) {
-            Some(num) -> Ok((Value::Int(num), pos))
+            Some(num) -> Ok(Value::Int(num))
             None -> Err("invalid JSON integer '{text}'")
         }
     }
 }
 
 -- lint: allow(may_abort, may_diverge) -- recursive descent consumes at least one delimiter per nested JSON value
-fn parse_value(data: bytes, start: int) -> new !<(Value, int), str> {
-    let pos = skip_ws(data, start)
-    let ch = byte_at(data, pos)
+fn parse_value(mut c: Bytes::Cursor) -> new !<Value, str> {
+    skip_ws(mut c)
+    let pos = c.pos
+    let Some(ch) = Bytes::peek(ref c) else {
+        return Err("unexpected JSON token at byte {pos}")
+    }
     if ch == 'n' {
-        if Bytes::matches_at(data, pos, bytes"null") {
-            return Ok((Value::Null, pos + 4))
+        if Bytes::eat(mut c, bytes"null") {
+            return Ok(Value::Null)
         }
         return Err("invalid literal at byte {pos}")
     }
     if ch == 't' {
-        if Bytes::matches_at(data, pos, bytes"true") {
-            return Ok((Value::Bool(true), pos + 4))
+        if Bytes::eat(mut c, bytes"true") {
+            return Ok(Value::Bool(true))
         }
         return Err("invalid literal at byte {pos}")
     }
     if ch == 'f' {
-        if Bytes::matches_at(data, pos, bytes"false") {
-            return Ok((Value::Bool(false), pos + 5))
+        if Bytes::eat(mut c, bytes"false") {
+            return Ok(Value::Bool(false))
         }
         return Err("invalid literal at byte {pos}")
     }
     if ch == '"' {
-        let (s, next_pos) = parse_string(data, pos)?
-        return Ok((Value::Str(s), next_pos))
+        return Ok(Value::Str(parse_string(mut c)?))
     }
     if ch == '[' {
-        let first_cur = skip_ws(data, pos + 1)
+        Bytes::advance(mut c)
+        skip_ws(mut c)
         let mut items: []Value = []
-        if byte_at(data, first_cur) == ']' {
-            return Ok((Value::Array(items), first_cur + 1))
+        if Bytes::eat_byte(mut c, ']') {
+            return Ok(Value::Array(items))
         }
-        recur first_cur as cur {
-            let (v, after_v) = parse_value(data, cur)?
-            Array::push(mut items, v)
-            let next = skip_ws(data, after_v)
-            let sep = byte_at(data, next)
-            match sep {
-                ',' -> recur(next + 1)
-                ']' -> return Ok((Value::Array(items), next + 1))
-                _ -> return Err("expected ',' or ']' in JSON array at byte {next}")
+        recur {
+            Array::push(mut items, parse_value(mut c)?)
+            skip_ws(mut c)
+            match {
+                Bytes::eat_byte(mut c, ',') -> recur()
+                Bytes::eat_byte(mut c, ']') -> return Ok(Value::Array(items))
+                _ -> return Err("expected ',' or ']' in JSON array at byte {c.pos}")
             }
         }
     }
     if ch == '{' {
-        let first_cur = skip_ws(data, pos + 1)
+        Bytes::advance(mut c)
+        skip_ws(mut c)
         let mut obj: [str: Value] = [:]
-        if byte_at(data, first_cur) == '}' {
-            return Ok((Value::Object(obj), first_cur + 1))
+        if Bytes::eat_byte(mut c, '}') {
+            return Ok(Value::Object(obj))
         }
-        recur first_cur as cur {
-            let key_pos = skip_ws(data, cur)
-            let (key, after_k) = parse_string(data, key_pos)?
-            let colon_pos = skip_ws(data, after_k)
-            if byte_at(data, colon_pos) != ':' {
-                return Err("expected ':' after JSON object key at byte {colon_pos}")
+        recur {
+            skip_ws(mut c)
+            let key = parse_string(mut c)?
+            skip_ws(mut c)
+            if !Bytes::eat_byte(mut c, ':') {
+                return Err("expected ':' after JSON object key at byte {c.pos}")
             }
-            let (val, after_v) = parse_value(data, colon_pos + 1)?
-            obj[key] = val
-            let next = skip_ws(data, after_v)
-            let sep = byte_at(data, next)
-            match sep {
-                ',' -> recur(next + 1)
-                '}' -> return Ok((Value::Object(obj), next + 1))
-                _ -> return Err("expected ',' or '}}' in JSON object at byte {next}")
+            obj[key] = parse_value(mut c)?
+            skip_ws(mut c)
+            match {
+                Bytes::eat_byte(mut c, ',') -> recur()
+                Bytes::eat_byte(mut c, '}') -> return Ok(Value::Object(obj))
+                _ -> return Err("expected ',' or '}}' in JSON object at byte {c.pos}")
             }
         }
     }
     if ch == '-' || String::is_ascii_digit(ch) {
-        return parse_number(data, pos)
+        return parse_number(mut c)
     }
     Err("unexpected JSON token at byte {pos}")
 }
 
 -- Parses a UTF-8 JSON document into `Json::Value`.
 pub fn parse(text: str) -> new !<Value, str> {
-    let data = String::encode_utf8(text)
-    let (val, after) = parse_value(data, 0)?
-    let end = skip_ws(data, after)
-    if end != len(data) {
-        return Err("trailing characters in JSON at byte {end}")
+    let mut c = Bytes::cursor_str(text)
+    let val = parse_value(mut c)?
+    skip_ws(mut c)
+    if !Bytes::is_eof(ref c) {
+        return Err("trailing characters in JSON at byte {c.pos}")
     }
     Ok(val)
 }

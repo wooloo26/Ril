@@ -123,7 +123,10 @@ pub(crate) fn hover(state: &mut LspState, params: &Value) -> Option<Value> {
             markdown.push_str("\n\n");
             markdown.push_str(&details.join(" · "));
         }
-        append_panic_section(&mut markdown, &typed, &closure.witnesses.may_panic);
+        if let Some(line) = format_panic_line(&typed, &closure.witnesses.may_panic) {
+            markdown.push_str("\n\n");
+            markdown.push_str(&line);
+        }
     }
     let range = span_to_file_range(file.source(), *span);
     Some(json!({
@@ -159,25 +162,16 @@ pub(crate) fn render_definition_hover(
             sig = attach_inline_behavior_tags(&sig, &behavior);
             if is_total(callable, &summary, &behavior) {
                 sig = format!("total {sig}");
-            } else {
-                if is_pure(callable, &summary) {
-                    sig = format!("pure {sig}");
-                }
-                let mut badges = Vec::new();
-                if summary.nonreturning {
-                    badges.push("`never`");
-                }
-                if behavior.may_panic {
-                    badges.push("`@panic`");
-                }
-                if !badges.is_empty() {
-                    extra_sections.push(badges.join(" · "));
-                }
+            } else if is_pure(callable, &summary) {
+                sig = format!("pure {sig}");
             }
 
             let (mut_params, shared_params) =
                 lang_driver::inspect::expanded_mut_params(typed, analysis, id);
             let mut meta_parts = Vec::new();
+            if summary.nonreturning && !matches!(callable.result, Ty::Never) {
+                meta_parts.push("**Returns** `never`".to_owned());
+            }
             if !mut_params.is_empty() {
                 meta_parts.push(format!("**Mutates** `{}`", mut_params.join("`, `")));
             }
@@ -208,13 +202,10 @@ pub(crate) fn render_definition_hover(
                 extra_sections.push(meta_parts.join(" · "));
             }
 
-            if let Some(witnesses) = analysis.behavior.witnesses.get(&id) {
-                let mut fail_md = String::new();
-                append_panic_section(&mut fail_md, typed, &witnesses.may_panic);
-                let trimmed = fail_md.trim();
-                if !trimmed.is_empty() {
-                    extra_sections.push(trimmed.to_owned());
-                }
+            if let Some(witnesses) = analysis.behavior.witnesses.get(&id)
+                && let Some(line) = format_panic_line(typed, &witnesses.may_panic)
+            {
+                extra_sections.push(line);
             }
         }
         sig
@@ -353,19 +344,30 @@ pub(crate) fn render_definition_hover(
     Some(out)
 }
 
-/// Appends lightweight `@abort` / `@diverge` tags inline on the `@Eff` effect row
-/// (right after explicit `@...` effects and before `&...` state clauses or `->`).
-fn attach_inline_behavior_tags(
-    sig: &str,
+/// Canonical implicit behavioral tags shown inline on the `@Eff` effect row in hover and inlay hints.
+pub(crate) fn implicit_behavior_tags(
     behavior: &lang_sema::behavior::BehaviorSummary,
-) -> String {
+) -> Vec<&'static str> {
     let mut tags = Vec::new();
+    if behavior.may_panic {
+        tags.push("@panic");
+    }
     if behavior.may_abort {
         tags.push("@abort");
     }
     if behavior.may_diverge {
         tags.push("@diverge");
     }
+    tags
+}
+
+/// Appends lightweight `@panic` / `@abort` / `@diverge` tags inline on the `@Eff` effect row
+/// (right after explicit `@...` effects and before `&...` state clauses or `->`).
+fn attach_inline_behavior_tags(
+    sig: &str,
+    behavior: &lang_sema::behavior::BehaviorSummary,
+) -> String {
+    let tags = implicit_behavior_tags(behavior);
     if tags.is_empty() {
         return sig.to_owned();
     }
@@ -375,7 +377,7 @@ fn attach_inline_behavior_tags(
     let (Some(head), Some(tail)) = (sig.get(..insert_at), sig.get(insert_at..)) else {
         return sig.to_owned();
     };
-    let mut out = String::with_capacity(sig.len() + 18);
+    let mut out = String::with_capacity(sig.len() + 24);
     out.push_str(head);
     for tag in tags {
         out.push(' ');
@@ -436,16 +438,12 @@ pub(crate) fn effect_row_insert_offset(header: &str) -> Option<usize> {
     None
 }
 
-fn append_panic_section(out: &mut String, typed: &TypedProgram, may_panic: &[WitnessStep]) {
-    if !may_panic.is_empty() {
-        out.push_str("\n\n⚠ **Implicit `@panic`**\n");
-        out.push_str(&format_witness_chain(typed, may_panic));
+fn format_panic_line(typed: &TypedProgram, may_panic: &[WitnessStep]) -> Option<String> {
+    if may_panic.is_empty() {
+        return None;
     }
-}
-
-fn format_witness_chain(typed: &TypedProgram, steps: &[WitnessStep]) -> String {
     let mut parts = Vec::new();
-    for step in steps.iter().take(4) {
+    for step in may_panic.iter().take(4) {
         let mut label = String::new();
         if let Some(call) = &step.call {
             label.push('`');
@@ -487,7 +485,11 @@ fn format_witness_chain(typed: &TypedProgram, steps: &[WitnessStep]) -> String {
             parts.push(label);
         }
     }
-    format!("- {}", parts.join(" → "))
+    if parts.is_empty() {
+        return None;
+    }
+    let suffix = if may_panic.len() > 4 { " → …" } else { "" };
+    Some(format!("⚠ **Panic** {}{suffix}", parts.join(" → ")))
 }
 
 /// Pipeline-aware `textDocument/signatureHelp`.

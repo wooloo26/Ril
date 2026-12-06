@@ -66,13 +66,6 @@ fn is_ws(b: int) -> bool {
     b == 32 || b == 9 || b == 10 || b == 13
 }
 
-fn slice_str(data: bytes, lo: int, hi: int) -> str {
-    match data?[lo..hi] {
-        Some(chunk) -> String::decode_utf8(chunk) ?? ""
-        None -> ""
-    }
-}
-
 -- Checks if `[...]` starting at `pos` is a compact lexical character class
 -- (contains `-`, `\`, or `^` before the closing `]` with no whitespace).
 fn scan_char_class(data: bytes, pos: int) -> int {
@@ -176,7 +169,7 @@ fn tokenize_body(
                     b == 91 -> {
                         let cc_end = scan_char_class(data, i)
                         if cc_end > i {
-                            let text = slice_str(data, i, cc_end)
+                            let text = Bytes::slice_utf8(data, i, cc_end)
                             Array::push(
                                 mut toks,
                                 Tok.{ kind: TokKind::CharClass(text), line, col },
@@ -205,11 +198,11 @@ fn tokenize_body(
                     is_ident_start(b) -> {
                         let raw_cur = scan_ident_end(data, i + 1)
                         if raw_cur > i {
-                            let name = slice_str(data, i, raw_cur)
+                            let name = Bytes::slice_utf8(data, i, raw_cur)
                             Array::push(mut toks, Tok.{ kind: TokKind::Name(name), line, col })
                             recur(raw_cur..end_n, line, col + (raw_cur - i))
                         }
-                        let name = slice_str(data, i, i + 1)
+                        let name = Bytes::slice_utf8(data, i, i + 1)
                         Array::push(mut toks, Tok.{ kind: TokKind::Name(name), line, col })
                         recur((i + 1)..end_n, line, col + 1)
                     }
@@ -373,29 +366,18 @@ fn validate_tokens(
 
 -- Matches a production header `Name ::= ...` at the start of a line.
 fn match_production_header(line: str) -> new ?(str, str, int) {
-    let data = String::encode_utf8(line)
-    let n = len(data)
-    if n == 0 || !is_ident_start(data[0]) {
+    let mut c = Bytes::cursor_str(line)
+    let Some(first) = Bytes::peek(ref c) else {
         return None
     }
-    let name_end = recur 1..n as cur..end_n {
-        if cur < end_n && is_ident_cont(data[cur]) {
-            recur((cur + 1)..end_n)
-        } else {
-            cur
-        }
+    if !is_ident_start(first) {
+        return None
     }
-    let name = slice_str(data, 0, name_end)
-    let cur = recur name_end as cur {
-        if in(cur, 0..n) && (data[cur] == 32 || data[cur] == 9) {
-            recur(cur + 1)
-        } else {
-            cur
-        }
-    }
-    if cur >= 0 && cur + 3 <= n && data[cur] == 58 && data[cur + 1] == 58 && data[cur + 2] == 61 {
-        let rest = slice_str(data, cur + 3, n)
-        return Some((name, rest, cur + 4))
+    let name = Bytes::take_while_utf8(mut c, is_ident_cont)
+    Bytes::skip_while(mut c, \b -> b == ' ' || b == '\t')
+    if Bytes::eat(mut c, bytes"::=") {
+        let rest = Bytes::slice_utf8(c.data, c.pos, len(c.data))
+        return Some((name, rest, c.pos + 1))
     }
     None
 }

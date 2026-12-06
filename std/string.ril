@@ -2,6 +2,7 @@
 
 use std/array
 use std/core::(
+    AtLeast,
     Between,
     InBounds,
     Nat,
@@ -271,34 +272,31 @@ pub fn split_last_once(text: str, separator: str) -> new ?(str, str) {
 }
 
 -- Splits `text` into non-empty runs separated by Unicode `White_Space` scalars.
--- lint: allow(may_diverge) -- inner scans advance cursor strictly past whitespace/word up to n
 pub fn split_whitespace(text: str) -> new []str {
     let sc = scalars(text)
     let n = len(sc)
     let mut out: []str = []
     recur 0 as i {
         if in(i, 0..n) {
-            let start = recur i as j {
-                if in(j, 0..n) && is_whitespace_scalar(sc[j]) {
-                    recur(j + 1)
-                } else {
-                    j
-                }
+            if is_whitespace_scalar(sc[i]) {
+                recur(i + 1)
             }
-            let end = recur start as j {
-                if in(j, 0..n) && !is_whitespace_scalar(sc[j]) {
-                    recur(j + 1)
-                } else {
-                    j
-                }
-            }
-            if end > start {
-                Array::push(mut out, slice_scalar_range(sc, start, end))
-            }
+            let end = scan_non_ws(i + 1)
+            Array::push(mut out, slice_scalar_range(sc, i, end))
             recur(end)
         }
     }
     out
+where
+    fn scan_non_ws(start |> Nat) -> |> AtLeast<start> {
+        recur start..n as j..hi {
+            if j < hi && !is_whitespace_scalar(sc[j]) {
+                recur((j + 1)..hi)
+            } else {
+                j
+            }
+        }
+    }
 }
 
 -- Reports whether `text` begins with `prefix`.

@@ -1700,7 +1700,14 @@ fn check_bundle_up_captures(
                 .filter(|&(_, count)| count >= 2)
                 .map(|(id, _)| id)
                 .collect();
+            let helpers_sharing_many = per_helper
+                .iter()
+                .filter(|(_, ups)| {
+                    shared_ups.iter().filter(|id| ups.contains(id)).count() >= max_up
+                })
+                .count();
             if shared_ups.len() >= max_up
+                && helpers_sharing_many >= 2
                 && let Some((first_fun, _)) = per_helper
                     .iter()
                     .find(|(_, ups)| shared_ups.iter().all(|id| ups.contains(id)))
@@ -1766,7 +1773,7 @@ fn check_parameter_trampoline(
     // same-file private functions G, tracking which parameters of F are forwarded verbatim.
     let mut reported: BTreeSet<Span> = BTreeSet::new();
 
-    for (&fn_id, &(fun, vis, fn_span)) in &fn_by_id {
+    for (&fn_id, &(fun, vis, _fn_span)) in &fn_by_id {
         let Some(body) = fun.body else {
             continue;
         };
@@ -1798,13 +1805,20 @@ fn check_parameter_trampoline(
         }
 
         // Collect all calls inside F's body (excluding nested where-helper bodies).
+        let body_span = ast.expr(body).span;
+        let helper_spans: Vec<Span> = fun.helpers.iter().map(|&sid| ast.stmt(sid).span).collect();
         let fn_calls: Vec<&DirectCall> = calls
             .iter()
             .filter(|c| {
                 c.callee_def != fn_id
-                    && c.expr_span.file == fn_span.file
-                    && c.expr_span.start >= fn_span.start
-                    && c.expr_span.end <= fn_span.end
+                    && c.expr_span.file == body_span.file
+                    && c.expr_span.start >= body_span.start
+                    && c.expr_span.end <= body_span.end
+                    && !helper_spans.iter().any(|hs| {
+                        c.expr_span.file == hs.file
+                            && c.expr_span.start >= hs.start
+                            && c.expr_span.end <= hs.end
+                    })
                     && fn_by_id.contains_key(&c.callee_def)
             })
             .collect();
@@ -1813,7 +1827,6 @@ fn check_parameter_trampoline(
         }
 
         // Spans of arguments inside forwarding calls so we can check if a param is ONLY forwarded.
-        let body_span = ast.expr(body).span;
         let mut ref_counts: BTreeMap<DefinitionId, usize> = BTreeMap::new();
         for (_, ref_def) in hir.references_within(body_span) {
             if param_map.contains_key(&ref_def) {
@@ -1838,8 +1851,8 @@ fn check_parameter_trampoline(
             }
         }
 
-        // Pattern A (Chain `A -> B -> C`): private middleman `B` forwards >= 3 params (or >= 2
-        // live SharedObjects) verbatim to `C` without reading/using them directly in `B`.
+        // Pattern A (Chain `A -> B -> C`): private middleman `B` forwards >= 2 live
+        // SharedObjects verbatim to `C` without reading/using them directly in `B`.
         if vis == Visibility::Private {
             for (&callee_id, fwd_defs) in &callee_forwarded {
                 let passthrough: Vec<&ForwardedParam> = fwd_defs
@@ -1848,7 +1861,7 @@ fn check_parameter_trampoline(
                     .filter_map(|id| param_map.get(id))
                     .collect();
                 let live_shared = passthrough.iter().filter(|p| p.is_live_shared).count();
-                if (passthrough.len() >= 3 || live_shared >= 2) && reported.insert(fun.name.span) {
+                if live_shared >= 2 && reported.insert(fun.name.span) {
                     let callee_name = &hir.definition(callee_id).name.value;
                     let help = if matches!(
                         callers.get(&fn_id),
@@ -1873,8 +1886,8 @@ fn check_parameter_trampoline(
             }
         }
 
-        // Pattern B (Fan-out hub `A -> {B1, B2, ...}`): `A` passes the same >= 3 params (or >= 2
-        // live SharedObjects) verbatim to >= 2 distinct private callees.
+        // Pattern B (Fan-out hub `A -> {B1, B2, ...}`): `A` passes the same >= 2 live
+        // SharedObjects verbatim to >= 2 distinct private callees.
         if !reported.contains(&fun.name.span) && callee_forwarded.len() >= 2 {
             let mut param_callee_counts: BTreeMap<DefinitionId, usize> = BTreeMap::new();
             for (&callee_id, fwd_defs) in &callee_forwarded {
@@ -1893,7 +1906,7 @@ fn check_parameter_trampoline(
                 .filter_map(|(id, _)| param_map.get(&id))
                 .collect();
             let live_shared = fanned.iter().filter(|p| p.is_live_shared).count();
-            if (fanned.len() >= 3 || live_shared >= 2) && reported.insert(fun.name.span) {
+            if live_shared >= 2 && reported.insert(fun.name.span) {
                 let names: Vec<String> = fanned
                     .iter()
                     .map(|p| hir.definition(p.param_def).name.value.clone())

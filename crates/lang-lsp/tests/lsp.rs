@@ -885,9 +885,12 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "        Array::push(mut out, x)\n",
         "    }\n",
         "    log_push(clamp(3, 0, 5))\n",
+        "    let fail_cb = \\-> panic(\"boom\")\n",
+        "    let _ = fail_cb\n",
         "    let _ = strict_rec(2)\n",
         "    let _ = flush_batch(mut out, 0)\n",
         "}\n",
+        "fn die() -> never { panic(\"stop\") }\n",
     );
 
     let mut input = Vec::new();
@@ -925,11 +928,25 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "method": "textDocument/inlayHint",
         "params": {
             "textDocument": { "uri": uri },
-            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 25, "character": 0 } }
+            "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 30, "character": 0 } }
         }
     })));
+    // id 5: hover on panicking closure `\-> panic("boom")`
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": uri }, "position": { "line": 22, "character": 18 } }
+    })));
+    // id 6: hover on explicit `-> never` function `die`
+    input.extend(frame_lsp(&json!({
+        "jsonrpc": "2.0",
+        "id": 6,
+        "method": "textDocument/hover",
+        "params": { "textDocument": { "uri": uri }, "position": { "line": 27, "character": 4 } }
+    })));
     input.extend(frame_lsp(
-        &json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown", "params": null }),
+        &json!({ "jsonrpc": "2.0", "id": 7, "method": "shutdown", "params": null }),
     ));
     input.extend(frame_lsp(&json!({ "jsonrpc": "2.0", "method": "exit" })));
 
@@ -978,8 +995,8 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "unexpected clamp hover: {clamp_hover}"
     );
 
-    // Hover on `strict_rec` prefixes `pure fn`, hangs lightweight `@abort @diverge` directly on
-    // the signature's effect row, and keeps only `@panic` in prose.
+    // Hover on `strict_rec` prefixes `pure fn`, hangs lightweight `@panic @abort @diverge` directly
+    // on the signature's effect row, and renders a single compact `⚠ **Panic**` provenance line.
     let rec_hover = frames
         .get(3)
         .and_then(|v| v.pointer("/result/contents/value"))
@@ -996,9 +1013,10 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         .unwrap_or("");
     assert!(
         sig_block.starts_with("pure fn strict_rec(")
-            && sig_block.contains("@abort @diverge ->")
-            && prose.contains("`@panic`")
-            && prose.contains("Implicit `@panic`")
+            && sig_block.contains("@panic @abort @diverge ->")
+            && prose.contains("⚠ **Panic**")
+            && !prose.contains("`@panic`")
+            && !prose.contains("Implicit")
             && !prose.contains("`pure`")
             && !prose.contains("`total`")
             && !prose.contains("@abort")
@@ -1028,6 +1046,34 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
             .iter()
             .any(|l| l.contains("@std/io.ril::Ops") && l.contains("&up(mut out)")),
         "expected closure effect/capture tail hint, got: {labels:?}"
+    );
+
+    // Hover on panicking closure shows `@panic` inline on its signature and a compact panic line
+    let cb_hover = frames
+        .get(5)
+        .and_then(|v| v.pointer("/result/contents/value"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(
+        cb_hover.contains("@panic ->") && cb_hover.contains("⚠ **Panic**"),
+        "unexpected panicking closure hover: {cb_hover}"
+    );
+
+    // Hover on explicit `-> never` fn shows `@panic` inline without duplicating a `never` badge
+    let die_hover = frames
+        .get(6)
+        .and_then(|v| v.pointer("/result/contents/value"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let die_prose = die_hover
+        .split_once("\n```")
+        .map(|(_, rest)| rest)
+        .unwrap_or("");
+    assert!(
+        die_hover.contains("pure fn die() @panic -> never")
+            && !die_prose.contains("`never`")
+            && die_prose.contains("⚠ **Panic**"),
+        "unexpected die hover: {die_hover}"
     );
     Ok(())
 }

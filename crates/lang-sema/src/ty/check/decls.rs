@@ -204,6 +204,8 @@ impl Checker<'_> {
                     self.live.insert(id);
                     if p.mode == Mode::Shared {
                         self.shared_live.insert(id);
+                    } else if p.mode == Mode::Mut {
+                        self.exclusive_mut_locals.insert(id);
                     }
                 }
             }
@@ -336,6 +338,7 @@ impl Checker<'_> {
         if let Some(body) = fun.body {
             let prev_captured = std::mem::take(&mut self.captured_locals);
             self.collect_captured_locals(local.file, body);
+            self.collect_captured_block(local.file, &[], &fun.helpers);
             local.return_scope = Some(self.ast(local.file).expr(body).span);
             let result_has_refinement = matches!(
                 self.normalize(&call.result),
@@ -615,18 +618,20 @@ impl Checker<'_> {
                             self.captured_locals.insert(id);
                         }
                     }
+                    self.collect_captured_block(file, &[], &nested.helpers);
                 }
                 _ => {}
             }
         }
         for &helper_id in helpers {
-            if let syntax::StmtKind::Function(nested) = &ast.stmt(helper_id).value.kind
-                && let Some(b) = nested.body
-            {
-                let span = ast.expr(b).span;
-                for (_, id) in self.hir.references_within(span) {
-                    self.captured_locals.insert(id);
+            if let syntax::StmtKind::Function(nested) = &ast.stmt(helper_id).value.kind {
+                if let Some(b) = nested.body {
+                    let span = ast.expr(b).span;
+                    for (_, id) in self.hir.references_within(span) {
+                        self.captured_locals.insert(id);
+                    }
                 }
+                self.collect_captured_block(file, &[], &nested.helpers);
             }
         }
     }
@@ -739,6 +744,7 @@ impl Checker<'_> {
                     let mut fb_env = local.clone();
                     if let Some(val_expr) = value {
                         self.negate_pattern_proofs(&mut fb_env, *pattern, *val_expr);
+                        self.apply_pop_branch_proof(&mut fb_env, *pattern, *val_expr, false);
                     }
                     let otherwise = self.expr(&mut fb_env, *fallback, None);
                     local.merge_effects_from(&fb_env);
@@ -748,6 +754,9 @@ impl Checker<'_> {
                             self.ast(local.file).expr(*fallback).span,
                             "let else must transfer control",
                         );
+                    }
+                    if let Some(val_expr) = value {
+                        self.apply_pop_branch_proof(local, *pattern, *val_expr, true);
                     }
                 }
                 let inferred = expect.unwrap_or(inferred);
@@ -836,6 +845,8 @@ impl Checker<'_> {
                         self.live.insert(id);
                         if storage.mode == Mode::Shared {
                             self.shared_live.insert(id);
+                        } else if storage.mode == Mode::Mut && !storage.variable {
+                            self.exclusive_mut_locals.insert(id);
                         }
                         let is_confined = self.hir.definition(id).kind == DefinitionKind::Local
                             && !self.captured_locals.contains(&id)

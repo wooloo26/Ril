@@ -394,6 +394,8 @@ pub(super) struct RecurFrame {
     pub(super) loop_span: Span,
     pub(super) varying_outer: HashSet<DefinitionId>,
     pub(super) all_state_defs: Vec<DefinitionId>,
+    pub(super) tracked_containers: Vec<(DefinitionId, super::dbm::Atom)>,
+    pub(super) entry_defer_depth: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
@@ -671,6 +673,7 @@ pub(super) struct Checker<'a> {
     schemes: HashSet<DefinitionId>,
     pub(super) live: HashSet<DefinitionId>,
     pub(super) confined_locals: HashSet<DefinitionId>,
+    pub(super) exclusive_mut_locals: HashSet<DefinitionId>,
     pub(super) shared_live: HashSet<DefinitionId>,
     pub(super) captured_locals: HashSet<DefinitionId>,
     pub(super) implicit_exits: Vec<ImplicitExits>,
@@ -756,6 +759,7 @@ impl<'a> Checker<'a> {
             schemes: HashSet::new(),
             live: HashSet::new(),
             confined_locals: HashSet::new(),
+            exclusive_mut_locals: HashSet::new(),
             shared_live: HashSet::new(),
             captured_locals: HashSet::new(),
             implicit_exits: Vec::new(),

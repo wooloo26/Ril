@@ -140,6 +140,10 @@ _cargo-test *args:
 test-suites:
     just _cargo-test -p lang-test --test suites --locked
 
+# Run fast unit & integration tests across compiler/runtime/tooling crates (no GC stress, excludes heavy lang-test suites)
+test-unit:
+    just _cargo-test --workspace --exclude lang-test --locked
+
 # Run full workspace Rust test suite under RIL_GC_STRESS=1
 test-workspace:
     RIL_GC_STRESS=1 just _cargo-test --workspace --locked
@@ -194,6 +198,9 @@ vscode-typecheck:
     fi
 
 # --- Composite local CI targets ---
+
+# Fast inner-loop local CI (~20-35s warm): Rust/Ril fmt, clippy, ril lint, crate unit/integration tests, and native Ril tests
+ci-fast: fmt-rust-check clippy build-compiler fmt-lang-check lint-lang test-unit test-lang
 
 # Local equivalent of the GitHub Actions compiler job
 ci-compiler: fmt-rust-check clippy fuzz-check build-compiler fmt-lang-check lint-lang test-workspace test-opt-speed test-lang verify-lang doc-check spec-audit test-concurrency

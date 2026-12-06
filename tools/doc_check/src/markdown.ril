@@ -20,13 +20,6 @@ pub type Document = .{
     diagnostics: []Ebnf::Diag,
 }
 
-fn slice_str(data: bytes, lo: int, hi: int) -> str {
-    match data?[lo..hi] {
-        Some(chunk) -> String::decode_utf8(chunk) ?? ""
-        None -> ""
-    }
-}
-
 fn find_byte(data: bytes, start: int, target: int) -> int {
     let n = len(data)
     recur start..n as cur..hi {
@@ -69,12 +62,12 @@ fn strip_heading_inline(text: str) -> str {
             if j >= i + 1 && j + 1 < n && data[j] == ']' && data[j + 1] == '(' {
                 let k = find_byte(data, j + 2, ')')
                 if in(k, j + 2..n) && data[k] == ')' {
-                    String::push(mut b, strip_heading_inline(slice_str(data, i + 1, j)))
+                    String::push(mut b, strip_heading_inline(Bytes::slice_utf8(data, i + 1, j)))
                     recur((k + 1)..end_n)
                 }
             }
         }
-        String::push(mut b, slice_str(data, i, i + 1))
+        String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
         recur((i + 1)..end_n)
     }
 }
@@ -90,7 +83,7 @@ fn heading_anchor(raw_heading: str, mut used: Set<str>) -> str {
         match {
             c == ' ' -> String::push(mut b, "-")
             in(c, 'a'..='z') || in(c, '0'..='9') || c == '-' || c == '_' ||
-                c >= 128 -> String::push(mut b, slice_str(data, i, i + 1))
+                c >= 128 -> String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
             _ -> ()
         }
         recur(i + 1)
@@ -120,7 +113,7 @@ fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
             let start = i + 4
             let end = find_byte(data, start, 34)
             if in(end, start..n) {
-                Set::insert(mut anchors, slice_str(data, start, end))
+                Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
                 recur((end + 1)..end_n)
             }
         }
@@ -130,7 +123,7 @@ fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
             let start = i + 6
             let end = find_byte(data, start, 34)
             if in(end, start..n) {
-                Set::insert(mut anchors, slice_str(data, start, end))
+                Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
                 recur((end + 1)..end_n)
             }
         }
@@ -178,7 +171,7 @@ fn scan_link_target(data: bytes, start_pos: int) -> new (int, str) {
             _ -> recur(end + 1, depth)
         }
     }
-    let raw_target = slice_str(data, start, end)
+    let raw_target = Bytes::slice_utf8(data, start, end)
     let target = if String::starts_with(raw_target, "<") && String::ends_with(raw_target, ">") {
         let t1 = String::strip_prefix(raw_target, "<") ?? raw_target
         String::strip_suffix(t1, ">") ?? t1
@@ -226,14 +219,14 @@ fn percent_decode(s: str) -> str {
     recur 0..n as i..end_n {
         if i < end_n {
             if data[i] == '%' && i + 2 < end_n {
-                let hex = slice_str(data, i + 1, i + 3)
+                let hex = Bytes::slice_utf8(data, i + 1, i + 3)
                 if let Some(code) = Numeric::parse_int_radix(hex, 16) &&
                     let Some(ch) = String::from_scalar(code) {
                     String::push(mut b, ch)
                     recur((i + 3)..end_n)
                 }
             }
-            String::push(mut b, slice_str(data, i, i + 1))
+            String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
             recur((i + 1)..end_n)
         }
     }
@@ -258,7 +251,6 @@ fn has_url_scheme(target: str) -> bool {
     }
 }
 
--- lint: allow(may_diverge) -- each iteration pops one entry from the finite section stack
 fn pop_sections_to(level: int, mut sec_levels: []int, mut sec_titles: []str) -> () {
     recur {
         let slen = len(ref sec_levels)
@@ -312,7 +304,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
         }
 
         if is_fence_line {
-            let info = String::trim(slice_str(tdata, run, tlen))
+            let info = String::trim(Bytes::slice_utf8(tdata, run, tlen))
             match {
                 !in_fence -> {
                     let next_lang = match String::split_once(info, " ") {
@@ -374,7 +366,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
             }
             if in(level, 1..=6) &&
                 (level == tlen || (level < tlen && (tdata[level] == ' ' || tdata[level] == '\t'))) {
-                let heading = String::trim(slice_str(tdata, level, tlen))
+                let heading = String::trim(Bytes::slice_utf8(tdata, level, tlen))
                 let _ = heading_anchor(heading, mut anchors)
                 if level > prev_level + 1 {
                     Array::push(

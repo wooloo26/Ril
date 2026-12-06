@@ -487,6 +487,13 @@ pub(super) enum Atom {
     /// Loop-scoped immutable snapshot of a `recur` range endpoint (survives `forget_temps`,
     /// projected out when the owning `recur` loop exits).
     LoopBound(u32),
+    /// Iteration-start length snapshot of a tracked exclusive-`mut` container in a `recur` loop.
+    /// NOT loop-invariant (excluded from `has_upper_bound_atom`), survives `forget_temps`,
+    /// projected out when the owning `recur` loop exits.
+    IterLen(u32),
+    /// Pre-`pop`/`pop_entry` length snapshot bridged into the immediate `Some`/`None` branch,
+    /// survives `forget_temps`, projected out immediately on branch consumption.
+    PopPreLen(u32),
 }
 
 /// Isolated IEEE-754 `f64` classification and constant-interval abstract domain per atom.
@@ -908,6 +915,16 @@ impl Dbm {
         (id, Atom::LoopBound(id))
     }
 
+    pub(super) fn fresh_iter_len(&mut self) -> (u32, Atom) {
+        let id = self.fresh_temp_id();
+        (id, Atom::IterLen(id))
+    }
+
+    pub(super) fn fresh_pop_pre_len(&mut self) -> (u32, Atom) {
+        let id = self.fresh_temp_id();
+        (id, Atom::PopPreLen(id))
+    }
+
     pub(super) fn ensure_atom(&mut self, atom: Atom) -> Option<usize> {
         if let Some(&idx) = self.index.get(&atom) {
             return Some(idx);
@@ -918,7 +935,11 @@ impl Dbm {
         }
         let is_len = matches!(
             atom,
-            Atom::Len(_) | Atom::EntryLen(_) | Atom::Proof(ProofAtom::Len(_))
+            Atom::Len(_)
+                | Atom::EntryLen(_)
+                | Atom::Proof(ProofAtom::Len(_))
+                | Atom::IterLen(_)
+                | Atom::PopPreLen(_)
         );
         let inner_len_parent = match &atom {
             Atom::Len(p) if p.path.last().is_some_and(|s| s == "#inner") => {

@@ -1021,22 +1021,22 @@ pub const REDUNDANT_WHERE_PARAM: LintDescriptor = LintDescriptor {
 pub const BUNDLE_UP_CAPTURES: LintDescriptor = LintDescriptor {
     id: "bundle_up_captures",
     category: LintCategory::Complexity,
-    default_level: LintLevel::Allow,
+    default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "`where` helper(s) capture many writable locals; bundle them into a `SharedObject` state record",
     fix_safety: None,
     tags: NO_TAGS,
-    is_pedantic: true,
+    is_pedantic: false,
 };
 pub const PARAMETER_TRAMPOLINE: LintDescriptor = LintDescriptor {
     id: "parameter_trampoline",
     category: LintCategory::Complexity,
-    default_level: LintLevel::Allow,
+    default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Private helpers repeatedly forward the same parameters without using them directly",
+    summary: "Private helpers repeatedly forward the same live `SharedObject` state parameters without using them directly",
     fix_safety: None,
     tags: NO_TAGS,
-    is_pedantic: true,
+    is_pedantic: false,
 };
 pub const SHARED_PARAM_CLUSTER: LintDescriptor = LintDescriptor {
     id: "shared_param_cluster",

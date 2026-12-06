@@ -575,3 +575,154 @@ fn main() -> () {
         "zero-jump recur must not emit loop_alloc may_abort: {zero_jump_alloc}"
     );
 }
+
+#[test]
+fn recur_container_draining_and_cursor_postcondition_soundness() {
+    let src = r#"
+fn drain_array(mut xs: []int) -> int {
+    var acc = 0
+    recur {
+        if let Some(v) = Array::pop(mut xs) {
+            acc += v
+            recur()
+        }
+    }
+    acc
+}
+
+fn drain_let_else(mut xs: []int) -> int {
+    var acc = 0
+    recur {
+        let Some(v) = Array::pop(mut xs) else {
+            return acc
+        }
+        acc += v
+        recur()
+    }
+}
+
+fn drain_map(mut m: [str: int]) -> int {
+    var acc = 0
+    recur {
+        match Map::pop_entry(mut m) {
+            Some((_, v)) -> {
+                acc += v
+                recur()
+            }
+            None -> return acc
+        }
+    }
+}
+
+fn defer_refill_unsound_probe(mut xs: []int) -> () {
+    recur {
+        if let Some(v) = Array::pop(mut xs) {
+            defer {
+                Array::push(mut xs, v)
+            }
+            recur()
+        }
+    }
+}
+
+fn where_capture_refill_probe(init: int) -> () {
+    let mut work: []int = [init]
+    recur {
+        if let Some(v) = Array::pop(mut work) {
+            refill(v)
+            recur()
+        }
+    }
+where
+    fn refill(v: int) &up(mut work) -> () {
+        Array::push(mut work, v)
+    }
+}
+
+type SharedBox = .{ ^mut items: []int }
+
+fn shared_drain_probe(^mut xs: []int) &^mut &return(^mut xs) -> new SharedBox {
+    recur {
+        if let Some(_) = Array::pop(mut xs) {
+            recur()
+        }
+    }
+    SharedBox.{ items: ^mut xs }
+}
+
+fn refutable_pop_probe(mut xs: []int) -> int {
+    if let Some(0) = Array::pop(mut xs) {
+        0
+    } else {
+        len(ref xs)
+    }
+}
+
+fn step_ge(start: int) -> |> AtLeast<start> {
+    start
+}
+
+fn cursor_advance_via_call_arg(n |> Nat) -> int {
+    recur 0 as pos {
+        if pos < n {
+            recur(step_ge(pos + 1))
+        } else {
+            pos
+        }
+    }
+}
+
+fn main() -> () {
+    let mut a = [1, 2, 3]
+    let _ = drain_array(mut a)
+    let mut b = [4, 5]
+    let _ = drain_let_else(mut b)
+    let mut m: [str: int] = ["a": 1]
+    let _ = drain_map(mut m)
+    let mut c = [1]
+    defer_refill_unsound_probe(mut c)
+    where_capture_refill_probe(1)
+    let mut s_orig = [1]
+    let ^mut s = s_orig
+    let mut box_s = shared_drain_probe(^mut s)
+    Array::push(mut s, 8)
+    Array::push(mut box_s.items, 9)
+    let mut d = [1, 2]
+    let _ = refutable_pop_probe(mut d)
+    let _ = cursor_advance_via_call_arg(3)
+}
+"#;
+    let out = inspect_src(src, Unit::Bin, &InspectQuery::default());
+    assert_eq!(out["ok"], true, "unexpected diagnostics: {out}");
+    let syms = out["symbols"].as_array().expect("symbols");
+    let find = |name: &str| {
+        syms.iter()
+            .find(|s| s["sym"] == name)
+            .expect("missing inspected symbol")
+    };
+
+    for terminating in [
+        "drain_array",
+        "drain_let_else",
+        "drain_map",
+        "cursor_advance_via_call_arg",
+    ] {
+        let sym = find(terminating);
+        assert!(
+            sym.get("may_diverge").is_none(),
+            "{terminating} must be proved terminating: {sym}"
+        );
+    }
+
+    for diverging in [
+        "defer_refill_unsound_probe",
+        "where_capture_refill_probe",
+        "shared_drain_probe",
+    ] {
+        let sym = find(diverging);
+        assert_eq!(
+            sym["may_diverge"][0]["cause"], "loop",
+            "{diverging} MUST retain may_diverge for soundness: {sym}"
+        );
+    }
+}

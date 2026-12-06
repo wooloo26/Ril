@@ -46,6 +46,23 @@ fn bytes_search_and_hex() -> () {
     eq(hex, "486921")
     eq(Bytes::from_hex(hex), Some(bytes"Hi!"))
     eq(Bytes::from_hex("zz"), None)
+
+    let mut cur = Bytes::cursor_str("  key = 123\nrest")
+    Bytes::skip_while(mut cur, \b -> b == ' ')
+    eq(Bytes::take_while_utf8(mut cur, \b -> String::is_ascii_alnum(b)), "key")
+    Bytes::skip_while(mut cur, \b -> b == ' ')
+    eq(Bytes::eat_byte(mut cur, '='), true)
+    eq(Bytes::eat_byte(mut cur, '='), false)
+    Bytes::skip_while(mut cur, \b -> b == ' ')
+    eq(Bytes::peek(ref cur), Some('1'))
+    eq(Bytes::peek_at(ref cur, 2), Some('3'))
+    eq(Bytes::take_until_utf8(mut cur, '\n'), "123")
+    eq(Bytes::eat(mut cur, bytes"\nre"), true)
+    eq(Bytes::remaining(ref cur), 2)
+    eq(Bytes::next(mut cur), Some('s'))
+    eq(Bytes::next(mut cur), Some('t'))
+    eq(Bytes::is_eof(ref cur), true)
+    eq(Bytes::next(mut cur), None)
 }
 
 meta(Test)

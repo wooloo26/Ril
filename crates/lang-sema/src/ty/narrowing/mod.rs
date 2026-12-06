@@ -1,0 +1,444 @@
+mod invalidate;
+mod patterns;
+mod transfer;
+
+use std::collections::{HashMap, HashSet};
+
+use lang_hir::DefinitionId;
+use lang_source::{diag::Code, span::Span};
+use lang_syntax::syntax::{Condition, Expr, ExprId, Member, Pattern, PatternId};
+
+use super::{
+    Ty, Value,
+    check::{Checker, Env},
+    dbm::{Atom, Dbm, Place},
+    proofs::CallReturnProof,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Fact {
+    pub(super) depth: usize,
+    pub(super) is_none: bool,
+    pub(super) invalidated: Option<(Code, Span)>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Refinements {
+    pub(super) options: HashMap<Place, Fact>,
+    pub(super) dbm: Dbm,
+    pub(super) call_proofs: HashMap<ExprId, Vec<CallReturnProof>>,
+    /// Pre-`pop`/`pop_entry` length snapshot keyed by the call expression span, consumed on
+    /// immediate `Some`/`None` pattern branching.
+    pub(super) pop_pre_lens: HashMap<Span, (Place, Atom)>,
+}
+
+impl Checker<'_> {
+    pub(super) fn place(&self, env: &Env, expr: ExprId) -> Option<Place> {
+        let ast = self.ast(env.file);
+        let node = ast.expr(expr);
+        match &node.value {
+            Expr::Path(path) => {
+                let root = self.resolve(path.span)?;
+                if self.hir.definition(root).kind == lang_hir::DefinitionKind::Type {
+                    return None;
+                }
+                Some(Place {
+                    root,
+                    path: Vec::new(),
+                })
+            }
+            Expr::Member {
+                base,
+                member,
+                safe: false,
+            } => {
+                let mut place = self.place(env, *base)?;
+                let suffix = match member {
+                    Member::Name(name) | Member::Index(name) => name.value.clone(),
+                    Member::Computed(expr) => {
+                        match self.static_values.get(&ast.expr(*expr).span)? {
+                            Value::Int(v) => v.to_string(),
+                            Value::Str(v) => v.clone(),
+                            _ => return None,
+                        }
+                    }
+                };
+                place.path.push(suffix);
+                Some(place)
+            }
+            Expr::Index {
+                base,
+                index,
+                safe: false,
+            } => {
+                let mut place = self.place(env, *base)?;
+                let Expr::Literal(value) = &ast.expr(*index).value else {
+                    return None;
+                };
+                let key = match super::literal(value).ok()? {
+                    Value::Int(v) => v.to_string(),
+                    Value::Str(v) => v,
+                    _ => return None,
+                };
+                place.path.push(key);
+                Some(place)
+            }
+            Expr::Raw(base) => {
+                let mut place = self.resolve_place(env, *base)?;
+                place.path.push("#inner".to_owned());
+                Some(place)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn resolve_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
+        match &self.ast(env.file).expr(expr).value {
+            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
+                self.resolve_place(env, *value)
+            }
+            _ => self.place(env, expr),
+        }
+    }
+
+    pub(super) fn resolve_local(&self, env: &Env, expr: ExprId) -> Option<DefinitionId> {
+        match &self.ast(env.file).expr(expr).value {
+            Expr::Path(path) => self.resolve(path.span),
+            Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
+                self.resolve_local(env, *value)
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn apply_refinement(&mut self, env: &Env, expr: ExprId, mut ty: Ty) -> Ty {
+        let span = self.ast(env.file).expr(expr).span;
+        self.narrow_errors.remove(&span);
+        self.narrowings.remove(&span);
+        if env.unrefined == Some(span) {
+            return ty;
+        }
+        if let Some(place) = self.place(env, expr)
+            && let Some(fact) = env.refinements.options.get(&place)
+        {
+            if let Some((code, cause_span)) = fact.invalidated {
+                self.narrow_errors.insert(span, (code, cause_span));
+            } else if fact.depth > 0 {
+                for _ in 0..fact.depth {
+                    if let Some(inner) = ty.as_option(self.hir) {
+                        ty = inner.clone();
+                    } else {
+                        return ty;
+                    }
+                }
+                self.narrowings.insert(span, fact.depth);
+            }
+        }
+        ty
+    }
+
+    pub(super) fn is_known_none(&self, env: &Env, expr: ExprId) -> bool {
+        self.place(env, expr).is_some_and(|place| {
+            env.refinements
+                .options
+                .get(&place)
+                .is_some_and(|fact| fact.invalidated.is_none() && fact.is_none)
+        })
+    }
+
+    pub(super) fn assumption_item(
+        &mut self,
+        env: &mut Env,
+        item: &lang_syntax::syntax::ConditionItem,
+        truth: bool,
+    ) {
+        match item {
+            lang_syntax::syntax::ConditionItem::Expr(expr) => self.relate(env, *expr, truth),
+            lang_syntax::syntax::ConditionItem::Let { pattern, value, .. } => {
+                if truth {
+                    self.seed_pattern_proofs(env, *pattern, *value);
+                } else {
+                    self.negate_pattern_proofs(env, *pattern, *value);
+                }
+                self.apply_pop_branch_proof(env, *pattern, *value, truth);
+            }
+        }
+    }
+
+    pub(super) fn is_irrefutable_pattern(
+        &self,
+        file: lang_source::span::FileId,
+        pattern: PatternId,
+    ) -> bool {
+        let ast = self.ast(file);
+        match &ast.pattern(pattern).value {
+            Pattern::Wildcard | Pattern::Unit | Pattern::Binding(..) | Pattern::Rest(_) => true,
+            Pattern::Tuple(items) => items.iter().all(|&p| self.is_irrefutable_pattern(file, p)),
+            Pattern::Record { fields, .. } => fields.iter().all(|f| {
+                f.pattern
+                    .is_none_or(|p| self.is_irrefutable_pattern(file, p))
+            }),
+            Pattern::Typed { pattern: inner, .. } => self.is_irrefutable_pattern(file, *inner),
+            _ => false,
+        }
+    }
+
+    pub(super) fn apply_pop_branch_proof(
+        &self,
+        env: &mut Env,
+        pattern: PatternId,
+        value: ExprId,
+        truth: bool,
+    ) {
+        let ast = self.ast(env.file);
+        let value_span = ast.expr(value).span;
+        let Pattern::Constructor(path, args) = &ast.pattern(pattern).value else {
+            return;
+        };
+        let tag = path.segments.last().map(|s| s.name.value.as_str());
+        let inner_irrefutable = args.as_ref().is_none_or(|items| {
+            items
+                .iter()
+                .all(|&p| self.is_irrefutable_pattern(env.file, p))
+        });
+        if truth && tag == Some("Some") {
+            if let Some((coll, pre)) = env.refinements.pop_pre_lens.remove(&value_span) {
+                env.refinements.dbm.add_eq(Atom::Len(coll), pre.clone(), -1);
+                env.refinements.dbm.add_le(Atom::Zero, pre.clone(), -1);
+                env.refinements.dbm.project_out(|a| *a == pre);
+            }
+        } else if (truth && tag == Some("None"))
+            || (!truth && tag == Some("Some") && inner_irrefutable)
+        {
+            if let Some((coll, pre)) = env.refinements.pop_pre_lens.remove(&value_span) {
+                env.refinements.dbm.add_eq(Atom::Len(coll), Atom::Zero, 0);
+                env.refinements.dbm.add_eq(pre.clone(), Atom::Zero, 0);
+                env.refinements.dbm.project_out(|a| *a == pre);
+            } else if let Some(coll_place) = self.pop_callee_collection_place(env, value) {
+                env.refinements
+                    .dbm
+                    .add_eq(Atom::Len(coll_place), Atom::Zero, 0);
+            }
+        }
+    }
+
+    pub(super) fn assumption(&mut self, env: &mut Env, condition: &Condition, truth: bool) {
+        if truth {
+            for item in &condition.items {
+                self.assumption_item(env, item, true);
+            }
+        } else if let [single] = condition.items.as_slice() {
+            self.assumption_item(env, single, false);
+        }
+    }
+
+    pub(super) fn project_out_chain_defs(
+        &self,
+        refinements: &mut Refinements,
+        defs: &HashSet<DefinitionId>,
+    ) {
+        if defs.is_empty() {
+            return;
+        }
+        refinements.options.retain(|p, _| !defs.contains(&p.root));
+        refinements.dbm.project_out(|atom| match atom {
+            Atom::Val(p) | Atom::Len(p) | Atom::EntryVal(p) | Atom::EntryLen(p) => {
+                defs.contains(&p.root)
+            }
+            _ => false,
+        });
+    }
+
+    pub(super) fn collect_pattern_def_ids(
+        &self,
+        file: lang_source::span::FileId,
+        pattern: PatternId,
+        out: &mut HashSet<DefinitionId>,
+    ) {
+        let ast = self.ast(file);
+        match &ast.pattern(pattern).value {
+            Pattern::Binding(_, name) => {
+                if let Some(id) = self.resolve(name.span) {
+                    out.insert(id);
+                }
+            }
+            Pattern::Rest(Some(name)) => {
+                if let Some(id) = self.resolve(name.span) {
+                    out.insert(id);
+                }
+            }
+            Pattern::RangeBind { lo, hi, .. } => {
+                if let Some(id) = self.resolve(lo.span) {
+                    out.insert(id);
+                }
+                if let Some(id) = self.resolve(hi.span) {
+                    out.insert(id);
+                }
+            }
+            Pattern::Tuple(items) | Pattern::Or(items) | Pattern::Wrap(_, items) => {
+                for &item in items {
+                    self.collect_pattern_def_ids(file, item, out);
+                }
+            }
+            Pattern::Slice { elements, .. } => {
+                for &item in elements {
+                    self.collect_pattern_def_ids(file, item, out);
+                }
+            }
+            Pattern::Constructor(_, Some(items)) => {
+                for &item in items {
+                    self.collect_pattern_def_ids(file, item, out);
+                }
+            }
+            Pattern::Record { fields, .. } => {
+                for field in fields {
+                    if let Some(pat) = field.pattern {
+                        self.collect_pattern_def_ids(file, pat, out);
+                    } else if let Some(id) = self.resolve(field.name.span) {
+                        out.insert(id);
+                    }
+                }
+            }
+            Pattern::Typed { pattern, .. }
+            | Pattern::Subset {
+                binding: pattern, ..
+            } => {
+                self.collect_pattern_def_ids(file, *pattern, out);
+            }
+            Pattern::Wildcard
+            | Pattern::Unit
+            | Pattern::Literal(_)
+            | Pattern::Range { .. }
+            | Pattern::Rest(None)
+            | Pattern::Constructor(_, None)
+            | Pattern::Type(_)
+            | Pattern::TypeBinding(_) => {}
+        }
+    }
+
+    pub(super) fn pop_callee_collection_place(
+        &self,
+        env: &Env,
+        expr: ExprId,
+    ) -> Option<super::dbm::Place> {
+        let ast = self.ast(env.file);
+        let (callee_id, target_expr) = match &ast.expr(expr).value {
+            Expr::Call { callee, args } => {
+                let first = args.first()?;
+                (*callee, first.value)
+            }
+            Expr::Pipeline { value, target, .. } => {
+                let callee = match &ast.expr(*target).value {
+                    Expr::Call { callee, .. } => *callee,
+                    _ => *target,
+                };
+                (callee, *value)
+            }
+            _ => return None,
+        };
+        let Expr::Path(callee_path) = &ast.expr(callee_id).value else {
+            return None;
+        };
+        let def_id = self.resolve(callee_path.span)?;
+        let name = self.hir.definition(def_id).name.value.as_str();
+        if matches!(
+            (self.hir.primitive_module(def_id), name),
+            (Some("Array"), "pop" | "pop_front") | (Some("Map"), "pop_entry")
+        ) || self.is_array_stdlib_callee(def_id, "pop")
+            || self.is_array_stdlib_callee(def_id, "pop_front")
+            || self.is_map_stdlib_callee(def_id, "pop_entry")
+        {
+            self.resolve_place(env, target_expr)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn relate(&mut self, env: &mut Env, test: ExprId, truth: bool) {
+        self.relate_option(env, test, truth);
+        self.relate_proofs(env, test, truth);
+    }
+
+    fn relate_option(&mut self, env: &mut Env, test: ExprId, truth: bool) {
+        let ast = self.ast(env.file);
+        let node = ast.expr(test);
+        match &node.value {
+            Expr::Unary { op, value } if op.value == "!" => {
+                self.relate_option(env, *value, !truth);
+            }
+            Expr::Binary { op, left, right }
+                if op.value == "&&" && truth || op.value == "||" && !truth =>
+            {
+                self.relate_option(env, *left, truth);
+                self.relate_option(env, *right, truth);
+            }
+            Expr::Binary { op, left, right } if matches!(op.value.as_str(), "==" | "!=") => {
+                let compared = if self.is_none(env, *left) {
+                    *right
+                } else if self.is_none(env, *right) {
+                    *left
+                } else {
+                    return;
+                };
+                let span = ast.expr(compared).span;
+                if self
+                    .types
+                    .get(&span)
+                    .is_some_and(|ty| ty.is_option(self.hir))
+                    && let Some(place) = self.place(env, compared)
+                {
+                    let non_none =
+                        matches!((op.value.as_str(), truth), ("==", false) | ("!=", true));
+                    if non_none {
+                        if env
+                            .refinements
+                            .options
+                            .get(&place)
+                            .is_some_and(|f| f.invalidated.is_none() && f.is_none)
+                        {
+                            env.refinements.dbm.unsat = true;
+                        }
+                        let depth = env
+                            .refinements
+                            .options
+                            .get(&place)
+                            .filter(|f| f.invalidated.is_none())
+                            .map_or(1, |f| f.depth + 1);
+                        env.refinements.options.insert(
+                            place,
+                            Fact {
+                                depth,
+                                is_none: false,
+                                invalidated: None,
+                            },
+                        );
+                    } else {
+                        if env
+                            .refinements
+                            .options
+                            .get(&place)
+                            .is_some_and(|f| f.invalidated.is_none() && f.depth > 0)
+                        {
+                            env.refinements.dbm.unsat = true;
+                        }
+                        let depth = env
+                            .refinements
+                            .options
+                            .get(&place)
+                            .filter(|f| f.invalidated.is_none())
+                            .map_or(0, |f| f.depth);
+                        env.refinements.options.insert(
+                            place,
+                            Fact {
+                                depth,
+                                is_none: true,
+                                invalidated: None,
+                            },
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}

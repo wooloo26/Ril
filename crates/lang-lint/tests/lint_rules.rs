@@ -1969,19 +1969,36 @@ fn pedantic_oo_lints_cover_bundle_up_trampoline_and_shared_cluster() -> Result<(
         "    Array::push(mut xs, 3)\n",
         "    Array::push(mut ys, \"c\")\n",
         "}\n",
+        "\n",
+        "fn value_leaf(a: int, b: int, c: int) -> int { a + b + c }\n",
+        "fn value_wrapper(a: int, b: int, c: int) -> int { value_leaf(a, b, c) }\n",
+        "pub fn use_value_wrapper() -> int { value_wrapper(1, 2, 3) }\n",
     );
-    // All 3 are pedantic -> silent under default config.
+    // `bundle_up_captures` and `parameter_trampoline` (live SharedObject forwarding) fire by default;
+    // plain value-only wrappers are exempt; `shared_param_cluster` remains pedantic.
     let default_report = run(src, &LintConfig::default())?;
-    for rule in [
-        "bundle_up_captures",
-        "parameter_trampoline",
-        "shared_param_cluster",
-    ] {
+    for rule in ["bundle_up_captures", "parameter_trampoline"] {
         assert!(
-            !default_report.diagnostics.iter().any(|d| d.rule == rule),
-            "pedantic rule `{rule}` should not fire under default config"
+            default_report.diagnostics.iter().any(|d| d.rule == rule),
+            "default OO rule `{rule}` should fire under default config, got: {:?}",
+            default_report.diagnostics
         );
     }
+    assert!(
+        !default_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "parameter_trampoline" && d.message.contains("value_wrapper")),
+        "plain value-only wrapper should not trigger parameter_trampoline: {:?}",
+        default_report.diagnostics
+    );
+    assert!(
+        !default_report
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "shared_param_cluster"),
+        "pedantic rule `shared_param_cluster` should not fire under default config"
+    );
 
     let mut pedantic_cfg = LintConfig::default();
     pedantic_cfg

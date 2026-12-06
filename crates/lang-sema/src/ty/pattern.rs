@@ -760,16 +760,11 @@ impl Checker<'_> {
                 prior.push(shape);
                 self.negate_pattern_proofs(&mut remaining_env, arm.pattern, value);
             }
-            if let Some(coll_place) = self.pop_callee_collection_place(env, value)
-                && let Pattern::Constructor(path, _) =
-                    &self.ast(env.file).pattern(arm.pattern).value
-                && path.segments.last().is_some_and(|s| s.name.value == "None")
-            {
-                local.refinements.dbm.add_eq(
-                    super::dbm::Atom::Len(coll_place),
-                    super::dbm::Atom::Zero,
-                    0,
-                );
+            if !matches!(
+                self.ast(env.file).pattern(arm.pattern).value,
+                Pattern::Or(_)
+            ) {
+                self.apply_pop_branch_proof(&mut local, arm.pattern, value, true);
             }
             self.record_drained_containers(
                 &local.refinements.dbm,
@@ -787,6 +782,12 @@ impl Checker<'_> {
                 });
             }
             result = self.join(env, span, result, found);
+        }
+        let value_span = self.ast(env.file).expr(value).span;
+        if let Some((_, pre)) = env.refinements.pop_pre_lens.remove(&value_span)
+            && let Some(dbm) = merged_dbm.as_mut()
+        {
+            dbm.project_out(|a| *a == pre);
         }
         if let Some(dbm) = merged_dbm {
             env.refinements.dbm = dbm;
