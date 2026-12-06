@@ -60,9 +60,9 @@ impl Checker<'_> {
         if declaration.kind != TypeKind::Alias
             && let TypeDefinition::Data(id) = declaration.definition
         {
-            let node = self.ast(env.file).ty(id);
+            let node = self.ast(env.ctx.file).ty(id);
             if matches!(node.value, Type::Record { .. }) {
-                env.nominal_fields = Some(node.span);
+                env.flags.nominal_fields = Some(node.span);
             }
         }
     }
@@ -73,8 +73,8 @@ impl Checker<'_> {
             if let Some(default) = &parameter.default {
                 started = true;
                 let span = match default {
-                    GenericArg::Type(ty) => self.ast(env.file).ty(*ty).span,
-                    GenericArg::Value(expr) => self.ast(env.file).expr(*expr).span,
+                    GenericArg::Type(ty) => self.ast(env.ctx.file).ty(*ty).span,
+                    GenericArg::Value(expr) => self.ast(env.ctx.file).expr(*expr).span,
                     GenericArg::Mode(_) => continue,
                     GenericArg::Effect(_, span) => *span,
                 };
@@ -108,7 +108,7 @@ impl Checker<'_> {
         if local.has_effects_seen() {
             self.error(
                 Code::E0409,
-                self.ast(env.file).expr(expr).span,
+                self.ast(env.ctx.file).expr(expr).span,
                 "default must be pure",
             );
         }
@@ -283,8 +283,8 @@ impl Checker<'_> {
             }
         }
         let mut probe_env = env.clone();
-        probe_env.phase = Phase::TypeEval;
-        probe_env.shadow = true;
+        probe_env.ctx.phase = Phase::TypeEval;
+        probe_env.flags.shadow = true;
         let saved = self.diagnostics.len();
         for bound in start.into_iter().chain(end) {
             let ty = self.expr(&mut probe_env, bound, None).erased_base();
@@ -373,9 +373,9 @@ impl Checker<'_> {
             return;
         };
         let mut tf_env = Env::new(def_file, def_scope);
-        tf_env.phase = Phase::TypeEval;
-        tf_env.caller_scope = Some(env.effective_scope());
-        tf_env.error_span = Some(span);
+        tf_env.ctx.phase = Phase::TypeEval;
+        tf_env.ctx.caller_scope = Some(env.effective_scope());
+        tf_env.ctx.error_span = Some(span);
 
         // Style A `<...>` argument order: trailing value args first, followed by optional explicit type args.
         let value_arg_count = angle_args.len().min(trailing_params.len());
@@ -395,13 +395,13 @@ impl Checker<'_> {
                 GenericValue::Type(self.fresh())
             };
             subst.insert(pid, gv.clone());
-            tf_env.generics.insert(pid, gv);
+            tf_env.generics_mut().values.insert(pid, gv);
             type_param_ids.push((idx, pid));
         }
 
         // Bind subject type (if it depends on an uninferred trailing type param via a
         // type function like `KeyType<C>`, `subject_param_ty` evaluates to `Ty::Unknown` here
-        // and will be re-evaluated once trailing arguments resolve `tf_env.generics`).
+        // and will be re-evaluated once trailing arguments resolve `tf_env.generics.values`).
         let subject_param_ty = self
             .value_generic_param_type(&mut tf_env, subject_param)
             .unwrap_or(Ty::Unknown);
@@ -421,11 +421,11 @@ impl Checker<'_> {
                 let expected_arg = super::check::substitute(&param_ty, &subst);
                 match arg {
                     GenericArg::Value(arg_expr) => {
-                        self.validate_static_proof_arg_expr(env.file, *arg_expr);
-                        let arg_span = self.ast(env.file).expr(*arg_expr).span;
+                        self.validate_static_proof_arg_expr(env.ctx.file, *arg_expr);
+                        let arg_span = self.ast(env.ctx.file).expr(*arg_expr).span;
                         let mut arg_env = env.clone();
-                        arg_env.phase = Phase::TypeEval;
-                        arg_env.shadow = true;
+                        arg_env.ctx.phase = Phase::TypeEval;
+                        arg_env.flags.shadow = true;
                         arg_env.clear_effects_seen();
                         let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
                         if arg_env.has_effects_seen() {
@@ -438,18 +438,18 @@ impl Checker<'_> {
                     }
                     GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
-                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         let mut arg_env = env.clone();
-                        arg_env.phase = Phase::TypeEval;
-                        arg_env.shadow = true;
+                        arg_env.ctx.phase = Phase::TypeEval;
+                        arg_env.flags.shadow = true;
                         let actual =
                             self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
                         self.require(&arg_env, sub_path.span, &actual, &expected_arg);
                     }
                     GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_span)) =
-                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
                             self.require(env, sub_span, &actual, &expected_arg);
@@ -482,7 +482,8 @@ impl Checker<'_> {
             if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
                 let actual = self.normalize(actual);
                 tf_env
-                    .generics
+                    .generics_mut()
+                    .values
                     .insert(pid, GenericValue::Type(actual.clone()));
                 if matches!(actual, Ty::Infer(_)) {
                     self.error(
@@ -560,7 +561,7 @@ impl Checker<'_> {
                 );
             } else if let Some(GenericArg::Value(expr)) = angle_args.first() {
                 let mut arg_env = env.clone();
-                arg_env.shadow = true;
+                arg_env.flags.shadow = true;
                 self.expect(&mut arg_env, *expr, &target_base);
             } else {
                 self.error(
@@ -612,9 +613,9 @@ impl Checker<'_> {
             .unwrap_or_default();
 
         let mut tf_env = Env::new(def_file, def_scope);
-        tf_env.phase = Phase::TypeEval;
-        tf_env.caller_scope = Some(env.effective_scope());
-        tf_env.error_span = Some(span);
+        tf_env.ctx.phase = Phase::TypeEval;
+        tf_env.ctx.caller_scope = Some(env.effective_scope());
+        tf_env.ctx.error_span = Some(span);
 
         let value_arg_count = angle_args.len().min(value_params.len());
         let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
@@ -633,7 +634,7 @@ impl Checker<'_> {
                 GenericValue::Type(self.fresh())
             };
             subst.insert(pid, gv.clone());
-            tf_env.generics.insert(pid, gv);
+            tf_env.generics_mut().values.insert(pid, gv);
             type_param_ids.push((idx, pid));
         }
 
@@ -642,8 +643,8 @@ impl Checker<'_> {
             if let Some(arg) = angle_args.get(idx) {
                 match arg {
                     GenericArg::Value(arg_expr) => {
-                        self.validate_static_proof_arg_expr(env.file, *arg_expr);
-                        let arg_span = self.ast(env.file).expr(*arg_expr).span;
+                        self.validate_static_proof_arg_expr(env.ctx.file, *arg_expr);
+                        let arg_span = self.ast(env.ctx.file).expr(*arg_expr).span;
                         let param_ty = self
                             .value_generic_param_type(&mut tf_env, param)
                             .unwrap_or(Ty::Unknown);
@@ -655,8 +656,8 @@ impl Checker<'_> {
                         }
                         let expected_arg = super::check::substitute(&param_ty, &subst);
                         let mut arg_env = env.clone();
-                        arg_env.phase = Phase::TypeEval;
-                        arg_env.shadow = true;
+                        arg_env.ctx.phase = Phase::TypeEval;
+                        arg_env.flags.shadow = true;
                         arg_env.clear_effects_seen();
                         let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
                         if arg_env.has_effects_seen() {
@@ -669,22 +670,22 @@ impl Checker<'_> {
                     }
                     GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
-                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         let param_ty = self
                             .value_generic_param_type(&mut tf_env, param)
                             .unwrap_or(Ty::Unknown);
                         let expected_arg = super::check::substitute(&param_ty, &subst);
                         let mut arg_env = env.clone();
-                        arg_env.phase = Phase::TypeEval;
-                        arg_env.shadow = true;
+                        arg_env.ctx.phase = Phase::TypeEval;
+                        arg_env.flags.shadow = true;
                         let actual =
                             self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
                         self.require(&arg_env, sub_path.span, &actual, &expected_arg);
                     }
                     GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_span)) =
-                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         let param_ty = self
                             .value_generic_param_type(&mut tf_env, param)
@@ -720,7 +721,8 @@ impl Checker<'_> {
             if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
                 let actual = self.normalize(actual);
                 tf_env
-                    .generics
+                    .generics_mut()
+                    .values
                     .insert(pid, GenericValue::Type(actual.clone()));
                 if matches!(actual, Ty::Infer(_)) {
                     self.error(
@@ -744,9 +746,9 @@ impl Checker<'_> {
                     .value_generic_param_type(&mut tf_env, param)
                     .unwrap_or(Ty::Unknown);
                 if param_ty != Ty::Unknown {
-                    let arg_span = self.ast(env.file).expr(arg_expr).span;
+                    let arg_span = self.ast(env.ctx.file).expr(arg_expr).span;
                     let mut arg_env = env.clone();
-                    arg_env.shadow = true;
+                    arg_env.flags.shadow = true;
                     arg_env.clear_effects_seen();
                     let _ = self.expect(&mut arg_env, arg_expr, &param_ty);
                     if arg_env.has_effects_seen() {
@@ -776,10 +778,10 @@ impl Checker<'_> {
             return;
         };
         let body_span = self.ast(file).expr(body).span;
-        if !self.types.contains_key(&body_span) && self.resolving.insert(tf_id) {
+        if !self.types.contains_key(&body_span) && self.guards.resolving.insert(tf_id) {
             let mut check_env = Env::new(file, def.scope);
             self.statement(&mut check_env, stmt, false);
-            self.resolving.remove(&tf_id);
+            self.guards.resolving.remove(&tf_id);
         }
     }
 
@@ -875,12 +877,13 @@ impl Checker<'_> {
                     return None;
                 };
                 let mut tf_env = Env::new(def_file, def_scope);
-                tf_env.phase = Phase::TypeEval;
-                tf_env.caller_scope = Some(env.effective_scope());
+                tf_env.ctx.phase = Phase::TypeEval;
+                tf_env.ctx.caller_scope = Some(env.effective_scope());
                 for tp in type_params {
                     if let Some(pid) = self.resolve(tp.name.span) {
                         tf_env
-                            .generics
+                            .generics_mut()
+                            .values
                             .insert(pid, GenericValue::Type(self.fresh()));
                     }
                 }
@@ -920,12 +923,13 @@ impl Checker<'_> {
                     return None;
                 };
                 let mut tf_env = Env::new(def_file, def_scope);
-                tf_env.phase = Phase::TypeEval;
-                tf_env.caller_scope = Some(env.effective_scope());
+                tf_env.ctx.phase = Phase::TypeEval;
+                tf_env.ctx.caller_scope = Some(env.effective_scope());
                 for tp in type_params {
                     if let Some(pid) = self.resolve(tp.name.span) {
                         tf_env
-                            .generics
+                            .generics_mut()
+                            .values
                             .insert(pid, GenericValue::Type(self.fresh()));
                     }
                 }
@@ -1020,14 +1024,14 @@ impl Checker<'_> {
             return Ty::Unknown;
         }
         let mut local = Env::new(def_file, def_scope);
-        local.phase = Phase::TypeEval;
-        local.caller_scope = Some(env.effective_scope());
-        local.error_span = Some(env.error_span.unwrap_or(path.span));
-        local.domains = env.domains.clone();
+        local.ctx.phase = Phase::TypeEval;
+        local.ctx.caller_scope = Some(env.effective_scope());
+        local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(path.span));
+        local.generics_mut().domains = env.generics.domains.clone();
         let mut arguments = Vec::with_capacity(params.len());
         let first_val = GenericValue::Type(lhs_ty);
         if let Some(pid) = self.resolve(first_param.name.span) {
-            local.generics.insert(pid, first_val.clone());
+            local.generics_mut().values.insert(pid, first_val.clone());
         }
         arguments.push(first_val);
         for (idx, param) in rest_params.iter().enumerate() {
@@ -1044,7 +1048,7 @@ impl Checker<'_> {
                 return Ty::Unknown;
             };
             if let Some(pid) = self.resolve(param.name.span) {
-                local.generics.insert(pid, val.clone());
+                local.generics_mut().values.insert(pid, val.clone());
             }
             arguments.push(val);
         }
@@ -1059,7 +1063,7 @@ impl Checker<'_> {
         for (param, val) in params.iter().zip(&arguments) {
             self.validate_static_checks(&mut local, param, val, path.span);
         }
-        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
             self.error(
                 Code::E0811,
                 path.span,
@@ -1067,12 +1071,12 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        let call_span = env.error_span.unwrap_or(path.span);
+        let call_span = env.ctx.error_span.unwrap_or(path.span);
         let has_unresolved = arguments
             .iter()
             .any(|v| matches!(v, GenericValue::Type(ty) if ty.has_unresolved_static_type()));
-        self.stack.push(tf_id);
-        let value = if local.shadow {
+        self.guards.stack.push(tf_id);
+        let value = if local.flags.shadow {
             None
         } else {
             match self.evaluate_static(&local, body) {
@@ -1080,10 +1084,10 @@ impl Checker<'_> {
                 other => self.finish_eval_unrecorded(call_span, other, true),
             }
         };
-        self.stack.pop();
+        self.guards.stack.pop();
         match value {
             Some(Value::Type(ty)) => {
-                if matches!(*ty, Ty::Domain(_)) && !env.allow_domain {
+                if matches!(*ty, Ty::Domain(_)) && !env.flags.allow_domain {
                     self.error(
                         Code::E0318,
                         path.span,
@@ -1331,10 +1335,10 @@ impl Checker<'_> {
         if bound.is_empty() {
             return None;
         }
-        let prev_open = env.allow_open_record;
-        let prev_domain = env.allow_domain;
-        env.allow_open_record = true;
-        env.allow_domain = true;
+        let prev_open = env.flags.allow_open_record;
+        let prev_domain = env.flags.allow_domain;
+        env.flags.allow_open_record = true;
+        env.flags.allow_domain = true;
         let mut flat = Vec::new();
         for &ty_id in bound {
             let ty = self.type_expr(env, ty_id);
@@ -1355,8 +1359,8 @@ impl Checker<'_> {
                 }
             }
         }
-        env.allow_open_record = prev_open;
-        env.allow_domain = prev_domain;
+        env.flags.allow_open_record = prev_open;
+        env.flags.allow_domain = prev_domain;
         Some(flat)
     }
 
@@ -1378,6 +1382,7 @@ impl Checker<'_> {
             // parameter's finite domain.
             if let Ty::Param(actual_id) = actual
                 && caller
+                    .generics
                     .dependent_bounds
                     .iter()
                     .any(|(dep_id, _)| dep_id == actual_id)
@@ -1386,10 +1391,11 @@ impl Checker<'_> {
             }
             let abstract_deps: Vec<(DefinitionId, Vec<Ty>)> = local
                 .generics
+                .values
                 .iter()
                 .filter_map(|(&k, v)| match v {
                     GenericValue::Type(Ty::Param(cid)) => {
-                        let dom = caller.domains.get(cid)?;
+                        let dom = caller.generics.domains.get(cid)?;
                         (!dom.is_empty() && dom.len() <= 16).then(|| (k, dom.clone()))
                     }
                     _ => None,
@@ -1399,7 +1405,8 @@ impl Checker<'_> {
                 for member in dep_members {
                     let mut inst_local = local.clone();
                     inst_local
-                        .generics
+                        .generics_mut()
+                        .values
                         .insert(*dep_key, GenericValue::Type(member.clone()));
                     if let Some(inst_dom) = self.resolve_domain_bound(&mut inst_local, &param.bound)
                         && !inst_dom.iter().any(|t| matches!(t, Ty::Unknown))
@@ -1449,11 +1456,15 @@ impl Checker<'_> {
         }
         match actual {
             Ty::Infer(_) | Ty::Unknown => true,
-            Ty::Param(id) => caller.domains.get(id).is_some_and(|actual_domain| {
-                actual_domain
-                    .iter()
-                    .all(|a| domain.iter().any(|ok| self.fits(caller, a, ok)))
-            }),
+            Ty::Param(id) => caller
+                .generics
+                .domains
+                .get(id)
+                .is_some_and(|actual_domain| {
+                    actual_domain
+                        .iter()
+                        .all(|a| domain.iter().any(|ok| self.fits(caller, a, ok)))
+                }),
             _ => domain.iter().any(|ok| self.fits(caller, actual, ok)),
         }
     }
@@ -1466,15 +1477,18 @@ impl Checker<'_> {
                 continue;
             }
             if let Some(id) = self.resolve(param.name.span)
-                && !env.generics.contains_key(&id)
+                && !env.generics.values.contains_key(&id)
                 && let Some(domain) = self.resolve_domain_bound(env, &param.bound)
             {
                 if domain.iter().any(|ty| matches!(ty, Ty::Unknown)) {
-                    env.dependent_bounds.push((id, param.bound.clone()));
+                    env.generics_mut()
+                        .dependent_bounds
+                        .push((id, param.bound.clone()));
                     // Compute conservative union over earlier finite-domain parameters so
                     // downstream ADT bounds (e.g. `Conn<To>` where `To: NextState<From>`)
                     // know the upper bound of `To`.
                     let finite_prev: Vec<(DefinitionId, Vec<Ty>)> = env
+                        .generics
                         .domains
                         .iter()
                         .filter(|(_, d)| !d.is_empty() && d.len() <= 16)
@@ -1486,7 +1500,8 @@ impl Checker<'_> {
                         for member in prev_members {
                             let mut probe = env.clone();
                             probe
-                                .generics
+                                .generics_mut()
+                                .values
                                 .insert(*prev_id, GenericValue::Type(member.clone()));
                             if let Some(sub) = self.resolve_domain_bound(&mut probe, &param.bound) {
                                 if sub.iter().any(|t| matches!(t, Ty::Unknown)) {
@@ -1501,11 +1516,11 @@ impl Checker<'_> {
                             }
                         }
                         if all_resolved {
-                            env.domains.insert(id, union);
+                            env.generics_mut().domains.insert(id, union);
                         }
                     }
                 } else {
-                    env.domains.insert(id, domain);
+                    env.generics_mut().domains.insert(id, domain);
                 }
             }
         }
@@ -1599,7 +1614,7 @@ impl Checker<'_> {
         // are in scope for a nested callable type.
         // 2-pass parameter resolution so proof-guarded parameters (e.g., `k |> In<m>` or
         // `i |> InBounds<xs>`) can reference sibling parameters even when declared earlier.
-        let enclosing = env.mode_scope.take();
+        let enclosing = env.flags.mode_scope.take();
         let mut resolved_tys: Vec<Option<Ty>> = vec![None; signature.params.len()];
         let mut saved_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
         for (idx, param) in signature.params.iter().enumerate() {
@@ -1607,11 +1622,11 @@ impl Checker<'_> {
                 if param.name.is_some() {
                     self.reject_colon_refinement_or_range(env, ty_id);
                 }
-                let prev_open = env.allow_open_record;
-                env.allow_open_record = named;
+                let prev_open = env.flags.allow_open_record;
+                env.flags.allow_open_record = named;
                 let base_resolved = self.type_expr(env, ty_id);
                 let (resolved, _) = self.apply_type_pipe_guards(env, base_resolved, &param.guards);
-                env.allow_open_record = prev_open;
+                env.flags.allow_open_record = prev_open;
                 if let Some(name) = &param.name
                     && let Some(pid) = self.resolve(name.span)
                 {
@@ -1656,7 +1671,7 @@ impl Checker<'_> {
                     .first()
                     .map_or(signature.arrow_span, |g| g.span)
             },
-            |ty| self.ast(env.file).ty(ty).span,
+            |ty| self.ast(env.ctx.file).ty(ty).span,
         );
         let params: Vec<_> = signature
             .params
@@ -1705,7 +1720,7 @@ impl Checker<'_> {
                         || {
                             param
                                 .ty
-                                .map_or(result_span, |ty| self.ast(env.file).ty(ty).span)
+                                .map_or(result_span, |ty| self.ast(env.ctx.file).ty(ty).span)
                         },
                         |name| name.span,
                     );
@@ -1721,7 +1736,7 @@ impl Checker<'_> {
                         },
                     );
                 }
-                if named && ty.contains_type_fn() && env.phase != Phase::TypeEval {
+                if named && ty.contains_type_fn() && env.ctx.phase != Phase::TypeEval {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
                     self.error(
                         Code::E0810,
@@ -1731,7 +1746,7 @@ impl Checker<'_> {
                 }
                 if named
                     && !param.is_meta
-                    && env.phase == Phase::Runtime
+                    && env.ctx.phase == Phase::Runtime
                     && ty.contains_type_value()
                 {
                     let span = param.name.as_ref().map_or(result_span, |name| name.span);
@@ -1799,10 +1814,10 @@ impl Checker<'_> {
             for wp in &signature.where_proofs {
                 self.check_where_pred(env, &wp.pred);
             }
-            self.validate_implicit_indices(env.file, signature);
+            self.validate_implicit_indices(env.ctx.file, signature);
         }
         let (preconditions, postconditions) =
-            self.export_signature_proofs(env.file, signature, &result);
+            self.export_signature_proofs(env.ctx.file, signature, &result);
         for (pid, prev) in saved_bindings.into_iter().rev() {
             if let Some(old) = prev {
                 self.bindings.insert(pid, old);
@@ -1810,13 +1825,13 @@ impl Checker<'_> {
                 self.bindings.remove(&pid);
             }
         }
-        env.mode_scope = enclosing;
+        env.flags.mode_scope = enclosing;
         let effect_row = self.effect_row_from_paths(env, &signature.obligations.effects);
         let effects = effect_row.concrete;
         let effect_vars = effect_row.vars;
         let effect_infers = effect_row.infers;
         let state = self.state_clauses_from_obligations(env, &signature.obligations);
-        if !named && signature.is_ctl && env.phase != Phase::Runtime && !env.shadow {
+        if !named && signature.is_ctl && env.ctx.phase != Phase::Runtime && !env.flags.shadow {
             self.error(
                 Code::E0810,
                 result_span,
@@ -1860,7 +1875,7 @@ impl Checker<'_> {
             for (syntax, param) in signature.params.iter().zip(&callable.parameters) {
                 let span = syntax
                     .ty
-                    .map_or(result_span, |ty| self.ast(env.file).ty(ty).span);
+                    .map_or(result_span, |ty| self.ast(env.ctx.file).ty(ty).span);
                 self.check_nested_callable_modes(&param.ty, template, span);
             }
             self.check_nested_callable_modes(&callable.result, template, result_span);
@@ -1954,7 +1969,7 @@ impl Checker<'_> {
         angle_args: &[GenericArg],
         span: Span,
     ) -> Option<Ty> {
-        if !self.resolving.insert(id) {
+        if !self.guards.resolving.insert(id) {
             return None;
         }
         let result = (|| {
@@ -1987,10 +2002,10 @@ impl Checker<'_> {
                 return None;
             };
             let mut tf_env = Env::new(def_file, def.scope);
-            tf_env.phase = Phase::TypeEval;
-            tf_env.caller_scope = Some(env.effective_scope());
+            tf_env.ctx.phase = Phase::TypeEval;
+            tf_env.ctx.caller_scope = Some(env.effective_scope());
             let mut caller_env = env.clone();
-            caller_env.shadow = true;
+            caller_env.flags.shadow = true;
             let value_arg_count = angle_args.len().min(trailing_params.len());
             let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
             let mut subst = std::collections::HashMap::new();
@@ -2005,7 +2020,7 @@ impl Checker<'_> {
                     GenericValue::Type(self.fresh())
                 };
                 subst.insert(pid, gv.clone());
-                tf_env.generics.insert(pid, gv);
+                tf_env.generics_mut().values.insert(pid, gv);
                 type_param_ids.push(pid);
             }
             // Match trailing value arguments (e.g., `m` in `In<m>`, `0..n` in `In<0..n>`,
@@ -2020,13 +2035,13 @@ impl Checker<'_> {
                     match arg {
                         GenericArg::Value(arg_expr) => {
                             let mut arg_env = caller_env.clone();
-                            arg_env.phase = Phase::TypeEval;
-                            arg_env.shadow = true;
+                            arg_env.ctx.phase = Phase::TypeEval;
+                            arg_env.flags.shadow = true;
                             let _ = self.expect(&mut arg_env, *arg_expr, &expected_arg);
                         }
                         GenericArg::Type(ty_id)
                             if let Some((sub_id, _)) =
-                                self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                                self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                         {
                             if let Some(actual) = self.type_fn_as_value_ty(&caller_env, sub_id) {
                                 let _ = self.fits(&caller_env, &actual, &expected_arg);
@@ -2034,11 +2049,11 @@ impl Checker<'_> {
                         }
                         GenericArg::Type(ty_id)
                             if let Some((sub_id, sub_path)) =
-                                self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                                self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                         {
                             let mut arg_env = caller_env.clone();
-                            arg_env.phase = Phase::TypeEval;
-                            arg_env.shadow = true;
+                            arg_env.ctx.phase = Phase::TypeEval;
+                            arg_env.flags.shadow = true;
                             let actual =
                                 self.check_inline_value_tf_call(&mut arg_env, sub_id, &sub_path);
                             let _ = self.fits(&arg_env, &actual, &expected_arg);
@@ -2054,7 +2069,10 @@ impl Checker<'_> {
                     if matches!(norm, Ty::Infer(_)) {
                         unbound.insert(pid);
                     } else {
-                        tf_env.generics.insert(pid, GenericValue::Type(norm));
+                        tf_env
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(norm));
                     }
                 }
             }
@@ -2069,7 +2087,7 @@ impl Checker<'_> {
                 Some(ty)
             }
         })();
-        self.resolving.remove(&id);
+        self.guards.resolving.remove(&id);
         result
     }
 
@@ -2086,21 +2104,22 @@ impl Checker<'_> {
             ty = self.normalize(&inner);
         }
         if let Coordinate::Computed(expr) = field
-            && let syntax::Expr::Path(path) = &self.ast(env.file).expr(*expr).value
+            && let syntax::Expr::Path(path) = &self.ast(env.ctx.file).expr(*expr).value
             && let Some(key) = self.resolve(path.span)
             && env
+                .generics
                 .meta_keys
                 .get(&key)
                 .is_some_and(|target| self.normalize(target) == ty)
-            && !env.generics.contains_key(&key)
+            && !env.generics.values.contains_key(&key)
         {
             return Ty::Projection(Box::new(ty), key);
         }
         if let Ty::Param(id) = &ty {
             let id = *id;
-            if let Some(GenericValue::Type(specialized)) = env.generics.get(&id) {
+            if let Some(GenericValue::Type(specialized)) = env.generics.values.get(&id) {
                 ty = specialized.clone();
-            } else if let Some(domains) = env.domains.get(&id)
+            } else if let Some(domains) = env.generics.domains.get(&id)
                 && let [record @ Ty::Record(_, _)] = domains.as_slice()
             {
                 ty = record.clone();
@@ -2109,7 +2128,7 @@ impl Checker<'_> {
         if let Ty::Adt(adt) = &ty {
             match adt.kind {
                 AdtKind::Opaque | AdtKind::OpaqueSum
-                    if !adt.is_transparent_in(self.hir, env.scope) =>
+                    if !adt.is_transparent_in(self.hir, env.ctx.scope) =>
                 {
                     self.error(Code::E0308, span, "opaque representation is sealed");
                     return Ty::Unknown;
@@ -2124,7 +2143,7 @@ impl Checker<'_> {
                         Coordinate::Name(name) => Some(name.value.clone()),
                         Coordinate::Computed(expr) => {
                             let mut meta_env = env.clone();
-                            meta_env.phase = Phase::MetaValue;
+                            meta_env.ctx.phase = Phase::MetaValue;
                             match self.eval_root(&meta_env, *expr, false) {
                                 Some(Value::Str(s)) => Some(s),
                                 Some(_) => {
@@ -2167,7 +2186,7 @@ impl Checker<'_> {
             Coordinate::Index(name) => name.value.parse().ok().map(Value::Int),
             Coordinate::Computed(expr) => {
                 let mut meta_env = env.clone();
-                meta_env.phase = Phase::MetaValue;
+                meta_env.ctx.phase = Phase::MetaValue;
                 self.eval_root(&meta_env, *expr, false)
             }
         };
@@ -2196,7 +2215,9 @@ impl Checker<'_> {
                         Ty::Unknown
                     })
             }
-            (Ty::Record(..) | Ty::Tuple(_), None) if env.checking_type_template => Ty::Unknown,
+            (Ty::Record(..) | Ty::Tuple(_), None) if env.flags.checking_type_template => {
+                Ty::Unknown
+            }
             (Ty::Record(..) | Ty::Tuple(_), None) => {
                 self.error(Code::E0324, span, "projection coordinate must be static");
                 Ty::Unknown
@@ -2221,7 +2242,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        self.meta_parameters.insert(key);
+        self.staging.meta_parameters.insert(key);
         for guard in &parameter.guards {
             if self.prelude_key(guard)
                 && let Some(argument) = guard
@@ -2230,7 +2251,7 @@ impl Checker<'_> {
                     .and_then(|member| member.arguments.first())
             {
                 let owner = self.type_argument(env, argument);
-                env.meta_keys.insert(key, owner);
+                env.generics_mut().meta_keys.insert(key, owner);
                 return;
             }
         }
@@ -2266,7 +2287,7 @@ impl Checker<'_> {
             let Ty::Projection(base, key) = candidate else {
                 return None;
             };
-            let Some(GenericValue::Data(key)) = env.generics.get(key) else {
+            let Some(GenericValue::Data(key)) = env.generics.values.get(key) else {
                 return None;
             };
             let field = match key {
@@ -2304,6 +2325,7 @@ impl Checker<'_> {
                     return true;
                 }
                 if self
+                    .guards
                     .must_consume_active
                     .iter()
                     .rev()
@@ -2312,7 +2334,7 @@ impl Checker<'_> {
                 {
                     return false;
                 }
-                self.must_consume_active.push(Arc::clone(&adt));
+                self.guards.must_consume_active.push(Arc::clone(&adt));
                 let result = if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
                     self.sum_variants(&adt)
                         .values()
@@ -2322,7 +2344,7 @@ impl Checker<'_> {
                     self.representation(env, &adt)
                         .is_some_and(|rep| self.is_must_consume_ty_inner(env, &rep))
                 };
-                self.must_consume_active.pop();
+                self.guards.must_consume_active.pop();
                 result
             }
             _ => false,
@@ -2425,14 +2447,14 @@ impl Checker<'_> {
             syntax::RefinementPred::Named(path) => self.check_where_proof(env, path),
             syntax::RefinementPred::Expr(expr) => {
                 let mut pred_env = env.clone();
-                pred_env.phase = Phase::TypeEval;
-                pred_env.shadow = true;
+                pred_env.ctx.phase = Phase::TypeEval;
+                pred_env.flags.shadow = true;
                 pred_env.clear_effects_seen();
                 let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
                 if pred_env.has_effects_seen() {
                     self.error(
                         Code::E0409,
-                        self.ast(env.file).expr(*expr).span,
+                        self.ast(env.ctx.file).expr(*expr).span,
                         "where predicate expression must be pure",
                     );
                 }
@@ -2452,10 +2474,10 @@ impl Checker<'_> {
         env: &Env,
         ty_id: syntax::TypeId,
     ) {
-        if env.shadow {
+        if env.flags.shadow {
             return;
         }
-        let node = self.ast(env.file).ty(ty_id);
+        let node = self.ast(env.ctx.file).ty(ty_id);
         match &node.value {
             Type::Range { .. } => {
                 self.error(

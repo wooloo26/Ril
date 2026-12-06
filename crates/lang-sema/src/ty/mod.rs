@@ -3,6 +3,7 @@ mod check;
 mod coverage;
 pub(crate) mod dbm;
 mod effects;
+mod env;
 mod eval;
 mod expr;
 mod forms;
@@ -11,6 +12,7 @@ mod narrowing;
 mod pattern;
 pub(crate) mod proofs;
 pub(crate) mod reception;
+mod sct;
 mod staging;
 mod value;
 
@@ -806,39 +808,35 @@ pub struct NarrowDrop {
     pub cause: NarrowDropCause,
 }
 
-pub struct TypedProgram {
-    pub hir: Program,
-    pub types: HashMap<Span, Ty>,
-    pub type_arguments: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
-    pub bindings: HashMap<DefinitionId, Ty>,
-    pub callables: BTreeMap<DefinitionId, Arc<Callable>>,
-    pub imported_functions: BTreeMap<DefinitionId, crate::iface::Export>,
-    pub imported_behaviors: BTreeMap<DefinitionId, crate::behavior::BehaviorSummary>,
-    pub imported_must_consume: HashSet<DefinitionId>,
-    pub imported_must_consume_params: HashMap<DefinitionId, Vec<usize>>,
-    pub sum_must_consume: HashSet<DefinitionId>,
-    pub narrow_drops: Vec<NarrowDrop>,
+/// Compile-time staging plans, static evaluation caches, and meta-branch decisions.
+#[derive(Default)]
+pub struct StagingTables {
     pub static_values: HashMap<Span, Value>,
-    meta_calls: HashMap<Span, staging::MetaCall>,
-    static_folds: HashMap<Span, staging::StaticFold>,
-    static_conditions: HashMap<Span, staging::StaticCondition>,
-    static_matches: HashMap<Span, staging::StaticMatch>,
-    static_mapped: HashMap<Span, staging::StaticMapped>,
+    pub(in crate::ty) meta_calls: HashMap<Span, staging::MetaCall>,
+    pub(in crate::ty) static_folds: HashMap<Span, staging::StaticFold>,
+    pub(in crate::ty) static_conditions: HashMap<Span, staging::StaticCondition>,
+    pub(in crate::ty) static_matches: HashMap<Span, staging::StaticMatch>,
+    pub(in crate::ty) static_mapped: HashMap<Span, staging::StaticMapped>,
     pub concrete_mapped: HashMap<Span, Vec<Value>>,
-    static_dynamic_members: HashMap<Span, staging::StaticDynamicMember>,
+    pub(in crate::ty) static_dynamic_members: HashMap<Span, staging::StaticDynamicMember>,
     pub concrete_dynamic_tags: HashMap<Span, String>,
     pub concrete_dynamic_targets: HashMap<Span, DefinitionId>,
-    static_generic_wraps: HashMap<Span, staging::StaticGenericWrap>,
-    static_sum_dispatches: HashMap<Span, staging::StaticSumDispatch>,
+    pub(in crate::ty) static_generic_wraps: HashMap<Span, staging::StaticGenericWrap>,
+    pub(in crate::ty) static_sum_dispatches: HashMap<Span, staging::StaticSumDispatch>,
     pub concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
     pub meta_if_decisions: HashMap<Span, bool>,
     pub meta_match_decisions: HashMap<Span, usize>,
     pub unreachable_match_arms: Vec<Span>,
-    static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
-    static_budget: u64,
+    pub(in crate::ty) static_generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
+    pub(in crate::ty) static_budget: u64,
     pub meta_parameters: HashSet<DefinitionId>,
-    inspection_scopes: HashMap<Span, ScopeId>,
+}
+
+/// Static proof, narrowing, termination, and exported proof facts.
+#[derive(Default)]
+pub struct ProofTables {
     pub narrowings: HashMap<Span, usize>,
+    pub narrow_drops: Vec<NarrowDrop>,
     pub proved_ops: HashSet<Span>,
     pub proved_small_shifts: HashSet<Span>,
     pub proved_checked_ops: HashSet<Span>,
@@ -848,27 +846,83 @@ pub struct TypedProgram {
     pub recur_varying_outer: HashMap<Span, HashSet<Span>>,
     pub drained_containers: HashMap<Span, Vec<Span>>,
     pub proved_terminating_fns: HashSet<DefinitionId>,
-    pub navigation_values: HashMap<Span, Ty>,
-    pub(crate) propagation_inputs: HashMap<Span, Ty>,
-    nominal_layouts: HashMap<DefinitionId, Ty>,
-    sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
-    record_adts: HashSet<DefinitionId>,
-    pub subset_tags: HashMap<Span, Vec<String>>,
-    pub subset_types: HashMap<Span, Ty>,
-    pub tuple_payloads: HashMap<Span, usize>,
-    pub(crate) receptions: HashMap<Span, Vec<reception::Adjustment>>,
+    pub(crate) exported_param_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
+    pub(crate) exported_return_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
+    pub(crate) exported_type_invariants: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
+}
+
+/// Resolved effect instances, operations, and polymorphic effect applications.
+#[derive(Default)]
+pub(crate) struct EffectTables {
     pub(crate) effect_instances: BTreeMap<String, effects::Instance>,
     pub(crate) operation_effects: HashMap<Span, String>,
     pub(crate) operation_instances: HashMap<Span, effects::Instance>,
     pub(crate) effect_applications: HashMap<Span, Vec<String>>,
     pub(crate) effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
-    pub(crate) exported_param_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
-    pub(crate) exported_return_proofs: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
-    pub(crate) exported_type_invariants: BTreeMap<DefinitionId, Vec<proofs::ExportProof>>,
+}
+
+/// Nominal/sum/record ADT layout tables.
+#[derive(Default)]
+pub struct AdtTables {
+    pub(super) nominal_layouts: HashMap<DefinitionId, Ty>,
+    pub(super) sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
+    pub sum_must_consume: HashSet<DefinitionId>,
+    pub(super) record_adts: HashSet<DefinitionId>,
+}
+
+/// Cross-package `.rili` imported metadata attached after type checking.
+#[derive(Default)]
+pub struct ImportedTables {
+    pub functions: BTreeMap<DefinitionId, crate::iface::Export>,
+    pub behaviors: BTreeMap<DefinitionId, crate::behavior::BehaviorSummary>,
+    pub must_consume: HashSet<DefinitionId>,
+    pub must_consume_params: HashMap<DefinitionId, Vec<usize>>,
+}
+
+pub struct TypedProgram {
+    pub hir: Program,
+    pub types: HashMap<Span, Ty>,
+    pub type_arguments: HashMap<Span, BTreeMap<DefinitionId, Ty>>,
+    pub bindings: HashMap<DefinitionId, Ty>,
+    pub callables: BTreeMap<DefinitionId, Arc<Callable>>,
+    pub navigation_values: HashMap<Span, Ty>,
+    pub(crate) propagation_inputs: HashMap<Span, Ty>,
+    pub subset_tags: HashMap<Span, Vec<String>>,
+    pub subset_types: HashMap<Span, Ty>,
+    pub tuple_payloads: HashMap<Span, usize>,
+    pub(crate) receptions: HashMap<Span, Vec<reception::Adjustment>>,
     pub boxed_var_captures: BTreeSet<DefinitionId>,
+    inspection_scopes: HashMap<Span, ScopeId>,
+    pub staging: StagingTables,
+    pub proofs: ProofTables,
+    pub(crate) effects: EffectTables,
+    pub adts: AdtTables,
+    pub imported: ImportedTables,
 }
 
 impl TypedProgram {
+    pub(super) fn empty(hir: Program) -> Self {
+        Self {
+            hir,
+            types: HashMap::new(),
+            type_arguments: HashMap::new(),
+            bindings: HashMap::new(),
+            callables: BTreeMap::new(),
+            navigation_values: HashMap::new(),
+            propagation_inputs: HashMap::new(),
+            subset_tags: HashMap::new(),
+            subset_types: HashMap::new(),
+            tuple_payloads: HashMap::new(),
+            receptions: HashMap::new(),
+            boxed_var_captures: BTreeSet::new(),
+            inspection_scopes: HashMap::new(),
+            staging: StagingTables::default(),
+            proofs: ProofTables::default(),
+            effects: EffectTables::default(),
+            adts: AdtTables::default(),
+            imported: ImportedTables::default(),
+        }
+    }
     pub fn has_type_invariants(&self, def_id: DefinitionId) -> bool {
         let def = self.hir.definition(def_id);
         let Some(stmt) = def.stmt else {
@@ -881,6 +935,7 @@ impl TypedProgram {
         );
         has_guards
             || self
+                .adts
                 .nominal_layouts
                 .get(&def_id)
                 .is_some_and(|rep| matches!(rep, Ty::Refined(..) | Ty::Literal(_)))
@@ -891,7 +946,7 @@ impl TypedProgram {
     }
 
     pub fn is_nominal_record(&self, id: DefinitionId) -> bool {
-        self.record_adts.contains(&id)
+        self.adts.record_adts.contains(&id)
     }
 
     pub fn unwrap_wrapper(&self, ty: &Ty) -> Ty {
@@ -984,7 +1039,7 @@ impl TypedProgram {
         let mut cur = ty.clone();
         let mut active: Vec<Arc<Adt>> = Vec::new();
         while let Ty::Adt(adt) = &cur {
-            if adt.is_linear || self.imported_must_consume.contains(&adt.definition) {
+            if adt.is_linear || self.imported.must_consume.contains(&adt.definition) {
                 return true;
             }
             if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
@@ -1100,7 +1155,7 @@ impl TypedProgram {
                     }
                     active.push(Arc::clone(adt));
                     let res = if let Some(indices) =
-                        program.imported_must_consume_params.get(&adt.definition)
+                        program.imported.must_consume_params.get(&adt.definition)
                     {
                         indices.iter().any(|&i| {
                             matches!(
@@ -1133,8 +1188,8 @@ impl TypedProgram {
             Ty::Callable(c) => c.is_ctl,
             Ty::Adt(adt) => {
                 if adt.is_linear
-                    || self.imported_must_consume.contains(&adt.definition)
-                    || self.sum_must_consume.contains(&adt.definition)
+                    || self.imported.must_consume.contains(&adt.definition)
+                    || self.adts.sum_must_consume.contains(&adt.definition)
                 {
                     return true;
                 }
@@ -1148,7 +1203,7 @@ impl TypedProgram {
                 }
                 active.push(Arc::clone(adt));
                 let result = if let Some(indices) =
-                    self.imported_must_consume_params.get(&adt.definition)
+                    self.imported.must_consume_params.get(&adt.definition)
                 {
                     indices.iter().any(|&i| {
                             matches!(
@@ -1186,7 +1241,7 @@ impl TypedProgram {
     }
 
     pub fn sum_variants_instantiated(&self, adt: &Adt) -> Option<BTreeMap<String, Vec<Ty>>> {
-        let variants = self.sum_variant_payloads.get(&adt.definition)?;
+        let variants = self.adts.sum_variant_payloads.get(&adt.definition)?;
         let definition = self.hir.definition(adt.definition);
         let ast = &self.hir.file(definition.name.span.file).ast;
         let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(definition.stmt?).value.kind
@@ -1234,7 +1289,7 @@ impl TypedProgram {
     }
 
     pub fn nominal_layout(&self, adt: &Adt) -> Option<Ty> {
-        let layout = self.nominal_layouts.get(&adt.definition)?;
+        let layout = self.adts.nominal_layouts.get(&adt.definition)?;
         let definition = self.hir.definition(adt.definition);
         let ast = &self.hir.file(definition.name.span.file).ast;
         let lang_syntax::syntax::StmtKind::Type(decl) = &ast.stmt(definition.stmt?).value.kind
@@ -1258,7 +1313,8 @@ impl TypedProgram {
     }
 
     pub fn effect_definition(&self, label: &str) -> Option<DefinitionId> {
-        self.effect_instances
+        self.effects
+            .effect_instances
             .get(label)
             .map(|instance| instance.definition)
             .or_else(|| self.hir.effect_by_label(label))
@@ -1271,7 +1327,7 @@ impl TypedProgram {
 
     pub fn effect_covers(&self, covering: &str, actual: &str) -> bool {
         covering == actual
-            || self.effect_instances.get(covering).map_or_else(
+            || self.effects.effect_instances.get(covering).map_or_else(
                 || self.hir.effect_covers(covering, actual),
                 |instance| instance.includes.contains(actual),
             )
@@ -1284,7 +1340,7 @@ impl TypedProgram {
         if !effects::is_pure_spread_effect(&self.hir, def_id) {
             return vec![label.to_owned()];
         }
-        let leaves: Vec<String> = if let Some(instance) = self.effect_instances.get(label) {
+        let leaves: Vec<String> = if let Some(instance) = self.effects.effect_instances.get(label) {
             instance
                 .includes
                 .iter()
@@ -1314,7 +1370,7 @@ impl TypedProgram {
         occurrence: Span,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Option<String> {
-        if let Some(instance) = self.operation_instances.get(&occurrence) {
+        if let Some(instance) = self.effects.operation_instances.get(&occurrence) {
             let label = instance.native_label(&self.hir, types);
             Some(format!(
                 "{label}::{}",

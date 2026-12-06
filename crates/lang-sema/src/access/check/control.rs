@@ -1079,7 +1079,7 @@ impl Analyzer<'_> {
         span: Span,
     ) -> Option<(RecurCollectionTraversal, Datum)> {
         let ast = self.ast(ctx.file);
-        let varying_outer = self.program.recur_varying_outer.get(&span);
+        let varying_outer = self.program.proofs.recur_varying_outer.get(&span);
 
         // Optional `if lo < hi` guard in a two-endpoint `recur 0..len(xs) as i..end` loop.
         let two_end_guard = (|| -> Option<(Span, Span, Span)> {

@@ -129,7 +129,7 @@ fn integer(value: usize) -> Value {
 
 impl Checker<'_> {
     pub(super) fn eval_root(&mut self, env: &Env, expr: ExprId, required: bool) -> Option<Value> {
-        let span = self.ast(env.file).expr(expr).span;
+        let span = self.ast(env.ctx.file).expr(expr).span;
         self.eval_root_at(env, expr, required, span)
     }
 
@@ -140,7 +140,7 @@ impl Checker<'_> {
         required: bool,
         span: Span,
     ) -> Option<Value> {
-        if env.shadow {
+        if env.flags.shadow {
             return None;
         }
         let result = self.evaluate_static(env, expr);
@@ -195,13 +195,13 @@ impl Checker<'_> {
 
     pub(super) fn stage_static_expr(&mut self, env: &Env, expr: ExprId, span: Span) {
         let mut concrete = env.clone();
-        concrete.phase = Phase::MetaValue;
-        concrete.require_concrete_types = true;
-        if !env.staging_gates.is_empty() && env.staging_owner.is_some() {
-            self.static_folds.insert(
+        concrete.ctx.phase = Phase::MetaValue;
+        concrete.flags.require_concrete_types = true;
+        if !env.frame.staging_gates.is_empty() && env.frame.staging_owner.is_some() {
+            self.staging.static_folds.insert(
                 span,
                 super::staging::StaticFold {
-                    caller: concrete,
+                    caller: super::env::StagingEnv::from_env(&concrete),
                     expr,
                 },
             );
@@ -209,10 +209,10 @@ impl Checker<'_> {
         }
         match self.evaluate_static(&concrete, expr) {
             Err(Signal::Dependent(_)) => {
-                self.static_folds.insert(
+                self.staging.static_folds.insert(
                     span,
                     super::staging::StaticFold {
-                        caller: concrete,
+                        caller: super::env::StagingEnv::from_env(&concrete),
                         expr,
                     },
                 );
@@ -231,13 +231,13 @@ impl Checker<'_> {
     ) -> Option<super::staging::StaticInput> {
         use super::staging::StaticInput;
         let mut concrete = env.clone();
-        concrete.phase = Phase::MetaValue;
-        concrete.require_concrete_types = true;
+        concrete.ctx.phase = Phase::MetaValue;
+        concrete.flags.require_concrete_types = true;
         match self.evaluate_static(&concrete, expression) {
             Err(Signal::Dependent(_)) if supplied => Some(StaticInput::Supplied(expression)),
             Err(Signal::Dependent(_)) => Some(StaticInput::Default(expression)),
             result => self
-                .finish_eval(self.ast(env.file).expr(expression).span, result, true)
+                .finish_eval(self.ast(env.ctx.file).expr(expression).span, result, true)
                 .map(StaticInput::Ready),
         }
     }
@@ -249,7 +249,7 @@ impl Checker<'_> {
         required: bool,
     ) -> Option<Value> {
         let value = self.finish_eval_unrecorded(span, result, required)?;
-        self.static_values.insert(span, value.clone());
+        self.staging.static_values.insert(span, value.clone());
         Some(value)
     }
 
@@ -320,8 +320,14 @@ impl Checker<'_> {
         fuel: &mut Budget,
     ) -> Eval {
         let mut value = self.eval_expr(env, slots, expr, fuel)?;
-        let span = self.ast(env.file).expr(expr).span;
-        for _ in 0..self.narrowings.get(&span).copied().unwrap_or_default() {
+        let span = self.ast(env.ctx.file).expr(expr).span;
+        for _ in 0..self
+            .proofs
+            .narrowings
+            .get(&span)
+            .copied()
+            .unwrap_or_default()
+        {
             if let Value::Tag(tag, mut children) = value
                 && tag == "Some"
                 && let Some(child) = children.pop()
@@ -352,7 +358,7 @@ impl Checker<'_> {
     }
 
     fn is_draft_path(&self, env: &Env, slots: &Frame, expression: ExprId) -> bool {
-        let mut node = self.ast(env.file).expr(expression);
+        let mut node = self.ast(env.ctx.file).expr(expression);
         loop {
             node = match &node.value {
                 Expr::Path(path) => {
@@ -362,13 +368,13 @@ impl Checker<'_> {
                 }
                 Expr::Member {
                     base, safe: false, ..
-                } => self.ast(env.file).expr(*base),
+                } => self.ast(env.ctx.file).expr(*base),
                 Expr::Index {
                     base,
                     index,
                     safe: false,
                 } => {
-                    let ast = self.ast(env.file);
+                    let ast = self.ast(env.ctx.file);
                     if matches!(ast.expr(*index).value, Expr::Range { .. })
                         || matches!(
                             self.types.get(&ast.expr(*base).span),
@@ -379,8 +385,10 @@ impl Checker<'_> {
                     }
                     ast.expr(*base)
                 }
-                Expr::Unary { op, value } if op.value == "ref" => self.ast(env.file).expr(*value),
-                Expr::Raw(base) => self.ast(env.file).expr(*base),
+                Expr::Unary { op, value } if op.value == "ref" => {
+                    self.ast(env.ctx.file).expr(*value)
+                }
+                Expr::Raw(base) => self.ast(env.ctx.file).expr(*base),
                 _ => return false,
             };
         }
@@ -469,7 +477,7 @@ impl Checker<'_> {
         index: ExprId,
         fuel: &mut Budget,
     ) -> Eval<Option<Value>> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.expr(index);
         if let Expr::Range {
             start,
@@ -543,7 +551,7 @@ impl Checker<'_> {
         lhs: ExprId,
         fuel: &mut Budget,
     ) -> Eval<Place> {
-        let node = self.ast(env.file).expr(lhs);
+        let node = self.ast(env.ctx.file).expr(lhs);
         let mut place = match &node.value {
             Expr::Path(path) => {
                 let root = self
@@ -597,7 +605,12 @@ impl Checker<'_> {
             }
             _ => Err(defect(node.span, "invalid static assignment target")),
         }?;
-        let narrowed = self.narrowings.get(&node.span).copied().unwrap_or_default();
+        let narrowed = self
+            .proofs
+            .narrowings
+            .get(&node.span)
+            .copied()
+            .unwrap_or_default();
         place
             .path
             .extend(std::iter::repeat_with(|| Value::Int(0.into())).take(narrowed));

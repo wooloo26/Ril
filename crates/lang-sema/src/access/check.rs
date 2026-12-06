@@ -456,7 +456,7 @@ fn analyze_with_mode_impl(
         horn_rules: horn::oracle_input(&analyzer.rules),
         ..Analysis::default()
     };
-    for (&definition, import) in &program.imported_functions {
+    for (&definition, import) in &program.imported.functions {
         analysis
             .summaries
             .insert(definition, import.summary.clone());

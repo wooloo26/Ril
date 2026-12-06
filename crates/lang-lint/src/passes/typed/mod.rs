@@ -67,7 +67,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
         };
         let file_path = file.path.to_string_lossy().replace('\\', "/");
         if ctx.may_fire(&registry::UNREACHABLE_MATCH_ARM) {
-            for &arm_span in &typed.unreachable_match_arms {
+            for &arm_span in &typed.staging.unreachable_match_arms {
                 if arm_span.file == file_id && !ctx.is_in_pruned_meta_branch(arm_span) {
                     ctx.report(
                         &registry::UNREACHABLE_MATCH_ARM,

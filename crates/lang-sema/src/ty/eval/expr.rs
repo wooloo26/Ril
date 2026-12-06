@@ -22,7 +22,7 @@ impl Checker<'_> {
         expr: ExprId,
         fuel: &mut Budget,
     ) -> Eval {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.expr(expr);
         let span = node.span;
         if let Some((base, steps)) = ast.navigation_chain(expr) {
@@ -77,15 +77,15 @@ impl Checker<'_> {
             }
             Expr::Quote(ty) => {
                 let mut quoted = env.clone();
-                quoted.allow_domain = true;
-                quoted.generics.extend(
+                quoted.flags.allow_domain = true;
+                quoted.generics_mut().values.extend(
                     slots
                         .locals
                         .iter()
                         .map(|(&id, value)| (id, GenericValue::Data(value.clone()))),
                 );
                 let represented = self.type_expr(&mut quoted, *ty);
-                if env.require_concrete_types && represented.has_unresolved_static_type() {
+                if env.flags.require_concrete_types && represented.has_unresolved_static_type() {
                     return Err(Signal::Dependent(span));
                 }
                 Ok(Value::Type(Box::new(represented)))
@@ -556,7 +556,7 @@ impl Checker<'_> {
                 start,
                 end,
                 inclusive,
-            } if env.phase == crate::ty::check::Phase::TypeEval => {
+            } if env.ctx.phase == crate::ty::check::Phase::TypeEval => {
                 let lo = match start {
                     Some(e) => Some(Box::new(self.evaluate(env, slots, *e, fuel)?)),
                     None => None,
@@ -635,7 +635,7 @@ impl Checker<'_> {
                             };
                         if !defaults.is_empty() {
                             let mut def_env = Env::new(def_file, def_scope);
-                            def_env.phase = env.phase;
+                            def_env.ctx.phase = env.ctx.phase;
                             let mut def_slots = Frame::default();
                             for (field_name, default_expr) in defaults {
                                 let val = self.evaluate(
@@ -683,11 +683,16 @@ impl Checker<'_> {
             })),
             Expr::Closure { .. } | Expr::Accessor(_) => Ok(Value::Closure(Box::new(
                 crate::ty::value::StaticCallable::Closure {
-                    file: env.file,
-                    scope: env.scope,
+                    file: env.ctx.file,
+                    scope: env.ctx.scope,
                     expr,
                     captures: slots.locals.iter().map(|(&k, v)| (k, v.clone())).collect(),
-                    generics: env.generics.iter().map(|(&k, v)| (k, v.clone())).collect(),
+                    generics: env
+                        .generics
+                        .values
+                        .iter()
+                        .map(|(&k, v)| (k, v.clone()))
+                        .collect(),
                 },
             ))),
             Expr::Hole => Err(nonstatic(span)),
@@ -727,7 +732,7 @@ impl Checker<'_> {
                         }
                         _ => {
                             return Err(defect(
-                                self.ast(local.file).expr(*expr).span,
+                                self.ast(local.ctx.file).expr(*expr).span,
                                 "expected bool in static condition",
                             ));
                         }
@@ -765,7 +770,7 @@ impl Checker<'_> {
             .segments
             .last()
             .is_some_and(|s| !s.arguments.is_empty());
-        if env.phase != crate::ty::check::Phase::Runtime
+        if env.ctx.phase != crate::ty::check::Phase::Runtime
             && self.hir.definition(id).kind == DefinitionKind::Type
             && (self.is_value_type_fn_readonly(id) || self.is_type_guard_readonly(id))
         {
@@ -775,7 +780,7 @@ impl Checker<'_> {
             return self.eval_value_type_fn(env, slots, id, path, fuel);
         }
         let base = self.eval_def(env, slots, id, path.span, fuel)?;
-        if env.phase != crate::ty::check::Phase::Runtime
+        if env.ctx.phase != crate::ty::check::Phase::Runtime
             && has_args
             && let Some(seg) = path.segments.last()
         {
@@ -787,14 +792,14 @@ impl Checker<'_> {
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
-                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         arg_vals
                             .push(self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?);
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, _)) =
-                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         arg_vals.push(Value::TypeFnRef(sub_id));
                     }
@@ -909,7 +914,7 @@ impl Checker<'_> {
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
-        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
             return Err(Signal::Error(
                 Code::E0811,
                 span,
@@ -973,10 +978,10 @@ impl Checker<'_> {
         let tf_params = tf_params.clone();
         let tf_body = *tf_body;
         let mut local = Env::new(def_file, def_scope);
-        local.phase = crate::ty::check::Phase::TypeEval;
-        local.caller_scope = Some(env.effective_scope());
-        local.error_span = Some(env.error_span.unwrap_or(span));
-        local.domains = env.domains.clone();
+        local.ctx.phase = crate::ty::check::Phase::TypeEval;
+        local.ctx.caller_scope = Some(env.effective_scope());
+        local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(span));
+        local.generics_mut().domains = env.generics.domains.clone();
 
         let (type_params, subject_opt, trailing_params) =
             crate::ty::forms::partition_type_fn_params(&tf_params);
@@ -991,7 +996,7 @@ impl Checker<'_> {
             if let Some(pid) = self.resolve(tp.name.span) {
                 let gv = GenericValue::Type(self.fresh());
                 subst.insert(pid, gv.clone());
-                local.generics.insert(pid, gv);
+                local.generics_mut().values.insert(pid, gv);
                 type_param_ids.push(pid);
             }
         }
@@ -1016,7 +1021,7 @@ impl Checker<'_> {
             }
             let gv = GenericValue::Data(val);
             if let Some(pid) = self.resolve(param.name.span) {
-                local.generics.insert(pid, gv.clone());
+                local.generics_mut().values.insert(pid, gv.clone());
             }
             bound_values.push((param, gv));
         }
@@ -1024,7 +1029,10 @@ impl Checker<'_> {
             if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
                 let norm = self.normalize(actual);
                 if !matches!(norm, Ty::Infer(_)) {
-                    local.generics.insert(pid, GenericValue::Type(norm));
+                    local
+                        .generics_mut()
+                        .values
+                        .insert(pid, GenericValue::Type(norm));
                 }
             }
         }
@@ -1036,9 +1044,9 @@ impl Checker<'_> {
             self.diagnostics.truncate(diags_before);
             return Ok(Value::Bool(false));
         }
-        self.stack.push(id);
+        self.guards.stack.push(id);
         let result = self.evaluate(&mut local, &mut Frame::default(), tf_body, fuel);
-        self.stack.pop();
+        self.guards.stack.pop();
         match result {
             Ok(v) | Err(Signal::Return(v)) => Ok(v),
             Err(sig) => Err(sig),
@@ -1053,7 +1061,7 @@ impl Checker<'_> {
         path: &syntax::Path,
         fuel: &mut Budget,
     ) -> Eval {
-        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
             return Err(Signal::Error(
                 Code::E0811,
                 path.span,
@@ -1124,7 +1132,7 @@ impl Checker<'_> {
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
-                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         vals.push(self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?);
                     }
@@ -1140,10 +1148,10 @@ impl Checker<'_> {
         let tf_params = tf_params.clone();
         let tf_body = *tf_body;
         let mut local = Env::new(def_file, def_scope);
-        local.phase = crate::ty::check::Phase::TypeEval;
-        local.caller_scope = Some(env.effective_scope());
-        local.error_span = Some(env.error_span.unwrap_or(path.span));
-        local.domains = env.domains.clone();
+        local.ctx.phase = crate::ty::check::Phase::TypeEval;
+        local.ctx.caller_scope = Some(env.effective_scope());
+        local.ctx.error_span = Some(env.ctx.error_span.unwrap_or(path.span));
+        local.generics_mut().domains = env.generics.domains.clone();
 
         let (type_params, subject_opt, trailing_params) =
             crate::ty::forms::partition_type_fn_params(&tf_params);
@@ -1166,7 +1174,7 @@ impl Checker<'_> {
                         GenericValue::Type(self.fresh())
                     };
                     subst.insert(pid, gv.clone());
-                    local.generics.insert(pid, gv);
+                    local.generics_mut().values.insert(pid, gv);
                 }
             }
             for (idx, param) in value_params.iter().enumerate() {
@@ -1174,11 +1182,12 @@ impl Checker<'_> {
                     self.evaluate(env, slots, *arg_expr, fuel)?
                 } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
                     && let Some((sub_id, sub_path)) =
-                        self.value_type_fn_in_type_arg(env.file, *ty_id)
+                        self.value_type_fn_in_type_arg(env.ctx.file, *ty_id)
                 {
                     self.eval_value_type_fn(env, slots, sub_id, &sub_path, fuel)?
                 } else if let Some(syntax::GenericArg::Type(ty_id)) = angle_args.get(idx)
-                    && let Some((sub_id, _)) = self.unapplied_type_fn_in_type_arg(env.file, *ty_id)
+                    && let Some((sub_id, _)) =
+                        self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
                 {
                     Value::TypeFnRef(sub_id)
                 } else if let Some(syntax::GenericArg::Value(def_expr)) = &param.default {
@@ -1198,7 +1207,7 @@ impl Checker<'_> {
                 }
                 let gv = GenericValue::Data(val);
                 if let Some(pid) = self.resolve(param.name.span) {
-                    local.generics.insert(pid, gv.clone());
+                    local.generics_mut().values.insert(pid, gv.clone());
                 }
                 bound_values.push((param, gv));
             }
@@ -1206,9 +1215,15 @@ impl Checker<'_> {
                 if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
                     let norm = self.normalize(actual);
                     if !matches!(norm, Ty::Infer(_)) {
-                        local.generics.insert(pid, GenericValue::Type(norm));
+                        local
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(norm));
                     } else {
-                        local.generics.insert(pid, GenericValue::Type(Ty::Unknown));
+                        local
+                            .generics_mut()
+                            .values
+                            .insert(pid, GenericValue::Type(Ty::Unknown));
                     }
                 }
             }
@@ -1222,7 +1237,7 @@ impl Checker<'_> {
                     } else {
                         return Err(nonstatic(path.span));
                     };
-                    local.generics.insert(pid, gv);
+                    local.generics_mut().values.insert(pid, gv);
                 }
             }
         }
@@ -1234,9 +1249,9 @@ impl Checker<'_> {
             self.diagnostics.truncate(diags_before);
             return Ok(Value::Bool(false));
         }
-        self.stack.push(id);
+        self.guards.stack.push(id);
         let result = self.evaluate(&mut local, &mut Frame::default(), tf_body, fuel);
-        self.stack.pop();
+        self.guards.stack.pop();
         match result {
             Ok(v) | Err(Signal::Return(v)) => Ok(v),
             Err(sig) => Err(sig),
@@ -1257,10 +1272,10 @@ impl Checker<'_> {
         if let Some(value) = slots.locals.get(&id) {
             return Ok(value.clone());
         }
-        if let Some(GenericValue::Data(value)) = env.generics.get(&id) {
+        if let Some(GenericValue::Data(value)) = env.generics.values.get(&id) {
             return Ok(value.clone());
         }
-        if self.meta_parameters.contains(&id) {
+        if self.staging.meta_parameters.contains(&id) {
             return Err(Signal::Dependent(span));
         }
         let def = self.hir.definition(id);
@@ -1268,9 +1283,9 @@ impl Checker<'_> {
             DefinitionKind::Constant => {
                 let stmt = def.stmt.ok_or_else(|| nonstatic(span))?;
                 let mut local = Env::new(def.name.span.file, def.scope);
-                local.phase = env.phase;
-                if let StmtKind::Resource(decl) = &self.ast(local.file).stmt(stmt).value.kind {
-                    if let Some(val) = self.static_values.get(&decl.path_span) {
+                local.ctx.phase = env.ctx.phase;
+                if let StmtKind::Resource(decl) = &self.ast(local.ctx.file).stmt(stmt).value.kind {
+                    if let Some(val) = self.staging.static_values.get(&decl.path_span) {
                         return Ok(val.clone());
                     }
                     if let Some(bytes) = self.hir.resource_bytes(decl.path_span) {
@@ -1283,18 +1298,19 @@ impl Checker<'_> {
                     }
                     return Err(nonstatic(span));
                 }
-                let StmtKind::Binding(binding) = &self.ast(local.file).stmt(stmt).value.kind else {
+                let StmtKind::Binding(binding) = &self.ast(local.ctx.file).stmt(stmt).value.kind
+                else {
                     return Err(nonstatic(span));
                 };
                 let Some(value) = binding.value else {
                     return Err(nonstatic(span));
                 };
                 let is_meta = binding.is_meta;
-                if !is_meta && env.phase == crate::ty::check::Phase::Runtime {
+                if !is_meta && env.ctx.phase == crate::ty::check::Phase::Runtime {
                     return Err(nonstatic(span));
                 }
-                let expr = self.ast(local.file).expr(value);
-                if let Some(value) = self.static_values.get(&expr.span) {
+                let expr = self.ast(local.ctx.file).expr(value);
+                if let Some(value) = self.staging.static_values.get(&expr.span) {
                     return Ok(value.clone());
                 }
                 fuel.step(span)?;
@@ -1320,8 +1336,8 @@ impl Checker<'_> {
                 )))
             }
             DefinitionKind::Local
-                if env.phase != crate::ty::check::Phase::Runtime
-                    && env.static_boundary.is_none() =>
+                if env.ctx.phase != crate::ty::check::Phase::Runtime
+                    && env.flags.static_boundary.is_none() =>
             {
                 Err(Signal::Dependent(span))
             }
@@ -1406,7 +1422,8 @@ impl Checker<'_> {
                 match (lhs, rhs) {
                     (Value::Type(lhs_ty), Value::Type(rhs_ty)) => {
                         let lhs_norm = self.normalize(&lhs_ty);
-                        if env.require_concrete_types && lhs_norm.has_unresolved_static_type() {
+                        if env.flags.require_concrete_types && lhs_norm.has_unresolved_static_type()
+                        {
                             return Err(Signal::Dependent(span));
                         }
                         let rhs_norm = self.normalize(&rhs_ty);

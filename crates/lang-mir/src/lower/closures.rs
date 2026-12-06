@@ -48,7 +48,13 @@ impl Builder<'_, '_> {
             }
             for span in spans {
                 for (_, ref_def_id) in hir.references_within(span) {
-                    if self.global.typed.meta_parameters.contains(&ref_def_id) {
+                    if self
+                        .global
+                        .typed
+                        .staging
+                        .meta_parameters
+                        .contains(&ref_def_id)
+                    {
                         continue;
                     }
                     let ref_def = hir.definition(ref_def_id);

@@ -224,7 +224,7 @@ pub(crate) fn render_definition_hover(
                 .hir
                 .resource_path(decl.path_span)
                 .unwrap_or(&decl.path_raw);
-            if let Some(val) = typed.static_values.get(&decl.path_span) {
+            if let Some(val) = typed.staging.static_values.get(&decl.path_span) {
                 extra_sections.push(format!(
                     "**Resource** `{rel_path}` ({byte_len} bytes)\n\n```ril\n{}\n```",
                     lang_sema::ty::render_preview(val)

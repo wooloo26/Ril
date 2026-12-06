@@ -35,7 +35,7 @@ pub(super) struct Refinements {
 
 impl Checker<'_> {
     pub(super) fn place(&self, env: &Env, expr: ExprId) -> Option<Place> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.expr(expr);
         match &node.value {
             Expr::Path(path) => {
@@ -58,7 +58,7 @@ impl Checker<'_> {
                     Member::Name(name) => PathStep::Field(name.value.clone()),
                     Member::Index(name) => PathStep::Tuple(name.value.parse::<usize>().ok()?),
                     Member::Computed(expr) => {
-                        match self.static_values.get(&ast.expr(*expr).span)? {
+                        match self.staging.static_values.get(&ast.expr(*expr).span)? {
                             Value::Int(v) => PathStep::Tuple(usize::try_from(v.to_i128()?).ok()?),
                             Value::Str(v) => PathStep::Field(v.clone()),
                             _ => return None,
@@ -95,7 +95,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_place(&self, env: &Env, expr: ExprId) -> Option<Place> {
-        match &self.ast(env.file).expr(expr).value {
+        match &self.ast(env.ctx.file).expr(expr).value {
             Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
                 self.resolve_place(env, *value)
             }
@@ -104,7 +104,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_local(&self, env: &Env, expr: ExprId) -> Option<DefinitionId> {
-        match &self.ast(env.file).expr(expr).value {
+        match &self.ast(env.ctx.file).expr(expr).value {
             Expr::Path(path) => self.resolve(path.span),
             Expr::Unary { op, value } if matches!(op.value.as_str(), "ref" | "^mut") => {
                 self.resolve_local(env, *value)
@@ -114,17 +114,19 @@ impl Checker<'_> {
     }
 
     pub(super) fn apply_refinement(&mut self, env: &Env, expr: ExprId, mut ty: Ty) -> Ty {
-        let span = self.ast(env.file).expr(expr).span;
-        self.narrow_errors.remove(&span);
-        self.narrowings.remove(&span);
-        if env.unrefined == Some(span) {
+        let span = self.ast(env.ctx.file).expr(expr).span;
+        self.proof_scratch.narrow_errors.remove(&span);
+        self.proofs.narrowings.remove(&span);
+        if env.flags.unrefined == Some(span) {
             return ty;
         }
         if let Some(place) = self.place(env, expr)
-            && let Some(fact) = env.refinements.options.get(&place)
+            && let Some(fact) = env.flow.refinements.options.get(&place)
         {
             if let Some((code, cause_span)) = fact.invalidated {
-                self.narrow_errors.insert(span, (code, cause_span));
+                self.proof_scratch
+                    .narrow_errors
+                    .insert(span, (code, cause_span));
             } else if fact.depth > 0 {
                 for _ in 0..fact.depth {
                     if let Some(inner) = ty.as_option(self.hir) {
@@ -133,7 +135,7 @@ impl Checker<'_> {
                         return ty;
                     }
                 }
-                self.narrowings.insert(span, fact.depth);
+                self.proofs.narrowings.insert(span, fact.depth);
             }
         }
         ty
@@ -141,7 +143,8 @@ impl Checker<'_> {
 
     pub(super) fn is_known_none(&self, env: &Env, expr: ExprId) -> bool {
         self.place(env, expr).is_some_and(|place| {
-            env.refinements
+            env.flow
+                .refinements
                 .options
                 .get(&place)
                 .is_some_and(|fact| fact.invalidated.is_none() && fact.is_none)
@@ -192,7 +195,7 @@ impl Checker<'_> {
         value: ExprId,
         truth: bool,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let value_span = ast.expr(value).span;
         let Pattern::Constructor(path, args) = &ast.pattern(pattern).value else {
             return;
@@ -201,23 +204,30 @@ impl Checker<'_> {
         let inner_irrefutable = args.as_ref().is_none_or(|items| {
             items
                 .iter()
-                .all(|&p| self.is_irrefutable_pattern(env.file, p))
+                .all(|&p| self.is_irrefutable_pattern(env.ctx.file, p))
         });
         if truth && tag == Some("Some") {
-            if let Some((coll, pre)) = env.refinements.pop_pre_lens.remove(&value_span) {
-                env.refinements.dbm.add_eq(Atom::Len(coll), pre.clone(), -1);
-                env.refinements.dbm.add_le(Atom::Zero, pre.clone(), -1);
-                env.refinements.dbm.project_out(|a| *a == pre);
+            if let Some((coll, pre)) = env.flow.refinements.pop_pre_lens.remove(&value_span) {
+                env.flow
+                    .refinements
+                    .dbm
+                    .add_eq(Atom::Len(coll), pre.clone(), -1);
+                env.flow.refinements.dbm.add_le(Atom::Zero, pre.clone(), -1);
+                env.flow.refinements.dbm.project_out(|a| *a == pre);
             }
         } else if (truth && tag == Some("None"))
             || (!truth && tag == Some("Some") && inner_irrefutable)
         {
-            if let Some((coll, pre)) = env.refinements.pop_pre_lens.remove(&value_span) {
-                env.refinements.dbm.add_eq(Atom::Len(coll), Atom::Zero, 0);
-                env.refinements.dbm.add_eq(pre.clone(), Atom::Zero, 0);
-                env.refinements.dbm.project_out(|a| *a == pre);
+            if let Some((coll, pre)) = env.flow.refinements.pop_pre_lens.remove(&value_span) {
+                env.flow
+                    .refinements
+                    .dbm
+                    .add_eq(Atom::Len(coll), Atom::Zero, 0);
+                env.flow.refinements.dbm.add_eq(pre.clone(), Atom::Zero, 0);
+                env.flow.refinements.dbm.project_out(|a| *a == pre);
             } else if let Some(coll_place) = self.pop_callee_collection_place(env, value) {
-                env.refinements
+                env.flow
+                    .refinements
                     .dbm
                     .add_eq(Atom::Len(coll_place), Atom::Zero, 0);
             }
@@ -323,7 +333,7 @@ impl Checker<'_> {
         env: &Env,
         expr: ExprId,
     ) -> Option<super::dbm::Place> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let (callee_id, target_expr) = match &ast.expr(expr).value {
             Expr::Call { callee, args } => {
                 let first = args.first()?;
@@ -362,7 +372,7 @@ impl Checker<'_> {
     }
 
     fn relate_option(&mut self, env: &mut Env, test: ExprId, truth: bool) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.expr(test);
         match &node.value {
             Expr::Unary { op, value } if op.value == "!" => {
@@ -393,20 +403,22 @@ impl Checker<'_> {
                         matches!((op.value.as_str(), truth), ("==", false) | ("!=", true));
                     if non_none {
                         if env
+                            .flow
                             .refinements
                             .options
                             .get(&place)
                             .is_some_and(|f| f.invalidated.is_none() && f.is_none)
                         {
-                            env.refinements.dbm.unsat = true;
+                            env.flow.refinements.dbm.unsat = true;
                         }
                         let depth = env
+                            .flow
                             .refinements
                             .options
                             .get(&place)
                             .filter(|f| f.invalidated.is_none())
                             .map_or(1, |f| f.depth + 1);
-                        env.refinements.options.insert(
+                        env.flow.refinements.options.insert(
                             place,
                             Fact {
                                 depth,
@@ -416,20 +428,22 @@ impl Checker<'_> {
                         );
                     } else {
                         if env
+                            .flow
                             .refinements
                             .options
                             .get(&place)
                             .is_some_and(|f| f.invalidated.is_none() && f.depth > 0)
                         {
-                            env.refinements.dbm.unsat = true;
+                            env.flow.refinements.dbm.unsat = true;
                         }
                         let depth = env
+                            .flow
                             .refinements
                             .options
                             .get(&place)
                             .filter(|f| f.invalidated.is_none())
                             .map_or(0, |f| f.depth);
-                        env.refinements.options.insert(
+                        env.flow.refinements.options.insert(
                             place,
                             Fact {
                                 depth,

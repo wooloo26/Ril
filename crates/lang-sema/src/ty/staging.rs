@@ -9,7 +9,7 @@ use lang_syntax::syntax::{self, Condition, ExprId, MatchArm, PatternId};
 
 use super::{
     AdtKind, GenericValue, Ty, TypedProgram, Value,
-    check::{Checker, Env, Phase},
+    check::{Checker, Env, Phase, StagingEnv},
     eval::Signal,
 };
 
@@ -33,13 +33,13 @@ pub(super) enum StaticGate {
 }
 
 pub(super) struct StaticCondition {
-    caller: Env,
+    caller: StagingEnv,
     expression: ExprId,
     is_meta: bool,
 }
 
 pub(super) struct StaticMatch {
-    caller: Env,
+    caller: StagingEnv,
     expression: ExprId,
     arms: Vec<(PatternId, Option<Condition>)>,
 }
@@ -52,14 +52,14 @@ pub(super) struct StaticBinding {
 
 pub(super) struct MetaCall {
     pub target: Span,
-    pub caller: Env,
-    pub callee: Env,
+    pub caller: StagingEnv,
+    pub callee: StagingEnv,
     pub bindings: Vec<StaticBinding>,
     pub needs_specialization: bool,
 }
 
 pub(super) struct StaticFold {
-    pub caller: Env,
+    pub caller: StagingEnv,
     pub expr: ExprId,
 }
 
@@ -70,7 +70,7 @@ pub(super) enum MappedKind {
 }
 
 pub(super) struct StaticMapped {
-    pub caller: Env,
+    pub caller: StagingEnv,
     pub iterable: ExprId,
     pub pattern: PatternId,
     pub body: ExprId,
@@ -78,19 +78,19 @@ pub(super) struct StaticMapped {
 }
 
 pub(super) struct StaticDynamicMember {
-    pub caller: Env,
+    pub caller: StagingEnv,
     pub path: syntax::Path,
     pub tag: ExprId,
 }
 
 pub(super) struct StaticGenericWrap {
-    pub caller: Env,
+    pub caller: StagingEnv,
     pub param_id: DefinitionId,
     pub span: Span,
 }
 
 pub(super) struct StaticSumDispatch {
-    pub caller: Env,
+    pub caller: StagingEnv,
     pub subject: ExprId,
     pub case_param: syntax::Parameter,
     pub payload_param: syntax::Parameter,
@@ -127,7 +127,7 @@ enum Site<'a> {
 }
 
 impl Site<'_> {
-    fn caller(&self) -> &Env {
+    fn caller(&self) -> &StagingEnv {
         match self {
             Self::Bind(plan) => &plan.caller,
             Self::Fold(plan) => &plan.caller,
@@ -149,7 +149,7 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<BTreeMap<DefinitionId, Value>, Diagnostic> {
-        let Some(plan) = self.meta_calls.get(&span) else {
+        let Some(plan) = self.staging.meta_calls.get(&span) else {
             return Ok(BTreeMap::new());
         };
         if plan.needs_specialization {
@@ -173,10 +173,10 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<Option<Value>, Diagnostic> {
-        if let Some(value) = self.static_values.get(&span) {
+        if let Some(value) = self.staging.static_values.get(&span) {
             return Ok(Some(value.clone()));
         }
-        if let Some(plan) = self.static_folds.get(&span) {
+        if let Some(plan) = self.staging.static_folds.get(&span) {
             let caller = realize(&plan.caller, statics, types);
             let mut checker = self.static_checker();
             let result = checker.evaluate_static(&caller, plan.expr);
@@ -194,7 +194,7 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Option<bool> {
-        let condition = self.static_conditions.get(&span)?;
+        let condition = self.staging.static_conditions.get(&span)?;
         let caller = realize(&condition.caller, statics, types);
         match self
             .static_checker()
@@ -213,7 +213,7 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Option<(usize, BTreeMap<DefinitionId, Ty>, Value)> {
-        let plan = self.static_matches.get(&span)?;
+        let plan = self.staging.static_matches.get(&span)?;
         let env = realize(&plan.caller, statics, types);
         let mut checker = self.static_checker();
         let value = checker.evaluate_static(&env, plan.expression).ok()?;
@@ -235,9 +235,10 @@ impl TypedProgram {
             }
             let bound_types = local
                 .generics
-                .into_iter()
-                .filter_map(|(id, gv)| match gv {
-                    GenericValue::Type(ty) => Some((id, ty)),
+                .values
+                .iter()
+                .filter_map(|(&id, gv)| match gv {
+                    GenericValue::Type(ty) => Some((id, ty.clone())),
                     _ => None,
                 })
                 .collect();
@@ -252,7 +253,7 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<Vec<Value>, Diagnostic> {
-        if let Some(plan) = self.static_mapped.get(&span) {
+        if let Some(plan) = self.staging.static_mapped.get(&span) {
             let caller = realize_override(&plan.caller, statics, types);
             let mut checker = self.static_checker();
             let items = checker
@@ -307,7 +308,7 @@ impl TypedProgram {
             }
             return Ok(items);
         }
-        if let Some(items) = self.concrete_mapped.get(&span) {
+        if let Some(items) = self.staging.concrete_mapped.get(&span) {
             return Ok(items.clone());
         }
         Err(Diagnostic::error(
@@ -323,9 +324,9 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<String, Diagnostic> {
-        if let Some(plan) = self.static_dynamic_members.get(&span) {
+        if let Some(plan) = self.staging.static_dynamic_members.get(&span) {
             let mut caller = realize_override(&plan.caller, statics, types);
-            caller.phase = Phase::MetaValue;
+            caller.ctx.phase = Phase::MetaValue;
             let mut checker = self.static_checker();
             let val = checker
                 .evaluate_static(&caller, plan.tag)
@@ -339,7 +340,7 @@ impl TypedProgram {
                 )),
             };
         }
-        if let Some(tag) = self.concrete_dynamic_tags.get(&span) {
+        if let Some(tag) = self.staging.concrete_dynamic_tags.get(&span) {
             return Ok(tag.clone());
         }
         Err(Diagnostic::error(
@@ -356,7 +357,7 @@ impl TypedProgram {
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<(String, usize), Diagnostic> {
         let tag = self.eval_dynamic_tag(span, statics, types)?;
-        let Some(plan) = self.static_dynamic_members.get(&span) else {
+        let Some(plan) = self.staging.static_dynamic_members.get(&span) else {
             return Ok((tag, 0));
         };
         let mut caller = realize_override(&plan.caller, statics, types);
@@ -364,7 +365,7 @@ impl TypedProgram {
         let ty = if let Some(def_id) = checker.resolve(plan.path.span)
             && checker.hir.definition(def_id).kind == lang_hir::DefinitionKind::Generic
         {
-            match caller.generics.get(&def_id) {
+            match caller.generics.values.get(&def_id) {
                 Some(GenericValue::Type(t)) => checker.normalize(t),
                 _ => Ty::Unknown,
             }
@@ -395,8 +396,8 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<Option<DefinitionId>, Diagnostic> {
-        let Some(plan) = self.static_dynamic_members.get(&span) else {
-            return Ok(self.concrete_dynamic_targets.get(&span).copied());
+        let Some(plan) = self.staging.static_dynamic_members.get(&span) else {
+            return Ok(self.staging.concrete_dynamic_targets.get(&span).copied());
         };
         let namespace_scope = match self.hir.resolve(plan.path.span) {
             Some(lang_hir::Resolution::Module(scope)) => Some(scope),
@@ -451,7 +452,7 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> MappedIterationOverlay {
-        let Some(plan) = self.static_mapped.get(&span) else {
+        let Some(plan) = self.staging.static_mapped.get(&span) else {
             return MappedIterationOverlay::default();
         };
         let mut env = realize_override(&plan.caller, statics, types);
@@ -459,7 +460,9 @@ impl TypedProgram {
         let mut bound = HashMap::new();
         let _ = checker.value_pattern(&mut env, plan.pattern, item, &mut bound);
         for (&def_id, val) in &bound {
-            env.generics.insert(def_id, GenericValue::Data(val.clone()));
+            env.generics_mut()
+                .values
+                .insert(def_id, GenericValue::Data(val.clone()));
             let val_ty = Ty::literal_base(val);
             if val_ty != Ty::Unknown {
                 checker.bindings.insert(def_id, val_ty);
@@ -487,10 +490,10 @@ impl TypedProgram {
             .collect();
         MappedIterationOverlay {
             type_arguments,
-            meta_if_decisions: checker.meta_if_decisions,
-            meta_match_decisions: checker.meta_match_decisions,
-            dynamic_tags: checker.concrete_dynamic_tags,
-            dynamic_targets: checker.concrete_dynamic_targets,
+            meta_if_decisions: checker.staging.meta_if_decisions,
+            meta_match_decisions: checker.staging.meta_match_decisions,
+            dynamic_tags: checker.staging.concrete_dynamic_tags,
+            dynamic_targets: checker.staging.concrete_dynamic_targets,
             tuple_payloads: checker.tuple_payloads,
             bound_statics: bound.into_iter().collect(),
         }
@@ -502,10 +505,10 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<Vec<(String, usize)>, Diagnostic> {
-        if let Some(plan) = self.static_sum_dispatches.get(&span) {
+        if let Some(plan) = self.staging.static_sum_dispatches.get(&span) {
             let caller = realize_override(&plan.caller, statics, types);
             let mut checker = self.static_checker();
-            let subj_span = checker.ast(caller.file).expr(plan.subject).span;
+            let subj_span = checker.ast(caller.ctx.file).expr(plan.subject).span;
             let raw_ty = self
                 .types
                 .get(&subj_span)
@@ -547,7 +550,7 @@ impl TypedProgram {
                 )),
             };
         }
-        if let Some(cases) = self.concrete_sum_dispatches.get(&span) {
+        if let Some(cases) = self.staging.concrete_sum_dispatches.get(&span) {
             return Ok(cases.clone());
         }
         Err(Diagnostic::error(
@@ -565,12 +568,12 @@ impl TypedProgram {
         statics: &BTreeMap<DefinitionId, Value>,
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<MappedIterationOverlay, Diagnostic> {
-        let Some(plan) = self.static_sum_dispatches.get(&span) else {
+        let Some(plan) = self.staging.static_sum_dispatches.get(&span) else {
             return Ok(MappedIterationOverlay::default());
         };
         let mut env = realize_override(&plan.caller, statics, types);
         let mut checker = self.static_checker();
-        let subj_span = checker.ast(env.file).expr(plan.subject).span;
+        let subj_span = checker.ast(env.ctx.file).expr(plan.subject).span;
         let raw_ty = self
             .types
             .get(&subj_span)
@@ -607,15 +610,16 @@ impl TypedProgram {
         checker.bind_dispatch_param(&mut env, &plan.payload_param, &payload_ty, None);
         let bound: BTreeMap<DefinitionId, Value> = env
             .generics
+            .values
             .iter()
             .filter_map(|(&k, v)| match v {
-                GenericValue::Data(val) if !before_generics.contains_key(&k) => {
+                GenericValue::Data(val) if !before_generics.values.contains_key(&k) => {
                     Some((k, val.clone()))
                 }
                 _ => None,
             })
             .collect();
-        env.recur_frame = None;
+        env.frame.recur_frame = None;
         let _ = checker.expr(&mut env, plan.body, None);
         if let Some(err) = std::mem::take(&mut checker.diagnostics)
             .into_iter()
@@ -639,10 +643,10 @@ impl TypedProgram {
             .collect();
         Ok(MappedIterationOverlay {
             type_arguments,
-            meta_if_decisions: checker.meta_if_decisions,
-            meta_match_decisions: checker.meta_match_decisions,
-            dynamic_tags: checker.concrete_dynamic_tags,
-            dynamic_targets: checker.concrete_dynamic_targets,
+            meta_if_decisions: checker.staging.meta_if_decisions,
+            meta_match_decisions: checker.staging.meta_match_decisions,
+            dynamic_tags: checker.staging.concrete_dynamic_tags,
+            dynamic_targets: checker.staging.concrete_dynamic_targets,
             tuple_payloads: checker.tuple_payloads,
             bound_statics: bound,
         })
@@ -673,35 +677,43 @@ impl TypedProgram {
     pub(super) fn validate_specializations(&self) -> Result<(), Vec<Diagnostic>> {
         let mut sites = BTreeMap::<_, Vec<_>>::new();
         let calls = self
+            .staging
             .meta_calls
             .iter()
             .map(|(&span, plan)| (span, Site::Bind(plan)));
         let folds = self
+            .staging
             .static_folds
             .iter()
             .map(|(&span, plan)| (span, Site::Fold(plan)));
         let conds = self
+            .staging
             .static_conditions
             .iter()
             .filter(|(_, plan)| plan.is_meta)
             .map(|(&span, plan)| (span, Site::MetaCondition(plan)));
         let matches = self
+            .staging
             .static_matches
             .iter()
             .map(|(&span, plan)| (span, Site::MetaMatch(plan)));
         let mapped = self
+            .staging
             .static_mapped
             .iter()
             .map(|(&span, plan)| (span, Site::Mapped(plan)));
         let dyn_members = self
+            .staging
             .static_dynamic_members
             .iter()
             .map(|(&span, plan)| (span, Site::DynamicMember(plan)));
         let generic_wraps = self
+            .staging
             .static_generic_wraps
             .iter()
             .map(|(&span, plan)| (span, Site::GenericWrap(plan)));
         let sum_dispatches = self
+            .staging
             .static_sum_dispatches
             .iter()
             .map(|(&span, plan)| (span, Site::SumDispatch(plan)));
@@ -888,7 +900,7 @@ impl TypedProgram {
                                 }
                                 let instances = visited.entry(next_owner).or_default();
                                 if !instances.contains(&next) {
-                                    if depth >= self.static_budget {
+                                    if depth >= self.staging.static_budget {
                                         return Err(Diagnostic::error(
                                             Code::E0811,
                                             span,
@@ -930,15 +942,15 @@ impl Checker<'_> {
         expression: ExprId,
         is_meta: bool,
     ) -> Option<Span> {
-        if caller.shadow || (!is_meta && caller.phase != Phase::Runtime) {
+        if caller.flags.shadow || (!is_meta && caller.ctx.phase != Phase::Runtime) {
             return None;
         }
-        let span = self.ast(caller.file).expr(expression).span;
-        let mut staged = caller.clone();
+        let span = self.ast(caller.ctx.file).expr(expression).span;
+        let mut staged = StagingEnv::from_env(caller);
         if is_meta {
-            staged.phase = Phase::MetaValue;
+            staged.ctx.phase = Phase::MetaValue;
         }
-        self.static_conditions.insert(
+        self.staging.static_conditions.insert(
             span,
             StaticCondition {
                 caller: staged,
@@ -956,12 +968,12 @@ impl Checker<'_> {
         expression: ExprId,
         arms: &[MatchArm],
     ) -> bool {
-        if env.shadow || env.phase != Phase::Runtime {
+        if env.flags.shadow || env.ctx.phase != Phase::Runtime {
             return false;
         }
-        let mut staged = env.clone();
-        staged.phase = Phase::MetaValue;
-        self.static_matches.insert(
+        let mut staged = StagingEnv::from_env(env);
+        staged.ctx.phase = Phase::MetaValue;
+        self.staging.static_matches.insert(
             span,
             StaticMatch {
                 caller: staged,
@@ -983,9 +995,9 @@ impl Checker<'_> {
         types: &BTreeMap<DefinitionId, Ty>,
     ) -> Result<BTreeMap<DefinitionId, Value>, Diagnostic> {
         let mut caller = realize(&plan.caller, statics, types);
-        caller.phase = Phase::MetaValue;
+        caller.ctx.phase = Phase::MetaValue;
         let mut callee = realize(&plan.callee, statics, types);
-        callee.phase = Phase::MetaValue;
+        callee.ctx.phase = Phase::MetaValue;
         let mut supplied: Vec<_> = plan
             .bindings
             .iter()
@@ -998,8 +1010,9 @@ impl Checker<'_> {
                 }
             })
             .collect();
-        supplied
-            .sort_unstable_by_key(|&(_, expression)| self.ast(caller.file).expr(expression).span);
+        supplied.sort_unstable_by_key(|&(_, expression)| {
+            self.ast(caller.ctx.file).expr(expression).span
+        });
         let mut arguments = BTreeMap::new();
         for (index, expression) in supplied {
             let value = self
@@ -1021,7 +1034,8 @@ impl Checker<'_> {
             };
             if let Some(id) = binding.name {
                 callee
-                    .generics
+                    .generics_mut()
+                    .values
                     .insert(id, GenericValue::Data(input.clone()));
                 values.insert(id, input.clone());
             }
@@ -1056,13 +1070,13 @@ impl Checker<'_> {
 /// Apply lexical caller arguments to the recorded type environment. The callee's
 /// generic substitutions can refer to type parameters of the enclosing specialization.
 fn realize(
-    template: &Env,
+    template: &StagingEnv,
     statics: &BTreeMap<DefinitionId, Value>,
     types: &BTreeMap<DefinitionId, Ty>,
 ) -> Env {
-    let mut env = template.clone();
-    env.require_concrete_types = true;
-    env.generics = types
+    let mut env = template.to_env();
+    env.flags.require_concrete_types = true;
+    env.generics_mut().values = types
         .iter()
         .map(|(&id, ty)| (id, GenericValue::Type(ty.clone())))
         .chain(
@@ -1070,7 +1084,7 @@ fn realize(
                 .iter()
                 .map(|(&id, value)| (id, GenericValue::Data(value.clone()))),
         )
-        .chain(template.generics.iter().map(|(&id, argument)| {
+        .chain(template.generics.values.iter().map(|(&id, argument)| {
             let argument = match argument {
                 GenericValue::Type(ty) => GenericValue::Type(ty.specialize(types)),
                 value => value.clone(),
@@ -1084,14 +1098,15 @@ fn realize(
 /// Like `realize`, but explicit `types` and `statics` (e.g. mapped iteration bindings) override
 /// any pre-existing template entries.
 fn realize_override(
-    template: &Env,
+    template: &StagingEnv,
     statics: &BTreeMap<DefinitionId, Value>,
     types: &BTreeMap<DefinitionId, Ty>,
 ) -> Env {
-    let mut env = template.clone();
-    env.require_concrete_types = true;
-    env.generics = template
+    let mut env = template.to_env();
+    env.flags.require_concrete_types = true;
+    env.generics_mut().values = template
         .generics
+        .values
         .iter()
         .map(|(&id, argument)| {
             let argument = match argument {

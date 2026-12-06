@@ -24,7 +24,7 @@ impl Checker<'_> {
     ) -> (Vec<GenericValue>, Env) {
         let def = self.hir.definition(id);
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.domains = env.domains.clone();
+        local.generics_mut().domains = env.generics.domains.clone();
         if args.len() > params.len() {
             self.error(Code::E0340, span, "too many generic arguments");
         }
@@ -34,12 +34,12 @@ impl Checker<'_> {
                 StmtKind::Type(decl) if matches!(decl.definition, TypeDefinition::Function(_, _))
             )
         });
-        let prev_domain = env.allow_domain;
-        let prev_phase = env.phase;
+        let prev_domain = env.flags.allow_domain;
+        let prev_phase = env.ctx.phase;
         if is_type_fn {
-            env.phase = Phase::TypeEval;
+            env.ctx.phase = Phase::TypeEval;
         } else {
-            env.allow_domain = false;
+            env.flags.allow_domain = false;
         }
         let mut values = Vec::new();
         for (index, param) in params.iter().enumerate() {
@@ -56,7 +56,7 @@ impl Checker<'_> {
                 GenericValue::Type(Ty::Unknown)
             };
             if let Some(param_id) = self.resolve(param.name.span) {
-                local.generics.insert(param_id, value.clone());
+                local.generics_mut().values.insert(param_id, value.clone());
             }
             if let GenericValue::Type(actual) = &value {
                 let actual = self.normalize(actual);
@@ -65,8 +65,8 @@ impl Checker<'_> {
             self.validate_static_checks(&mut local, param, &value, span);
             values.push(value);
         }
-        env.allow_domain = prev_domain;
-        env.phase = prev_phase;
+        env.flags.allow_domain = prev_domain;
+        env.ctx.phase = prev_phase;
         (values, local)
     }
 
@@ -154,7 +154,7 @@ impl Checker<'_> {
                     }
                 }
                 GenericArg::Type(ty) => {
-                    if let Type::Named(path) = &self.ast(env.file).ty(*ty).value {
+                    if let Type::Named(path) = &self.ast(env.ctx.file).ty(*ty).value {
                         self.resolve_mode_path_value(env, path)
                             .filter(|v| match kind {
                                 lang_hir::StdType::Slot => Self::value_as_slot(v).is_some(),
@@ -167,7 +167,7 @@ impl Checker<'_> {
                 }
                 GenericArg::Value(expr) => {
                     let mut meta_env = env.clone();
-                    meta_env.phase = Phase::MetaValue;
+                    meta_env.ctx.phase = Phase::MetaValue;
                     self.eval_root(&meta_env, *expr, true)
                         .filter(|v| match kind {
                             lang_hir::StdType::Slot => Self::value_as_slot(v).is_some(),
@@ -199,7 +199,7 @@ impl Checker<'_> {
             let evaluated = match arg {
                 GenericArg::Value(expr) => {
                     let mut meta_env = env.clone();
-                    meta_env.phase = Phase::MetaValue;
+                    meta_env.ctx.phase = Phase::MetaValue;
                     self.eval_root(&meta_env, *expr, true)
                 }
                 GenericArg::Type(ty) => {
@@ -235,7 +235,7 @@ impl Checker<'_> {
         env: &mut Env,
         expr: lang_syntax::syntax::ExprId,
     ) -> Option<Ty> {
-        let expr_node = self.ast(env.file).expr(expr);
+        let expr_node = self.ast(env.ctx.file).expr(expr);
         let span = expr_node.span;
         match &expr_node.value {
             syntax::Expr::Literal(lit) => match super::super::literal(lit) {
@@ -253,7 +253,7 @@ impl Checker<'_> {
                 _ => None,
             },
             syntax::Expr::Unary { op, value } if op.value == "-" => {
-                if let syntax::Expr::Literal(lit) = &self.ast(env.file).expr(*value).value
+                if let syntax::Expr::Literal(lit) = &self.ast(env.ctx.file).expr(*value).value
                     && let Ok(Value::Int(n)) = super::super::literal(lit)
                 {
                     return Some(Ty::Literal(Value::Int(-n)));
@@ -314,7 +314,7 @@ impl Checker<'_> {
         if let GenericArg::Type(ty) = arg {
             self.type_expr(env, *ty)
         } else if let GenericArg::Value(expr) = arg {
-            let span = self.ast(env.file).expr(*expr).span;
+            let span = self.ast(env.ctx.file).expr(*expr).span;
             if let Some(ty) = self.value_expr_to_type_argument(env, *expr) {
                 return ty;
             }
@@ -322,13 +322,13 @@ impl Checker<'_> {
             Ty::Unknown
         } else {
             let span = match arg {
-                GenericArg::Value(expr) => self.ast(env.file).expr(*expr).span,
+                GenericArg::Value(expr) => self.ast(env.ctx.file).expr(*expr).span,
                 GenericArg::Mode(_) => self
-                    .ast(env.file)
+                    .ast(env.ctx.file)
                     .items
                     .first()
-                    .map_or(Span::new(env.file, 0, 0), |&id| {
-                        self.ast(env.file).stmt(id).span
+                    .map_or(Span::new(env.ctx.file, 0, 0), |&id| {
+                        self.ast(env.ctx.file).stmt(id).span
                     }),
                 GenericArg::Effect(_, span) => *span,
                 GenericArg::Type(_) => lang_source::ice!("type argument was already handled"),
@@ -342,11 +342,11 @@ impl Checker<'_> {
         let def = self.hir.definition(adt.definition);
         let mut env = Env::new(def.name.span.file, def.scope);
         if let Some(stmt) = def.stmt
-            && let StmtKind::Type(decl) = &self.ast(env.file).stmt(stmt).value.kind
+            && let StmtKind::Type(decl) = &self.ast(env.ctx.file).stmt(stmt).value.kind
         {
             for (param, arg) in decl.generics.iter().zip(&adt.arguments) {
                 if let Some(id) = self.resolve(param.name.span) {
-                    env.generics.insert(id, arg.clone());
+                    env.generics_mut().values.insert(id, arg.clone());
                 }
             }
         }
@@ -358,7 +358,7 @@ impl Checker<'_> {
         let mut active: Vec<Arc<Adt>> = Vec::new();
         loop {
             if let Ty::Param(id) = &cur
-                && let Some(GenericValue::Type(specialized)) = env.generics.get(id)
+                && let Some(GenericValue::Type(specialized)) = env.generics.values.get(id)
                 && *specialized != cur
             {
                 cur = self.normalize(specialized);
@@ -406,7 +406,7 @@ impl Checker<'_> {
         let mut active: Vec<Arc<Adt>> = Vec::new();
         loop {
             if let Ty::Param(id) = &cur
-                && let Some(GenericValue::Type(specialized)) = env.generics.get(id)
+                && let Some(GenericValue::Type(specialized)) = env.generics.values.get(id)
                 && *specialized != cur
             {
                 cur = self.normalize(specialized);
@@ -422,6 +422,7 @@ impl Checker<'_> {
                 break;
             }
             if self
+                .guards
                 .must_consume_active
                 .iter()
                 .rev()
@@ -442,9 +443,9 @@ impl Checker<'_> {
             if self.hir.unit_constructor(adt.definition) {
                 return false;
             }
-            self.must_consume_active.push(Arc::clone(adt));
+            self.guards.must_consume_active.push(Arc::clone(adt));
             let rep = self.representation(env, adt);
-            self.must_consume_active.pop();
+            self.guards.must_consume_active.pop();
             let Some(rep) = rep else {
                 break;
             };
@@ -459,7 +460,7 @@ impl Checker<'_> {
             return true;
         }
         if let Ty::Param(id) = unwrapped
-            && let Some(dom) = env.domains.get(&id).cloned()
+            && let Some(dom) = env.generics.domains.get(&id).cloned()
         {
             return !dom.is_empty() && dom.iter().all(|t| self.is_value_ty(env, t));
         }
@@ -480,7 +481,7 @@ impl Checker<'_> {
         let mut scope = self.instantiate_adt(adt);
         let def = self.hir.definition(adt.definition);
         let stmt = def.stmt?;
-        let StmtKind::Type(decl) = &self.ast(scope.file).stmt(stmt).value.kind else {
+        let StmtKind::Type(decl) = &self.ast(scope.ctx.file).stmt(stmt).value.kind else {
             return None;
         };
         match decl.definition {
@@ -508,9 +509,9 @@ impl Checker<'_> {
             return;
         };
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.caller_scope = Some(caller.effective_scope());
-        local.error_span = Some(caller.error_span.unwrap_or(span));
-        local.generics.clone_from(supplied);
+        local.ctx.caller_scope = Some(caller.effective_scope());
+        local.ctx.error_span = Some(caller.ctx.error_span.unwrap_or(span));
+        local.generics_mut().values.clone_from(supplied);
         for param in &function.generics {
             let Some(definition) = self.resolve(param.name.span) else {
                 continue;
@@ -550,7 +551,7 @@ impl Checker<'_> {
             GenericValue::Type(ty) => GenericValue::Type(self.normalize(ty)),
             value => value.clone(),
         };
-        if env.shadow
+        if env.flags.shadow
             || matches!(
                 value,
                 GenericValue::Type(Ty::Param(_) | Ty::Infer(_) | Ty::Unknown)
@@ -585,7 +586,7 @@ impl Checker<'_> {
             return result.clone();
         };
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.generics = generics
+        local.generics_mut().values = generics
             .iter()
             .map(|(&id, arg)| {
                 let arg = match arg {
@@ -616,7 +617,7 @@ impl Checker<'_> {
     ) -> Ty {
         use crate::ty::staging::{MetaCall, StaticBinding, StaticInput};
         let span = application.span;
-        local.phase = Phase::TypeEval;
+        local.ctx.phase = Phase::TypeEval;
         let callee = local.clone();
         let mut bindings = Vec::new();
         let mut aliases = BTreeMap::new();
@@ -637,13 +638,16 @@ impl Checker<'_> {
                 .and_then(|name| self.resolve(name.span));
             if let StaticInput::Ready(value) = &input {
                 if let Some(id) = name {
-                    local.generics.insert(id, GenericValue::Data(value.clone()));
+                    local
+                        .generics_mut()
+                        .values
+                        .insert(id, GenericValue::Data(value.clone()));
                 }
             } else if let StaticInput::Supplied(expr) = &input
                 && let Some(id) = name
-                && let syntax::Expr::Path(path) = &self.ast(caller.file).expr(*expr).value
+                && let syntax::Expr::Path(path) = &self.ast(caller.ctx.file).expr(*expr).value
                 && let Some(source) = self.resolve(path.span)
-                && caller.meta_keys.contains_key(&source)
+                && caller.generics.meta_keys.contains_key(&source)
             {
                 aliases.insert(id, source);
             }
@@ -656,7 +660,7 @@ impl Checker<'_> {
         let uses_deferred_inputs = bindings
             .iter()
             .any(|binding| !matches!(binding.input, StaticInput::Ready(_)));
-        let abstract_types = local.generics.values().any(
+        let abstract_types = local.generics.values.values().any(
             |value| matches!(value, GenericValue::Type(ty) if ty.has_unresolved_static_type()),
         );
         let needs_specialization = uses_deferred_inputs
@@ -668,12 +672,12 @@ impl Checker<'_> {
                 }
             }
         }
-        if caller.phase == Phase::Runtime {
-            self.meta_calls.insert(
+        if caller.ctx.phase == Phase::Runtime {
+            self.staging.meta_calls.insert(
                 span,
                 MetaCall {
-                    caller: caller.clone(),
-                    callee,
+                    caller: crate::ty::env::StagingEnv::from_env(caller),
+                    callee: crate::ty::env::StagingEnv::from_env(&callee),
                     bindings,
                     target,
                     needs_specialization,
@@ -721,7 +725,7 @@ impl Checker<'_> {
                 inclusive,
             } = &self.ast(file).ty(*ty_id).value
         {
-            let call_span = env.error_span.unwrap_or(span);
+            let call_span = env.ctx.error_span.unwrap_or(span);
             if let GenericValue::Data(Value::Int(val)) = input {
                 let eval_bound = |e: syntax::ExprId| -> Option<num_bigint::BigInt> {
                     match &self.ast(file).expr(e).value {
@@ -778,12 +782,12 @@ impl Checker<'_> {
             .segments
             .last()
             .map_or(&[][..], |segment| segment.arguments.as_slice());
-        let call_span = env.error_span.unwrap_or(span);
+        let call_span = env.ctx.error_span.unwrap_or(span);
         let mut local = Env::new(file, def.scope);
-        local.phase = Phase::TypeEval;
-        local.caller_scope = Some(env.effective_scope());
-        local.error_span = Some(call_span);
-        local.domains = env.domains.clone();
+        local.ctx.phase = Phase::TypeEval;
+        local.ctx.caller_scope = Some(env.effective_scope());
+        local.ctx.error_span = Some(call_span);
+        local.generics_mut().domains = env.generics.domains.clone();
 
         if matches!(input, GenericValue::Data(_)) {
             let (type_params, Some(subject), trailing) =
@@ -797,7 +801,7 @@ impl Checker<'_> {
                 return;
             };
             if let Some(id) = self.resolve(subject.name.span) {
-                local.generics.insert(id, input.clone());
+                local.generics_mut().values.insert(id, input.clone());
             }
             let mut value_bindings: Vec<(&GenericParam, GenericValue)> =
                 vec![(subject, input.clone())];
@@ -815,7 +819,7 @@ impl Checker<'_> {
                         } else {
                             GenericValue::Type(self.fresh())
                         };
-                        local.generics.insert(id, val);
+                        local.generics_mut().values.insert(id, val);
                     }
                 }
                 for (index, parameter) in trailing.iter().enumerate() {
@@ -828,7 +832,7 @@ impl Checker<'_> {
                         return;
                     };
                     if let Some(id) = self.resolve(parameter.name.span) {
-                        local.generics.insert(id, value.clone());
+                        local.generics_mut().values.insert(id, value.clone());
                     }
                     value_bindings.push((parameter, value));
                 }
@@ -847,7 +851,7 @@ impl Checker<'_> {
                         return;
                     };
                     if let Some(id) = self.resolve(parameter.name.span) {
-                        local.generics.insert(id, value.clone());
+                        local.generics_mut().values.insert(id, value.clone());
                     }
                     value_bindings.push((parameter, value));
                 }
@@ -869,7 +873,7 @@ impl Checker<'_> {
                 return;
             }
             if let Some(id) = self.resolve(first.name.span) {
-                local.generics.insert(id, input.clone());
+                local.generics_mut().values.insert(id, input.clone());
             }
             let mut trailing_bindings = Vec::new();
             for (index, parameter) in parameters.iter().enumerate() {
@@ -882,7 +886,7 @@ impl Checker<'_> {
                     return;
                 };
                 if let Some(id) = self.resolve(parameter.name.span) {
-                    local.generics.insert(id, value.clone());
+                    local.generics_mut().values.insert(id, value.clone());
                 }
                 trailing_bindings.push((parameter, value));
             }
@@ -902,7 +906,7 @@ impl Checker<'_> {
         span: Span,
         call_span: Span,
     ) {
-        if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+        if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
             self.error(
                 Code::E0811,
                 span,
@@ -910,14 +914,14 @@ impl Checker<'_> {
             );
             return;
         }
-        let has_unresolved = local.generics.values().any(|v| {
+        let has_unresolved = local.generics.values.values().any(|v| {
             matches!(
                 v,
                 GenericValue::Type(ty) if matches!(ty, Ty::Unknown) || ty.has_unresolved_static_type()
             )
         });
-        self.stack.push(check);
-        let result = if local.shadow {
+        self.guards.stack.push(check);
+        let result = if local.flags.shadow {
             None
         } else {
             match self.evaluate_static(local, body) {
@@ -925,7 +929,7 @@ impl Checker<'_> {
                 other => self.finish_eval_unrecorded(call_span, other, true),
             }
         };
-        self.stack.pop();
+        self.guards.stack.pop();
         let Some(result) = result else { return };
         match (input, result) {
             (GenericValue::Type(actual), Value::Type(ty)) if *actual == *ty && *ty != Ty::Never => {

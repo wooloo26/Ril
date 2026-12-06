@@ -121,7 +121,7 @@ impl Analyzer<'_> {
                 }
                 let fun = self.function_syntax(id)?;
                 // The body can be replayed without resolving a captured environment.
-                ((fun.body.is_some() || self.program.imported_functions.contains_key(&id))
+                ((fun.body.is_some() || self.program.imported.functions.contains_key(&id))
                     && !fun.is_meta
                     && fun
                         .signature
@@ -230,7 +230,7 @@ impl Analyzer<'_> {
                         if (syntax.is_some_and(|fun| fun.body.is_some())
                             || (primitive && name != "derive")
                             || id.is_some_and(|id| {
-                                self.program.imported_functions.contains_key(&id)
+                                self.program.imported.functions.contains_key(&id)
                             })
                             || has_via_closures
                             || all_aliases_known
@@ -347,6 +347,7 @@ impl Analyzer<'_> {
                 })
         }) || self
             .program
+            .effects
             .effect_applications
             .get(&span)
             .is_some_and(|effects| {
@@ -360,6 +361,7 @@ impl Analyzer<'_> {
             })
             || self
                 .program
+                .effects
                 .effect_var_applications
                 .get(&span)
                 .is_some_and(|vars| !vars.is_empty())

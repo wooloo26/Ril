@@ -30,7 +30,7 @@ impl Checker<'_> {
         expr: ExprId,
     ) -> Option<num_bigint::BigInt> {
         let node = self.ast(file).expr(expr);
-        if let Some(Value::Int(n)) = self.static_values.get(&node.span) {
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&node.span) {
             return Some(n.clone());
         }
         match &node.value {
@@ -64,7 +64,7 @@ impl Checker<'_> {
 
     pub(in crate::ty) fn eval_const_f64_bound(&self, file: FileId, expr: ExprId) -> Option<f64> {
         let node = self.ast(file).expr(expr);
-        if let Some(Value::F64(bits)) = self.static_values.get(&node.span) {
+        if let Some(Value::F64(bits)) = self.staging.static_values.get(&node.span) {
             return Some(f64::from_bits(*bits));
         }
         match &node.value {
@@ -103,7 +103,7 @@ impl Checker<'_> {
                 if let Some(v) = self.eval_const_f64_bound(*file, *expr) {
                     return Some(Atom::KeyConst(KeyConst::F64(v.to_bits())));
                 }
-                if *file == env.file
+                if *file == env.ctx.file
                     && let Some(place) = self.resolve_place(env, *expr)
                 {
                     let a = Atom::Val(place);
@@ -288,10 +288,12 @@ impl Checker<'_> {
             return self.normalize(bound);
         }
         let mut tenv = Env::new(file, self.hir.module_scope(file));
-        tenv.phase = Phase::TypeEval;
-        tenv.shadow = true;
+        tenv.ctx.phase = Phase::TypeEval;
+        tenv.flags.shadow = true;
         for (&pid, ty) in type_bindings {
-            tenv.generics.insert(pid, GenericValue::Type(ty.clone()));
+            tenv.generics_mut()
+                .values
+                .insert(pid, GenericValue::Type(ty.clone()));
         }
         let resolved = self.type_expr(&mut tenv, quoted_ty);
         self.normalize(&resolved)
@@ -399,8 +401,8 @@ impl Checker<'_> {
             },
             Type::Named(path) => {
                 let mut tenv = Env::new(file, self.hir.module_scope(file));
-                tenv.phase = Phase::TypeEval;
-                tenv.shadow = true;
+                tenv.ctx.phase = Phase::TypeEval;
+                tenv.flags.shadow = true;
                 let resolved = self.type_expr(&mut tenv, pat_ty);
                 let base = self.normalize(&resolved).erased_base();
                 if base == Ty::Unknown {
@@ -431,8 +433,8 @@ impl Checker<'_> {
             }
             _ => {
                 let mut tenv = Env::new(file, self.hir.module_scope(file));
-                tenv.phase = Phase::TypeEval;
-                tenv.shadow = true;
+                tenv.ctx.phase = Phase::TypeEval;
+                tenv.flags.shadow = true;
                 let resolved = self.type_expr(&mut tenv, pat_ty);
                 let base = self.normalize(&resolved).erased_base();
                 base != Ty::Unknown && actual.erased_base() == base
@@ -462,8 +464,8 @@ impl Checker<'_> {
             {
                 let param_base = param.ty.map(|ty_id| {
                     let mut tenv = Env::new(cfile, self.hir.module_scope(cfile));
-                    tenv.phase = Phase::TypeEval;
-                    tenv.shadow = true;
+                    tenv.ctx.phase = Phase::TypeEval;
+                    tenv.flags.shadow = true;
                     let ty = self.type_expr(&mut tenv, ty_id);
                     self.normalize(&ty).erased_base()
                 });
@@ -523,7 +525,7 @@ impl Checker<'_> {
                     offset: *off,
                 })
             }
-            crate::ty::BoundExpr::Expr(file, expr) if *file == env.file => {
+            crate::ty::BoundExpr::Expr(file, expr) if *file == env.ctx.file => {
                 self.lower_proof_expr_to_lin(env, dbm, *expr)
             }
             crate::ty::BoundExpr::Expr(..) => None,
@@ -546,7 +548,7 @@ impl Checker<'_> {
         file: FileId,
         opt: Option<ProofAstArg>,
     ) -> Option<ProofArgVal> {
-        if file == env.file {
+        if file == env.ctx.file {
             Some(ast_arg_to_proof_val(opt))
         } else {
             match opt {
@@ -563,18 +565,18 @@ impl Checker<'_> {
             Ty::Literal(Value::Int(n)) => {
                 if let Some(c) = n.to_i128() {
                     let a = Atom::Val(place.clone());
-                    env.refinements.dbm.add_eq(a, Atom::Zero, c);
+                    env.flow.refinements.dbm.add_eq(a, Atom::Zero, c);
                 }
             }
             Ty::Literal(Value::Bool(b)) => {
-                env.refinements.dbm.add_bool(place.clone(), *b);
+                env.flow.refinements.dbm.add_bool(place.clone(), *b);
             }
             Ty::Refined(base, refs) => {
                 self.seed_ty_refinements(env, place, base);
                 for r in refs {
                     match r {
                         crate::ty::TypeRefinement::IntRange { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let subj = LinExpr::Pos {
                                 atom: Atom::Val(place.clone()),
                                 offset: 0,
@@ -599,10 +601,10 @@ impl Checker<'_> {
                                 scratch.assume(&pred);
                             }
                             scratch.forget_temps();
-                            env.refinements.dbm = scratch;
+                            env.flow.refinements.dbm = scratch;
                         }
                         crate::ty::TypeRefinement::FloatRange { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let subj = Atom::Val(place.clone());
                             scratch.ensure_atom(subj.clone());
                             if let Some(lo_b) = lo
@@ -630,10 +632,10 @@ impl Checker<'_> {
                                 });
                             }
                             scratch.forget_temps();
-                            env.refinements.dbm = scratch;
+                            env.flow.refinements.dbm = scratch;
                         }
                         crate::ty::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let len_atom = Atom::Len(place.clone());
                             scratch.ensure_atom(len_atom.clone());
                             scratch.add_le(Atom::Zero, len_atom.clone(), 0);
@@ -660,10 +662,10 @@ impl Checker<'_> {
                                 scratch.assume(&pred);
                             }
                             scratch.forget_temps();
-                            env.refinements.dbm = scratch;
+                            env.flow.refinements.dbm = scratch;
                         }
                         crate::ty::TypeRefinement::SingletonExpr(bound) => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let subj = LinExpr::Pos {
                                 atom: Atom::Val(place.clone()),
                                 offset: 0,
@@ -675,10 +677,10 @@ impl Checker<'_> {
                                 scratch.assume(&pred);
                             }
                             scratch.forget_temps();
-                            env.refinements.dbm = scratch;
+                            env.flow.refinements.dbm = scratch;
                         }
                         crate::ty::TypeRefinement::ValueUnion(members) => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let subj = LinExpr::Pos {
                                 atom: Atom::Val(place.clone()),
                                 offset: 0,
@@ -728,16 +730,16 @@ impl Checker<'_> {
                             if !disj.is_empty() && disj.len() == members.len() {
                                 scratch.assume(&ProofPred::or(disj));
                                 scratch.forget_temps();
-                                env.refinements.dbm = scratch;
+                                env.flow.refinements.dbm = scratch;
                             }
                         }
                         crate::ty::TypeRefinement::BoolSingleton { file, pred } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let inner_pred = match pred {
                                 crate::ty::BoolSingletonPred::Has { container, key } => {
-                                    let prev_file = env.file;
+                                    let prev_file = env.ctx.file;
                                     let mut eval_env = env.clone();
-                                    eval_env.file = *file;
+                                    eval_env.ctx.file = *file;
                                     let key_atom =
                                         self.key_expr_to_atom(&eval_env, &mut scratch, *key);
                                     let _ = prev_file;
@@ -749,7 +751,7 @@ impl Checker<'_> {
                                 }
                                 crate::ty::BoolSingletonPred::Expr(expr_id) => {
                                     let mut eval_env = env.clone();
-                                    eval_env.file = *file;
+                                    eval_env.ctx.file = *file;
                                     self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
                                 }
                                 crate::ty::BoolSingletonPred::Named { tf_id, value_args } => {
@@ -793,7 +795,7 @@ impl Checker<'_> {
                                 ]);
                                 scratch.assume(&iff);
                                 scratch.forget_temps();
-                                env.refinements.dbm = scratch;
+                                env.flow.refinements.dbm = scratch;
                             }
                         }
                         crate::ty::TypeRefinement::NamedGuard {
@@ -814,7 +816,7 @@ impl Checker<'_> {
                                 }
                             }
                             if ok {
-                                let mut scratch = env.refinements.dbm.clone();
+                                let mut scratch = env.flow.refinements.dbm.clone();
                                 if let Ok(Some(pred)) = self.lower_and_instantiate_proof(
                                     env,
                                     &mut scratch,
@@ -823,14 +825,14 @@ impl Checker<'_> {
                                 ) {
                                     scratch.assume(&pred);
                                     scratch.forget_temps();
-                                    env.refinements.dbm = scratch;
+                                    env.flow.refinements.dbm = scratch;
                                 }
                             }
                         }
                         crate::ty::TypeRefinement::ExprGuard { file, expr, .. } => {
-                            let prev_file = std::mem::replace(&mut env.file, *file);
+                            let prev_file = std::mem::replace(&mut env.ctx.file, *file);
                             self.relate_proofs(env, *expr, true);
-                            env.file = prev_file;
+                            env.ctx.file = prev_file;
                         }
                     }
                 }
@@ -865,10 +867,10 @@ impl Checker<'_> {
         guard_span: Span,
         msg_prefix: &str,
     ) {
-        if env.shadow || env.refinements.dbm.unsat {
+        if env.flags.shadow || env.flow.refinements.dbm.unsat {
             return;
         }
-        let mut scratch = env.refinements.dbm.clone();
+        let mut scratch = env.flow.refinements.dbm.clone();
         if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr)
             && !scratch.entails(&pred)
         {
@@ -909,14 +911,14 @@ impl Checker<'_> {
         failure_code: Code,
     ) {
         use num_traits::ToPrimitive;
-        if env.shadow || env.refinements.dbm.unsat {
+        if env.flags.shadow || env.flow.refinements.dbm.unsat {
             return;
         }
         let norm = self.normalize(expected_ty);
         match &norm {
             Ty::Literal(expected_val) => {
-                let expr_span = self.ast(env.file).expr(expr).span;
-                if let Some(actual_val) = self.static_values.get(&expr_span) {
+                let expr_span = self.ast(env.ctx.file).expr(expr).span;
+                if let Some(actual_val) = self.staging.static_values.get(&expr_span) {
                     if actual_val != expected_val {
                         self.error(
                             failure_code,
@@ -930,7 +932,7 @@ impl Checker<'_> {
                     }
                     return;
                 }
-                if let Expr::Literal(lit) = &self.ast(env.file).expr(expr).value
+                if let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(expr).value
                     && let Ok(actual_val) = crate::ty::literal(lit)
                 {
                     if &actual_val != expected_val {
@@ -949,7 +951,7 @@ impl Checker<'_> {
                 if let Value::Int(n) = expected_val
                     && let Some(c) = n.to_i128()
                 {
-                    let mut scratch = env.refinements.dbm.clone();
+                    let mut scratch = env.flow.refinements.dbm.clone();
                     let a = self.expr_to_atom(env, &mut scratch, expr);
                     let goal = ProofPred::diff_eq(Some(a), None, c);
                     if !scratch.entails(&goal) {
@@ -989,7 +991,7 @@ impl Checker<'_> {
                 for r in refs {
                     match r {
                         crate::ty::TypeRefinement::IntRange { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let val_atom = self.expr_to_atom(env, &mut scratch, expr);
                             let subj = LinExpr::Pos {
                                 atom: val_atom,
@@ -1028,7 +1030,7 @@ impl Checker<'_> {
                             }
                         }
                         crate::ty::TypeRefinement::FloatRange { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let val_atom = self.expr_to_atom(env, &mut scratch, expr);
                             let mut goals = Vec::new();
                             if let Some(lo_b) = lo
@@ -1069,7 +1071,7 @@ impl Checker<'_> {
                             }
                         }
                         crate::ty::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let len_atom = scratch.fresh_temp();
                             self.constrain_len_expr(env, &mut scratch, &len_atom, expr);
                             let subj = LinExpr::Pos {
@@ -1112,11 +1114,16 @@ impl Checker<'_> {
                             }
                         }
                         crate::ty::TypeRefinement::ValueUnion(members) => {
-                            let expr_span = self.ast(env.file).expr(expr).span;
+                            let expr_span = self.ast(env.ctx.file).expr(expr).span;
                             // Fast path: literal value directly in the union.
-                            let lit_val =
-                                self.static_values.get(&expr_span).cloned().or_else(|| {
-                                    if let Expr::Literal(lit) = &self.ast(env.file).expr(expr).value
+                            let lit_val = self
+                                .staging
+                                .static_values
+                                .get(&expr_span)
+                                .cloned()
+                                .or_else(|| {
+                                    if let Expr::Literal(lit) =
+                                        &self.ast(env.ctx.file).expr(expr).value
                                     {
                                         crate::ty::literal(lit).ok()
                                     } else {
@@ -1168,7 +1175,7 @@ impl Checker<'_> {
                             }
                             // Integer range/literal union via DBM.
                             if **base == Ty::Int {
-                                let mut scratch = env.refinements.dbm.clone();
+                                let mut scratch = env.flow.refinements.dbm.clone();
                                 let val_atom = self.expr_to_atom(env, &mut scratch, expr);
                                 let subj = LinExpr::Pos {
                                     atom: val_atom,
@@ -1244,7 +1251,7 @@ impl Checker<'_> {
                             );
                         }
                         crate::ty::TypeRefinement::SingletonExpr(bound) => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let val_atom = self.expr_to_atom(env, &mut scratch, expr);
                             let subj = LinExpr::Pos {
                                 atom: val_atom,
@@ -1267,11 +1274,11 @@ impl Checker<'_> {
                             }
                         }
                         crate::ty::TypeRefinement::BoolSingleton { file, pred } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let expected_pred = match pred {
                                 crate::ty::BoolSingletonPred::Has { container, key } => {
                                     let mut eval_env = env.clone();
-                                    eval_env.file = *file;
+                                    eval_env.ctx.file = *file;
                                     self.key_expr_to_atom(&eval_env, &mut scratch, *key)
                                         .map(|ka| ProofPred::Contains {
                                             container: Atom::Val(container.clone()),
@@ -1281,7 +1288,7 @@ impl Checker<'_> {
                                 }
                                 crate::ty::BoolSingletonPred::Expr(expr_id) => {
                                     let mut eval_env = env.clone();
-                                    eval_env.file = *file;
+                                    eval_env.ctx.file = *file;
                                     self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
                                 }
                                 crate::ty::BoolSingletonPred::Named { tf_id, value_args } => {
@@ -1349,7 +1356,7 @@ impl Checker<'_> {
                                 }
                             }
                             if ok {
-                                let mut scratch = env.refinements.dbm.clone();
+                                let mut scratch = env.flow.refinements.dbm.clone();
                                 self.verify_proof_obligation_with_scratch_code(
                                     env,
                                     &mut scratch,
@@ -1367,7 +1374,7 @@ impl Checker<'_> {
                             expr: pred_expr,
                             span,
                         } => {
-                            let prev_file = std::mem::replace(&mut env.file, *file);
+                            let prev_file = std::mem::replace(&mut env.ctx.file, *file);
                             self.verify_expr_predicate(
                                 env,
                                 *pred_expr,
@@ -1375,16 +1382,16 @@ impl Checker<'_> {
                                 *span,
                                 msg_prefix,
                             );
-                            env.file = prev_file;
+                            env.ctx.file = prev_file;
                         }
                     }
                 }
             }
             Ty::Tuple(expected_items) => {
-                if let Expr::Tuple(expr_items) = self.ast(env.file).expr(expr).value.clone() {
+                if let Expr::Tuple(expr_items) = self.ast(env.ctx.file).expr(expr).value.clone() {
                     for (item_expr, expected_member) in expr_items.iter().zip(expected_items) {
                         if Self::ty_contains_refinement(&expected_member.ty) {
-                            let item_span = self.ast(env.file).expr(*item_expr).span;
+                            let item_span = self.ast(env.ctx.file).expr(*item_expr).span;
                             self.verify_ty_refinements_with_code(
                                 env,
                                 *item_expr,
@@ -1398,13 +1405,14 @@ impl Checker<'_> {
                 }
             }
             Ty::Record(expected_fields, _) => {
-                if let Expr::Record { fields, .. } = self.ast(env.file).expr(expr).value.clone() {
+                if let Expr::Record { fields, .. } = self.ast(env.ctx.file).expr(expr).value.clone()
+                {
                     for field in &fields {
                         if let Some(val_expr) = field.value
                             && let Some(expected_member) = expected_fields.get(&field.name.value)
                             && Self::ty_contains_refinement(&expected_member.ty)
                         {
-                            let val_span = self.ast(env.file).expr(val_expr).span;
+                            let val_span = self.ast(env.ctx.file).expr(val_expr).span;
                             self.verify_ty_refinements_with_code(
                                 env,
                                 val_expr,
@@ -1478,13 +1486,13 @@ impl Checker<'_> {
         env: &Env,
         expr: ExprId,
     ) -> Option<crate::ty::BoundExpr> {
-        if let Some(c) = self.const_int_in_dbm(env, &env.refinements.dbm, expr) {
+        if let Some(c) = self.const_int_in_dbm(env, &env.flow.refinements.dbm, expr) {
             return Some(crate::ty::BoundExpr::Const(c));
         }
         if let Some(p) = self.resolve_place(env, expr) {
             return Some(crate::ty::BoundExpr::Place(p, 0));
         }
-        Some(crate::ty::BoundExpr::Expr(env.file, expr))
+        Some(crate::ty::BoundExpr::Expr(env.ctx.file, expr))
     }
 
     pub(in crate::ty) fn extract_implicit_index_bindings(
@@ -1512,7 +1520,7 @@ impl Checker<'_> {
                             out.insert(p1.root, crate::ty::BoundExpr::Len(place, 0));
                         } else if let Some(actual_ty) = self
                             .types
-                            .get(&self.ast(env.file).expr(caller_expr).span)
+                            .get(&self.ast(env.ctx.file).expr(caller_expr).span)
                             .map(|t| self.normalize(t))
                             && let Ty::Refined(_, a_refs) = actual_ty
                         {
@@ -1547,7 +1555,7 @@ impl Checker<'_> {
         if let Ty::Array(elem_param) = base.as_ref()
             && let Some(actual_ty) = self
                 .types
-                .get(&self.ast(env.file).expr(caller_expr).span)
+                .get(&self.ast(env.ctx.file).expr(caller_expr).span)
                 .map(|t| self.normalize(t))
             && let Ty::Array(actual_elem) = actual_ty.erased_base()
             && let Ty::Refined(_, inner_param_refs) = self.normalize(&elem_param.ty)
@@ -1939,7 +1947,7 @@ impl Checker<'_> {
                     atom: ReturnAtom::SubjectLen(Vec::new()),
                     offset: 0,
                 };
-                let mut scratch = env.refinements.dbm.clone();
+                let mut scratch = env.flow.refinements.dbm.clone();
                 for r in refs {
                     match r {
                         crate::ty::TypeRefinement::IntRange { lo, hi, inclusive } => {
@@ -2084,7 +2092,7 @@ impl Checker<'_> {
                                     })
                                 }
                                 crate::ty::BoolSingletonPred::Expr(expr_id) => {
-                                    let mut scratch = env.refinements.dbm.clone();
+                                    let mut scratch = env.flow.refinements.dbm.clone();
                                     self.lower_callee_expr_pred(
                                         env,
                                         &mut scratch,
@@ -2115,7 +2123,7 @@ impl Checker<'_> {
                                         }
                                     }
                                     if ok {
-                                        let mut scratch = env.refinements.dbm.clone();
+                                        let mut scratch = env.flow.refinements.dbm.clone();
                                         self.lower_and_instantiate_proof(
                                             env,
                                             &mut scratch,
@@ -2415,10 +2423,10 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_unstable_live_binding(&self, id: DefinitionId) -> bool {
-        if !self.live.contains(&id) {
+        if !self.locals.live.contains(&id) {
             return false;
         }
-        if self.shared_live.contains(&id) {
+        if self.locals.shared_live.contains(&id) {
             return true;
         }
         let def = self.hir.definition(id);

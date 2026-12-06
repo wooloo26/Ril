@@ -20,18 +20,23 @@ use super::{
 impl Checker<'_> {
     pub(super) fn expect(&mut self, env: &mut Env, expr: ExprId, expected: &Ty) -> Ty {
         let found = self.expr(env, expr, Some(expected));
-        self.require(env, self.ast(env.file).expr(expr).span, &found, expected);
+        self.require(
+            env,
+            self.ast(env.ctx.file).expr(expr).span,
+            &found,
+            expected,
+        );
         found
     }
 
     pub(super) fn expr(&mut self, env: &mut Env, id: ExprId, expected: Option<&Ty>) -> Ty {
-        let check_tail = std::mem::replace(&mut env.checking_fn_tail, false);
+        let check_tail = std::mem::replace(&mut env.flags.checking_fn_tail, false);
         let mut tail_checked_inside = false;
-        let node = self.ast(env.file).expr(id);
+        let node = self.ast(env.ctx.file).expr(id);
         let known = expected.map(|ty| self.normalize(ty));
         let expected = known.as_ref();
         let span = node.span;
-        if let Some((base, steps)) = self.ast(env.file).navigation_chain(id) {
+        if let Some((base, steps)) = self.ast(env.ctx.file).navigation_chain(id) {
             let ty = self.navigation(env, base, &steps);
             self.types.insert(span, ty.clone());
             if check_tail {
@@ -54,7 +59,7 @@ impl Checker<'_> {
                         ) {
                             self.error(
                                 Code::E0301,
-                                self.ast(env.file).expr(*value).span,
+                                self.ast(env.ctx.file).expr(*value).span,
                                 "interpolation requires str, bool, int, or f64",
                             );
                         }
@@ -113,7 +118,7 @@ impl Checker<'_> {
                     pipe_span: Some(*pipe_span),
                     value: *value,
                 };
-                let target_node = self.ast(env.file).expr(*target);
+                let target_node = self.ast(env.ctx.file).expr(*target);
                 let result = if let Expr::Call { callee, args } = &target_node.value {
                     let arguments = std::iter::once(argument)
                         .chain(args.iter().cloned())
@@ -140,8 +145,9 @@ impl Checker<'_> {
                 let receiver = self.expr(env, *base, None);
                 if receiver.is_option(self.hir)
                     && let Some((code, cause_span)) = self
+                        .proof_scratch
                         .narrow_errors
-                        .get(&self.ast(env.file).expr(*base).span)
+                        .get(&self.ast(env.ctx.file).expr(*base).span)
                         .copied()
                 {
                     self.error_diag(
@@ -174,17 +180,17 @@ impl Checker<'_> {
             Expr::Index { base, index, .. } => {
                 let base_ty = self.expr(env, *base, None);
                 let ty = self.index(env, Some(*base), base_ty.clone(), *index, false, span);
-                if !env.shadow
+                if !env.flags.shadow
                     && self.normalize(&base_ty) == Ty::Bytes
                     && self.normalize(&ty) == Ty::Int
                     && let Some(place) = self.resolve_place(env, id)
                 {
-                    env.refinements.dbm.add_le(
+                    env.flow.refinements.dbm.add_le(
                         crate::ty::dbm::Atom::Zero,
                         crate::ty::dbm::Atom::Val(place.clone()),
                         0,
                     );
-                    env.refinements.dbm.add_le(
+                    env.flow.refinements.dbm.add_le(
                         crate::ty::dbm::Atom::Val(place),
                         crate::ty::dbm::Atom::Zero,
                         255,
@@ -193,7 +199,7 @@ impl Checker<'_> {
                 ty
             }
             Expr::Range { start, end, .. } => {
-                if env.phase == Phase::TypeEval {
+                if env.ctx.phase == Phase::TypeEval {
                     let hint = match expected {
                         Some(Ty::TypeFn { params, .. }) => params.first(),
                         _ => None,
@@ -288,11 +294,11 @@ impl Checker<'_> {
                         _ => None,
                     };
                     let ty = self.expr(env, item, member.map(|m| &m.ty));
-                    if !env.shadow
+                    if !env.flags.shadow
                         && let Some(m) = member
                         && matches!(self.normalize(&m.ty), Ty::Refined(..) | Ty::Literal(_))
                     {
-                        let item_span = self.ast(env.file).expr(item).span;
+                        let item_span = self.ast(env.ctx.file).expr(item).span;
                         self.verify_ty_refinements(
                             env,
                             item,
@@ -345,10 +351,10 @@ impl Checker<'_> {
                 Ty::Map(Box::new(key), Box::new(member))
             }
             Expr::Quote(ty) => {
-                let prev = env.allow_domain;
-                env.allow_domain = true;
+                let prev = env.flags.allow_domain;
+                env.flags.allow_domain = true;
                 let inner = self.type_expr(env, *ty);
-                env.allow_domain = prev;
+                env.flags.allow_domain = prev;
                 Ty::TypeValue(Some(Box::new(inner)))
             }
             Expr::Meta(inner) => self.check_meta(env, *inner, expected, span),
@@ -401,9 +407,10 @@ impl Checker<'_> {
             } => {
                 let input = if *is_meta {
                     let mut scrut_env = env.clone();
-                    scrut_env.phase = Phase::MetaValue;
-                    if env.phase == Phase::Runtime {
-                        scrut_env.static_boundary = Some(self.ast(env.file).expr(*value).span);
+                    scrut_env.ctx.phase = Phase::MetaValue;
+                    if env.ctx.phase == Phase::Runtime {
+                        scrut_env.flags.static_boundary =
+                            Some(self.ast(env.ctx.file).expr(*value).span);
                     }
                     self.expr(&mut scrut_env, *value, None)
                 } else {
@@ -437,8 +444,8 @@ impl Checker<'_> {
                 obligations,
                 body,
             } => {
-                if env.phase == Phase::Runtime
-                    && !env.shadow
+                if env.ctx.phase == Phase::Runtime
+                    && !env.flags.shadow
                     && params.iter().any(|param| param.is_meta)
                 {
                     self.error(
@@ -517,9 +524,11 @@ impl Checker<'_> {
         let mut handler_arm_effects: HashSet<String> = HashSet::new();
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
-            if let StmtKind::WithExpr { desugared, .. } = self.ast(env.file).stmt(item).value.kind {
+            if let StmtKind::WithExpr { desugared, .. } =
+                self.ast(env.ctx.file).stmt(item).value.kind
+            {
                 if check_tail {
-                    env.checking_fn_tail = true;
+                    env.flags.checking_fn_tail = true;
                     *tail_checked_inside = true;
                 }
                 let right = self.expr(env, desugared, expected);
@@ -527,31 +536,31 @@ impl Checker<'_> {
                     result = right;
                 }
                 if result == Ty::Never {
-                    env.refinements.dbm.unsat = true;
+                    env.flow.refinements.dbm.unsat = true;
                 }
                 break;
             }
-            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind {
+            if let StmtKind::With(handler) = &self.ast(env.ctx.file).stmt(item).value.kind {
                 if !handler.is_ctl {
                     let handler = handler.as_ref().clone();
                     if saved_pre_direct.is_none() {
-                        saved_pre_direct = Some(std::mem::take(&mut env.effects_seen));
+                        saved_pre_direct = Some(std::mem::take(&mut env.flow.effects.effects_seen));
                     }
-                    let body_so_far = std::mem::take(&mut env.effects_seen);
+                    let body_so_far = std::mem::take(&mut env.flow.effects.effects_seen);
                     let _ = self.statement(env, item, last);
-                    handler_arm_effects.extend(std::mem::take(&mut env.effects_seen));
-                    env.effects_seen = body_so_far;
+                    handler_arm_effects.extend(std::mem::take(&mut env.flow.effects.effects_seen));
+                    env.flow.effects.effects_seen = body_so_far;
                     direct_handlers.push(handler);
                     if result != Ty::Never && last {
                         result = Ty::Unit;
                     }
                     continue;
                 }
-                let pre_refinements = env.refinements.clone();
-                let saved_effects = std::mem::take(&mut env.effects_seen);
-                let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                let saved_open = std::mem::take(&mut env.open_effects_seen);
-                let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
+                let pre_refinements = env.flow.refinements.clone();
+                let saved_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+                let saved_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
+                let saved_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
+                let saved_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
                 let rest = statements.get(idx + 1..).unwrap_or_default();
                 let body_res = self.check_ctl_block_tail(
                     env,
@@ -565,26 +574,29 @@ impl Checker<'_> {
                     result = body_res;
                 }
                 if result == Ty::Never {
-                    env.refinements.dbm.unsat = true;
+                    env.flow.refinements.dbm.unsat = true;
                 }
-                let body_effects = std::mem::take(&mut env.effects_seen);
-                let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                let body_open = std::mem::take(&mut env.open_effects_seen);
-                let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
+                let body_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+                let body_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
+                let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
+                let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
                 let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
                 let mut residual: Vec<String> = body_effects
                     .into_iter()
                     .filter(|e| !handled.contains(e))
                     .collect();
                 residual.sort();
-                env.effects_seen = saved_effects;
-                env.effects_seen.extend(residual.iter().cloned());
-                env.effect_vars_seen = saved_effect_vars;
-                env.effect_vars_seen.extend(body_effect_vars);
-                env.open_effects_seen = saved_open || body_open;
-                env.direct_open_effects_seen = saved_direct || body_direct;
+                env.flow.effects.effects_seen = saved_effects;
+                env.flow
+                    .effects
+                    .effects_seen
+                    .extend(residual.iter().cloned());
+                env.flow.effects.effect_vars_seen = saved_effect_vars;
+                env.flow.effects.effect_vars_seen.extend(body_effect_vars);
+                env.flow.effects.open_effects_seen = saved_open || body_open;
+                env.flow.effects.direct_open_effects_seen = saved_direct || body_direct;
                 let mut arm_env = env.clone();
-                arm_env.refinements = pre_refinements;
+                arm_env.flow.refinements = pre_refinements;
                 if let Some(arm_res) = self.check_handler_arm(
                     &mut arm_env,
                     handler,
@@ -597,29 +609,32 @@ impl Checker<'_> {
                 env.merge_effects_from(&arm_env);
                 break;
             }
-            let right =
-                if last && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind {
-                    if check_tail {
-                        env.checking_fn_tail = true;
-                        *tail_checked_inside = true;
-                    }
-                    self.expr(env, expr, expected)
-                } else {
-                    self.statement(env, item, last)
-                };
+            let right = if last
+                && let StmtKind::Expr(expr) = self.ast(env.ctx.file).stmt(item).value.kind
+            {
+                if check_tail {
+                    env.flags.checking_fn_tail = true;
+                    *tail_checked_inside = true;
+                }
+                self.expr(env, expr, expected)
+            } else {
+                self.statement(env, item, last)
+            };
             if result != Ty::Never {
                 result = right;
             }
             if result == Ty::Never {
-                env.refinements.dbm.unsat = true;
+                env.flow.refinements.dbm.unsat = true;
             }
         }
         if let Some(saved) = saved_pre_direct {
             let handled = self.handled_effect_labels(env, &direct_handlers);
-            let body_effects = std::mem::take(&mut env.effects_seen);
-            env.effects_seen = saved;
-            env.effects_seen.extend(handler_arm_effects);
-            env.effects_seen
+            let body_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+            env.flow.effects.effects_seen = saved;
+            env.flow.effects.effects_seen.extend(handler_arm_effects);
+            env.flow
+                .effects
+                .effects_seen
                 .extend(body_effects.into_iter().filter(|e| !handled.contains(e)));
         }
         result
@@ -638,6 +653,7 @@ impl Checker<'_> {
             {
                 let _ = self.operation_instance(env, op_id, &handler.operation);
                 let label = self
+                    .effects
                     .operation_effects
                     .get(&handler.operation.span)
                     .cloned()
@@ -735,7 +751,7 @@ impl Checker<'_> {
         if let Some(id) = self.resolve(path.span) {
             let def = self.hir.definition(id);
             if self.hir.is_erased_index(id) {
-                if env.phase == Phase::Runtime && !env.shadow {
+                if env.ctx.phase == Phase::Runtime && !env.flags.shadow {
                     self.error(
                         Code::E0817,
                         path.span,
@@ -755,7 +771,8 @@ impl Checker<'_> {
                 && (self.is_value_type_fn(id) || self.is_type_guard(id))
             {
                 let is_pre = self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::Pre);
-                if env.phase != Phase::Runtime && (!is_pre || env.phase == Phase::TypeEval) {
+                if env.ctx.phase != Phase::Runtime && (!is_pre || env.ctx.phase == Phase::TypeEval)
+                {
                     let has_args = path
                         .segments
                         .last()
@@ -768,7 +785,7 @@ impl Checker<'_> {
                     }
                     return self.check_inline_value_tf_call(env, id, path);
                 }
-                if !env.shadow {
+                if !env.flags.shadow {
                     self.error(
                         Code::E0810,
                         path.span,
@@ -778,15 +795,15 @@ impl Checker<'_> {
                 return Ty::Unknown;
             }
             let ty = self.def_type(env, id, path.span, called);
-            let ty = substitute(&ty, &env.generics);
+            let ty = substitute(&ty, &env.generics.values);
             if !called
                 && let Some(seg) = path.segments.last()
                 && !seg.arguments.is_empty()
             {
                 let norm = self.normalize(&ty);
                 if let Ty::TypeFn { params, result } = norm {
-                    if env.phase == Phase::Runtime {
-                        if !env.shadow {
+                    if env.ctx.phase == Phase::Runtime {
+                        if !env.flags.shadow {
                             self.error(
                                 Code::E0810,
                                 path.span,
@@ -809,7 +826,7 @@ impl Checker<'_> {
                             }
                             syntax::GenericArg::Type(ty_id)
                                 if let Some((sub_id, sub_path)) =
-                                    self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                                    self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                             {
                                 let actual =
                                     self.check_inline_value_tf_call(env, sub_id, &sub_path);
@@ -817,7 +834,7 @@ impl Checker<'_> {
                             }
                             syntax::GenericArg::Type(ty_id)
                                 if let Some((sub_id, sub_span)) =
-                                    self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                                    self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                             {
                                 if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
                                     self.require(env, sub_span, &actual, expected_param);
@@ -928,9 +945,9 @@ impl Checker<'_> {
         value_params.extend(trailing_params.iter());
 
         let mut tf_env = Env::new(def_file, def_scope);
-        tf_env.phase = Phase::TypeEval;
-        tf_env.caller_scope = Some(env.effective_scope());
-        tf_env.error_span = Some(path.span);
+        tf_env.ctx.phase = Phase::TypeEval;
+        tf_env.ctx.caller_scope = Some(env.effective_scope());
+        tf_env.ctx.error_span = Some(path.span);
 
         let value_arg_count = angle_args.len().min(value_params.len());
         let explicit_type_args = angle_args.get(value_arg_count..).unwrap_or(&[]);
@@ -953,7 +970,7 @@ impl Checker<'_> {
                 super::GenericValue::Type(self.fresh())
             };
             subst.insert(pid, gv.clone());
-            tf_env.generics.insert(pid, gv);
+            tf_env.generics_mut().values.insert(pid, gv);
             type_param_ids.push((idx, pid));
         }
         let mut deferred_checks: Vec<(usize, syntax::ExprId)> = Vec::new();
@@ -975,14 +992,14 @@ impl Checker<'_> {
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_path)) =
-                            self.value_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.value_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         let actual = self.check_inline_value_tf_call(env, sub_id, &sub_path);
                         self.require(env, sub_path.span, &actual, &expected_arg);
                     }
                     syntax::GenericArg::Type(ty_id)
                         if let Some((sub_id, sub_span)) =
-                            self.unapplied_type_fn_in_type_arg(env.file, *ty_id) =>
+                            self.unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id) =>
                     {
                         if let Some(actual) = self.type_fn_as_value_ty(env, sub_id) {
                             self.require(env, sub_span, &actual, &expected_arg);
@@ -1017,7 +1034,8 @@ impl Checker<'_> {
             if let Some(super::GenericValue::Type(actual)) = subst.get(&pid) {
                 let actual = self.normalize(actual);
                 tf_env
-                    .generics
+                    .generics_mut()
+                    .values
                     .insert(pid, super::GenericValue::Type(actual.clone()));
                 if !matches!(actual, Ty::Infer(_) | Ty::Unknown) {
                     self.validate_static_checks(
@@ -1094,14 +1112,14 @@ impl Checker<'_> {
             name,
             "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
         );
-        let ast = self.ast(env.file);
-        let previous = env.unrefined;
-        let previous_map_store = env.map_store;
+        let ast = self.ast(env.ctx.file);
+        let previous = env.flags.unrefined;
+        let previous_map_store = env.flags.map_store;
         if assignment {
-            env.unrefined = Some(ast.expr(left).span);
+            env.flags.unrefined = Some(ast.expr(left).span);
         }
         if name == "=" {
-            env.map_store = Some(ast.expr(left).span);
+            env.flags.map_store = Some(ast.expr(left).span);
         }
         let a = self.expr(
             env,
@@ -1112,8 +1130,8 @@ impl Checker<'_> {
                 expected.filter(|_| matches!(name, "+" | "-" | "*" | "/" | "%"))
             },
         );
-        env.unrefined = previous;
-        env.map_store = previous_map_store;
+        env.flags.unrefined = previous;
+        env.flags.map_store = previous_map_store;
         let a = self.normalize(&a);
         let right_expected = if name == "??" {
             a.as_option(self.hir)
@@ -1122,12 +1140,13 @@ impl Checker<'_> {
         } else {
             Some(&a)
         };
-        let gate_depth = env.staging_gates.len();
+        let gate_depth = env.frame.staging_gates.len();
         let saved_refinements = if matches!(name, "&&" | "||") {
-            let saved = env.refinements.clone();
+            let saved = env.flow.refinements.clone();
             self.relate(env, left, name == "&&");
             if let Some(span) = self.stage_condition(env, left, false) {
-                env.staging_gates
+                env.frame
+                    .staging_gates
                     .push(super::staging::StaticGate::Condition {
                         span,
                         expected: name == "&&",
@@ -1138,17 +1157,18 @@ impl Checker<'_> {
             None
         };
         let b = self.expr(env, right, right_expected);
-        env.staging_gates.truncate(gate_depth);
+        env.frame.staging_gates.truncate(gate_depth);
         if let Some(saved) = saved_refinements {
             let mut merged_call_proofs = saved.call_proofs.clone();
             merged_call_proofs.extend(
-                env.refinements
+                env.flow
+                    .refinements
                     .call_proofs
                     .iter()
                     .map(|(k, v)| (*k, v.clone())),
             );
-            env.refinements = self.merge_refinement_states(&saved, &env.refinements);
-            env.refinements.call_proofs = merged_call_proofs;
+            env.flow.refinements = self.merge_refinement_states(&saved, &env.flow.refinements);
+            env.flow.refinements.call_proofs = merged_call_proofs;
         }
         let b = self.normalize(&b);
         if !assignment
@@ -1171,7 +1191,9 @@ impl Checker<'_> {
         {
             for expression in [left, right] {
                 let span = ast.expr(expression).span;
-                if let Some((code, cause_span)) = self.narrow_errors.get(&span).copied() {
+                if let Some((code, cause_span)) =
+                    self.proof_scratch.narrow_errors.get(&span).copied()
+                {
                     self.error_diag(
                         lang_source::diag::Diagnostic::error(
                             code,
@@ -1224,7 +1246,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let span = ast.expr(id).span;
-                if (self.narrowings.contains_key(&span)
+                if (self.proofs.narrowings.contains_key(&span)
                     && !ty.is_option(self.hir)
                     && !matches!(ty, Ty::Unknown))
                     || self.is_known_none(env, id)
@@ -1271,36 +1293,37 @@ impl Checker<'_> {
             {
                 self.error(
                     Code::E0361,
-                    self.ast(env.file).expr(right).span,
+                    self.ast(env.ctx.file).expr(right).span,
                     "invalid literal divisor or shift count",
                 );
-            } else if !env.shadow && a.erased_base() == Ty::Int && b.erased_base() == Ty::Int {
+            } else if !env.flags.shadow && a.erased_base() == Ty::Int && b.erased_base() == Ty::Int
+            {
                 if matches!(base, "/" | "%") {
                     if self.is_proved_nonzero(env, right) {
-                        self.proved_ops.insert(span);
+                        self.proofs.proved_ops.insert(span);
                     } else {
                         self.error(
                             Code::E0361,
-                            self.ast(env.file).expr(right).span,
+                            self.ast(env.ctx.file).expr(right).span,
                             "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> NonZero'",
                         );
                     }
                 } else if self.is_proved_nonneg(env, right) {
-                    self.proved_ops.insert(span);
+                    self.proofs.proved_ops.insert(span);
                     if base == "<<" && self.is_proved_small_shift(env, right) {
-                        self.proved_small_shifts.insert(span);
+                        self.proofs.proved_small_shifts.insert(span);
                     }
                 } else {
                     self.error(
                         Code::E0361,
-                        self.ast(env.file).expr(right).span,
+                        self.ast(env.ctx.file).expr(right).span,
                         "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Nat'",
                     );
                 }
             }
         }
         if assignment {
-            if !env.shadow && matches!(self.normalize(&a), Ty::Refined(..) | Ty::Literal(_)) {
+            if !env.flags.shadow && matches!(self.normalize(&a), Ty::Refined(..) | Ty::Literal(_)) {
                 if name == "=" {
                     self.verify_ty_refinements(
                         env,
@@ -1331,7 +1354,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_none(&self, env: &Env, id: ExprId) -> bool {
-        matches!(&self.ast(env.file).expr(id).value, Expr::Path(path) if path.segments.last().is_some_and(|part| part.name.value == "None"))
+        matches!(&self.ast(env.ctx.file).expr(id).value, Expr::Path(path) if path.segments.last().is_some_and(|part| part.name.value == "None"))
     }
 
     fn equatable(&mut self, env: &Env, ty: &Ty, seen: &mut HashSet<DefinitionId>) -> bool {
@@ -1367,7 +1390,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn literal_integer(&self, env: &Env, id: ExprId) -> Option<num_bigint::BigInt> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(id).value {
             Expr::Literal(number) => match literal(number).ok()? {
                 Value::Int(number) => Some(number),
@@ -1386,7 +1409,7 @@ impl Checker<'_> {
             match &current {
                 Ty::Adt(adt)
                     if adt.kind == AdtKind::Opaque
-                        && adt.is_transparent_in(self.hir, env.scope) =>
+                        && adt.is_transparent_in(self.hir, env.ctx.scope) =>
                 {
                     if let Some(rep) = self.representation(env, adt) {
                         current = rep;
@@ -1407,6 +1430,7 @@ impl Checker<'_> {
         }
         let valid_type = match &current {
             Ty::Param(id) => env
+                .generics
                 .domains
                 .get(id)
                 .is_some_and(|domain| domain.iter().all(|item| valid.contains(item))),
@@ -1446,13 +1470,18 @@ impl Checker<'_> {
                             Some(Ty::F64) => Ty::F64,
                             _ => Ty::Int,
                         };
-                        self.require(env, self.ast(env.file).expr(value).span, &val_ty, &chosen);
+                        self.require(
+                            env,
+                            self.ast(env.ctx.file).expr(value).span,
+                            &val_ty,
+                            &chosen,
+                        );
                         chosen
                     }
                     _ => {
                         self.error(
                             Code::E0327,
-                            self.ast(env.file).expr(value).span,
+                            self.ast(env.ctx.file).expr(value).span,
                             format!(
                                 "'in(value, range)' requires int or f64, found {}",
                                 val_ty.display(self.hir)
@@ -1486,7 +1515,7 @@ impl Checker<'_> {
                         }
                     }
                     Ty::TypeValue(_) => {
-                        if env.phase == Phase::Runtime {
+                        if env.ctx.phase == Phase::Runtime {
                             self.error(
                                 Code::E0816,
                                 span,
@@ -1498,7 +1527,7 @@ impl Checker<'_> {
                         if !matches!(val_norm, Ty::TypeValue(_) | Ty::Unknown | Ty::Never) {
                             self.error(
                                 Code::E0301,
-                                self.ast(env.file).expr(value).span,
+                                self.ast(env.ctx.file).expr(value).span,
                                 "first argument to type-set 'in(...)' must be a static type value '<T>'",
                             );
                         }
@@ -1510,7 +1539,7 @@ impl Checker<'_> {
                         let _ = self.expr(env, value, None);
                         self.error(
                             Code::E0301,
-                            self.ast(env.file).expr(*target_expr).span,
+                            self.ast(env.ctx.file).expr(*target_expr).span,
                             format!(
                                 "'in(value, target)' requires a numeric range, Map, Set, or meta type set, found {}",
                                 other.display(self.hir)
@@ -1524,7 +1553,7 @@ impl Checker<'_> {
     }
 
     fn narrow_meta_in_domain(&self, env: &mut Env, expr: ExprId, truth: bool) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             Expr::Unary { op, value } if op.value == "!" => {
                 self.narrow_meta_in_domain(env, *value, !truth);
@@ -1554,7 +1583,7 @@ impl Checker<'_> {
                     other => vec![other],
                 };
                 if truth {
-                    let narrowed = if let Some(existing) = env.domains.get(&param_id) {
+                    let narrowed = if let Some(existing) = env.generics.domains.get(&param_id) {
                         existing
                             .iter()
                             .filter(|m| rhs_members.contains(m))
@@ -1564,24 +1593,26 @@ impl Checker<'_> {
                         rhs_members
                     };
                     if let [only] = narrowed.as_slice() {
-                        env.generics
+                        env.generics_mut()
+                            .values
                             .insert(param_id, super::GenericValue::Type(only.clone()));
                     }
                     if !narrowed.is_empty() {
-                        env.domains.insert(param_id, narrowed);
+                        env.generics_mut().domains.insert(param_id, narrowed);
                     }
-                } else if let Some(existing) = env.domains.get(&param_id) {
+                } else if let Some(existing) = env.generics.domains.get(&param_id) {
                     let narrowed: Vec<Ty> = existing
                         .iter()
                         .filter(|m| !rhs_members.contains(m))
                         .cloned()
                         .collect();
                     if let [only] = narrowed.as_slice() {
-                        env.generics
+                        env.generics_mut()
+                            .values
                             .insert(param_id, super::GenericValue::Type(only.clone()));
                     }
                     if !narrowed.is_empty() {
-                        env.domains.insert(param_id, narrowed);
+                        env.generics_mut().domains.insert(param_id, narrowed);
                     }
                 }
             }
@@ -1601,7 +1632,7 @@ impl Checker<'_> {
                     if !self.fits(env, &ty, &Ty::Bool) {
                         self.error(
                             Code::E0350,
-                            self.ast(env.file).expr(*value).span,
+                            self.ast(env.ctx.file).expr(*value).span,
                             "condition must be bool",
                         );
                     }
@@ -1628,7 +1659,7 @@ impl Checker<'_> {
                     if !self.fits(yes_env, &ty, &Ty::Bool) {
                         self.error(
                             Code::E0350,
-                            self.ast(yes_env.file).expr(*expr).span,
+                            self.ast(yes_env.ctx.file).expr(*expr).span,
                             "condition must be bool",
                         );
                     }
@@ -1642,7 +1673,7 @@ impl Checker<'_> {
                         true
                     };
                     let mut no_env = base_env.clone();
-                    no_env.refinements = yes_env.refinements.clone();
+                    no_env.flow.refinements = yes_env.flow.refinements.clone();
                     no_env.merge_effects_from(yes_env);
                     self.relate(yes_env, *expr, true);
                     if negate {
@@ -1653,7 +1684,7 @@ impl Checker<'_> {
                 syntax::ConditionItem::Let { pattern, value, .. } => {
                     let ty = self.expr(yes_env, *value, None);
                     let mut no_env = base_env.clone();
-                    no_env.refinements = yes_env.refinements.clone();
+                    no_env.flow.refinements = yes_env.flow.refinements.clone();
                     no_env.merge_effects_from(yes_env);
                     self.pattern(yes_env, *pattern, &ty);
                     self.assumption_item(yes_env, single, true);
@@ -1673,7 +1704,7 @@ impl Checker<'_> {
                     if !self.fits(yes_env, &ty, &Ty::Bool) {
                         self.error(
                             Code::E0350,
-                            self.ast(yes_env.file).expr(*expr).span,
+                            self.ast(yes_env.ctx.file).expr(*expr).span,
                             "condition must be bool",
                         );
                     }
@@ -1690,10 +1721,10 @@ impl Checker<'_> {
                     if negate {
                         self.relate(&mut fail_env, *expr, false);
                     }
-                    self.project_out_chain_defs(&mut fail_env.refinements, &chain_defs);
+                    self.project_out_chain_defs(&mut fail_env.flow.refinements, &chain_defs);
                     failure_refs = Some(match failure_refs {
-                        None => fail_env.refinements,
-                        Some(cur) => self.merge_refinement_states(&cur, &fail_env.refinements),
+                        None => fail_env.flow.refinements,
+                        Some(cur) => self.merge_refinement_states(&cur, &fail_env.flow.refinements),
                     });
                     self.relate(yes_env, *expr, true);
                 }
@@ -1701,13 +1732,13 @@ impl Checker<'_> {
                     let ty = self.expr(yes_env, *value, None);
                     let mut fail_env = yes_env.clone();
                     self.assumption_item(&mut fail_env, item, false);
-                    self.project_out_chain_defs(&mut fail_env.refinements, &chain_defs);
+                    self.project_out_chain_defs(&mut fail_env.flow.refinements, &chain_defs);
                     failure_refs = Some(match failure_refs {
-                        None => fail_env.refinements,
-                        Some(cur) => self.merge_refinement_states(&cur, &fail_env.refinements),
+                        None => fail_env.flow.refinements,
+                        Some(cur) => self.merge_refinement_states(&cur, &fail_env.flow.refinements),
                     });
                     self.pattern(yes_env, *pattern, &ty);
-                    self.collect_pattern_def_ids(yes_env.file, *pattern, &mut chain_defs);
+                    self.collect_pattern_def_ids(yes_env.ctx.file, *pattern, &mut chain_defs);
                     self.assumption_item(yes_env, item, true);
                 }
             }
@@ -1715,7 +1746,7 @@ impl Checker<'_> {
         let mut no_env = base_env.clone();
         no_env.merge_effects_from(yes_env);
         if let Some(refs) = failure_refs {
-            no_env.refinements = refs;
+            no_env.flow.refinements = refs;
         }
         no_env
     }
@@ -1732,10 +1763,10 @@ impl Checker<'_> {
         check_tail: bool,
         tail_checked_inside: &mut bool,
     ) -> Ty {
-        let saved_defers = env.active_defers.len();
+        let saved_defers = env.frame.active_defers.len();
         for &helper in helpers {
             if !matches!(
-                &self.ast(env.file).stmt(helper).value.kind,
+                &self.ast(env.ctx.file).stmt(helper).value.kind,
                 StmtKind::Function(_)
             ) {
                 self.statement(env, helper, false);
@@ -1745,13 +1776,13 @@ impl Checker<'_> {
             .iter()
             .take_while(|&&item| {
                 !matches!(
-                    self.ast(env.file).stmt(item).value.kind,
+                    self.ast(env.ctx.file).stmt(item).value.kind,
                     StmtKind::WithExpr { .. }
                 )
             })
             .any(|&item| {
                 matches!(
-                    &self.ast(env.file).stmt(item).value.kind,
+                    &self.ast(env.ctx.file).stmt(item).value.kind,
                     StmtKind::With(h) if h.is_ctl
                 )
             });
@@ -1767,9 +1798,11 @@ impl Checker<'_> {
         let mut handler_arm_effects: HashSet<String> = HashSet::new();
         for (idx, &item) in statements.iter().enumerate() {
             let last = idx + 1 == statements.len();
-            if let StmtKind::WithExpr { desugared, .. } = self.ast(env.file).stmt(item).value.kind {
+            if let StmtKind::WithExpr { desugared, .. } =
+                self.ast(env.ctx.file).stmt(item).value.kind
+            {
                 if check_tail {
-                    env.checking_fn_tail = true;
+                    env.flags.checking_fn_tail = true;
                     *tail_checked_inside = true;
                 }
                 let right = self.expr(env, desugared, expected);
@@ -1777,31 +1810,31 @@ impl Checker<'_> {
                     result = right;
                 }
                 if result == Ty::Never {
-                    env.refinements.dbm.unsat = true;
+                    env.flow.refinements.dbm.unsat = true;
                 }
                 break;
             }
-            if let StmtKind::With(handler) = &self.ast(env.file).stmt(item).value.kind {
+            if let StmtKind::With(handler) = &self.ast(env.ctx.file).stmt(item).value.kind {
                 if !handler.is_ctl {
                     let handler = handler.as_ref().clone();
                     if saved_pre_direct.is_none() {
-                        saved_pre_direct = Some(std::mem::take(&mut env.effects_seen));
+                        saved_pre_direct = Some(std::mem::take(&mut env.flow.effects.effects_seen));
                     }
-                    let body_so_far = std::mem::take(&mut env.effects_seen);
+                    let body_so_far = std::mem::take(&mut env.flow.effects.effects_seen);
                     let _ = self.statement(env, item, last);
-                    handler_arm_effects.extend(std::mem::take(&mut env.effects_seen));
-                    env.effects_seen = body_so_far;
+                    handler_arm_effects.extend(std::mem::take(&mut env.flow.effects.effects_seen));
+                    env.flow.effects.effects_seen = body_so_far;
                     direct_handlers.push(handler);
                     if result != Ty::Never && last {
                         result = Ty::Unit;
                     }
                     continue;
                 }
-                let pre_refinements = env.refinements.clone();
-                let saved_effects = std::mem::take(&mut env.effects_seen);
-                let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                let saved_open = std::mem::take(&mut env.open_effects_seen);
-                let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
+                let pre_refinements = env.flow.refinements.clone();
+                let saved_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+                let saved_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
+                let saved_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
+                let saved_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
                 let rest = statements.get(idx + 1..).unwrap_or_default();
                 let body_res = self.check_ctl_block_tail(
                     env,
@@ -1815,26 +1848,29 @@ impl Checker<'_> {
                     result = body_res;
                 }
                 if result == Ty::Never {
-                    env.refinements.dbm.unsat = true;
+                    env.flow.refinements.dbm.unsat = true;
                 }
-                let body_effects = std::mem::take(&mut env.effects_seen);
-                let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-                let body_open = std::mem::take(&mut env.open_effects_seen);
-                let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
+                let body_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+                let body_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
+                let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
+                let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
                 let handled = self.handled_effect_labels(env, std::slice::from_ref(handler));
                 let mut residual: Vec<String> = body_effects
                     .into_iter()
                     .filter(|e| !handled.contains(e))
                     .collect();
                 residual.sort();
-                env.effects_seen = saved_effects;
-                env.effects_seen.extend(residual.iter().cloned());
-                env.effect_vars_seen = saved_effect_vars;
-                env.effect_vars_seen.extend(body_effect_vars);
-                env.open_effects_seen = saved_open || body_open;
-                env.direct_open_effects_seen = saved_direct || body_direct;
+                env.flow.effects.effects_seen = saved_effects;
+                env.flow
+                    .effects
+                    .effects_seen
+                    .extend(residual.iter().cloned());
+                env.flow.effects.effect_vars_seen = saved_effect_vars;
+                env.flow.effects.effect_vars_seen.extend(body_effect_vars);
+                env.flow.effects.open_effects_seen = saved_open || body_open;
+                env.flow.effects.direct_open_effects_seen = saved_direct || body_direct;
                 let mut arm_env = Box::new(env.clone());
-                arm_env.refinements = pre_refinements;
+                arm_env.flow.refinements = pre_refinements;
                 if let Some(arm_res) = self.check_handler_arm(
                     &mut arm_env,
                     handler,
@@ -1847,56 +1883,60 @@ impl Checker<'_> {
                 env.merge_effects_from(&arm_env);
                 break;
             }
-            let right =
-                if last && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind {
-                    if check_tail {
-                        env.checking_fn_tail = true;
-                        *tail_checked_inside = true;
-                    }
-                    self.expr(env, expr, ctl_answer.as_ref().or(expected))
-                } else {
-                    self.statement(env, item, last)
-                };
+            let right = if last
+                && let StmtKind::Expr(expr) = self.ast(env.ctx.file).stmt(item).value.kind
+            {
+                if check_tail {
+                    env.flags.checking_fn_tail = true;
+                    *tail_checked_inside = true;
+                }
+                self.expr(env, expr, ctl_answer.as_ref().or(expected))
+            } else {
+                self.statement(env, item, last)
+            };
             if result != Ty::Never {
                 result = right;
             }
             if result == Ty::Never {
-                env.refinements.dbm.unsat = true;
+                env.flow.refinements.dbm.unsat = true;
             }
         }
         if let Some(saved) = saved_pre_direct {
             let handled = self.handled_effect_labels(env, &direct_handlers);
-            let body_effects = std::mem::take(&mut env.effects_seen);
-            env.effects_seen = saved;
-            env.effects_seen.extend(handler_arm_effects);
-            env.effects_seen
+            let body_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+            env.flow.effects.effects_seen = saved;
+            env.flow.effects.effects_seen.extend(handler_arm_effects);
+            env.flow
+                .effects
+                .effects_seen
                 .extend(body_effects.into_iter().filter(|e| !handled.contains(e)));
         }
         if result == Ty::Unit
-            && env.refinements.dbm.unsat
+            && env.flow.refinements.dbm.unsat
             && let Some(&last_stmt) = statements.last()
             && matches!(
-                self.ast(env.file).stmt(last_stmt).value.kind,
+                self.ast(env.ctx.file).stmt(last_stmt).value.kind,
                 StmtKind::Expr(e) if matches!(
-                    self.ast(env.file).expr(e).value,
+                    self.ast(env.ctx.file).expr(e).value,
                     Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. }
                 )
             )
         {
             result = Ty::Never;
         }
-        env.active_defers.truncate(saved_defers);
+        env.frame.active_defers.truncate(saved_defers);
         for arm_res in ctl_arm_results {
             result = self.join(env, span, result, arm_res);
         }
         for &helper in helpers {
-            if let StmtKind::Function(fun) = &self.ast(env.file).stmt(helper).value.kind {
+            if let StmtKind::Function(fun) = &self.ast(env.ctx.file).stmt(helper).value.kind {
                 self.function(env, fun);
             }
         }
         if self.exposes_type(&result, |id| {
             let def = self.hir.definition(id);
-            def.name.span.file == env.file && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
+            def.name.span.file == env.ctx.file
+                && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
         }) {
             self.error(Code::E0315, span, "block result exposes a local type");
             Ty::Unknown
@@ -1926,7 +1966,7 @@ impl Checker<'_> {
         };
         for &helper in helpers {
             if !matches!(
-                &self.ast(env.file).stmt(helper).value.kind,
+                &self.ast(env.ctx.file).stmt(helper).value.kind,
                 StmtKind::Function(_)
             ) {
                 self.statement(env, helper, false);
@@ -1938,73 +1978,77 @@ impl Checker<'_> {
                 self.check_handler_arm(env, handler, None, &[], (false, false));
             }
         }
-        let pre_body_refinements = env.refinements.clone();
-        let saved_effects = std::mem::take(&mut env.effects_seen);
-        let saved_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-        let saved_open = std::mem::take(&mut env.open_effects_seen);
-        let saved_direct = std::mem::take(&mut env.direct_open_effects_seen);
-        let saved_defers = env.active_defers.len();
+        let pre_body_refinements = env.flow.refinements.clone();
+        let saved_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+        let saved_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
+        let saved_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
+        let saved_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
+        let saved_defers = env.frame.active_defers.len();
         let saved_recur = if has_ctl {
-            env.recur_frame.take()
+            env.frame.recur_frame.take()
         } else {
             None
         };
         let mut result = Ty::Unit;
         for (index, &item) in statements.iter().enumerate() {
             let last = index + 1 == statements.len();
-            let right =
-                if last && let StmtKind::Expr(expr) = self.ast(env.file).stmt(item).value.kind {
-                    if check_tail {
-                        env.checking_fn_tail = true;
-                        *tail_checked_inside = true;
-                    }
-                    self.expr(env, expr, answer_ty.as_ref().or(expected))
-                } else {
-                    self.statement(env, item, last)
-                };
+            let right = if last
+                && let StmtKind::Expr(expr) = self.ast(env.ctx.file).stmt(item).value.kind
+            {
+                if check_tail {
+                    env.flags.checking_fn_tail = true;
+                    *tail_checked_inside = true;
+                }
+                self.expr(env, expr, answer_ty.as_ref().or(expected))
+            } else {
+                self.statement(env, item, last)
+            };
             if result != Ty::Never {
                 result = right;
             }
             if result == Ty::Never {
-                env.refinements.dbm.unsat = true;
+                env.flow.refinements.dbm.unsat = true;
             }
         }
         if result == Ty::Unit
-            && env.refinements.dbm.unsat
+            && env.flow.refinements.dbm.unsat
             && let Some(&last_stmt) = statements.last()
             && matches!(
-                self.ast(env.file).stmt(last_stmt).value.kind,
+                self.ast(env.ctx.file).stmt(last_stmt).value.kind,
                 StmtKind::Expr(e) if matches!(
-                    self.ast(env.file).expr(e).value,
+                    self.ast(env.ctx.file).expr(e).value,
                     Expr::If { .. } | Expr::Match { .. } | Expr::GuardMatch { .. }
                 )
             )
         {
             result = Ty::Never;
         }
-        env.active_defers.truncate(saved_defers);
+        env.frame.active_defers.truncate(saved_defers);
         if has_ctl {
-            env.recur_frame = saved_recur;
+            env.frame.recur_frame = saved_recur;
         }
-        let body_effects = std::mem::take(&mut env.effects_seen);
-        let body_effect_vars = std::mem::take(&mut env.effect_vars_seen);
-        let body_open = std::mem::take(&mut env.open_effects_seen);
-        let body_direct = std::mem::take(&mut env.direct_open_effects_seen);
+        let body_effects = std::mem::take(&mut env.flow.effects.effects_seen);
+        let body_effect_vars = std::mem::take(&mut env.flow.effects.effect_vars_seen);
+        let body_open = std::mem::take(&mut env.flow.effects.open_effects_seen);
+        let body_direct = std::mem::take(&mut env.flow.effects.direct_open_effects_seen);
         let handled = self.handled_effect_labels(env, handlers);
         let mut residual: Vec<String> = body_effects
             .into_iter()
             .filter(|e| !handled.contains(e))
             .collect();
         residual.sort();
-        env.effects_seen = saved_effects;
-        env.effects_seen.extend(residual.iter().cloned());
-        env.effect_vars_seen = saved_effect_vars;
-        env.effect_vars_seen.extend(body_effect_vars);
-        env.open_effects_seen = saved_open || body_open;
-        env.direct_open_effects_seen = saved_direct || body_direct;
+        env.flow.effects.effects_seen = saved_effects;
+        env.flow
+            .effects
+            .effects_seen
+            .extend(residual.iter().cloned());
+        env.flow.effects.effect_vars_seen = saved_effect_vars;
+        env.flow.effects.effect_vars_seen.extend(body_effect_vars);
+        env.flow.effects.open_effects_seen = saved_open || body_open;
+        env.flow.effects.direct_open_effects_seen = saved_direct || body_direct;
         if has_ctl {
             let mut arm_env = Box::new(env.clone());
-            arm_env.refinements = pre_body_refinements;
+            arm_env.flow.refinements = pre_body_refinements;
             for handler in handlers {
                 if handler.is_ctl
                     && let Some(arm_res) = self.check_handler_arm(
@@ -2024,13 +2068,14 @@ impl Checker<'_> {
             result = self.join(env, span, result, arm_res);
         }
         for &helper in helpers {
-            if let StmtKind::Function(fun) = &self.ast(env.file).stmt(helper).value.kind {
+            if let StmtKind::Function(fun) = &self.ast(env.ctx.file).stmt(helper).value.kind {
                 self.function(env, fun);
             }
         }
         if self.exposes_type(&result, |id| {
             let def = self.hir.definition(id);
-            def.name.span.file == env.file && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
+            def.name.span.file == env.ctx.file
+                && def.stmt.is_some_and(|stmt| helpers.contains(&stmt))
         }) {
             self.error(Code::E0315, span, "with block result exposes a local type");
             Ty::Unknown
@@ -2047,7 +2092,7 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        if env.phase != Phase::Runtime {
+        if env.ctx.phase != Phase::Runtime {
             self.error(
                 Code::E0810,
                 span,
@@ -2055,19 +2100,19 @@ impl Checker<'_> {
             );
         }
         let mut local = Box::new(env.clone());
-        local.phase = Phase::MetaValue;
-        local.expected_return = None;
-        local.inferred_return = None;
-        local.return_scope = None;
-        local.recur_frame = None;
+        local.ctx.phase = Phase::MetaValue;
+        local.fn_ctx_mut().expected_return = None;
+        local.fn_ctx_mut().inferred_return = None;
+        local.fn_ctx_mut().return_scope = None;
+        local.frame.recur_frame = None;
         local.clear_effects_seen();
-        if env.phase == Phase::Runtime {
-            local.static_boundary = Some(span);
+        if env.ctx.phase == Phase::Runtime {
+            local.flags.static_boundary = Some(span);
         }
         let stripped_expected = expected.map(Self::strip_live_modes);
         let ty = self.expr(&mut local, inner, stripped_expected.as_ref());
         let norm = self.normalize(&ty);
-        if !env.shadow && local.has_effects_seen() {
+        if !env.flags.shadow && local.has_effects_seen() {
             self.error(
                 Code::E0810,
                 span,
@@ -2091,7 +2136,7 @@ impl Checker<'_> {
         } else {
             true
         };
-        if !env.shadow && env.phase == Phase::Runtime && valid_output {
+        if !env.flags.shadow && env.ctx.phase == Phase::Runtime && valid_output {
             self.stage_static_expr(&local, inner, span);
         }
         norm
@@ -2105,7 +2150,8 @@ impl Checker<'_> {
                 .into_iter()
                 .map(|id| self.hir.definition(id).name.span)
                 .collect();
-            self.drained_containers
+            self.proofs
+                .drained_containers
                 .entry(branch_span)
                 .or_default()
                 .extend(decls);
@@ -2140,12 +2186,15 @@ impl Checker<'_> {
         }
         let mut yes_env = Box::new(env.clone());
         let mut no_env = Box::new(self.check_condition_chain(env, &mut yes_env, condition, false));
-        if !env.shadow
-            && env.phase == Phase::Runtime
-            && !env.refinements.dbm.unsat
-            && (no_env.refinements.dbm.unsat || yes_env.refinements.dbm.unsat)
+        if !env.flags.shadow
+            && env.ctx.phase == Phase::Runtime
+            && !env.flow.refinements.dbm.unsat
+            && (no_env.flow.refinements.dbm.unsat || yes_env.flow.refinements.dbm.unsat)
             && let Some(cond_expr) = condition.as_single_expr()
-            && !matches!(self.ast(env.file).expr(cond_expr).value, Expr::Literal(_))
+            && !matches!(
+                self.ast(env.ctx.file).expr(cond_expr).value,
+                Expr::Literal(_)
+            )
             && !yes_env.has_effects_seen()
         {
             let mut mv = HashSet::new();
@@ -2153,24 +2202,28 @@ impl Checker<'_> {
             let mut ho = false;
             self.collect_loop_mutations(env, cond_expr, &mut mv, &mut rc, &mut ho);
             if mv.is_empty() && rc.is_empty() && !ho {
-                let cond_span = self.ast(env.file).expr(cond_expr).span;
-                self.proved_conditions
-                    .insert(cond_span, no_env.refinements.dbm.unsat);
+                let cond_span = self.ast(env.ctx.file).expr(cond_expr).span;
+                self.proofs
+                    .proved_conditions
+                    .insert(cond_span, no_env.flow.refinements.dbm.unsat);
             }
         }
-        self.record_drained_containers(&yes_env.refinements.dbm, self.ast(env.file).expr(yes).span);
+        self.record_drained_containers(
+            &yes_env.flow.refinements.dbm,
+            self.ast(env.ctx.file).expr(yes).span,
+        );
         if let Some(no_id) = no {
             self.record_drained_containers(
-                &no_env.refinements.dbm,
-                self.ast(env.file).expr(no_id).span,
+                &no_env.flow.refinements.dbm,
+                self.ast(env.ctx.file).expr(no_id).span,
             );
         } else {
-            self.record_drained_containers(&no_env.refinements.dbm, span);
+            self.record_drained_containers(&no_env.flow.refinements.dbm, span);
         }
-        let implicit_else_unsat = no.is_none() && no_env.refinements.dbm.unsat;
+        let implicit_else_unsat = no.is_none() && no_env.flow.refinements.dbm.unsat;
         if check_tail && (no.is_some() || implicit_else_unsat) {
-            yes_env.checking_fn_tail = true;
-            no_env.checking_fn_tail = true;
+            yes_env.flags.checking_fn_tail = true;
+            no_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
         let yes = self.expr(&mut yes_env, yes, expected);
@@ -2181,7 +2234,7 @@ impl Checker<'_> {
         } else {
             Ty::Unit
         };
-        env.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
+        env.flow.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
         env.merge_effects_from(&yes_env);
         env.merge_effects_from(&no_env);
         self.join(env, span, yes, no)
@@ -2201,31 +2254,31 @@ impl Checker<'_> {
         tail_checked_inside: &mut bool,
     ) -> Ty {
         let mut cond_env = Box::new(env.clone());
-        cond_env.phase = if env.phase == Phase::Runtime {
+        cond_env.ctx.phase = if env.ctx.phase == Phase::Runtime {
             Phase::MetaValue
         } else {
-            env.phase
+            env.ctx.phase
         };
         let cond_span = condition.span;
-        if env.phase == Phase::Runtime {
-            cond_env.static_boundary = Some(cond_span);
+        if env.ctx.phase == Phase::Runtime {
+            cond_env.flags.static_boundary = Some(cond_span);
         }
         let mut yes_env = Box::new(env.clone());
         let mut no_env = Box::new(env.clone());
         if let Some(test) = condition.as_single_expr() {
             self.condition(&mut cond_env, condition);
-            yes_env.refinements = cond_env.refinements.clone();
-            no_env.refinements = yes_env.refinements.clone();
+            yes_env.flow.refinements = cond_env.flow.refinements.clone();
+            no_env.flow.refinements = yes_env.flow.refinements.clone();
             let mut concrete = Box::new((*cond_env).clone());
-            concrete.require_concrete_types = true;
+            concrete.flags.require_concrete_types = true;
             match self.evaluate_static(&concrete, test) {
                 Ok(Value::Bool(taken)) => {
-                    self.meta_if_decisions.insert(span, taken);
+                    self.staging.meta_if_decisions.insert(span, taken);
                     return if taken {
                         self.assumption(&mut yes_env, condition, true);
                         let ty = self.expr(&mut yes_env, yes, expected);
                         env.merge_effects_from(&yes_env);
-                        env.refinements = yes_env.refinements;
+                        env.flow.refinements = yes_env.flow.refinements;
                         ty
                     } else {
                         self.assumption(&mut no_env, condition, false);
@@ -2233,7 +2286,7 @@ impl Checker<'_> {
                             .map(|no| self.expr(&mut no_env, no, expected))
                             .unwrap_or(Ty::Unit);
                         env.merge_effects_from(&no_env);
-                        env.refinements = no_env.refinements;
+                        env.flow.refinements = no_env.flow.refinements;
                         ty
                     };
                 }
@@ -2241,11 +2294,11 @@ impl Checker<'_> {
                 Err(super::eval::Signal::Dependent(_)) => {
                     if let Some(cond_span) = self.stage_condition(&cond_env, test, true) {
                         use super::staging::StaticGate::Condition;
-                        yes_env.staging_gates.push(Condition {
+                        yes_env.frame.staging_gates.push(Condition {
                             span: cond_span,
                             expected: true,
                         });
-                        no_env.staging_gates.push(Condition {
+                        no_env.frame.staging_gates.push(Condition {
                             span: cond_span,
                             expected: false,
                         });
@@ -2254,7 +2307,7 @@ impl Checker<'_> {
                     self.narrow_meta_in_domain(&mut no_env, test, false);
                 }
                 Err(failure) => {
-                    let diag = failure.diagnostic(self.ast(env.file).expr(test).span);
+                    let diag = failure.diagnostic(self.ast(env.ctx.file).expr(test).span);
                     self.diagnostics.push(diag);
                 }
             }
@@ -2262,16 +2315,16 @@ impl Checker<'_> {
             self.assumption(&mut no_env, condition, false);
         } else {
             let cond_no = self.check_condition_chain(env, &mut cond_env, condition, false);
-            yes_env.refinements = cond_env.refinements.clone();
+            yes_env.flow.refinements = cond_env.flow.refinements.clone();
             yes_env.generics = cond_env.generics.clone();
-            no_env.refinements = cond_no.refinements;
+            no_env.flow.refinements = cond_no.flow.refinements;
             let mut concrete = Box::new((*env).clone());
-            concrete.phase = if env.phase == Phase::Runtime {
+            concrete.ctx.phase = if env.ctx.phase == Phase::Runtime {
                 Phase::MetaValue
             } else {
-                env.phase
+                env.ctx.phase
             };
-            concrete.require_concrete_types = true;
+            concrete.flags.require_concrete_types = true;
             let mut bindings = Default::default();
             match self.evaluate_condition_with_bindings(&mut concrete, condition, &mut bindings) {
                 Ok(taken) => {
@@ -2281,24 +2334,24 @@ impl Checker<'_> {
                                 && let Ok(val) = self.evaluate_static(&concrete, *value)
                                 && !matches!(val, Value::Type(_))
                             {
-                                let val_span = self.ast(env.file).expr(*value).span;
-                                self.static_values.insert(val_span, val);
+                                let val_span = self.ast(env.ctx.file).expr(*value).span;
+                                self.staging.static_values.insert(val_span, val);
                             }
                         }
-                        yes_env.generics = concrete.generics;
+                        yes_env.generics_mut().values = concrete.generics.values.clone();
                     }
-                    self.meta_if_decisions.insert(span, taken);
+                    self.staging.meta_if_decisions.insert(span, taken);
                     return if taken {
                         let ty = self.expr(&mut yes_env, yes, expected);
                         env.merge_effects_from(&yes_env);
-                        env.refinements = yes_env.refinements;
+                        env.flow.refinements = yes_env.flow.refinements;
                         ty
                     } else {
                         let ty = no
                             .map(|no| self.expr(&mut no_env, no, expected))
                             .unwrap_or(Ty::Unit);
                         env.merge_effects_from(&no_env);
-                        env.refinements = no_env.refinements;
+                        env.flow.refinements = no_env.flow.refinements;
                         ty
                     };
                 }
@@ -2309,25 +2362,28 @@ impl Checker<'_> {
                 }
             }
         }
-        self.record_drained_containers(&yes_env.refinements.dbm, self.ast(env.file).expr(yes).span);
+        self.record_drained_containers(
+            &yes_env.flow.refinements.dbm,
+            self.ast(env.ctx.file).expr(yes).span,
+        );
         if let Some(no_id) = no {
             self.record_drained_containers(
-                &no_env.refinements.dbm,
-                self.ast(env.file).expr(no_id).span,
+                &no_env.flow.refinements.dbm,
+                self.ast(env.ctx.file).expr(no_id).span,
             );
         } else {
-            self.record_drained_containers(&no_env.refinements.dbm, span);
+            self.record_drained_containers(&no_env.flow.refinements.dbm, span);
         }
         if check_tail && no.is_some() {
-            yes_env.checking_fn_tail = true;
-            no_env.checking_fn_tail = true;
+            yes_env.flags.checking_fn_tail = true;
+            no_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
         let yes = self.expr(&mut yes_env, yes, expected);
         let no = no
             .map(|no| self.expr(&mut no_env, no, expected))
             .unwrap_or(Ty::Unit);
-        env.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
+        env.flow.refinements = self.merge_refinements(&yes_env, &no_env, &yes, &no);
         env.merge_effects_from(&yes_env);
         env.merge_effects_from(&no_env);
         self.join(env, span, yes, no)
@@ -2354,33 +2410,33 @@ impl Checker<'_> {
             for (idx, arm) in arms.iter().enumerate() {
                 match arm {
                     syntax::GuardArm::Wildcard(body) => {
-                        self.meta_match_decisions.insert(span, idx);
+                        self.staging.meta_match_decisions.insert(span, idx);
                         let mut arm_env = remaining;
-                        arm_env.checking_fn_tail = check_tail;
+                        arm_env.flags.checking_fn_tail = check_tail;
                         let ty = self.expr(&mut arm_env, *body, expected);
                         env.merge_effects_from(&arm_env);
-                        env.refinements = arm_env.refinements;
+                        env.flow.refinements = arm_env.flow.refinements;
                         return ty;
                     }
                     syntax::GuardArm::Cond { condition, body } => {
                         let mut cond_env = remaining.clone();
-                        cond_env.phase = if env.phase == Phase::Runtime {
+                        cond_env.ctx.phase = if env.ctx.phase == Phase::Runtime {
                             Phase::MetaValue
                         } else {
-                            env.phase
+                            env.ctx.phase
                         };
-                        if env.phase == Phase::Runtime {
-                            cond_env.static_boundary = Some(condition.span);
+                        if env.ctx.phase == Phase::Runtime {
+                            cond_env.flags.static_boundary = Some(condition.span);
                         }
                         let cond_no =
                             self.check_condition_chain(&remaining, &mut cond_env, condition, false);
                         let mut concrete = remaining.clone();
-                        concrete.phase = if env.phase == Phase::Runtime {
+                        concrete.ctx.phase = if env.ctx.phase == Phase::Runtime {
                             Phase::MetaValue
                         } else {
-                            env.phase
+                            env.ctx.phase
                         };
-                        concrete.require_concrete_types = true;
+                        concrete.flags.require_concrete_types = true;
                         let mut bindings = Default::default();
                         match self.evaluate_condition_with_bindings(
                             &mut concrete,
@@ -2388,18 +2444,18 @@ impl Checker<'_> {
                             &mut bindings,
                         ) {
                             Ok(true) => {
-                                self.meta_match_decisions.insert(span, idx);
+                                self.staging.meta_match_decisions.insert(span, idx);
                                 let mut arm_env = remaining;
-                                arm_env.generics = concrete.generics;
-                                arm_env.refinements = cond_env.refinements;
-                                arm_env.checking_fn_tail = check_tail;
+                                arm_env.generics_mut().values = concrete.generics.values.clone();
+                                arm_env.flow.refinements = cond_env.flow.refinements;
+                                arm_env.flags.checking_fn_tail = check_tail;
                                 let ty = self.expr(&mut arm_env, *body, expected);
                                 env.merge_effects_from(&arm_env);
-                                env.refinements = arm_env.refinements;
+                                env.flow.refinements = arm_env.flow.refinements;
                                 return ty;
                             }
                             Ok(false) => {
-                                remaining.refinements = cond_no.refinements;
+                                remaining.flow.refinements = cond_no.flow.refinements;
                                 continue;
                             }
                             Err(super::eval::Signal::Dependent(_)) => {
@@ -2416,7 +2472,7 @@ impl Checker<'_> {
                 }
             }
             if !dependent {
-                if !env.shadow {
+                if !env.flags.shadow {
                     self.error(
                         Code::E0351,
                         span,
@@ -2434,69 +2490,77 @@ impl Checker<'_> {
             match arm {
                 syntax::GuardArm::Wildcard(body) => {
                     let mut arm_env = remaining.clone();
-                    arm_env.checking_fn_tail = check_tail;
+                    arm_env.flags.checking_fn_tail = check_tail;
                     self.record_drained_containers(
-                        &arm_env.refinements.dbm,
-                        self.ast(env.file).expr(*body).span,
+                        &arm_env.flow.refinements.dbm,
+                        self.ast(env.ctx.file).expr(*body).span,
                     );
                     let ty = self.expr(&mut arm_env, *body, expected);
-                    if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
+                    if !arm_env.flow.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
                         exit_refinements = Some(match exit_refinements {
-                            None => arm_env.refinements.clone(),
-                            Some(cur) => self.merge_refinement_states(&cur, &arm_env.refinements),
+                            None => arm_env.flow.refinements.clone(),
+                            Some(cur) => {
+                                self.merge_refinement_states(&cur, &arm_env.flow.refinements)
+                            }
                         });
                     }
                     result_ty = Some(match result_ty {
                         None => ty,
-                        Some(prev) => self.join(env, self.ast(env.file).expr(*body).span, prev, ty),
+                        Some(prev) => {
+                            self.join(env, self.ast(env.ctx.file).expr(*body).span, prev, ty)
+                        }
                     });
                     env.merge_effects_from(&arm_env);
                     exhausted = true;
-                    remaining.refinements.dbm.unsat = true;
+                    remaining.flow.refinements.dbm.unsat = true;
                 }
                 syntax::GuardArm::Cond { condition, body } => {
                     let mut arm_env = remaining.clone();
                     let mut next_remaining =
                         self.check_condition_chain(&remaining, &mut arm_env, condition, true);
                     self.record_drained_containers(
-                        &arm_env.refinements.dbm,
-                        self.ast(env.file).expr(*body).span,
+                        &arm_env.flow.refinements.dbm,
+                        self.ast(env.ctx.file).expr(*body).span,
                     );
-                    arm_env.checking_fn_tail = check_tail;
+                    arm_env.flags.checking_fn_tail = check_tail;
                     let ty = self.expr(&mut arm_env, *body, expected);
-                    if !arm_env.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
+                    if !arm_env.flow.refinements.dbm.unsat && self.normalize(&ty) != Ty::Never {
                         exit_refinements = Some(match exit_refinements {
-                            None => arm_env.refinements.clone(),
-                            Some(cur) => self.merge_refinement_states(&cur, &arm_env.refinements),
+                            None => arm_env.flow.refinements.clone(),
+                            Some(cur) => {
+                                self.merge_refinement_states(&cur, &arm_env.flow.refinements)
+                            }
                         });
                     }
                     result_ty = Some(match result_ty {
                         None => ty,
-                        Some(prev) => self.join(env, self.ast(env.file).expr(*body).span, prev, ty),
+                        Some(prev) => {
+                            self.join(env, self.ast(env.ctx.file).expr(*body).span, prev, ty)
+                        }
                     });
                     env.merge_effects_from(&next_remaining);
                     env.merge_effects_from(&arm_env);
                     for &helper in helpers {
                         if let StmtKind::Binding(binding) =
-                            &self.ast(env.file).stmt(helper).value.kind
+                            &self.ast(env.ctx.file).stmt(helper).value.kind
                             && let Some(val_expr) = binding.value
                             && !binding.storage.variable
                             && binding.storage.mode == Mode::Plain
                             && let syntax::Pattern::Binding(_, name) =
-                                &self.ast(env.file).pattern(binding.pattern).value
+                                &self.ast(env.ctx.file).pattern(binding.pattern).value
                             && let Some(def_id) = self.resolve(name.span)
                         {
                             let atom = super::dbm::Atom::Val(super::dbm::Place::local(def_id));
-                            let mut d = next_remaining.refinements.dbm.clone();
+                            let mut d = next_remaining.flow.refinements.dbm.clone();
                             self.constrain_expr(&next_remaining, &mut d, &atom, val_expr);
-                            next_remaining.refinements.dbm = d;
+                            next_remaining.flow.refinements.dbm = d;
                         }
                     }
                     remaining = next_remaining;
                 }
             }
         }
-        if !exhausted && !remaining.refinements.dbm.unsat && !env.shadow {
+        if !exhausted && !remaining.flow.refinements.dbm.unsat && !env.flags.shadow {
             self.error(
                 Code::E0351,
                 span,
@@ -2504,9 +2568,9 @@ impl Checker<'_> {
             );
         }
         if let Some(refs) = exit_refinements {
-            env.refinements = refs;
-        } else if exhausted || remaining.refinements.dbm.unsat {
-            env.refinements.dbm.unsat = true;
+            env.flow.refinements = refs;
+        } else if exhausted || remaining.flow.refinements.dbm.unsat {
+            env.flow.refinements.dbm.unsat = true;
         }
         result_ty.unwrap_or(Ty::Unit)
     }
@@ -2524,11 +2588,11 @@ impl Checker<'_> {
             .iter()
             .filter_map(|dep| self.resolve(dep.span))
             .collect();
-        let body_span = self.ast(env.file).expr(body).span;
+        let body_span = self.ast(env.ctx.file).expr(body).span;
         for (ref_span, target_id) in self.hir.references_within(body_span) {
             let def = self.hir.definition(target_id);
             let is_outer_static_param = (def.kind == DefinitionKind::Generic
-                || self.meta_parameters.contains(&target_id))
+                || self.staging.meta_parameters.contains(&target_id))
                 && !(def.name.span.file == body_span.file
                     && def.name.span.start >= body_span.start
                     && def.name.span.end <= body_span.end);

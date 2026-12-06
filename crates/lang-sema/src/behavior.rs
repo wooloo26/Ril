@@ -296,7 +296,7 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
     };
 
     // 1. Seed imported functions from `.rili` `Interface.behavior`.
-    for (&def_id, imported) in &program.imported_behaviors {
+    for (&def_id, imported) in &program.imported.behaviors {
         let name = program.hir.export_name(def_id);
         let owner = Owner::Fn(def_id);
         if imported.may_panic {
@@ -357,7 +357,7 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
     let recursive = find_recursive_functions(&collector.call_edges);
     for (fn_id, call_span) in recursive {
         let name = display_def_name(&program.hir, fn_id);
-        if !program.proved_terminating_fns.contains(&fn_id) {
+        if !program.proofs.proved_terminating_fns.contains(&fn_id) {
             collector.seed(
                 Owner::Fn(fn_id),
                 BKind::Diverge,
@@ -396,7 +396,7 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
     }
 
     // 3b. Propagate `defer_effects` across calls and check `with` handler arms covering defer-used fn effects.
-    for (&def_id, imported) in &program.imported_behaviors {
+    for (&def_id, imported) in &program.imported.behaviors {
         if !imported.defer_effects.is_empty() {
             collector
                 .defer_effects
@@ -488,7 +488,7 @@ pub fn analyze(program: &TypedProgram, analysis: &Analysis) -> BehaviorAnalysis 
     };
 
     // Include imported functions in `summaries`.
-    for (&def_id, imported) in &program.imported_behaviors {
+    for (&def_id, imported) in &program.imported.behaviors {
         out.summaries.insert(def_id, imported.clone());
     }
 
@@ -1133,7 +1133,7 @@ impl<'a> Collector<'a> {
                         let left_span = self.ast(ctx.file).expr(*left).span;
                         let base_ty = self.program.types.get(&self.ast(ctx.file).expr(*base).span);
                         if !matches!(base_ty, Some(Ty::Map(..)))
-                            && !self.program.proved_ops.contains(&left_span)
+                            && !self.program.proofs.proved_ops.contains(&left_span)
                         {
                             self.seed_in_ctx(
                                 ctx,
@@ -1158,7 +1158,7 @@ impl<'a> Collector<'a> {
                 let left_ty = self.program.types.get(&self.ast(ctx.file).expr(*left).span);
                 match op_str {
                     "/" | "%" | "/=" | "%=" if matches!(left_ty, Some(Ty::Int) | None) => {
-                        if !self.program.proved_ops.contains(&span) {
+                        if !self.program.proofs.proved_ops.contains(&span) {
                             self.seed_in_ctx(
                                 ctx,
                                 BKind::Panic,
@@ -1173,7 +1173,7 @@ impl<'a> Collector<'a> {
                         }
                     }
                     "<<" | ">>" | "<<=" | ">>=" => {
-                        if !self.program.proved_ops.contains(&span) {
+                        if !self.program.proofs.proved_ops.contains(&span) {
                             self.seed_in_ctx(
                                 ctx,
                                 BKind::Panic,
@@ -1187,7 +1187,7 @@ impl<'a> Collector<'a> {
                             );
                         }
                         if matches!(op_str, "<<" | "<<=")
-                            && !self.program.proved_small_shifts.contains(&span)
+                            && !self.program.proofs.proved_small_shifts.contains(&span)
                             && !self.is_small_nonneg_int_literal(ctx, *right)
                         {
                             self.seed_in_ctx(
@@ -1242,7 +1242,7 @@ impl<'a> Collector<'a> {
             Expr::Index { base, index, safe } => {
                 self.walk_expr(ctx, *base, all_fns);
                 self.walk_expr(ctx, *index, all_fns);
-                if !*safe && !self.program.proved_ops.contains(&span) {
+                if !*safe && !self.program.proofs.proved_ops.contains(&span) {
                     self.seed_in_ctx(
                         ctx,
                         BKind::Panic,
@@ -1297,7 +1297,8 @@ impl<'a> Collector<'a> {
                 yes,
                 no,
             } => {
-                if *is_meta && let Some(&branch) = self.program.meta_if_decisions.get(&span) {
+                if *is_meta && let Some(&branch) = self.program.staging.meta_if_decisions.get(&span)
+                {
                     if branch {
                         self.walk_expr(ctx, *yes, all_fns);
                     } else if let Some(no_expr) = no {
@@ -1320,7 +1321,7 @@ impl<'a> Collector<'a> {
                 for init in inits {
                     self.walk_expr(ctx, init.value, all_fns);
                 }
-                if !self.program.proved_terminating_loops.contains(&span) {
+                if !self.program.proofs.proved_terminating_loops.contains(&span) {
                     self.seed_in_ctx(
                         ctx,
                         BKind::Diverge,
@@ -1357,7 +1358,7 @@ impl<'a> Collector<'a> {
                 ..
             } => {
                 if *is_meta
-                    && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+                    && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
                     && let Some(arm) = arms.get(chosen)
                 {
                     self.walk_expr(ctx, arm.body, all_fns);
@@ -1379,7 +1380,7 @@ impl<'a> Collector<'a> {
             } => {
                 self.walk_block(ctx, &[], helpers, span, all_fns);
                 if *is_meta
-                    && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+                    && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
                     && let Some(arm) = arms.get(chosen)
                 {
                     match arm {
@@ -1744,7 +1745,7 @@ impl<'a> Collector<'a> {
                 DefinitionKind::Function | DefinitionKind::Primitive(_)
             ) {
                 if let Some(caller_fn) = ctx.enclosing_fn
-                    && !self.program.imported_behaviors.contains_key(&def_id)
+                    && !self.program.imported.behaviors.contains_key(&def_id)
                 {
                     self.call_edges
                         .entry(caller_fn)
@@ -1823,7 +1824,7 @@ impl<'a> Collector<'a> {
                         }
                     }
                 }
-                if let Some(imported) = self.program.imported_behaviors.get(&def_id) {
+                if let Some(imported) = self.program.imported.behaviors.get(&def_id) {
                     for &cb_idx in &imported.defer_invoked {
                         if let Some(&arg_expr) = args.get(cb_idx) {
                             self.link_callback_arg(ctx, call_span, arg_expr, true);
@@ -1985,7 +1986,7 @@ impl<'a> Collector<'a> {
         {
             return true;
         }
-        if let Some(crate::ty::Value::Int(n)) = self.program.static_values.get(&node.span) {
+        if let Some(crate::ty::Value::Int(n)) = self.program.staging.static_values.get(&node.span) {
             use num_traits::ToPrimitive as _;
             if n.to_i128().is_some_and(|v| (0..=64).contains(&v)) {
                 return true;

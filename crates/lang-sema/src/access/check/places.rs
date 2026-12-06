@@ -382,6 +382,7 @@ impl<'a> Analyzer<'a> {
                 self.expr(ctx, ledger, *id);
                 if let Some(Value::Str(key)) = self
                     .program
+                    .staging
                     .static_values
                     .get(&self.ast(ctx.file).expr(*id).span)
                 {
@@ -559,7 +560,7 @@ impl<'a> Analyzer<'a> {
         let value = if let Expr::Literal(literal) = &node.value {
             ty::literal(literal).ok()?
         } else {
-            self.program.static_values.get(&node.span)?.clone()
+            self.program.staging.static_values.get(&node.span)?.clone()
         };
         matches!(
             value,

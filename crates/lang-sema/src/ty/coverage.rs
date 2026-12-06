@@ -19,7 +19,7 @@ impl Checker<'_> {
             Ty::Draft(inner) => inner,
             ty => ty,
         };
-        match &self.ast(env.file).pattern(id).value {
+        match &self.ast(env.ctx.file).pattern(id).value {
             Pattern::Binding(..) | Pattern::Wildcard | Pattern::Rest(_) => Any,
             Pattern::Unit => Constructor("()".into(), Vec::new()),
             Pattern::Literal(literal) => {
@@ -47,7 +47,7 @@ impl Checker<'_> {
                     && let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path)
                 {
                     if subset.kind == AdtKind::OpaqueSum
-                        && !subset.is_transparent_in(self.hir, env.scope)
+                        && !subset.is_transparent_in(self.hir, env.ctx.scope)
                     {
                         return Or(Vec::new());
                     }
@@ -94,7 +94,7 @@ impl Checker<'_> {
             Pattern::Subset { ty, .. } => {
                 if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
                     if subset.kind == AdtKind::OpaqueSum
-                        && !subset.is_transparent_in(self.hir, env.scope)
+                        && !subset.is_transparent_in(self.hir, env.ctx.scope)
                     {
                         return Or(Vec::new());
                     }
@@ -163,10 +163,10 @@ impl Checker<'_> {
                     )
                 }
             }
-            Pattern::Slice { elements, .. } if matches!(elements.as_slice(), [id] if matches!(self.ast(env.file).pattern(*id).value, Pattern::Rest(_))) => {
+            Pattern::Slice { elements, .. } if matches!(elements.as_slice(), [id] if matches!(self.ast(env.ctx.file).pattern(*id).value, Pattern::Rest(_))) => {
                 Any
             }
-            Pattern::Type(ty) => match &self.ast(env.file).ty(*ty).value {
+            Pattern::Type(ty) => match &self.ast(env.ctx.file).ty(*ty).value {
                 Type::PatternWildcard | Type::PatternBinding(_) => Any,
                 _ if self.is_pattern_only_type(env, *ty) => {
                     let key = self.type_pattern_shape_key(env, *ty);
@@ -174,7 +174,7 @@ impl Checker<'_> {
                 }
                 _ => {
                     let mut local = env.clone();
-                    local.allow_domain = true;
+                    local.flags.allow_domain = true;
                     let typed = self.type_expr(&mut local, *ty);
                     match self.normalize(&typed) {
                         Ty::Domain(members) => Shape::Or(
@@ -351,7 +351,7 @@ impl Checker<'_> {
             Ty::Adt(adt)
                 if adt.kind == AdtKind::Nominal
                     || (adt.kind == AdtKind::Opaque
-                        && adt.is_transparent_in(self.hir, env.scope)) =>
+                        && adt.is_transparent_in(self.hir, env.ctx.scope)) =>
             {
                 let name = self.hir.definition(adt.definition).name.value.clone();
                 if self.hir.unit_constructor(adt.definition) {
@@ -369,7 +369,7 @@ impl Checker<'_> {
             }
             Ty::TypeValue(Some(inner)) => {
                 if let Ty::Param(id) = **inner {
-                    let domain = env.domains.get(&id)?;
+                    let domain = env.generics.domains.get(&id)?;
                     if domain.iter().any(|ty| {
                         matches!(ty, Ty::Unknown | Ty::Record(_, true) | Ty::TypeValue(None))
                     }) {
@@ -391,7 +391,7 @@ impl Checker<'_> {
 }
 
 fn id_span(compiler: &Checker<'_>, env: &Env, id: PatternId) -> usize {
-    compiler.ast(env.file).pattern(id).span.start
+    compiler.ast(env.ctx.file).pattern(id).span.start
 }
 
 fn specialize(rows: &[Vec<Shape>], name: Option<&str>, arity: usize) -> Vec<Vec<Shape>> {

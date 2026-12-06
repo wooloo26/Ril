@@ -33,7 +33,7 @@ impl Checker<'_> {
         pattern: PatternId,
         value_expr: ExprId,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.pattern(pattern).value {
             Pattern::Binding(_, name) => {
                 let Some(id) = self.resolve(name.span) else {
@@ -53,21 +53,23 @@ impl Checker<'_> {
                     .any(|&item| matches!(ast.pattern(item).value, Pattern::Rest(_)));
                 let src_len = if let Some(coll) = self.resolve_place(env, value_expr) {
                     let a = Atom::Len(coll);
-                    env.refinements.dbm.ensure_atom(a.clone());
+                    env.flow.refinements.dbm.ensure_atom(a.clone());
                     a
                 } else {
-                    let mut dbm = env.refinements.dbm.clone();
+                    let mut dbm = env.flow.refinements.dbm.clone();
                     let t = dbm.fresh_temp();
                     self.constrain_len_expr(env, &mut dbm, &t, value_expr);
-                    env.refinements.dbm = dbm;
+                    env.flow.refinements.dbm = dbm;
                     t
                 };
                 if has_rest {
-                    env.refinements
+                    env.flow
+                        .refinements
                         .dbm
                         .add_le(Atom::Zero, src_len.clone(), -(fixed as i128));
                 } else {
-                    env.refinements
+                    env.flow
+                        .refinements
                         .dbm
                         .add_eq(src_len.clone(), Atom::Zero, fixed as i128);
                 }
@@ -77,23 +79,25 @@ impl Checker<'_> {
                     {
                         let rest_len = Atom::Len(Place::local(rest_id));
                         // Exact: `len(rest) == len(src) - fixed`!
-                        env.refinements
-                            .dbm
-                            .add_eq(rest_len, src_len.clone(), -(fixed as i128));
+                        env.flow.refinements.dbm.add_eq(
+                            rest_len,
+                            src_len.clone(),
+                            -(fixed as i128),
+                        );
                     }
                 }
-                env.refinements.dbm.forget_temps();
+                env.flow.refinements.dbm.forget_temps();
             }
             Pattern::Literal(lit) => {
                 if let Some(p) = self.resolve_place(env, value_expr) {
                     match crate::ty::literal(lit) {
                         Ok(Value::Int(n)) => {
                             if let Some(c) = n.to_i128() {
-                                env.refinements.dbm.add_eq(Atom::Val(p), Atom::Zero, c);
+                                env.flow.refinements.dbm.add_eq(Atom::Val(p), Atom::Zero, c);
                             }
                         }
                         Ok(Value::Bool(b)) => {
-                            env.refinements.dbm.add_bool(p, b);
+                            env.flow.refinements.dbm.add_bool(p, b);
                         }
                         _ => {}
                     }
@@ -104,9 +108,9 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                 self.relate_range_in_dbm(env, &mut dbm, value_expr, *start, *end, *inclusive, true);
-                env.refinements.dbm = dbm;
+                env.flow.refinements.dbm = dbm;
             }
             Pattern::Constructor(path, items_opt) => {
                 if items_opt.is_none() && self.subset_tags.contains_key(&ast.pattern(pattern).span)
@@ -118,37 +122,39 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
                             dbm.add_not_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
+                            .flow
                             .refinements
                             .options
                             .get(&opt_place)
                             .is_some_and(|f| f.invalidated.is_none() && f.depth > 0)
                     {
-                        env.refinements.dbm.unsat = true;
+                        env.flow.refinements.dbm.unsat = true;
                     }
                 } else if tag_name == Some("Some") {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
                             dbm.add_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
+                            .flow
                             .refinements
                             .options
                             .get(&opt_place)
                             .is_some_and(|f| f.invalidated.is_none() && f.is_none)
                     {
-                        env.refinements.dbm.unsat = true;
+                        env.flow.refinements.dbm.unsat = true;
                     }
                 }
                 if let Some(items) = items_opt
@@ -172,7 +178,7 @@ impl Checker<'_> {
                             inclusive,
                         } = ast.expr(*index).value
                     {
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         self.constrain_slice_len(
                             env,
                             &mut dbm,
@@ -184,7 +190,7 @@ impl Checker<'_> {
                             true,
                         );
                         dbm.forget_temps();
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                     }
                     if let Expr::Call { callee, args } = &ast.expr(value_expr).value
                         && let Expr::Path(cp) = &ast.expr(*callee).value
@@ -204,19 +210,20 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
                             dbm.add_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
+                            .flow
                             .refinements
                             .options
                             .get(&opt_place)
                             .is_some_and(|f| f.invalidated.is_none() && f.is_none)
                     {
-                        env.refinements.dbm.unsat = true;
+                        env.flow.refinements.dbm.unsat = true;
                     }
                 }
                 if matches!(tag_name, Some("Some" | "Ok"))
@@ -238,7 +245,7 @@ impl Checker<'_> {
                             inclusive,
                         } = ast.expr(*index).value
                     {
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         self.constrain_slice_len(
                             env,
                             &mut dbm,
@@ -250,7 +257,7 @@ impl Checker<'_> {
                             true,
                         );
                         dbm.forget_temps();
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                     }
                     // Also handle direct `Some(v)` / `Ok(v)` literal expressions.
                     if let Expr::Call { callee, args } = &ast.expr(value_expr).value
@@ -271,10 +278,12 @@ impl Checker<'_> {
                         && let Some(id) = self.resolve(name.span)
                     {
                         let dst = Place::local(id);
-                        env.refinements
+                        env.flow
+                            .refinements
                             .dbm
                             .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(p.clone()));
-                        env.refinements
+                        env.flow
+                            .refinements
                             .dbm
                             .copy_atom_eq(Atom::Len(dst), Atom::Len(p));
                     }
@@ -282,12 +291,12 @@ impl Checker<'_> {
             }
             Pattern::Tuple(items) => {
                 let items = items.clone();
-                if let Expr::Tuple(vals) = self.ast(env.file).expr(value_expr).value.clone() {
+                if let Expr::Tuple(vals) = self.ast(env.ctx.file).expr(value_expr).value.clone() {
                     for (pat_i, val_i) in items.into_iter().zip(vals) {
                         self.seed_pattern_proofs(env, pat_i, val_i);
                     }
                 } else if let Some(base) = self.resolve_place(env, value_expr) {
-                    let ast = self.ast(env.file);
+                    let ast = self.ast(env.ctx.file);
                     for (i, pat_i) in items.into_iter().enumerate() {
                         if let Pattern::Binding(_, name) = &ast.pattern(pat_i).value
                             && let Some(id) = self.resolve(name.span)
@@ -295,27 +304,31 @@ impl Checker<'_> {
                             let mut sub = base.clone();
                             sub.path.push(PathStep::Tuple(i));
                             let dst = Place::local(id);
-                            env.refinements
+                            env.flow
+                                .refinements
                                 .dbm
                                 .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(sub.clone()));
-                            env.refinements
+                            env.flow
+                                .refinements
                                 .dbm
                                 .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
                         }
                     }
                 } else {
-                    let ast = self.ast(env.file);
+                    let ast = self.ast(env.ctx.file);
                     let propagated_inner = match &ast.expr(value_expr).value {
                         Expr::Unary { op, value } if op.value == "?" => Some(*value),
                         _ => None,
                     };
-                    let has_call_proofs = env.refinements.call_proofs.contains_key(&value_expr)
-                        || propagated_inner
-                            .is_some_and(|inner| env.refinements.call_proofs.contains_key(&inner));
+                    let has_call_proofs =
+                        env.flow.refinements.call_proofs.contains_key(&value_expr)
+                            || propagated_inner.is_some_and(|inner| {
+                                env.flow.refinements.call_proofs.contains_key(&inner)
+                            });
                     if has_call_proofs
                         && let Some(anchor_id) = items.iter().find_map(|&pat_i| {
                             if let Pattern::Binding(_, name) =
-                                &self.ast(env.file).pattern(pat_i).value
+                                &self.ast(env.ctx.file).pattern(pat_i).value
                             {
                                 self.resolve(name.span)
                             } else {
@@ -333,21 +346,23 @@ impl Checker<'_> {
                         }
                         for (i, pat_i) in items.into_iter().enumerate() {
                             if let Pattern::Binding(_, name) =
-                                &self.ast(env.file).pattern(pat_i).value
+                                &self.ast(env.ctx.file).pattern(pat_i).value
                                 && let Some(id) = self.resolve(name.span)
                             {
                                 let mut sub = synth.clone();
                                 sub.path.push(PathStep::Tuple(i));
                                 let dst = Place::local(id);
-                                env.refinements
+                                env.flow
+                                    .refinements
                                     .dbm
                                     .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(sub.clone()));
-                                env.refinements
+                                env.flow
+                                    .refinements
                                     .dbm
                                     .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
                             }
                         }
-                        env.refinements.dbm.project_out(|a| match a {
+                        env.flow.refinements.dbm.project_out(|a| match a {
                             Atom::Val(p) | Atom::Len(p) => {
                                 p.root == anchor_id
                                     && matches!(p.path.first(), Some(PathStep::TupleCall))
@@ -373,10 +388,12 @@ impl Checker<'_> {
                             let mut sub = base.clone();
                             sub.path.push(PathStep::Field(field.name.value.clone()));
                             let dst = Place::local(id);
-                            env.refinements
+                            env.flow
+                                .refinements
                                 .dbm
                                 .copy_atom_eq(Atom::Val(dst.clone()), Atom::Val(sub.clone()));
-                            env.refinements
+                            env.flow
+                                .refinements
                                 .dbm
                                 .copy_atom_eq(Atom::Len(dst), Atom::Len(sub));
                         }
@@ -388,10 +405,10 @@ impl Checker<'_> {
                 let ty_id = *ty;
                 self.seed_pattern_proofs(env, inner_pat, value_expr);
                 let mut local = env.clone();
-                local.shadow = true;
+                local.flags.shadow = true;
                 let target_ty = self.type_expr(&mut local, ty_id);
                 let target_norm = self.normalize(&target_ty);
-                if let Pattern::Binding(_, name) = &self.ast(env.file).pattern(inner_pat).value
+                if let Pattern::Binding(_, name) = &self.ast(env.ctx.file).pattern(inner_pat).value
                     && let Some(id) = self.resolve(name.span)
                 {
                     let place = Place::local(id);
@@ -408,12 +425,12 @@ impl Checker<'_> {
                     let mut branch = env.clone();
                     self.seed_pattern_proofs(&mut branch, alt, value_expr);
                     acc = Some(match acc {
-                        None => branch.refinements.dbm,
-                        Some(cur) => Dbm::join(&cur, &branch.refinements.dbm),
+                        None => branch.flow.refinements.dbm,
+                        Some(cur) => Dbm::join(&cur, &branch.flow.refinements.dbm),
                     });
                 }
                 if let Some(joined) = acc {
-                    env.refinements.dbm = joined;
+                    env.flow.refinements.dbm = joined;
                 }
             }
             _ => {}
@@ -427,18 +444,18 @@ impl Checker<'_> {
         pattern: PatternId,
         value_expr: ExprId,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.pattern(pattern).value {
             Pattern::Literal(lit) => {
                 if let Some(p) = self.resolve_place(env, value_expr) {
                     match crate::ty::literal(lit) {
                         Ok(Value::Int(n)) => {
                             if let Some(c) = n.to_i128() {
-                                env.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
+                                env.flow.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
                             }
                         }
                         Ok(Value::Bool(b)) => {
-                            env.refinements.dbm.add_bool(p, !b);
+                            env.flow.refinements.dbm.add_bool(p, !b);
                         }
                         _ => {}
                     }
@@ -463,37 +480,39 @@ impl Checker<'_> {
                         if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                             && let Some(c_place) = self.resolve_place(env, base)
                         {
-                            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                             if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
                                 dbm.add_contains(Atom::Val(c_place), k_atom);
                             }
-                            env.refinements.dbm = dbm;
+                            env.flow.refinements.dbm = dbm;
                         } else if let Some(opt_place) = self.place(env, value_expr)
                             && env
+                                .flow
                                 .refinements
                                 .options
                                 .get(&opt_place)
                                 .is_some_and(|f| f.invalidated.is_none() && f.is_none)
                         {
-                            env.refinements.dbm.unsat = true;
+                            env.flow.refinements.dbm.unsat = true;
                         }
                     } else if tag_name == Some("Some") {
                         if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                             && let Some(c_place) = self.resolve_place(env, base)
                         {
-                            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                             if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
                                 dbm.add_not_contains(Atom::Val(c_place), k_atom);
                             }
-                            env.refinements.dbm = dbm;
+                            env.flow.refinements.dbm = dbm;
                         } else if let Some(opt_place) = self.place(env, value_expr)
                             && env
+                                .flow
                                 .refinements
                                 .options
                                 .get(&opt_place)
                                 .is_some_and(|f| f.invalidated.is_none() && f.depth > 0)
                         {
-                            env.refinements.dbm.unsat = true;
+                            env.flow.refinements.dbm.unsat = true;
                         }
                     }
                 }
@@ -510,19 +529,20 @@ impl Checker<'_> {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
                     {
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         if let Some(k_atom) = self.key_expr_to_atom(env, &mut dbm, index) {
                             dbm.add_not_contains(Atom::Val(c_place), k_atom);
                         }
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                     } else if let Some(opt_place) = self.place(env, value_expr)
                         && env
+                            .flow
                             .refinements
                             .options
                             .get(&opt_place)
                             .is_some_and(|f| f.invalidated.is_none() && f.depth > 0)
                     {
-                        env.refinements.dbm.unsat = true;
+                        env.flow.refinements.dbm.unsat = true;
                     }
                 }
             }
@@ -531,11 +551,11 @@ impl Checker<'_> {
                 end,
                 inclusive,
             } => {
-                let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                 self.relate_range_in_dbm(
                     env, &mut dbm, value_expr, *start, *end, *inclusive, false,
                 );
-                env.refinements.dbm = dbm;
+                env.flow.refinements.dbm = dbm;
             }
             Pattern::Slice { elements, .. } => {
                 let fixed = elements
@@ -554,10 +574,13 @@ impl Checker<'_> {
                 if all_elem_irrefutable && let Some(coll) = self.resolve_place(env, value_expr) {
                     if !has_rest && fixed == 0 {
                         // Negating empty slice `[]` => `len(xs) != 0` => unit-propagates to `len(xs) >= 1`!
-                        env.refinements.dbm.add_ne(Atom::Len(coll), Atom::Zero, 0);
+                        env.flow
+                            .refinements
+                            .dbm
+                            .add_ne(Atom::Len(coll), Atom::Zero, 0);
                     } else if has_rest && fixed >= 1 {
                         // Negating `[a, ..rest]` => `len(xs) <= fixed - 1`!
-                        env.refinements.dbm.add_le(
+                        env.flow.refinements.dbm.add_le(
                             Atom::Len(coll),
                             Atom::Zero,
                             (fixed - 1) as i128,
@@ -573,7 +596,7 @@ impl Checker<'_> {
                 if inner_irrefutable {
                     let ty_id = *ty;
                     let mut local = env.clone();
-                    local.shadow = true;
+                    local.flags.shadow = true;
                     let resolved = self.type_expr(&mut local, ty_id);
                     let norm = self.normalize(&resolved);
                     self.negate_ty_refinement_proofs(env, value_expr, &norm);
@@ -600,12 +623,12 @@ impl Checker<'_> {
                 if let Some(p) = self.resolve_place(env, value_expr)
                     && let Some(c) = n.to_i128()
                 {
-                    env.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
+                    env.flow.refinements.dbm.add_ne(Atom::Val(p), Atom::Zero, c);
                 }
             }
             Ty::Literal(Value::Bool(b)) => {
                 if let Some(p) = self.resolve_place(env, value_expr) {
-                    env.refinements.dbm.add_bool(p, !b);
+                    env.flow.refinements.dbm.add_bool(p, !b);
                 }
             }
             Ty::Refined(base, refs) => {
@@ -623,7 +646,7 @@ impl Checker<'_> {
                 {
                     match r {
                         crate::ty::TypeRefinement::IntRange { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let val_atom = self.expr_to_atom(env, &mut scratch, value_expr);
                             let subj = LinExpr::Pos {
                                 atom: val_atom,
@@ -651,11 +674,11 @@ impl Checker<'_> {
                             if !disj.is_empty() {
                                 scratch.assume(&crate::ty::dbm::ProofPred::or(disj));
                                 scratch.forget_temps();
-                                env.refinements.dbm = scratch;
+                                env.flow.refinements.dbm = scratch;
                             }
                         }
                         crate::ty::TypeRefinement::FloatRange { lo, hi, inclusive } => {
-                            let mut scratch = env.refinements.dbm.clone();
+                            let mut scratch = env.flow.refinements.dbm.clone();
                             let val_atom = self.expr_to_atom(env, &mut scratch, value_expr);
                             let mut disj = Vec::new();
                             if let Some(lo_b) = lo
@@ -685,12 +708,12 @@ impl Checker<'_> {
                             if !disj.is_empty() {
                                 scratch.assume(&crate::ty::dbm::ProofPred::or(disj));
                                 scratch.forget_temps();
-                                env.refinements.dbm = scratch;
+                                env.flow.refinements.dbm = scratch;
                             }
                         }
                         crate::ty::TypeRefinement::ArrayLen { lo, hi, inclusive } => {
                             if let Some(p) = self.resolve_place(env, value_expr) {
-                                let mut scratch = env.refinements.dbm.clone();
+                                let mut scratch = env.flow.refinements.dbm.clone();
                                 let subj = LinExpr::Pos {
                                     atom: Atom::Len(p),
                                     offset: 0,
@@ -717,7 +740,7 @@ impl Checker<'_> {
                                 if !disj.is_empty() {
                                     scratch.assume(&crate::ty::dbm::ProofPred::or(disj));
                                     scratch.forget_temps();
-                                    env.refinements.dbm = scratch;
+                                    env.flow.refinements.dbm = scratch;
                                 }
                             }
                         }
@@ -739,7 +762,7 @@ impl Checker<'_> {
                                 }
                             }
                             if ok {
-                                let mut scratch = env.refinements.dbm.clone();
+                                let mut scratch = env.flow.refinements.dbm.clone();
                                 if let Ok(Some(pred)) = self.lower_and_instantiate_proof(
                                     env,
                                     &mut scratch,
@@ -749,7 +772,7 @@ impl Checker<'_> {
                                     let neg = pred.negate();
                                     scratch.assume(&neg);
                                     scratch.forget_temps();
-                                    env.refinements.dbm = scratch;
+                                    env.flow.refinements.dbm = scratch;
                                 }
                             }
                         }
@@ -766,7 +789,7 @@ impl Checker<'_> {
         self.apply_call_proof_to_place(env, target, expr, false);
 
         // 2. If `expr` is `?` propagation on a fallible call (`let x = f()?`), seed payload proof!
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         if let Expr::Unary { op, value } = &ast.expr(expr).value
             && op.value == "?"
         {
@@ -779,7 +802,7 @@ impl Checker<'_> {
         // 4. Scalar `int` value seeding (only when `expr` is integer-typed).
         if self.is_int_expr(env, expr) {
             let val_atom = Atom::Val(target.clone());
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             let t = dbm.fresh_temp();
             self.constrain_expr(env, &mut dbm, &t, expr);
             if let Some((f1, f2)) = dbm.find_prod_eq(&t) {
@@ -787,11 +810,11 @@ impl Checker<'_> {
             }
             dbm.add_eq(val_atom, t.clone(), 0);
             dbm.project_out(|a| *a == t);
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
         } else {
             // 5. Isolated `f64` literal / copy seeding.
             let val_atom = Atom::Val(target.clone());
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             if let Some(src_place) = self.resolve_place(env, expr) {
                 dbm.copy_float_facts(&val_atom, &Atom::Val(src_place));
             } else if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
@@ -822,12 +845,12 @@ impl Checker<'_> {
                     dbm.add_float_bound(val_atom, FloatConstraint::Le, Some(&c_atom), false);
                 }
             }
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
         }
     }
 
     pub(super) fn seed_composite_from_expr(&self, env: &mut Env, prefix: &Place, expr: ExprId) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         // Seed length if `expr` has known collection/str/bytes length.
         let expr_span = ast.expr(expr).span;
         let maybe_len_target = match self.types.get(&expr_span) {
@@ -843,7 +866,7 @@ impl Checker<'_> {
             ),
         };
         if maybe_len_target {
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             let direct_slice = matches!(&ast.expr(expr).value, Expr::Index { safe: false, .. });
             if direct_slice {
                 // Constrain `Atom::Len(prefix)` directly so 3-variable `diff_eq` survives temp projection!
@@ -858,23 +881,25 @@ impl Checker<'_> {
                     || dbm.ub(&t).is_some()
                     || self.resolve_place(env, expr).is_some()
                     || matches!(&ast.expr(expr).value, Expr::Array(_) | Expr::Literal(_))
-                    || env.refinements.call_proofs.contains_key(&expr)
+                    || env.flow.refinements.call_proofs.contains_key(&expr)
                 {
                     dbm.add_eq(Atom::Len(prefix.clone()), t.clone(), 0);
                 }
                 dbm.project_out(|a| *a == t);
             }
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
         }
         // Copy membership facts across aliasing/cloning (`let m2 = m`, `let m2 = clone(m)`).
         if let Some(src_place) = self.resolve_place(env, expr) {
-            env.refinements
+            env.flow
+                .refinements
                 .dbm
                 .copy_container_membership(&Atom::Val(prefix.clone()), &Atom::Val(src_place));
         } else if let Expr::Raw(base) = &ast.expr(expr).value
             && let Some(src_place) = self.resolve_place(env, *base)
         {
-            env.refinements
+            env.flow
+                .refinements
                 .dbm
                 .copy_container_membership(&Atom::Val(prefix.clone()), &Atom::Val(src_place));
         } else if let Expr::Call { callee, args } = &ast.expr(expr).value
@@ -884,13 +909,14 @@ impl Checker<'_> {
             && let [arg] = args.as_slice()
             && let Some(src_place) = self.resolve_place(env, arg.value)
         {
-            env.refinements
+            env.flow
+                .refinements
                 .dbm
                 .copy_container_membership(&Atom::Val(prefix.clone()), &Atom::Val(src_place));
         }
         // Map literal membership & length seeding (`let m = ["a": 1, "b": 2]`).
         if let Expr::Map(entries) = &ast.expr(expr).value {
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             let len_atom = Atom::Len(prefix.clone());
             if entries.is_empty() {
                 dbm.add_eq(len_atom.clone(), Atom::Zero, 0);
@@ -920,7 +946,7 @@ impl Checker<'_> {
             if all_distinct_consts && !entries.is_empty() {
                 dbm.add_eq(len_atom, Atom::Zero, distinct_consts.len() as i128);
             }
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
         }
         match &ast.expr(expr).value {
             Expr::Tuple(items) => {
@@ -938,10 +964,12 @@ impl Checker<'_> {
                         self.seed_place_from_expr(env, &sub, v);
                     } else if let Some(src) = self.resolve(f.name.span) {
                         let src_place = Place::local(src);
-                        env.refinements
+                        env.flow
+                            .refinements
                             .dbm
                             .copy_atom_eq(Atom::Val(sub.clone()), Atom::Val(src_place.clone()));
-                        env.refinements
+                        env.flow
+                            .refinements
                             .dbm
                             .copy_atom_eq(Atom::Len(sub), Atom::Len(src_place));
                     }
@@ -982,15 +1010,15 @@ impl Checker<'_> {
         varying_outer.extend(mutated_vars.iter().copied());
         varying_outer.extend(resized_colls.iter().copied());
         if has_open {
-            for &id in &self.live {
-                if !self.confined_locals.contains(&id) {
+            for &id in &self.locals.live {
+                if !self.locals.confined_locals.contains(&id) {
                     varying_outer.insert(id);
                 }
             }
         }
         let mut nonneg_var_adds = Vec::new();
         for &var in &mutated_vars {
-            if self.confined_locals.contains(&var)
+            if self.locals.confined_locals.contains(&var)
                 && base.is_nonneg(&Atom::Val(Place::local(var)))
                 && self.var_only_nonneg_literal_adds(env, body, var)
             {
@@ -1007,8 +1035,8 @@ impl Checker<'_> {
         if has_open {
             out.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
-                    self.live.contains(&p.root)
-                        && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
+                    self.locals.live.contains(&p.root)
+                        && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
                 }
                 _ => false,
             });
@@ -1025,7 +1053,7 @@ impl Checker<'_> {
         expr: ExprId,
         target: DefinitionId,
     ) -> bool {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             Expr::Binary { op, left, right } => {
                 let is_assign = matches!(
@@ -1036,7 +1064,7 @@ impl Checker<'_> {
                     if op.value != "+=" || self.is_indexed_subplace(env, *left) {
                         return false;
                     }
-                    if self.nonneg_int_literal(env.file, *right).is_none() {
+                    if self.nonneg_int_literal(env.ctx.file, *right).is_none() {
                         return false;
                     }
                 }
@@ -1200,7 +1228,7 @@ impl Checker<'_> {
         stmt_id: StmtId,
         target: DefinitionId,
     ) -> bool {
-        match &self.ast(env.file).stmt(stmt_id).value.kind {
+        match &self.ast(env.ctx.file).stmt(stmt_id).value.kind {
             StmtKind::Binding(binding) => {
                 binding
                     .value
@@ -1288,7 +1316,7 @@ impl Checker<'_> {
                 dbm.invalidate_container_insert(&container, key_atom.as_ref(), seed_key);
             } else {
                 dbm.forget_matching(|a| match a {
-                    Atom::Val(p) | Atom::Len(p) => self.live.contains(&p.root),
+                    Atom::Val(p) | Atom::Len(p) => self.locals.live.contains(&p.root),
                     _ => false,
                 });
             }
@@ -1361,7 +1389,7 @@ impl Checker<'_> {
             }
         } else {
             dbm.forget_matching(|a| match a {
-                Atom::Val(p) | Atom::Len(p) => self.live.contains(&p.root),
+                Atom::Val(p) | Atom::Len(p) => self.locals.live.contains(&p.root),
                 _ => false,
             });
         }

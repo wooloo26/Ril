@@ -38,10 +38,10 @@ impl Checker<'_> {
         let mut loop_bound_ids: HashSet<u32> = HashSet::new();
 
         for init in inits {
-            let pat_node = self.ast(env.file).pattern(init.pattern).clone();
-            let val_span = self.ast(env.file).expr(init.value).span;
+            let pat_node = self.ast(env.ctx.file).pattern(init.pattern).clone();
+            let val_span = self.ast(env.ctx.file).expr(init.value).span;
             let init_is_range = matches!(
-                self.ast(env.file).expr(init.value).value,
+                self.ast(env.ctx.file).expr(init.value).value,
                 Expr::Range {
                     start: Some(_),
                     end: Some(_),
@@ -55,7 +55,7 @@ impl Checker<'_> {
                     }
                     syntax::Pattern::Typed { pattern, ty } => {
                         if let syntax::Pattern::Binding(storage, name) =
-                            &self.ast(env.file).pattern(*pattern).value
+                            &self.ast(env.ctx.file).pattern(*pattern).value
                         {
                             Some((storage.clone(), name.clone(), Some(*ty)))
                         } else {
@@ -80,7 +80,7 @@ impl Checker<'_> {
                     start: Some(s),
                     end: Some(e),
                     inclusive,
-                } = self.ast(env.file).expr(init.value).value
+                } = self.ast(env.ctx.file).expr(init.value).value
                 else {
                     unreachable!();
                 };
@@ -92,7 +92,7 @@ impl Checker<'_> {
                     if norm.erased_base() != Ty::Int && norm != Ty::Unknown {
                         self.error(
                             Code::E0301,
-                            self.ast(env.file).ty(ty_id).span,
+                            self.ast(env.ctx.file).ty(ty_id).span,
                             "recur range cursor type annotation must be 'int' or an integer refinement",
                         );
                     }
@@ -100,7 +100,7 @@ impl Checker<'_> {
                 } else {
                     Ty::Int
                 };
-                let mut d = loop_env.refinements.dbm.clone();
+                let mut d = loop_env.flow.refinements.dbm.clone();
                 let a_0 = self.expr_to_atom(env, &mut d, s);
                 let b_0 = self.expr_to_atom(env, &mut d, e);
                 let (lo_id, lo_snap) = d.fresh_loop_bound();
@@ -111,7 +111,7 @@ impl Checker<'_> {
                 loop_bound_ids.insert(hi_id);
                 d.add_le(hi_snap.clone(), b_0.clone(), 0);
                 d.add_le(b_0, hi_snap.clone(), 0);
-                loop_env.refinements.dbm = d;
+                loop_env.flow.refinements.dbm = d;
                 self.define_name(&name, cursor_ty.clone());
                 let lo_def = self.resolve(name.span);
                 range_init_constraints.push((lo_def, None, lo_snap.clone(), hi_snap.clone()));
@@ -139,7 +139,7 @@ impl Checker<'_> {
 
             match &pat_node.value {
                 syntax::Pattern::RangeBind { lo, hi, inclusive } => {
-                    let val_expr = self.ast(env.file).expr(init.value).value.clone();
+                    let val_expr = self.ast(env.ctx.file).expr(init.value).value.clone();
                     let (init_lo, init_hi) = match val_expr {
                         Expr::Range {
                             start: Some(s),
@@ -155,7 +155,7 @@ impl Checker<'_> {
                             }
                             self.expect(env, s, &Ty::Int);
                             self.expect(env, e, &Ty::Int);
-                            let mut d = loop_env.refinements.dbm.clone();
+                            let mut d = loop_env.flow.refinements.dbm.clone();
                             let a_0 = self.expr_to_atom(env, &mut d, s);
                             let b_0 = self.expr_to_atom(env, &mut d, e);
                             let (lo_id, lo_snap) = d.fresh_loop_bound();
@@ -166,7 +166,7 @@ impl Checker<'_> {
                             loop_bound_ids.insert(hi_id);
                             d.add_le(hi_snap.clone(), b_0.clone(), 0);
                             d.add_le(b_0, hi_snap.clone(), 0);
-                            loop_env.refinements.dbm = d;
+                            loop_env.flow.refinements.dbm = d;
                             (lo_snap, hi_snap)
                         }
                         _ => {
@@ -175,12 +175,12 @@ impl Checker<'_> {
                                 val_span,
                                 "range pattern 'lo..hi' requires a bounded range initializer 'a..b' or 'a..=b'",
                             );
-                            let mut d = loop_env.refinements.dbm.clone();
+                            let mut d = loop_env.flow.refinements.dbm.clone();
                             let (lo_id, a_0) = d.fresh_loop_bound();
                             let (hi_id, b_0) = d.fresh_loop_bound();
                             loop_bound_ids.insert(lo_id);
                             loop_bound_ids.insert(hi_id);
-                            loop_env.refinements.dbm = d;
+                            loop_env.flow.refinements.dbm = d;
                             (a_0, b_0)
                         }
                     };
@@ -214,7 +214,7 @@ impl Checker<'_> {
                     let val_ty = self.expr(env, init.value, Some(&ann_ty));
                     self.require(env, val_span, &val_ty, &ann_ty);
                     let norm_ann = self.normalize(&ann_ty);
-                    if !env.shadow && matches!(norm_ann, Ty::Refined(..) | Ty::Literal(_)) {
+                    if !env.flags.shadow && matches!(norm_ann, Ty::Refined(..) | Ty::Literal(_)) {
                         self.verify_ty_refinements(
                             env,
                             init.value,
@@ -228,7 +228,7 @@ impl Checker<'_> {
                         if self.useful(env, &[shape], crate::ty::coverage::Shape::Any, &norm_ann) {
                             self.error(
                                 Code::E0345,
-                                self.ast(env.file).pattern(*inner).span,
+                                self.ast(env.ctx.file).pattern(*inner).span,
                                 "recur state pattern must be irrefutable",
                             );
                         }
@@ -236,7 +236,7 @@ impl Checker<'_> {
                     self.pattern(&mut loop_env, *inner, &norm_ann);
                     let (slot_mode, simple_def, simple_name) =
                         if let syntax::Pattern::Binding(storage, name) =
-                            &self.ast(env.file).pattern(*inner).value
+                            &self.ast(env.ctx.file).pattern(*inner).value
                         {
                             (
                                 storage.mode,
@@ -248,14 +248,14 @@ impl Checker<'_> {
                         };
                     if let Some(d) = simple_def {
                         if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
-                            self.live.insert(d);
+                            self.locals.live.insert(d);
                             if slot_mode == Mode::Shared {
-                                self.shared_live.insert(d);
+                                self.locals.shared_live.insert(d);
                             }
                             if self.is_value_ty(env, &norm_ann) {
                                 self.error(
                                     Code::E0410,
-                                    self.ast(env.file).pattern(*inner).span,
+                                    self.ast(env.ctx.file).pattern(*inner).span,
                                     "access modes require a shared object type",
                                 );
                             }
@@ -302,9 +302,9 @@ impl Checker<'_> {
                         };
                     if let Some(d) = simple_def {
                         if matches!(slot_mode, Mode::Mut | Mode::Ref | Mode::Shared | Mode::Via) {
-                            self.live.insert(d);
+                            self.locals.live.insert(d);
                             if slot_mode == Mode::Shared {
-                                self.shared_live.insert(d);
+                                self.locals.shared_live.insert(d);
                             }
                             if self.is_value_ty(env, &state_ty) {
                                 self.error(
@@ -341,7 +341,7 @@ impl Checker<'_> {
         // Verify entry invariants before widening to loop-invariant DBM.
         if !spec.invariants.is_empty() {
             let mut entry_env = Box::new((*loop_env).clone());
-            let mut d = entry_env.refinements.dbm.clone();
+            let mut d = entry_env.flow.refinements.dbm.clone();
             for &(def_id, init_expr) in &init_constraints {
                 let p_atom = Atom::Val(Place::local(def_id));
                 self.constrain_expr(env, &mut d, &p_atom, init_expr);
@@ -358,7 +358,7 @@ impl Checker<'_> {
                     d.add_le(init_hi.clone(), a, 0);
                 }
             }
-            entry_env.refinements.dbm = d;
+            entry_env.flow.refinements.dbm = d;
             self.verify_loop_invariants(
                 &mut entry_env,
                 &spec.invariants,
@@ -431,19 +431,21 @@ impl Checker<'_> {
                 }
             }
             for init in inits {
-                collect_pat_defs(self, env.file, init.pattern, &mut all_state_defs);
+                collect_pat_defs(self, env.ctx.file, init.pattern, &mut all_state_defs);
             }
         }
 
         // Drop DBM facts on outer `var`/`mut`/`^mut` mutated inside `body`,
         // then seed `K-RECUR-RANGE` monotonic containment invariants + explicit loop invariants.
         let (mut loop_dbm, varying_outer) =
-            self.loop_fallback_dbm_with_varying(env, &loop_env.refinements.dbm, body);
+            self.loop_fallback_dbm_with_varying(env, &loop_env.flow.refinements.dbm, body);
         let varying_outer_spans: HashSet<Span> = varying_outer
             .iter()
             .map(|&id| self.hir.definition(id).name.span)
             .collect();
-        self.recur_varying_outer.insert(span, varying_outer_spans);
+        self.proofs
+            .recur_varying_outer
+            .insert(span, varying_outer_spans);
 
         for (slot_idx, slot) in slots.iter().enumerate() {
             if let Some(rs) = &slot.is_range {
@@ -457,13 +459,13 @@ impl Checker<'_> {
                 && let Some(def_id) = slot.simple_def
                 && let Some(&(_, init_expr)) = init_constraints.iter().find(|&&(d, _)| d == def_id)
                 && {
-                    let mut entry_d = env.refinements.dbm.clone();
+                    let mut entry_d = env.flow.refinements.dbm.clone();
                     let a = Atom::Val(Place::local(def_id));
                     self.constrain_expr(env, &mut entry_d, &a, init_expr);
                     entry_d.is_nonneg(&a)
                 }
                 && self.recur_slot_only_nonneg_steps(
-                    env.file,
+                    env.ctx.file,
                     body,
                     slot_idx,
                     slot.simple_name.as_deref(),
@@ -476,12 +478,12 @@ impl Checker<'_> {
         let mut iter_len_ids: Vec<u32> = Vec::new();
         let mut tracked_containers: Vec<(DefinitionId, Atom)> = Vec::new();
         {
-            let popped = self.collect_popped_container_roots(env.file, body);
+            let popped = self.collect_popped_container_roots(env.ctx.file, body);
             for c_def in popped {
                 if !all_state_defs.contains(&c_def)
-                    && self.exclusive_mut_locals.contains(&c_def)
-                    && !self.shared_live.contains(&c_def)
-                    && !self.captured_locals.contains(&c_def)
+                    && self.locals.exclusive_mut_locals.contains(&c_def)
+                    && !self.locals.shared_live.contains(&c_def)
+                    && !self.locals.captured_locals.contains(&c_def)
                     && self
                         .bindings
                         .get(&c_def)
@@ -495,14 +497,18 @@ impl Checker<'_> {
                 }
             }
         }
-        loop_env.refinements.dbm = loop_dbm;
+        loop_env.flow.refinements.dbm = loop_dbm;
         for slot in &slots {
             if let Some(d) = slot.simple_def {
                 self.seed_ty_refinements(&mut loop_env, &Place::local(d), &slot.ty);
             }
         }
         let inv_env = Box::new((*loop_env).clone());
-        self.seed_loop_invariants(&inv_env, &mut loop_env.refinements.dbm, &spec.invariants);
+        self.seed_loop_invariants(
+            &inv_env,
+            &mut loop_env.flow.refinements.dbm,
+            &spec.invariants,
+        );
 
         let single_cursors: Vec<RecurRangeSlot> = slots
             .iter()
@@ -514,7 +520,7 @@ impl Checker<'_> {
         {
             self.error(
                 Code::E0120,
-                self.ast(env.file).expr(exit_expr).span,
+                self.ast(env.ctx.file).expr(exit_expr).span,
                 "recur 'else' exit block requires a single-cursor range initializer ('lo..hi as i')",
             );
         }
@@ -523,7 +529,7 @@ impl Checker<'_> {
         let header_env = Box::new((*loop_env).clone());
         for rs in &single_cursors {
             if let Some(ld) = rs.lo_def {
-                loop_env.refinements.dbm.add_le(
+                loop_env.flow.refinements.dbm.add_le(
                     Atom::Val(Place::local(ld)),
                     rs.init_hi.clone(),
                     if rs.inclusive { 0 } else { -1 },
@@ -531,8 +537,8 @@ impl Checker<'_> {
             }
         }
 
-        let entry_defer_depth = loop_env.active_defers.len();
-        loop_env.recur_frame = Some(RecurFrame {
+        let entry_defer_depth = loop_env.frame.active_defers.len();
+        loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
             slots,
             invariants: spec.invariants.clone(),
             loop_span: span,
@@ -540,8 +546,9 @@ impl Checker<'_> {
             all_state_defs: all_state_defs.clone(),
             tracked_containers,
             entry_defer_depth,
-        });
-        self.recur_sct
+        }));
+        self.proof_scratch
+            .recur_sct
             .insert(span, RecurTerminationTrack::default());
 
         let body_expected = if has_single_cursor && exit.is_none() {
@@ -550,18 +557,18 @@ impl Checker<'_> {
             expected
         };
         if check_tail && !(has_single_cursor && exit.is_none()) {
-            loop_env.checking_fn_tail = true;
+            loop_env.flags.checking_fn_tail = true;
             *tail_checked_inside = true;
         }
         let body_ty = self.expr(&mut loop_env, body, body_expected);
         env.merge_effects_from(&loop_env);
 
-        if let Some(track) = self.recur_sct.remove(&span) {
+        if let Some(track) = self.proof_scratch.recur_sct.remove(&span) {
             if track.jump_count == 0 {
-                self.zero_jump_loops.insert(span);
+                self.proofs.zero_jump_loops.insert(span);
             }
             if track.is_terminating() {
-                self.proved_terminating_loops.insert(span);
+                self.proofs.proved_terminating_loops.insert(span);
             }
         }
 
@@ -569,12 +576,12 @@ impl Checker<'_> {
 
         if has_single_cursor {
             let mut exit_env = header_env;
-            exit_env.recur_frame = env.recur_frame.clone();
+            exit_env.frame.recur_frame = env.frame.recur_frame.clone();
             if let [only_cursor] = single_cursors.as_slice()
                 && let Some(ld) = only_cursor.lo_def
             {
                 // Negated guard on loop exit: `init_hi <= i` (for `..`) or `init_hi < i` (for `..=`).
-                exit_env.refinements.dbm.add_le(
+                exit_env.flow.refinements.dbm.add_le(
                     only_cursor.init_hi.clone(),
                     Atom::Val(Place::local(ld)),
                     if only_cursor.inclusive { -1 } else { 0 },
@@ -582,7 +589,7 @@ impl Checker<'_> {
             }
             if let Some(exit_expr) = exit {
                 if check_tail {
-                    exit_env.checking_fn_tail = true;
+                    exit_env.flags.checking_fn_tail = true;
                 }
                 let exit_expected = expected.or_else(|| {
                     (body_ty != Ty::Never && body_ty != Ty::Unknown).then_some(&body_ty)
@@ -597,17 +604,17 @@ impl Checker<'_> {
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
-                env.refinements = merged;
+                env.flow.refinements = merged;
                 self.join(env, span, body_ty, exit_ty)
             } else {
                 if body_ty != Ty::Never && body_ty != Ty::Unknown {
                     self.error(
                         Code::E0707,
-                        self.ast(env.file).expr(body).span,
+                        self.ast(env.ctx.file).expr(body).span,
                         "single-cursor recur loop without 'else' must end every body path with recur(...), return, ?, or panic; add 'else { ... }' for an explicit exit value",
                     );
                 }
-                let mut exit_dbm = exit_env.refinements.dbm;
+                let mut exit_dbm = exit_env.flow.refinements.dbm;
                 exit_dbm.project_out(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
                     Atom::LoopBound(id) => loop_bound_ids.contains(id),
@@ -615,20 +622,20 @@ impl Checker<'_> {
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
-                env.refinements.dbm = exit_dbm;
+                env.flow.refinements.dbm = exit_dbm;
                 Ty::Unit
             }
         } else {
             if let Some(exit_expr) = exit {
                 let mut exit_env = header_env;
-                exit_env.recur_frame = env.recur_frame.clone();
+                exit_env.frame.recur_frame = env.frame.recur_frame.clone();
                 let _ = self.expr(&mut exit_env, exit_expr, expected);
                 env.merge_effects_from(&exit_env);
             }
-            if body_ty == Ty::Never || loop_env.refinements.dbm.unsat {
-                env.refinements.dbm.unsat = true;
+            if body_ty == Ty::Never || loop_env.flow.refinements.dbm.unsat {
+                env.flow.refinements.dbm.unsat = true;
             } else {
-                let mut exit_dbm = loop_env.refinements.dbm.clone();
+                let mut exit_dbm = loop_env.flow.refinements.dbm.clone();
                 exit_dbm.project_out(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => local_state_defs.contains(&p.root),
                     Atom::LoopBound(id) => loop_bound_ids.contains(id),
@@ -636,7 +643,7 @@ impl Checker<'_> {
                     Atom::PopPreLen(_) => true,
                     _ => false,
                 });
-                env.refinements.dbm = exit_dbm;
+                env.flow.refinements.dbm = exit_dbm;
             }
             body_ty
         }
@@ -652,7 +659,7 @@ impl Checker<'_> {
         use crate::ty::check::{SctMatrix, SctRel};
         use crate::ty::dbm::{Atom, Place};
 
-        let Some(frame) = env.recur_frame.clone() else {
+        let Some(frame) = env.frame.recur_frame.clone() else {
             for arg in args {
                 let _ = self.expr(env, arg.value, None);
             }
@@ -671,7 +678,7 @@ impl Checker<'_> {
             for arg in args {
                 let _ = self.expr(env, arg.value, None);
             }
-            if let Some(track) = self.recur_sct.get_mut(&frame.loop_span) {
+            if let Some(track) = self.proof_scratch.recur_sct.get_mut(&frame.loop_span) {
                 track.jump_count += 1;
                 track.invalid_jump = true;
             }
@@ -693,7 +700,7 @@ impl Checker<'_> {
                     start: Some(s),
                     end: Some(e),
                     ..
-                } = self.ast(env.file).expr(arg.value).value
+                } = self.ast(env.ctx.file).expr(arg.value).value
                 {
                     self.expect(env, s, &Ty::Int);
                     self.expect(env, e, &Ty::Int);
@@ -701,7 +708,7 @@ impl Checker<'_> {
                     let _ = self.expr(env, arg.value, None);
                 }
             }
-            if let Some(track) = self.recur_sct.get_mut(&frame.loop_span) {
+            if let Some(track) = self.proof_scratch.recur_sct.get_mut(&frame.loop_span) {
                 track.jump_count += 1;
                 track.invalid_jump = true;
             }
@@ -727,7 +734,7 @@ impl Checker<'_> {
             let mut seen_names: HashSet<String> = HashSet::new();
             for arg in args {
                 let Some(name) = &arg.name else { continue };
-                let arg_span = self.ast(env.file).expr(arg.value).span;
+                let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
                 if !seen_names.insert(name.value.clone()) {
                     self.error(
                         Code::E0210,
@@ -800,8 +807,8 @@ impl Checker<'_> {
             for ((arg, slot), res_slot) in
                 args.iter().zip(frame.slots.iter()).zip(resolved.iter_mut())
             {
-                let arg_span = self.ast(env.file).expr(arg.value).span;
-                let arg_val = self.ast(env.file).expr(arg.value).value.clone();
+                let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                let arg_val = self.ast(env.ctx.file).expr(arg.value).value.clone();
                 if let Some(rs) = &slot.is_range
                     && !rs.single_cursor
                 {
@@ -811,8 +818,8 @@ impl Checker<'_> {
                             end: Some(e),
                             inclusive: arg_inc,
                         } => {
-                            let lo = Some((s, self.ast(env.file).expr(s).span));
-                            let hi = Some((e, self.ast(env.file).expr(e).span));
+                            let lo = Some((s, self.ast(env.ctx.file).expr(s).span));
+                            let hi = Some((e, self.ast(env.ctx.file).expr(e).span));
                             *res_slot = ResolvedSlot::RangeEndpoints {
                                 lo,
                                 hi,
@@ -853,7 +860,7 @@ impl Checker<'_> {
                         ResolvedSlot::Value(arg, arg_span) => {
                             let arg_ty = self.expr(env, arg, Some(&slot.ty));
                             self.require(env, arg_span, &arg_ty, &slot.ty);
-                            if !env.shadow
+                            if !env.flags.shadow
                                 && matches!(
                                     self.normalize(&slot.ty),
                                     Ty::Refined(..) | Ty::Literal(_)
@@ -867,8 +874,8 @@ impl Checker<'_> {
                                     "recur(...) cursor does not satisfy state refinement",
                                 );
                             }
-                            let mut arg_dbm = env.refinements.dbm.clone();
-                            if !env.shadow
+                            let mut arg_dbm = env.flow.refinements.dbm.clone();
+                            if !env.flags.shadow
                                 && !arg_dbm.unsat
                                 && let Some(ld) = rs.lo_def
                             {
@@ -920,8 +927,8 @@ impl Checker<'_> {
                             if let Some((e, _)) = hi {
                                 self.expect(env, e, &Ty::Int);
                             }
-                            let mut arg_dbm = env.refinements.dbm.clone();
-                            if !env.shadow && !arg_dbm.unsat {
+                            let mut arg_dbm = env.flow.refinements.dbm.clone();
+                            if !env.flags.shadow && !arg_dbm.unsat {
                                 let mut lo_strict = false;
                                 let mut hi_strict = false;
                                 let mut non_expanding = true;
@@ -1000,7 +1007,7 @@ impl Checker<'_> {
                 match update {
                     ResolvedSlot::Carry => {
                         if let Some(def_id) = slot.simple_def {
-                            let cur_dbm = &env.refinements.dbm;
+                            let cur_dbm = &env.flow.refinements.dbm;
                             if !cur_dbm.unsat && slot.ty.erased_base() == Ty::Int {
                                 let cur = Atom::Val(Place::local(def_id));
                                 if cur_dbm.entails_le(&Atom::Zero, &cur, 0) {
@@ -1019,7 +1026,7 @@ impl Checker<'_> {
                     ResolvedSlot::Value(arg, arg_span) => {
                         let arg_ty = self.expr(env, arg, Some(&slot.ty));
                         self.require(env, arg_span, &arg_ty, &slot.ty);
-                        if !env.shadow
+                        if !env.flags.shadow
                             && matches!(self.normalize(&slot.ty), Ty::Refined(..) | Ty::Literal(_))
                         {
                             self.verify_ty_refinements(
@@ -1030,7 +1037,7 @@ impl Checker<'_> {
                                 "recur(...) argument does not satisfy state refinement",
                             );
                         }
-                        let mut arg_dbm = env.refinements.dbm.clone();
+                        let mut arg_dbm = env.flow.refinements.dbm.clone();
                         if let Some(def_id) = slot.simple_def {
                             if !arg_dbm.unsat && slot.ty.erased_base() == Ty::Int {
                                 let cur_atom = Atom::Val(Place::local(def_id));
@@ -1062,12 +1069,13 @@ impl Checker<'_> {
                                 inv_len_updates.push((def_id, Some(arg)));
                             }
                             if slot.acyclic_structural {
-                                let direct_ref =
-                                    if let Expr::Path(p) = &self.ast(env.file).expr(arg).value {
-                                        self.resolve(p.span)
-                                    } else {
-                                        None
-                                    };
+                                let direct_ref = if let Expr::Path(p) =
+                                    &self.ast(env.ctx.file).expr(arg).value
+                                {
+                                    self.resolve(p.span)
+                                } else {
+                                    None
+                                };
                                 for (src_idx, src_slot) in frame.slots.iter().enumerate() {
                                     if src_slot.acyclic_structural
                                         && let Some(src_def) = src_slot.simple_def
@@ -1090,7 +1098,7 @@ impl Checker<'_> {
         // Apply active loop-internal `defer` mutations before checking tracked container columns
         // and loop invariants, because `defer` blocks armed inside the loop run before jumping.
         let mut post_env = env.clone();
-        if let Some(loop_defers) = env.active_defers.get(frame.entry_defer_depth..) {
+        if let Some(loop_defers) = env.frame.active_defers.get(frame.entry_defer_depth..) {
             let defers_owned: Vec<ExprId> = loop_defers.to_vec();
             for defer_expr in defers_owned {
                 self.invalidate_loop_mutations(&mut post_env, defer_expr);
@@ -1098,22 +1106,33 @@ impl Checker<'_> {
         }
 
         // Populate tracked exclusive-`mut` container draining columns in the SCT matrix.
-        if !post_env.refinements.dbm.unsat {
+        if !post_env.flow.refinements.dbm.unsat {
             let col_base = frame.slots.len() * 2;
             for (idx, (c_def, iter_atom)) in frame.tracked_containers.iter().enumerate() {
                 let col = col_base + idx;
                 let cur_len = Atom::Len(Place::local(*c_def));
-                if post_env.refinements.dbm.entails_le(&cur_len, iter_atom, -1) {
+                if post_env
+                    .flow
+                    .refinements
+                    .dbm
+                    .entails_le(&cur_len, iter_atom, -1)
+                {
                     sct_mat.set(col, col, SctRel::Lt);
-                } else if post_env.refinements.dbm.entails_le(&cur_len, iter_atom, 0) {
+                } else if post_env
+                    .flow
+                    .refinements
+                    .dbm
+                    .entails_le(&cur_len, iter_atom, 0)
+                {
                     sct_mat.set(col, col, SctRel::Le);
                 }
             }
         }
 
         // Re-verify explicit loop invariants for the next iteration state.
-        if !frame.invariants.is_empty() && !env.shadow && !post_env.refinements.dbm.unsat {
-            let mut next_dbm = post_env.refinements.dbm.clone();
+        if !frame.invariants.is_empty() && !env.flags.shadow && !post_env.flow.refinements.dbm.unsat
+        {
+            let mut next_dbm = post_env.flow.refinements.dbm.clone();
             let all_defs: HashSet<DefinitionId> = frame.all_state_defs.iter().copied().collect();
             let mut next_val_temps = Vec::with_capacity(inv_val_updates.len());
             for (def_id, expr_opt) in inv_val_updates {
@@ -1157,7 +1176,7 @@ impl Checker<'_> {
                 next_dbm.add_le(tmp, cur, 0);
             }
             let mut next_env = Box::new(post_env);
-            next_env.refinements.dbm = next_dbm;
+            next_env.flow.refinements.dbm = next_dbm;
             self.verify_loop_invariants(
                 &mut next_env,
                 &frame.invariants,
@@ -1166,7 +1185,7 @@ impl Checker<'_> {
             );
         }
 
-        if let Some(track) = self.recur_sct.get_mut(&frame.loop_span) {
+        if let Some(track) = self.proof_scratch.recur_sct.get_mut(&frame.loop_span) {
             track.jump_count += 1;
             track.matrices.push(sct_mat);
         }

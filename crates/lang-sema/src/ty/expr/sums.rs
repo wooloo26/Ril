@@ -31,7 +31,7 @@ impl<'a> Checker<'a> {
         if actual.definition == target.definition {
             return actual.arguments == target.arguments;
         }
-        if (target.kind == AdtKind::OpaqueSum && !target.is_transparent_in(self.hir, env.scope))
+        if (target.kind == AdtKind::OpaqueSum && !target.is_transparent_in(self.hir, env.ctx.scope))
             || !active.insert(target.definition)
         {
             return false;
@@ -103,7 +103,7 @@ impl<'a> Checker<'a> {
                     self.merge_sum_variant(&mut all, name.value.clone(), payload, name.span);
                 }
                 syntax::Variant::Spread(ty) => {
-                    let span = self.ast(local.file).ty(*ty).span;
+                    let span = self.ast(local.ctx.file).ty(*ty).span;
                     match self.type_expr(&mut local, *ty) {
                         Ty::Adt(subset) if subset.kind == AdtKind::Sum => {
                             for (name, payload) in self.sum_variant_shapes(&subset, active, span) {

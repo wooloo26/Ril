@@ -18,7 +18,7 @@ impl Checker<'_> {
     // -------------------------------------------------------------------------
 
     pub(in crate::ty) fn invalidate_loop_mutations(&self, env: &mut Env, body: ExprId) {
-        env.refinements.dbm = self.loop_fallback_dbm(env, &env.refinements.dbm, body);
+        env.flow.refinements.dbm = self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body);
     }
 
     pub(super) fn collect_call_mutations(
@@ -30,7 +30,7 @@ impl Checker<'_> {
         resized_colls: &mut HashSet<DefinitionId>,
         has_open: &mut bool,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let args: Vec<(Mode, ExprId)> = args.collect();
         let length_preserving = match &ast.expr(callee).value {
             Expr::Path(path) => self
@@ -43,7 +43,7 @@ impl Checker<'_> {
                 if matches!(mode, Mode::Mut | Mode::Shared) {
                     if let Some(id) = self.resolve_local(env, value) {
                         resized_colls.insert(id);
-                        if self.shared_live.contains(&id) {
+                        if self.locals.shared_live.contains(&id) {
                             *has_open = true;
                         }
                     }
@@ -217,7 +217,7 @@ impl Checker<'_> {
             resized_colls,
             has_open,
         };
-        collector.visit_expr(self.ast(env.file), expr);
+        collector.visit_expr(self.ast(env.ctx.file), expr);
     }
 
     pub(in crate::ty) fn note_array_push(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
@@ -226,7 +226,8 @@ impl Checker<'_> {
         if let Some(coll) = self.resolve_place(env, expr) {
             self.invalidate_shared_aliases(env, &coll, false);
             let len_atom = Atom::Len(coll);
-            env.refinements
+            env.flow
+                .refinements
                 .dbm
                 .assign_via_temp(len_atom.clone(), |d, t| {
                     d.add_eq(t.clone(), len_atom, 1);
@@ -239,13 +240,25 @@ impl Checker<'_> {
         if let Some(coll) = self.resolve_place(env, expr) {
             self.invalidate_shared_aliases(env, &coll, false);
             let len_atom = Atom::Len(coll.clone());
-            let ge1 = env.refinements.dbm.lb(&len_atom).is_some_and(|l| l >= 1);
+            let ge1 = env
+                .flow
+                .refinements
+                .dbm
+                .lb(&len_atom)
+                .is_some_and(|l| l >= 1);
             if !ge1 {
-                let (_, pre) = env.refinements.dbm.fresh_pop_pre_len();
-                env.refinements.dbm.add_eq(pre.clone(), len_atom.clone(), 0);
-                env.refinements.pop_pre_lens.insert(cause_span, (coll, pre));
+                let (_, pre) = env.flow.refinements.dbm.fresh_pop_pre_len();
+                env.flow
+                    .refinements
+                    .dbm
+                    .add_eq(pre.clone(), len_atom.clone(), 0);
+                env.flow
+                    .refinements
+                    .pop_pre_lens
+                    .insert(cause_span, (coll, pre));
             }
-            env.refinements
+            env.flow
+                .refinements
                 .dbm
                 .assign_via_temp(len_atom.clone(), |d, t| {
                     d.add_le(Atom::Zero, t.clone(), 0);
@@ -267,7 +280,10 @@ impl Checker<'_> {
         self.writes_place(env, expr, cause_span);
         if let Some(coll) = self.resolve_place(env, expr) {
             self.invalidate_shared_aliases(env, &coll, false);
-            env.refinements.dbm.add_eq(Atom::Len(coll), Atom::Zero, 0);
+            env.flow
+                .refinements
+                .dbm
+                .add_eq(Atom::Len(coll), Atom::Zero, 0);
         }
     }
 
@@ -280,7 +296,7 @@ impl Checker<'_> {
     ) {
         self.invalidate_option_writes(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             let container = Atom::Val(coll.clone());
             let key_atom = key_expr.and_then(|k| self.key_expr_to_atom(env, &mut dbm, k));
             let already_in = key_atom
@@ -311,7 +327,7 @@ impl Checker<'_> {
                 });
             }
             dbm.invalidate_container_insert(&container, key_atom.as_ref(), seed_key);
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
             if let Some(coll) = self.resolve_place(env, coll_expr) {
                 self.invalidate_shared_aliases(env, &coll, false);
             }
@@ -329,7 +345,7 @@ impl Checker<'_> {
     ) {
         self.invalidate_option_writes(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             let container = Atom::Val(coll.clone());
             let key_atom = key_expr.and_then(|k| self.key_expr_to_atom(env, &mut dbm, k));
             let already_in = key_atom
@@ -360,7 +376,7 @@ impl Checker<'_> {
                 });
             }
             dbm.invalidate_container_remove(&container, key_atom.as_ref(), seed_absent);
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
             if let Some(coll) = self.resolve_place(env, coll_expr) {
                 self.invalidate_shared_aliases(env, &coll, false);
             }
@@ -377,7 +393,7 @@ impl Checker<'_> {
     ) {
         self.invalidate_option_writes(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            let mut dbm = std::mem::take(&mut env.refinements.dbm);
+            let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
             let container = Atom::Val(coll.clone());
             dbm.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
@@ -392,7 +408,10 @@ impl Checker<'_> {
             if !ge1 {
                 let (_, pre) = dbm.fresh_pop_pre_len();
                 dbm.add_eq(pre.clone(), len_atom.clone(), 0);
-                env.refinements.pop_pre_lens.insert(cause_span, (coll, pre));
+                env.flow
+                    .refinements
+                    .pop_pre_lens
+                    .insert(cause_span, (coll, pre));
             }
             dbm.assign_via_temp(len_atom.clone(), |d, t| {
                 d.add_le(Atom::Zero, t.clone(), 0);
@@ -403,7 +422,7 @@ impl Checker<'_> {
                 }
             });
             dbm.invalidate_container_remove(&container, None, false);
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
             if let Some(coll) = self.resolve_place(env, coll_expr) {
                 self.invalidate_shared_aliases(env, &coll, false);
             }
@@ -420,10 +439,14 @@ impl Checker<'_> {
     ) {
         self.writes_place(env, coll_expr, cause_span);
         if let Some(coll) = self.resolve_place(env, coll_expr) {
-            env.refinements
+            env.flow
+                .refinements
                 .dbm
                 .invalidate_container_clear(&Atom::Val(coll.clone()));
-            env.refinements.dbm.add_eq(Atom::Len(coll), Atom::Zero, 0);
+            env.flow
+                .refinements
+                .dbm
+                .add_eq(Atom::Len(coll), Atom::Zero, 0);
         }
     }
 
@@ -455,9 +478,9 @@ impl Checker<'_> {
         // 1. Invalidate option narrowings as before.
         self.invalidate_option_writes(env, left, cause_span);
         // 2. Atomic DBM update via `assign_via_temp` (preserving parent `Len` on indexed writes!).
-        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
         self.step_assign_in_dbm(env, &mut dbm, op, left, right);
-        env.refinements.dbm = dbm;
+        env.flow.refinements.dbm = dbm;
         // 3. Re-seed composite lengths, call return proofs & type invariants on `=` assignments!
         if op == "="
             && let Some(place) = self.place(env, left)
@@ -465,7 +488,7 @@ impl Checker<'_> {
             self.seed_place_from_expr(env, &place, right);
             if let Some(rhs_ty) = self
                 .types
-                .get(&self.ast(env.file).expr(right).span)
+                .get(&self.ast(env.ctx.file).expr(right).span)
                 .cloned()
             {
                 self.seed_type_invariants(env, &place, &rhs_ty);
@@ -487,7 +510,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn is_indexed_subplace(&self, env: &Env, mut expr: ExprId) -> bool {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         loop {
             match &ast.expr(expr).value {
                 Expr::Index { .. } => return true,
@@ -498,7 +521,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn indexed_root_place(&self, env: &Env, mut expr: ExprId) -> Option<Place> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         loop {
             match &ast.expr(expr).value {
                 Expr::Index { base, .. } => {
@@ -514,7 +537,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn invalidate_place_proofs(&self, env: &mut Env, target: &Place) {
-        env.refinements.dbm.forget_matching(|a| match a {
+        env.flow.refinements.dbm.forget_matching(|a| match a {
             Atom::Val(p) | Atom::Len(p) => p.extends(target),
             _ => false,
         });
@@ -529,7 +552,7 @@ impl Checker<'_> {
         let is_element_write = self.is_indexed_subplace(env, expr);
         if let Some(place) = self.place(env, expr) {
             let mut dropped = Vec::new();
-            for (candidate, fact) in &mut env.refinements.options {
+            for (candidate, fact) in &mut env.flow.refinements.options {
                 if candidate.root == place.root
                     && candidate.path.iter().zip(&place.path).all(|(a, b)| a == b)
                 {
@@ -540,7 +563,7 @@ impl Checker<'_> {
                 }
             }
             for path in dropped {
-                self.narrow_drops.push(NarrowDrop {
+                self.proofs.narrow_drops.push(NarrowDrop {
                     span: cause_span,
                     path,
                     cause: NarrowDropCause::OverlappingWrite,
@@ -569,7 +592,7 @@ impl Checker<'_> {
             // Soundness fix: ALWAYS invalidate `Len(place.*)` when `!preserve_len`, even when
             // `place` is an indexed sub-collection `xs.0` (since `p.extends(&place)` preserves
             // parent `xs`'s length while wiping `xs.0` and `xs.0.*`!).
-            env.refinements.dbm.forget_matching(|a| match a {
+            env.flow.refinements.dbm.forget_matching(|a| match a {
                 Atom::Val(p) => p.extends(&place),
                 Atom::Len(p) => !preserve_len && p.extends(&place),
                 _ => false,
@@ -577,7 +600,7 @@ impl Checker<'_> {
             self.invalidate_shared_aliases(env, &place, preserve_len);
         } else if is_element_write {
             if let Some(root) = self.indexed_root_place(env, expr) {
-                env.refinements.dbm.forget_matching(|a| match a {
+                env.flow.refinements.dbm.forget_matching(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => {
                         p.root == root.root
                             && p.path.len() > root.path.len()
@@ -597,30 +620,30 @@ impl Checker<'_> {
         target: &Place,
         preserve_len: bool,
     ) {
-        if !self.shared_live.contains(&target.root) {
+        if !self.locals.shared_live.contains(&target.root) {
             return;
         }
-        env.refinements.dbm.forget_matching(|a| match a {
+        env.flow.refinements.dbm.forget_matching(|a| match a {
             Atom::Val(p) => {
                 p.root != target.root
-                    && self.live.contains(&p.root)
-                    && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
+                    && self.locals.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
             }
             Atom::Len(p) => {
                 !preserve_len
                     && p.root != target.root
-                    && self.live.contains(&p.root)
-                    && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
+                    && self.locals.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
             }
             _ => false,
         });
     }
 
     pub(in crate::ty) fn invalidate_live_proofs(&self, env: &mut Env) {
-        env.refinements.dbm.forget_matching(|a| match a {
+        env.flow.refinements.dbm.forget_matching(|a| match a {
             Atom::Val(p) | Atom::Len(p) => {
-                self.live.contains(&p.root)
-                    && !(p.path.is_empty() && self.confined_locals.contains(&p.root))
+                self.locals.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
             }
             _ => false,
         });
@@ -634,8 +657,8 @@ impl Checker<'_> {
         cause: NarrowDropCause,
     ) {
         let mut dropped = Vec::new();
-        for (place, fact) in &mut env.refinements.options {
-            if self.live.contains(&place.root) && fact.invalidated.is_none() {
+        for (place, fact) in &mut env.flow.refinements.options {
+            if self.locals.live.contains(&place.root) && fact.invalidated.is_none() {
                 if fact.depth > 0 {
                     dropped.push(self.format_place(place));
                 }
@@ -643,7 +666,7 @@ impl Checker<'_> {
             }
         }
         for path in dropped {
-            self.narrow_drops.push(NarrowDrop {
+            self.proofs.narrow_drops.push(NarrowDrop {
                 span: cause_span,
                 path,
                 cause,
@@ -664,12 +687,12 @@ impl Checker<'_> {
         b_ty: &Ty,
     ) -> Refinements {
         if a_ty == &Ty::Never {
-            return b.refinements.clone();
+            return b.flow.refinements.clone();
         }
         if b_ty == &Ty::Never {
-            return a.refinements.clone();
+            return a.flow.refinements.clone();
         }
-        self.merge_refinement_states(&a.refinements, &b.refinements)
+        self.merge_refinement_states(&a.flow.refinements, &b.flow.refinements)
     }
 
     pub(in crate::ty) fn merge_refinement_states(

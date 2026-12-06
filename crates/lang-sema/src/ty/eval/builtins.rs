@@ -353,7 +353,7 @@ impl Checker<'_> {
             return Ok(None);
         };
         let local = self.instantiate_adt(adt);
-        let node = self.ast(local.file).stmt(stmt);
+        let node = self.ast(local.ctx.file).stmt(stmt);
         let Some(key) = key else {
             return Ok(Some((local, node.value.attrs.clone())));
         };
@@ -369,7 +369,7 @@ impl Checker<'_> {
         if let StmtKind::Type(declaration) = &node.value.kind {
             match (&declaration.definition, operation) {
                 (TypeDefinition::Data(rep), "field_attrs") => {
-                    if let Type::Record { fields, .. } = &self.ast(local.file).ty(*rep).value
+                    if let Type::Record { fields, .. } = &self.ast(local.ctx.file).ty(*rep).value
                         && let Some(field) = fields.iter().find(|field| field.name.value == key)
                     {
                         return Ok(Some((local, field.attrs.clone())));
@@ -401,7 +401,8 @@ impl Checker<'_> {
         }
         let mut local = self.instantiate_adt(adt);
         let definition = self.hir.definition(adt.definition);
-        let StmtKind::Type(declaration) = &self.ast(local.file).stmt(definition.stmt?).value.kind
+        let StmtKind::Type(declaration) =
+            &self.ast(local.ctx.file).stmt(definition.stmt?).value.kind
         else {
             return None;
         };
@@ -557,11 +558,11 @@ impl Checker<'_> {
             return Ok(none());
         };
         let mut local = self.instantiate_adt(adt);
-        local.phase = Phase::MetaValue;
-        let default_expr = match &self.ast(local.file).stmt(stmt).value.kind {
+        local.ctx.phase = Phase::MetaValue;
+        let default_expr = match &self.ast(local.ctx.file).stmt(stmt).value.kind {
             StmtKind::Type(declaration) => match &declaration.definition {
                 TypeDefinition::Data(rep) => {
-                    if let Type::Record { fields, .. } = &self.ast(local.file).ty(*rep).value {
+                    if let Type::Record { fields, .. } = &self.ast(local.ctx.file).ty(*rep).value {
                         let Some(field) = fields.iter().find(|f| f.name.value == *key) else {
                             return Err(Signal::Error(
                                 Code::E0323,

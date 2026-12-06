@@ -421,7 +421,7 @@ impl Compiler {
         diagnostics.extend(type_diags);
         if !imports.is_empty() {
             let mut imports = imports;
-            typed.imported_functions = typed
+            typed.imported.functions = typed
                 .callables
                 .keys()
                 .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -434,7 +434,7 @@ impl Compiler {
         }
         if !behaviors.is_empty() {
             let mut behaviors = behaviors;
-            typed.imported_behaviors = typed
+            typed.imported.behaviors = typed
                 .callables
                 .keys()
                 .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -446,7 +446,7 @@ impl Compiler {
                 .collect();
         }
         if !must_consume.is_empty() {
-            typed.imported_must_consume = typed
+            typed.imported.must_consume = typed
                 .hir
                 .definitions()
                 .filter(|(id, _)| must_consume.contains(&typed.hir.export_name(*id)))
@@ -454,7 +454,7 @@ impl Compiler {
                 .collect();
         }
         if !must_consume_params.is_empty() {
-            typed.imported_must_consume_params = typed
+            typed.imported.must_consume_params = typed
                 .hir
                 .definitions()
                 .filter_map(|(id, _)| {
@@ -676,7 +676,7 @@ fn check_types(
     let mut typed = ty::check(program, budget)?;
     if !imports.is_empty() {
         let mut imports = imports;
-        typed.imported_functions = typed
+        typed.imported.functions = typed
             .callables
             .keys()
             .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -689,7 +689,7 @@ fn check_types(
     }
     if !behaviors.is_empty() {
         let mut behaviors = behaviors;
-        typed.imported_behaviors = typed
+        typed.imported.behaviors = typed
             .callables
             .keys()
             .filter(|&&id| typed.hir.operation_effect(id).is_none())
@@ -701,7 +701,7 @@ fn check_types(
             .collect();
     }
     if !must_consume.is_empty() {
-        typed.imported_must_consume = typed
+        typed.imported.must_consume = typed
             .hir
             .definitions()
             .filter(|(id, _)| must_consume.contains(&typed.hir.export_name(*id)))
@@ -709,7 +709,7 @@ fn check_types(
             .collect();
     }
     if !must_consume_params.is_empty() {
-        typed.imported_must_consume_params = typed
+        typed.imported.must_consume_params = typed
             .hir
             .definitions()
             .filter_map(|(id, _)| {

@@ -758,7 +758,7 @@ pub fn build_report(
             }
 
             // Narrowing invalidation sites from `TypedProgram`.
-            for nd in &typed.narrow_drops {
+            for nd in &typed.proofs.narrow_drops {
                 if typed.hir.is_embedded_stdlib_file(nd.span.file)
                     || !index.file_matches_filter(nd.span.file, &query.files)
                     || !index.span_matches_at(nd.span, &query.at)
@@ -842,7 +842,7 @@ pub fn build_report(
         && let Some(typed) = &partial.typed
     {
         let mut proved_ops: Vec<((usize, usize, usize), String)> = Vec::new();
-        for &span in &typed.proved_ops {
+        for &span in &typed.proofs.proved_ops {
             if typed.hir.is_embedded_stdlib_file(span.file)
                 || !index.file_matches_filter(span.file, &query.files)
                 || !index.span_matches_at(span, &query.at)
@@ -859,7 +859,7 @@ pub fn build_report(
         proved_ops.sort();
         proved_ops.dedup();
         let mut proved_terminating_loops: Vec<((usize, usize, usize), String)> = Vec::new();
-        for &span in &typed.proved_terminating_loops {
+        for &span in &typed.proofs.proved_terminating_loops {
             if typed.hir.is_embedded_stdlib_file(span.file)
                 || !index.file_matches_filter(span.file, &query.files)
                 || !index.span_matches_at(span, &query.at)
@@ -876,7 +876,7 @@ pub fn build_report(
         proved_terminating_loops.sort();
         proved_terminating_loops.dedup();
         let mut proved_terminating_fns: Vec<String> = Vec::new();
-        for &def_id in &typed.proved_terminating_fns {
+        for &def_id in &typed.proofs.proved_terminating_fns {
             let def = typed.hir.definition(def_id);
             if typed.hir.is_embedded_stdlib_file(def.name.span.file)
                 || !index.file_matches_filter(def.name.span.file, &query.files)

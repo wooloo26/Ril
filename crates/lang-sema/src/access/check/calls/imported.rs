@@ -38,7 +38,7 @@ fn imported_parameters(function: &Function) -> (Vec<Option<Span>>, BTreeSet<Span
 
 impl<'program> Analyzer<'program> {
     pub(in crate::access::check) fn load_interface_calls(&mut self) {
-        for (&id, export) in &self.program.imported_functions {
+        for (&id, export) in &self.program.imported.functions {
             let Some(fun) = self.function_syntax(id).filter(|fun| fun.body.is_none()) else {
                 continue;
             };
@@ -313,7 +313,7 @@ impl<'program> Analyzer<'program> {
         let id = self.definition(owner)?;
         let function = self.function_syntax(id)?;
         let signature = self.program.callables.get(&id)?.as_ref();
-        let export = self.program.imported_functions.get(&id)?;
+        let export = self.program.imported.functions.get(&id)?;
         let (formals, via) = imported_parameters(function);
         let summary = if export.domain.is_empty() {
             &export.summary

@@ -52,7 +52,7 @@ fn next_coordinate(place: Option<&[Value]>, key: impl FnOnce() -> Value) -> Opti
 
 impl Checker<'_> {
     pub(super) fn pattern(&mut self, env: &mut Env, id: PatternId, input: &Ty) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.pattern(id);
         let mut normalized = self.normalize(input);
         self.types.insert(node.span, normalized.clone());
@@ -106,7 +106,7 @@ impl Checker<'_> {
                             "range pattern bound expression must be pure",
                         );
                     }
-                    if env.phase == super::check::Phase::Runtime {
+                    if env.ctx.phase == super::check::Phase::Runtime {
                         for (ref_span, def_id) in self.hir.references_within(bspan) {
                             if self.hir.is_erased_index(def_id) {
                                 self.error(
@@ -384,7 +384,7 @@ impl Checker<'_> {
         id: PatternId,
         out: &mut HashMap<String, (bool, Mode)>,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.pattern(id).value {
             Pattern::Binding(storage, name) => {
                 out.insert(name.value.clone(), (storage.variable, storage.mode));
@@ -448,7 +448,7 @@ impl Checker<'_> {
         match (name, ty) {
             (_, Ty::Adt(adt))
                 if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && !adt.is_transparent_in(self.hir, env.scope) =>
+                    && !adt.is_transparent_in(self.hir, env.ctx.scope) =>
             {
                 self.error(Code::E0308, span, "opaque representation is sealed");
                 Vec::new()
@@ -539,7 +539,7 @@ impl Checker<'_> {
         match ty {
             Ty::Adt(adt)
                 if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && !adt.is_transparent_in(self.hir, env.scope) =>
+                    && !adt.is_transparent_in(self.hir, env.ctx.scope) =>
             {
                 self.error(Code::E0308, span, "opaque representation is sealed");
                 Vec::new()
@@ -600,17 +600,17 @@ impl Checker<'_> {
         let normalized_input = self.normalize(input);
         if is_meta {
             let mut concrete = env.clone();
-            concrete.phase = if env.phase == super::check::Phase::Runtime {
+            concrete.ctx.phase = if env.ctx.phase == super::check::Phase::Runtime {
                 super::check::Phase::MetaValue
             } else {
-                env.phase
+                env.ctx.phase
             };
-            concrete.require_concrete_types = true;
+            concrete.flags.require_concrete_types = true;
             match self.evaluate_static(&concrete, value) {
                 Ok(val) => {
                     if !matches!(val, Value::Type(_)) {
-                        let val_span = self.ast(env.file).expr(value).span;
-                        self.static_values.insert(val_span, val.clone());
+                        let val_span = self.ast(env.ctx.file).expr(value).span;
+                        self.staging.static_values.insert(val_span, val.clone());
                     }
                     let mut dependent = false;
                     for (index, arm) in arms.iter().enumerate() {
@@ -625,17 +625,18 @@ impl Checker<'_> {
                             }
                             Err(failure) => {
                                 let diag = failure
-                                    .diagnostic(self.ast(env.file).pattern(arm.pattern).span);
+                                    .diagnostic(self.ast(env.ctx.file).pattern(arm.pattern).span);
                                 self.diagnostics.push(diag);
                                 return Ty::Unknown;
                             }
                         }
                         if let Some(guard) = &arm.guard {
                             let mut guard_eval = local.clone();
-                            guard_eval.phase = if env.phase == super::check::Phase::Runtime {
+                            guard_eval.ctx.phase = if env.ctx.phase == super::check::Phase::Runtime
+                            {
                                 super::check::Phase::MetaValue
                             } else {
-                                env.phase
+                                env.ctx.phase
                             };
                             match self.evaluate_condition_with_bindings(
                                 &mut guard_eval,
@@ -643,7 +644,8 @@ impl Checker<'_> {
                                 &mut bindings,
                             ) {
                                 Ok(true) => {
-                                    local.generics = guard_eval.generics;
+                                    local.generics_mut().values =
+                                        guard_eval.generics.values.clone();
                                 }
                                 Ok(false) => continue,
                                 Err(super::eval::Signal::Dependent(_)) => {
@@ -657,26 +659,26 @@ impl Checker<'_> {
                                 }
                             }
                         }
-                        self.meta_match_decisions.insert(span, index);
+                        self.staging.meta_match_decisions.insert(span, index);
                         self.pattern(&mut local, arm.pattern, input);
                         self.refine_type_arm(&mut local, arm.pattern, input, &HashSet::new());
                         if let Some(guard) = &arm.guard {
                             let mut guard_env = local.clone();
-                            guard_env.phase = super::check::Phase::MetaValue;
-                            if env.phase == super::check::Phase::Runtime {
+                            guard_env.ctx.phase = super::check::Phase::MetaValue;
+                            if env.ctx.phase == super::check::Phase::Runtime {
                                 let arm_span = self
-                                    .ast(env.file)
+                                    .ast(env.ctx.file)
                                     .pattern(arm.pattern)
                                     .span
                                     .join(guard.span);
-                                guard_env.static_boundary = Some(arm_span);
+                                guard_env.flags.static_boundary = Some(arm_span);
                             }
                             let _ =
                                 self.check_condition_chain(&local, &mut guard_env, guard, false);
-                            local.refinements = guard_env.refinements;
+                            local.flow.refinements = guard_env.flow.refinements;
                         }
                         if check_tail {
-                            local.checking_fn_tail = true;
+                            local.flags.checking_fn_tail = true;
                         }
                         let found = self.expr(&mut local, arm.body, expected);
                         env.merge_effects_from(&local);
@@ -694,11 +696,11 @@ impl Checker<'_> {
                 }
                 Err(super::eval::Signal::Dependent(_)) => {}
                 Err(failure) => {
-                    let diag = failure.diagnostic(self.ast(env.file).expr(value).span);
+                    let diag = failure.diagnostic(self.ast(env.ctx.file).expr(value).span);
                     self.diagnostics.push(diag);
                 }
             }
-        } else if env.phase == super::check::Phase::Runtime {
+        } else if env.ctx.phase == super::check::Phase::Runtime {
             let has_type_pat = arms
                 .iter()
                 .any(|arm| self.pattern_contains_type(env, arm.pattern));
@@ -720,37 +722,41 @@ impl Checker<'_> {
         for (index, arm) in arms.iter().enumerate() {
             let mut local = remaining_env.clone();
             if staged {
-                local.staging_gates.push(super::staging::StaticGate::Match {
-                    span,
-                    expected: index,
-                });
+                local
+                    .frame
+                    .staging_gates
+                    .push(super::staging::StaticGate::Match {
+                        span,
+                        expected: index,
+                    });
             }
             self.pattern(&mut local, arm.pattern, input);
             self.seed_pattern_proofs(&mut local, arm.pattern, value);
             self.record_structural_subterms(&mut local, arm.pattern, value);
-            if is_meta || env.phase != super::check::Phase::Runtime {
+            if is_meta || env.ctx.phase != super::check::Phase::Runtime {
                 self.refine_type_arm(&mut local, arm.pattern, input, &covered);
             }
             let (_, pattern_tags) = self.pattern_tags(env, arm.pattern, input);
             let shape = self.pattern_shape(env, arm.pattern, input);
-            if !self.useful(env, &prior, shape.clone(), input) && !env.shadow {
-                self.unreachable_match_arms
-                    .push(self.ast(env.file).pattern(arm.pattern).span);
+            if !self.useful(env, &prior, shape.clone(), input) && !env.flags.shadow {
+                self.staging
+                    .unreachable_match_arms
+                    .push(self.ast(env.ctx.file).pattern(arm.pattern).span);
             }
             if let Some(guard) = &arm.guard {
                 if is_meta {
                     let mut guard_env = local.clone();
-                    guard_env.phase = super::check::Phase::MetaValue;
-                    if env.phase == super::check::Phase::Runtime {
+                    guard_env.ctx.phase = super::check::Phase::MetaValue;
+                    if env.ctx.phase == super::check::Phase::Runtime {
                         let arm_span = self
-                            .ast(env.file)
+                            .ast(env.ctx.file)
                             .pattern(arm.pattern)
                             .span
                             .join(guard.span);
-                        guard_env.static_boundary = Some(arm_span);
+                        guard_env.flags.static_boundary = Some(arm_span);
                     }
                     let _ = self.check_condition_chain(&local, &mut guard_env, guard, false);
-                    local.refinements = guard_env.refinements;
+                    local.flow.refinements = guard_env.flow.refinements;
                 } else {
                     let base = local.clone();
                     let _ = self.check_condition_chain(&base, &mut local, guard, false);
@@ -761,43 +767,44 @@ impl Checker<'_> {
                 self.negate_pattern_proofs(&mut remaining_env, arm.pattern, value);
             }
             if !matches!(
-                self.ast(env.file).pattern(arm.pattern).value,
+                self.ast(env.ctx.file).pattern(arm.pattern).value,
                 Pattern::Or(_)
             ) {
                 self.apply_pop_branch_proof(&mut local, arm.pattern, value, true);
             }
             self.record_drained_containers(
-                &local.refinements.dbm,
-                self.ast(env.file).expr(arm.body).span,
+                &local.flow.refinements.dbm,
+                self.ast(env.ctx.file).expr(arm.body).span,
             );
             if check_tail {
-                local.checking_fn_tail = true;
+                local.flags.checking_fn_tail = true;
             }
             let found = self.expr(&mut local, arm.body, expected);
             env.merge_effects_from(&local);
             if found != Ty::Never {
                 merged_dbm = Some(match merged_dbm {
-                    None => local.refinements.dbm,
-                    Some(cur) => super::dbm::Dbm::join(&cur, &local.refinements.dbm),
+                    None => local.flow.refinements.dbm,
+                    Some(cur) => super::dbm::Dbm::join(&cur, &local.flow.refinements.dbm),
                 });
             }
             result = self.join(env, span, result, found);
         }
-        let value_span = self.ast(env.file).expr(value).span;
-        if let Some((_, pre)) = env.refinements.pop_pre_lens.remove(&value_span)
+        let value_span = self.ast(env.ctx.file).expr(value).span;
+        if let Some((_, pre)) = env.flow.refinements.pop_pre_lens.remove(&value_span)
             && let Some(dbm) = merged_dbm.as_mut()
         {
             dbm.project_out(|a| *a == pre);
         }
         if let Some(dbm) = merged_dbm {
-            env.refinements.dbm = dbm;
+            env.flow.refinements.dbm = dbm;
         }
         let is_ext_extensible = matches!(
             input,
             Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum)
                 && self.match_domain(env, input).is_none()
         );
-        let dbm_exhaustive = !is_meta && remaining_env.refinements.dbm.unsat && !is_ext_extensible;
+        let dbm_exhaustive =
+            !is_meta && remaining_env.flow.refinements.dbm.unsat && !is_ext_extensible;
         if !dbm_exhaustive
             && self.useful(env, &prior, super::coverage::Shape::Any, input)
             && !matches!(input, Ty::Unknown | Ty::Never | Ty::Infer(_))
@@ -812,7 +819,7 @@ impl Checker<'_> {
     }
 
     fn pattern_contains_type(&self, env: &Env, pattern: PatternId) -> bool {
-        match &self.ast(env.file).pattern(pattern).value {
+        match &self.ast(env.ctx.file).pattern(pattern).value {
             Pattern::Type(_) | Pattern::TypeBinding(_) => true,
             Pattern::Or(items) | Pattern::Tuple(items) | Pattern::Wrap(_, items) => items
                 .iter()
@@ -874,11 +881,11 @@ impl Checker<'_> {
     ) {
         let input_sealed = matches!(
             normalized,
-            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.scope)
+            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.ctx.scope)
         );
         let subset_sealed = matches!(
             subset,
-            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.scope)
+            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.ctx.scope)
         );
         if input_sealed || subset_sealed {
             self.error(Code::E0308, span, "opaque representation is sealed");
@@ -912,7 +919,7 @@ impl Checker<'_> {
         pattern: PatternId,
         input: &Ty,
     ) -> (bool, HashSet<String>) {
-        match &self.ast(env.file).pattern(pattern).value {
+        match &self.ast(env.ctx.file).pattern(pattern).value {
             Pattern::Binding(..) | Pattern::Wildcard => (true, HashSet::new()),
             Pattern::Unit => (input == &Ty::Unit, HashSet::from(["()".into()])),
             Pattern::Literal(literal) => (false, HashSet::from([literal.text.clone()])),
@@ -926,7 +933,7 @@ impl Checker<'_> {
                     && let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path)
                 {
                     if subset.kind == AdtKind::OpaqueSum
-                        && !subset.is_transparent_in(self.hir, env.scope)
+                        && !subset.is_transparent_in(self.hir, env.ctx.scope)
                     {
                         return (false, HashSet::new());
                     }
@@ -959,7 +966,7 @@ impl Checker<'_> {
             }
             Pattern::Type(id) => {
                 let mut local = env.clone();
-                local.allow_domain = true;
+                local.flags.allow_domain = true;
                 if let Ty::TypeValue(Some(inner)) = input {
                     if matches!(**inner, Ty::Param(_)) && !self.is_pattern_only_type(env, *id) {
                         let ty = self.type_expr(&mut local, *id);
@@ -983,7 +990,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn irrefutable(&self, env: &Env, pattern: PatternId) -> bool {
-        match &self.ast(env.file).pattern(pattern).value {
+        match &self.ast(env.ctx.file).pattern(pattern).value {
             Pattern::Wildcard | Pattern::Binding(..) | Pattern::Unit => true,
             Pattern::Tuple(items) | Pattern::Wrap(_, items) => {
                 items.iter().all(|&item| self.irrefutable(env, item))
@@ -1009,12 +1016,12 @@ impl Checker<'_> {
         let Ty::Param(parameter) = **target else {
             return;
         };
-        let ast = self.ast(local.file);
+        let ast = self.ast(local.ctx.file);
         let expand_type = |checker: &mut Self, env: &mut Env, ty_id: TypeId| -> Vec<Ty> {
-            let prev = env.allow_domain;
-            env.allow_domain = true;
+            let prev = env.flags.allow_domain;
+            env.flags.allow_domain = true;
             let ty = checker.type_expr(env, ty_id);
-            env.allow_domain = prev;
+            env.flags.allow_domain = prev;
             match checker.normalize(&ty) {
                 Ty::Domain(members) => members,
                 Ty::Never => Vec::new(),
@@ -1034,7 +1041,7 @@ impl Checker<'_> {
                 {
                     let mut refined_params = Vec::with_capacity(params.len());
                     for p in params {
-                        let pt = match &self.ast(local.file).ty(p).value {
+                        let pt = match &self.ast(local.ctx.file).ty(p).value {
                             Type::PatternWildcard => Ty::Unknown,
                             Type::PatternBinding(name) => {
                                 self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
@@ -1044,7 +1051,7 @@ impl Checker<'_> {
                         };
                         refined_params.push(pt);
                     }
-                    let refined_res = match &self.ast(local.file).ty(result).value {
+                    let refined_res = match &self.ast(local.ctx.file).ty(result).value {
                         Type::PatternWildcard => Ty::Unknown,
                         Type::PatternBinding(name) => {
                             self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
@@ -1059,7 +1066,7 @@ impl Checker<'_> {
                         result: Box::new(refined_res),
                     }]
                 } else if let Type::NominalPattern { payload, .. } = ast.ty(*ty_id).value.clone() {
-                    let inner_ty = match &self.ast(local.file).ty(payload).value {
+                    let inner_ty = match &self.ast(local.ctx.file).ty(payload).value {
                         Type::PatternWildcard => Ty::Unknown,
                         Type::PatternBinding(name) => {
                             self.resolve(name.span).map_or(Ty::Unknown, Ty::Param)
@@ -1070,6 +1077,7 @@ impl Checker<'_> {
                         _ => Ty::Unknown,
                     };
                     local
+                        .generics_mut()
                         .nominal_inner
                         .get_or_insert_with(Box::default)
                         .insert(parameter, inner_ty);
@@ -1093,6 +1101,7 @@ impl Checker<'_> {
                 out
             }
             _ => local
+                .generics
                 .domains
                 .get(&parameter)
                 .into_iter()
@@ -1104,23 +1113,24 @@ impl Checker<'_> {
         if let [ty] = facts.as_slice() {
             if !matches!(ty, Ty::Unknown | Ty::Param(_)) {
                 local
-                    .generics
+                    .generics_mut()
+                    .values
                     .insert(parameter, GenericValue::Type(ty.clone()));
             }
         } else if !facts.is_empty() {
-            local.domains.insert(parameter, facts);
+            local.generics_mut().domains.insert(parameter, facts);
         }
         // Re-evaluate dependent generic bounds (e.g. `To: NextState<From>`) after narrowing.
-        if !local.dependent_bounds.is_empty() {
-            let deps = local.dependent_bounds.clone();
+        if !local.generics.dependent_bounds.is_empty() {
+            let deps = local.generics.dependent_bounds.clone();
             for (dep_id, bound_ids) in deps {
-                if local.generics.contains_key(&dep_id) {
+                if local.generics.values.contains_key(&dep_id) {
                     continue;
                 }
                 if let Some(dom) = self.resolve_domain_bound(local, &bound_ids)
                     && !dom.iter().any(|t| matches!(t, Ty::Unknown))
                 {
-                    local.domains.insert(dep_id, dom);
+                    local.generics_mut().domains.insert(dep_id, dom);
                 }
             }
         }
@@ -1128,7 +1138,7 @@ impl Checker<'_> {
 
     pub(super) fn is_pattern_only_type(&self, env: &Env, id: TypeId) -> bool {
         use lang_syntax::syntax::GenericArg;
-        match &self.ast(env.file).ty(id).value {
+        match &self.ast(env.ctx.file).ty(id).value {
             Type::TupleAny
             | Type::CallablePattern { .. }
             | Type::PatternBinding(_)
@@ -1196,7 +1206,10 @@ impl Checker<'_> {
             && !storage.bind_mode
             && storage.keyword_span.is_none()
             && storage.mode_span.is_none()
-            && matches!(self.ast(env.file).ty(ty_id).value, Type::PatternWildcard)
+            && matches!(
+                self.ast(env.ctx.file).ty(ty_id).value,
+                Type::PatternWildcard
+            )
     }
 
     pub(super) fn type_pattern_shape_key(&mut self, env: &Env, id: TypeId) -> String {
@@ -1229,7 +1242,7 @@ impl Checker<'_> {
             }
             out.trim().to_owned()
         };
-        match &self.ast(env.file).ty(id).value {
+        match &self.ast(env.ctx.file).ty(id).value {
             Type::PatternWildcard | Type::PatternBinding(_) => "_".into(),
             Type::PatternLiteral(lit) => lit.text.clone(),
             Type::Unit => "()".into(),
@@ -1433,7 +1446,7 @@ impl Checker<'_> {
                                 }
                             }
                             GenericArg::Value(expr) => {
-                                format!("val:{}", self.ast(env.file).expr(*expr).span.start)
+                                format!("val:{}", self.ast(env.ctx.file).expr(*expr).span.start)
                             }
                         })
                         .collect();
@@ -1446,7 +1459,7 @@ impl Checker<'_> {
 
     fn check_type_pattern_syntax(&mut self, env: &mut Env, id: TypeId) {
         use lang_syntax::syntax::GenericArg;
-        let node = self.ast(env.file).ty(id);
+        let node = self.ast(env.ctx.file).ty(id);
         match &node.value {
             Type::Option(inner) => self.check_type_pattern_syntax(env, *inner),
             Type::Result(ok, err) => {
@@ -1552,13 +1565,17 @@ impl Checker<'_> {
                 && let Some(path) = &storage.slot_path
                 && let Some(id) = self.resolve(path.span)
             {
-                env.generics.insert(id, GenericValue::Data(slot_val));
+                env.generics_mut()
+                    .values
+                    .insert(id, GenericValue::Data(slot_val));
             }
             if storage.bind_mode
                 && let Some(path) = &storage.mode_path
                 && let Some(id) = self.resolve(path.span)
             {
-                env.generics.insert(id, GenericValue::Data(access_val));
+                env.generics_mut()
+                    .values
+                    .insert(id, GenericValue::Data(access_val));
             }
             return true;
         }
@@ -1595,12 +1612,14 @@ impl Checker<'_> {
         use lang_hir::{DefinitionKind, StdType};
         use lang_syntax::syntax::{FieldTail, GenericArg};
         let target = self.normalize(target);
-        let pattern_span = self.ast(env.file).ty(pattern).span;
-        match (&self.ast(env.file).ty(pattern).value, &target) {
+        let pattern_span = self.ast(env.ctx.file).ty(pattern).span;
+        match (&self.ast(env.ctx.file).ty(pattern).value, &target) {
             (Type::PatternWildcard, _) => Ok(true),
             (Type::PatternBinding(name), _) => {
                 if let Some(id) = self.resolve(name.span) {
-                    env.generics.insert(id, GenericValue::Type(target.clone()));
+                    env.generics_mut()
+                        .values
+                        .insert(id, GenericValue::Type(target.clone()));
                 }
                 Ok(true)
             }
@@ -1817,7 +1836,8 @@ impl Checker<'_> {
                         .filter(|(k, _)| !matched.contains(k.as_str()))
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
-                    env.generics
+                    env.generics_mut()
+                        .values
                         .insert(id, GenericValue::Type(Ty::Record(rest, *open)));
                 }
                 Ok(true)
@@ -1842,7 +1862,9 @@ impl Checker<'_> {
                 if let Some(name) = outer
                     && let Some(id) = self.resolve(name.span)
                 {
-                    env.generics.insert(id, GenericValue::Type(target.clone()));
+                    env.generics_mut()
+                        .values
+                        .insert(id, GenericValue::Type(target.clone()));
                 }
                 self.match_type_pattern_inner(env, *payload, &rep, strict_eval)
             }
@@ -1892,7 +1914,9 @@ impl Checker<'_> {
                 if let Some(name) = outer
                     && let Some(id) = self.resolve(name.span)
                 {
-                    env.generics.insert(id, GenericValue::Type(target.clone()));
+                    env.generics_mut()
+                        .values
+                        .insert(id, GenericValue::Type(target.clone()));
                 }
                 Ok(true)
             }
@@ -1941,11 +1965,12 @@ impl Checker<'_> {
                             self.match_type_pattern_inner(env, *pat_ty, target_ty, strict_eval)?
                         }
                         (GenericArg::Type(pat_ty), GenericValue::Data(target_val)) => {
-                            match &self.ast(env.file).ty(*pat_ty).value {
+                            match &self.ast(env.ctx.file).ty(*pat_ty).value {
                                 Type::PatternWildcard => true,
                                 Type::PatternBinding(name) => {
                                     if let Some(bid) = self.resolve(name.span) {
-                                        env.generics
+                                        env.generics_mut()
+                                            .values
                                             .insert(bid, GenericValue::Data(target_val.clone()));
                                     }
                                     true
@@ -1991,10 +2016,10 @@ impl Checker<'_> {
                 Ok(false)
             }
             _ => {
-                let prev = env.allow_domain;
-                env.allow_domain = true;
+                let prev = env.flags.allow_domain;
+                env.flags.allow_domain = true;
                 let pat_ty = self.type_expr(env, pattern);
-                env.allow_domain = prev;
+                env.flags.allow_domain = prev;
                 let pat_ty = self.normalize(&pat_ty);
                 match (&pat_ty, &target) {
                     (Ty::Domain(members), Ty::Domain(_)) => {
@@ -2015,7 +2040,9 @@ impl Checker<'_> {
             .unwrap_or(false)
         {
             for (def, value) in bindings {
-                env.generics.insert(def, GenericValue::Data(value));
+                env.generics_mut()
+                    .values
+                    .insert(def, GenericValue::Data(value));
             }
         }
     }
@@ -2044,7 +2071,7 @@ impl Checker<'_> {
         bindings: &mut MatchedValues,
         place: Option<&[Value]>,
     ) -> super::eval::Eval<bool> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.pattern(pattern);
         match (&node.value, value) {
             (Pattern::Wildcard | Pattern::Rest(None), _) => Ok(true),
@@ -2177,7 +2204,7 @@ impl Checker<'_> {
                         Some(tags.contains(tag))
                     } else if let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path) {
                         if subset.kind == AdtKind::OpaqueSum
-                            && !subset.is_transparent_in(self.hir, env.scope)
+                            && !subset.is_transparent_in(self.hir, env.ctx.scope)
                         {
                             Some(false)
                         } else {
@@ -2219,7 +2246,7 @@ impl Checker<'_> {
                     tags.contains(tag)
                 } else if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
                     (subset.kind != AdtKind::OpaqueSum
-                        || subset.is_transparent_in(self.hir, env.scope))
+                        || subset.is_transparent_in(self.hir, env.ctx.scope))
                         && self.sum_variants(&subset).contains_key(tag)
                 } else {
                     false

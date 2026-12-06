@@ -24,12 +24,12 @@ impl Checker<'_> {
         let StmtKind::Function(function) = &ast.stmt(stmt).value.kind else {
             return Arc::new(unknown_callable());
         };
-        if !self.resolving.insert(id) {
+        if !self.guards.resolving.insert(id) {
             return Arc::new(unknown_callable());
         }
         let mut env = Env::new(file, def.scope);
         if function.is_meta {
-            env.phase = Phase::MetaValue;
+            env.ctx.phase = Phase::MetaValue;
         }
         if let Some(parameter) = function
             .generics
@@ -117,7 +117,7 @@ impl Checker<'_> {
         }
         self.callables.insert(id, Arc::clone(&call));
         self.bindings.insert(id, Ty::Callable(Arc::clone(&call)));
-        self.resolving.remove(&id);
+        self.guards.resolving.remove(&id);
         call
     }
 
@@ -125,11 +125,11 @@ impl Checker<'_> {
         let Some(id) = self.resolve(fun.name.span) else {
             return;
         };
-        if !self.checked.insert(id) {
+        if !self.guards.checked.insert(id) {
             return;
         }
         let mut local = env.clone();
-        local.phase = if fun.is_meta {
+        local.ctx.phase = if fun.is_meta {
             Phase::MetaValue
         } else {
             Phase::Runtime
@@ -137,11 +137,11 @@ impl Checker<'_> {
         if !fun.is_meta
             && (!fun.generics.is_empty() || fun.signature.params.iter().any(|param| param.is_meta))
         {
-            local.staging_owner = Some(fun.name.span);
+            local.frame.staging_owner = Some(fun.name.span);
         }
         self.generic_env(&mut local, &fun.generics);
         let call = self.declare_function(id);
-        local.mode_scope = Some(call.has_via_inputs() || env.mode_scope == Some(true));
+        local.flags.mode_scope = Some(call.has_via_inputs() || env.flags.mode_scope == Some(true));
         let span = fun.name.span;
         if fun.is_meta {
             if call.result.contains_type_fn() {
@@ -183,8 +183,8 @@ impl Checker<'_> {
                 "runtime callable cannot return type values",
             );
         }
-        local.expected_return = Some(call.result.clone());
-        local.inferred_return = None;
+        local.fn_ctx_mut().expected_return = Some(call.result.clone());
+        local.fn_ctx_mut().inferred_return = None;
         for (index, (p, ty)) in fun
             .signature
             .params
@@ -201,16 +201,16 @@ impl Checker<'_> {
                 if (p.mode != Mode::Plain || param_norm.contains_live_member_schema())
                     && let Some(id) = self.resolve(name.span)
                 {
-                    self.live.insert(id);
+                    self.locals.live.insert(id);
                     if p.mode == Mode::Shared {
-                        self.shared_live.insert(id);
+                        self.locals.shared_live.insert(id);
                     } else if p.mode == Mode::Mut {
-                        self.exclusive_mut_locals.insert(id);
+                        self.locals.exclusive_mut_locals.insert(id);
                     }
                 }
             }
             if let Some(default) = p.default {
-                let span = self.ast(local.file).expr(default).span;
+                let span = self.ast(local.ctx.file).expr(default).span;
                 let referenced: HashSet<_> =
                     self.hir.references_within(span).map(|(_, id)| id).collect();
                 for (position, formal) in fun.signature.params.iter().enumerate() {
@@ -232,7 +232,7 @@ impl Checker<'_> {
                         ) || (formal.mode == Mode::Ref
                             && !(p.mode == Mode::Ref
                                 && matches!(
-                                    &self.ast(local.file).expr(default).value,
+                                    &self.ast(local.ctx.file).expr(default).value,
                                     syntax::Expr::Path(path)
                                         if self.resolve(path.span) == Some(formal_id)
                                 )))
@@ -243,7 +243,7 @@ impl Checker<'_> {
                 }
                 if p.is_meta {
                     let mut meta_env = local.clone();
-                    meta_env.phase = Phase::MetaValue;
+                    meta_env.ctx.phase = Phase::MetaValue;
                     self.check_pure_default(&meta_env, default, &ty.ty);
                 } else {
                     self.check_pure_default(&local, default, &ty.ty);
@@ -281,13 +281,15 @@ impl Checker<'_> {
                 && let Some(name) = &p.name
                 && let Some(param_id) = self.resolve(name.span)
             {
+                let local_file = local.ctx.file;
                 if let Some(ty_id) = p.ty
                     && let lang_syntax::syntax::Type::Callable(cb_sig) =
-                        &self.ast(local.file).ty(ty_id).value
+                        &self.ast(local_file).ty(ty_id).value
                 {
                     local
+                        .fn_ctx_mut()
                         .callback_param_sigs
-                        .insert(param_id, (local.file, (**cb_sig).clone()));
+                        .insert(param_id, (local_file, (**cb_sig).clone()));
                 }
                 self.seed_type_invariants(
                     &mut local,
@@ -304,8 +306,8 @@ impl Checker<'_> {
         } else {
             normalized
         };
-        local.return_proofs.clear();
-        local.exit_where_proofs.clear();
+        local.fn_ctx_mut().return_proofs.clear();
+        local.fn_ctx_mut().exit_where_proofs.clear();
         let ret_skip = if fun.signature.result.is_some() {
             self.count_leading_type_pipe_guards(&fun.signature.guards)
         } else {
@@ -314,7 +316,7 @@ impl Checker<'_> {
         for guard in fun.signature.guards.get(ret_skip..).unwrap_or(&[]) {
             self.check_guard(&mut local, guard, &return_subject);
             if self.hir.resolve_static_proof_guard(guard).is_some() {
-                local.return_proofs.push(guard.clone());
+                local.fn_ctx_mut().return_proofs.push(guard.clone());
             }
         }
         for wp in &fun.signature.where_proofs {
@@ -324,31 +326,31 @@ impl Checker<'_> {
                     syntax::RefinementPred::Named(path)
                         if self.hir.resolve_static_proof_guard(path).is_some() =>
                     {
-                        local.exit_where_proofs.push(wp.pred.clone());
+                        local.fn_ctx_mut().exit_where_proofs.push(wp.pred.clone());
                     }
                     syntax::RefinementPred::Expr(_) => {
-                        local.exit_where_proofs.push(wp.pred.clone());
+                        local.fn_ctx_mut().exit_where_proofs.push(wp.pred.clone());
                     }
                     _ => {}
                 }
             }
         }
-        self.validate_implicit_indices(local.file, &fun.signature);
-        self.collect_export_proofs(local.file, id, fun);
+        self.validate_implicit_indices(local.ctx.file, &fun.signature);
+        self.collect_export_proofs(local.ctx.file, id, fun);
         if let Some(body) = fun.body {
-            let prev_captured = std::mem::take(&mut self.captured_locals);
-            self.collect_captured_locals(local.file, body, &fun.helpers);
-            local.return_scope = Some(self.ast(local.file).expr(body).span);
+            let prev_captured = std::mem::take(&mut self.locals.captured_locals);
+            self.collect_captured_locals(local.ctx.file, body, &fun.helpers);
+            local.fn_ctx_mut().return_scope = Some(self.ast(local.ctx.file).expr(body).span);
             let result_has_refinement = matches!(
                 self.normalize(&call.result),
                 Ty::Refined(_, _) | Ty::Literal(_)
             );
-            local.checking_fn_tail = !local.return_proofs.is_empty()
-                || !local.exit_where_proofs.is_empty()
+            local.flags.checking_fn_tail = !local.fn_ctx.return_proofs.is_empty()
+                || !local.fn_ctx.exit_where_proofs.is_empty()
                 || result_has_refinement;
             self.expect(&mut local, body, &call.result);
-            local.checking_fn_tail = false;
-            self.captured_locals = prev_captured;
+            local.flags.checking_fn_tail = false;
+            self.locals.captured_locals = prev_captured;
         }
     }
 
@@ -416,14 +418,14 @@ impl Checker<'_> {
         let ast = self.ast(file);
         let mut collector = CapturedLocalsCollector {
             hir: self.hir,
-            captured: &mut self.captured_locals,
+            captured: &mut self.locals.captured_locals,
         };
         collector.visit_expr(ast, expr);
         collector.visit_stmt_list(ast, helpers);
     }
 
     pub(in crate::ty) fn statement(&mut self, env: &mut Env, item: StmtId, _tail: bool) -> Ty {
-        let node = self.ast(env.file).stmt(item);
+        let node = self.ast(env.ctx.file).stmt(item);
         if !node.value.attrs.is_empty() {
             let target_tag = match &node.value.kind {
                 StmtKind::Type(_) => Some("TypeDecl"),
@@ -453,9 +455,9 @@ impl Checker<'_> {
                 let mut env_meta;
                 let local = if *is_meta {
                     env_meta = env.clone();
-                    env_meta.phase = Phase::MetaValue;
-                    if env.phase == Phase::Runtime {
-                        env_meta.static_boundary = Some(node.span);
+                    env_meta.ctx.phase = Phase::MetaValue;
+                    if env.ctx.phase == Phase::Runtime {
+                        env_meta.flags.static_boundary = Some(node.span);
                     }
                     &mut env_meta
                 } else {
@@ -466,8 +468,11 @@ impl Checker<'_> {
                     let base_resolved = self.type_expr(local, *ty);
                     let (resolved, consumed) =
                         self.apply_type_pipe_guards(local, base_resolved, guards);
-                    if !local.shadow {
-                        self.check_stable_refinements(&resolved, self.ast(local.file).ty(*ty).span);
+                    if !local.flags.shadow {
+                        self.check_stable_refinements(
+                            &resolved,
+                            self.ast(local.ctx.file).ty(*ty).span,
+                        );
                     }
                     (Some(resolved), consumed)
                 } else if let Some(first_guard) = guards.first()
@@ -489,7 +494,7 @@ impl Checker<'_> {
                 let has_static_refinement = !value_guards.is_empty()
                     || ty.is_some_and(|ty_id| {
                         matches!(
-                            self.ast(local.file).ty(ty_id).value,
+                            self.ast(local.ctx.file).ty(ty_id).value,
                             syntax::Type::Refined(..)
                         )
                     });
@@ -497,7 +502,7 @@ impl Checker<'_> {
                     let diag_span = value_guards
                         .first()
                         .map(|g| g.span)
-                        .or_else(|| ty.map(|ty_id| self.ast(local.file).ty(ty_id).span))
+                        .or_else(|| ty.map(|ty_id| self.ast(local.ctx.file).ty(ty_id).span))
                         .unwrap_or(node.span);
                     self.error(
                         Code::E0810,
@@ -508,11 +513,11 @@ impl Checker<'_> {
                 let inferred = match (value, &expect) {
                     (Some(expr), Some(ty)) => {
                         let res = self.receive(local, *expr, ty);
-                        if !local.shadow
+                        if !local.flags.shadow
                             && fallback.is_none()
                             && matches!(self.normalize(ty), Ty::Refined(..) | Ty::Literal(_))
                         {
-                            let expr_span = self.ast(local.file).expr(*expr).span;
+                            let expr_span = self.ast(local.ctx.file).expr(*expr).span;
                             self.verify_ty_refinements(
                                 local,
                                 *expr,
@@ -538,7 +543,7 @@ impl Checker<'_> {
                     if otherwise != Ty::Never && otherwise != Ty::Unknown {
                         self.error(
                             Code::E0321,
-                            self.ast(local.file).expr(*fallback).span,
+                            self.ast(local.ctx.file).expr(*fallback).span,
                             "let else must transfer control",
                         );
                     }
@@ -558,7 +563,7 @@ impl Checker<'_> {
                 }
                 if fallback.is_none()
                     && !matches!(
-                        self.ast(local.file).pattern(*pattern).value,
+                        self.ast(local.ctx.file).pattern(*pattern).value,
                         syntax::Pattern::Wildcard
                     )
                     && !matches!(inferred, Ty::Unknown | Ty::Never)
@@ -567,26 +572,26 @@ impl Checker<'_> {
                     let dbm_irrefutable = value.is_some_and(|val_expr| {
                         let mut neg_env = local.clone();
                         self.negate_pattern_proofs(&mut neg_env, *pattern, val_expr);
-                        neg_env.refinements.dbm.unsat
+                        neg_env.flow.refinements.dbm.unsat
                     });
                     if !dbm_irrefutable
                         && self.useful(local, &[shape], crate::ty::coverage::Shape::Any, &inferred)
                     {
                         self.error(
                             Code::E0345,
-                            self.ast(local.file).pattern(*pattern).span,
+                            self.ast(local.ctx.file).pattern(*pattern).span,
                             "binding pattern can fail; add let else",
                         );
                     }
                 }
-                if inferred.contains_type_fn() && (*is_meta || local.phase == Phase::Runtime) {
+                if inferred.contains_type_fn() && (*is_meta || local.ctx.phase == Phase::Runtime) {
                     self.error(
                         Code::E0810,
                         node.span,
                         "type function type 'type(...) -> ...' is only valid in the static type layer",
                     );
                 } else if inferred.contains_type_value()
-                    && (*is_meta || local.phase == Phase::Runtime)
+                    && (*is_meta || local.ctx.phase == Phase::Runtime)
                 {
                     self.error(
                         Code::E0816,
@@ -629,20 +634,20 @@ impl Checker<'_> {
                             .cloned()
                             .is_some_and(|t| self.normalize(&t).contains_live_member_schema());
                     if bound_live {
-                        self.live.insert(id);
+                        self.locals.live.insert(id);
                         if storage.mode == Mode::Shared {
-                            self.shared_live.insert(id);
+                            self.locals.shared_live.insert(id);
                         } else if storage.mode == Mode::Mut && !storage.variable {
-                            self.exclusive_mut_locals.insert(id);
+                            self.locals.exclusive_mut_locals.insert(id);
                         }
                         let is_confined = self.hir.definition(id).kind == DefinitionKind::Local
-                            && !self.captured_locals.contains(&id)
+                            && !self.locals.captured_locals.contains(&id)
                             && ((storage.mode == Mode::Mut && !storage.variable)
                                 || (storage.variable
                                     && storage.mode == Mode::Plain
                                     && self.is_value_ty(local, &norm_inferred)));
                         if is_confined {
-                            self.confined_locals.insert(id);
+                            self.locals.confined_locals.insert(id);
                         }
                     }
                 }
@@ -651,16 +656,16 @@ impl Checker<'_> {
                     && ty.is_none()
                     && value.is_some_and(|value| {
                         matches!(
-                            self.ast(local.file).expr(value).value,
+                            self.ast(local.ctx.file).expr(value).value,
                             syntax::Expr::Closure { .. }
                         )
                     })
                     && let syntax::Pattern::Binding(_, name) =
-                        &self.ast(local.file).pattern(*pattern).value
+                        &self.ast(local.ctx.file).pattern(*pattern).value
                     && let Some(definition) = self.resolve(name.span)
                     && self.hir.definition(definition).kind == DefinitionKind::Local
                 {
-                    self.schemes.insert(definition);
+                    self.guards.schemes.insert(definition);
                 }
             }
             StmtKind::Expr(expr) => {
@@ -671,7 +676,7 @@ impl Checker<'_> {
                 if let Some(id) = self.resolve(name.span)
                     && let DefinitionKind::Namespace(scope) = self.hir.definition(id).kind
                 {
-                    let mut sub = Env::new(env.file, scope);
+                    let mut sub = Env::new(env.ctx.file, scope);
                     for &item in items {
                         self.statement(&mut sub, item, false);
                     }
@@ -684,16 +689,16 @@ impl Checker<'_> {
                 self.nominal_fields(&mut local, decl);
                 match &decl.definition {
                     TypeDefinition::Data(ty) => {
-                        let prev_domain = local.allow_domain;
+                        let prev_domain = local.flags.allow_domain;
                         if decl.kind == lang_syntax::syntax::TypeKind::Alias {
-                            local.allow_domain = true;
+                            local.flags.allow_domain = true;
                         }
                         let representation = self.type_expr(&mut local, *ty);
-                        local.allow_domain = prev_domain;
-                        if !local.shadow {
+                        local.flags.allow_domain = prev_domain;
+                        if !local.flags.shadow {
                             self.check_stable_refinements(
                                 &representation,
-                                self.ast(local.file).ty(*ty).span,
+                                self.ast(local.ctx.file).ty(*ty).span,
                             );
                         }
                         if matches!(
@@ -748,9 +753,9 @@ impl Checker<'_> {
                                 );
                             }
                             if matches!(representation, Ty::Record(..)) {
-                                self.record_adts.insert(id);
+                                self.adts.record_adts.insert(id);
                             }
-                            self.nominal_layouts.insert(id, representation.clone());
+                            self.adts.nominal_layouts.insert(id, representation.clone());
                             let rep_has_refinement = matches!(
                                 self.normalize(&representation),
                                 Ty::Refined(..) | Ty::Literal(_)
@@ -785,7 +790,7 @@ impl Checker<'_> {
                                     }
                                 }
                                 if decl.kind != lang_syntax::syntax::TypeKind::Opaque {
-                                    self.collect_type_invariant_exports(local.file, id, decl);
+                                    self.collect_type_invariant_exports(local.ctx.file, id, decl);
                                 }
                             }
                         }
@@ -800,9 +805,9 @@ impl Checker<'_> {
                                 .collect();
                             if let Ty::Adt(adt) = self.adt(id, decl, args) {
                                 let variants = self.sum_variants(&adt);
-                                self.sum_variant_payloads.insert(id, variants);
+                                self.adts.sum_variant_payloads.insert(id, variants);
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
-                                    self.sum_must_consume.insert(id);
+                                    self.adts.sum_must_consume.insert(id);
                                     if decl.kind == lang_syntax::syntax::TypeKind::Opaque
                                         && !decl.is_linear
                                     {
@@ -817,8 +822,8 @@ impl Checker<'_> {
                         }
                     }
                     TypeDefinition::Function(params, body) => {
-                        local.phase = Phase::TypeEval;
-                        local.checking_type_template = true;
+                        local.ctx.phase = Phase::TypeEval;
+                        local.flags.checking_type_template = true;
                         // Style A well-formedness: if a type function starts with a value
                         // parameter, all value parameters must precede trailing type parameters,
                         // and value parameters may not carry defaults when trailing type
@@ -872,14 +877,14 @@ impl Checker<'_> {
                         ) {
                             self.error(
                                 Code::E0306,
-                                self.ast(local.file).expr(*body).span,
+                                self.ast(local.ctx.file).expr(*body).span,
                                 "type function must return a type value `<T>`, a static predicate `type(...) -> ...`, or an erased scalar value (`bool`, `int`, `f64`, `str`, `bytes`)",
                             );
                         }
                     }
                     TypeDefinition::BuiltinFunction(params, ret) => {
-                        local.phase = Phase::TypeEval;
-                        local.checking_type_template = true;
+                        local.ctx.phase = Phase::TypeEval;
+                        local.flags.checking_type_template = true;
                         self.validate_defaults(&local, params);
                         self.generic_env(&mut local, params);
                         let _ = self.type_expr(&mut local, *ret);
@@ -888,7 +893,7 @@ impl Checker<'_> {
                         if decl.kind == lang_syntax::syntax::TypeKind::Nominal
                             && let Some(id) = self.resolve(decl.name.span)
                         {
-                            self.nominal_layouts.insert(id, Ty::Unit);
+                            self.adts.nominal_layouts.insert(id, Ty::Unit);
                         }
                     }
                 }
@@ -900,11 +905,11 @@ impl Checker<'_> {
             }
             StmtKind::Defer(expr) => self.check_defer_stmt(env, *expr),
             StmtKind::With(handler) => {
-                let answer = env.expected_return.clone();
+                let answer = env.fn_ctx.expected_return.clone();
                 self.check_handler_arm(env, handler, answer.as_ref(), &[], (false, false));
             }
             StmtKind::WithExpr { desugared, .. } => {
-                let answer = env.expected_return.clone();
+                let answer = env.fn_ctx.expected_return.clone();
                 return self.expr(env, *desugared, answer.as_ref());
             }
             StmtKind::Resource(decl) => self.check_resource_stmt(decl),
@@ -919,20 +924,21 @@ impl Checker<'_> {
         // wipe all live/var/confined facts before typechecking the defer body.
         let mut defer_env = Box::new(env.clone());
         defer_env
+            .flow
             .refinements
             .options
-            .retain(|p, _| !self.live.contains(&p.root));
-        defer_env.refinements.dbm.forget_matching(|a| match a {
+            .retain(|p, _| !self.locals.live.contains(&p.root));
+        defer_env.flow.refinements.dbm.forget_matching(|a| match a {
             crate::ty::dbm::Atom::Val(p) | crate::ty::dbm::Atom::Len(p) => {
-                self.live.contains(&p.root)
+                self.locals.live.contains(&p.root)
             }
             _ => false,
         });
-        defer_env.refinements.call_proofs.clear();
-        defer_env.recur_frame = None;
+        defer_env.flow.refinements.call_proofs.clear();
+        defer_env.frame.recur_frame = None;
         self.expect(&mut defer_env, expr, &Ty::Unit);
         env.merge_effects_from(&defer_env);
-        env.active_defers.push(expr);
+        env.frame.active_defers.push(expr);
     }
 
     #[inline(never)]
@@ -953,8 +959,10 @@ impl Checker<'_> {
                 }
                 syntax::ResourceKind::Bytes => Value::Bytes(bytes.to_vec()),
             };
-            self.static_values.insert(decl.path_span, val.clone());
-            self.static_values.insert(decl.name.span, val);
+            self.staging
+                .static_values
+                .insert(decl.path_span, val.clone());
+            self.staging.static_values.insert(decl.name.span, val);
         }
     }
 
@@ -981,7 +989,7 @@ impl Checker<'_> {
                     },
                 );
             }
-            if op_is_ctl && env.phase != Phase::Runtime && !env.shadow {
+            if op_is_ctl && env.ctx.phase != Phase::Runtime && !env.flags.shadow {
                 self.error(
                     Code::E0810,
                     handler.operation.span,
@@ -1003,11 +1011,11 @@ impl Checker<'_> {
             }
             let op_file = self.hir.definition(operation).name.span.file;
             let is_inline_closure = matches!(
-                self.ast(env.file).expr(handler.value).value,
+                self.ast(env.ctx.file).expr(handler.value).value,
                 syntax::Expr::Closure { .. }
             );
-            if !env.shadow && is_inline_closure {
-                env.pending_handler_proofs = Some(super::PendingHandlerProofs {
+            if !env.flags.shadow && is_inline_closure {
+                self.proof_scratch.pending_handler_proofs = Some(super::PendingHandlerProofs {
                     op_id: operation,
                     op_file,
                     is_ctl: op_is_ctl,
@@ -1077,8 +1085,8 @@ impl Checker<'_> {
                 expected.result = ans.clone();
                 expected.result_mode = Mode::Infer;
                 let actual = self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
-                env.pending_handler_proofs = None;
-                if !env.shadow && !is_inline_closure {
+                self.proof_scratch.pending_handler_proofs = None;
+                if !env.flags.shadow && !is_inline_closure {
                     self.verify_non_closure_handler_proofs(env, operation, handler.value, true);
                 }
                 if let Ty::Callable(c) = self.normalize(&actual) {
@@ -1091,8 +1099,8 @@ impl Checker<'_> {
                     expected.result_mode = Mode::Infer;
                 }
                 self.expect(env, handler.value, &Ty::Callable(Arc::new(expected)));
-                env.pending_handler_proofs = None;
-                if !env.shadow && !is_inline_closure {
+                self.proof_scratch.pending_handler_proofs = None;
+                if !env.flags.shadow && !is_inline_closure {
                     self.verify_non_closure_handler_proofs(env, operation, handler.value, false);
                 }
                 None
@@ -1108,13 +1116,13 @@ impl Checker<'_> {
         env: &Env,
         expression: syntax::ExprId,
     ) -> Option<(Ty, Value)> {
-        let span = self.ast(env.file).expr(expression).span;
-        if !self.active_metadata.insert(span) {
+        let span = self.ast(env.ctx.file).expr(expression).span;
+        if !self.guards.active_metadata.insert(span) {
             self.error(Code::E0811, span, "recursive metadata evaluation");
             return None;
         }
         let mut local = env.clone();
-        local.phase = Phase::MetaValue;
+        local.ctx.phase = Phase::MetaValue;
         let ty = self.expr(&mut local, expression, None);
         let ty = self.normalize(&ty);
         let mut invalid = false;
@@ -1132,7 +1140,7 @@ impl Checker<'_> {
             self.eval_root(&local, expression, true)
                 .map(|value| (ty, value))
         };
-        self.active_metadata.remove(&span);
+        self.guards.active_metadata.remove(&span);
         result
     }
 
@@ -1148,7 +1156,7 @@ impl Checker<'_> {
             let Some((ty, _)) = self.metadata(env, attribute) else {
                 continue;
             };
-            let attr_span = self.ast(env.file).expr(attribute).span;
+            let attr_span = self.ast(env.ctx.file).expr(attribute).span;
             let Ty::Adt(attr_adt) = self.normalize(&ty) else {
                 continue;
             };
@@ -1239,15 +1247,15 @@ impl Checker<'_> {
                 Ty::Callable(call)
             }
             DefinitionKind::Local | DefinitionKind::Generic => {
-                if let Some(GenericValue::Type(ty)) = env.generics.get(&id) {
+                if let Some(GenericValue::Type(ty)) = env.generics.values.get(&id) {
                     return ty.clone();
                 }
                 if def.kind == DefinitionKind::Local
-                    && env.phase != Phase::Runtime
-                    && !env.shadow
-                    && let Some(boundary) = env.static_boundary
-                    && !self.meta_parameters.contains(&id)
-                    && !env.generics.contains_key(&id)
+                    && env.ctx.phase != Phase::Runtime
+                    && !env.flags.shadow
+                    && let Some(boundary) = env.flags.static_boundary
+                    && !self.staging.meta_parameters.contains(&id)
+                    && !env.generics.values.contains_key(&id)
                     && (def.name.span.file != boundary.file
                         || def.name.span.start < boundary.start
                         || def.name.span.end > boundary.end)
@@ -1259,7 +1267,7 @@ impl Checker<'_> {
                     );
                 }
                 let ty = self.bindings.get(&id).cloned().unwrap_or(Ty::Unknown);
-                if self.schemes.contains(&id) {
+                if self.guards.schemes.contains(&id) {
                     self.instantiate(&ty)
                 } else {
                     ty
@@ -1272,12 +1280,12 @@ impl Checker<'_> {
                 let Some(stmt) = def.stmt else {
                     return Ty::Unknown;
                 };
-                if !self.constants.insert(id) {
+                if !self.guards.constants.insert(id) {
                     self.error(Code::E0207, span, "recursive initialization");
                     return Ty::Unknown;
                 }
                 self.statement(&mut Env::new(def.name.span.file, def.scope), stmt, false);
-                self.constants.remove(&id);
+                self.guards.constants.remove(&id);
                 self.bindings.get(&id).cloned().unwrap_or(Ty::Unknown)
             }
             DefinitionKind::Variant(_) => self.variant(env, id, None, span),
@@ -1332,7 +1340,7 @@ impl Checker<'_> {
         pattern: syntax::PatternId,
         out: &mut Vec<DefinitionId>,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.pattern(pattern).value {
             syntax::Pattern::Binding(_, name) | syntax::Pattern::Rest(Some(name)) => {
                 if let Some(id) = self.resolve(name.span) {

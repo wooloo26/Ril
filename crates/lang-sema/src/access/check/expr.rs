@@ -1031,7 +1031,7 @@ impl Analyzer<'_> {
     }
 
     pub(super) fn consume_dbm_drained_containers(&self, ledger: &mut Ledger, branch_span: Span) {
-        if let Some(decls) = self.program.drained_containers.get(&branch_span) {
+        if let Some(decls) = self.program.proofs.drained_containers.get(&branch_span) {
             for &decl in decls {
                 if let Some(slot) = ledger.slots.get(&decl).cloned() {
                     ledger.consume_datum_linear(&slot.value);
@@ -1079,7 +1079,7 @@ impl Analyzer<'_> {
         let Some(id) = self.definition(span) else {
             return Datum::default();
         };
-        if self.program.meta_parameters.contains(&id) {
+        if self.program.staging.meta_parameters.contains(&id) {
             return Datum::default();
         }
         let definition = self.program.hir.definition(id);
@@ -1332,7 +1332,7 @@ impl Analyzer<'_> {
             self.consume_linear(ctx, ledger, &mut value);
         }
         if is_meta
-            && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+            && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)
         {
             let single = std::slice::from_ref(arm);
@@ -1374,7 +1374,7 @@ impl Analyzer<'_> {
         exit: Option<ExitContext<'_>>,
     ) -> Datum {
         let ast = self.ast(ctx.file);
-        if is_meta && let Some(&taken) = self.program.meta_if_decisions.get(&span) {
+        if is_meta && let Some(&taken) = self.program.staging.meta_if_decisions.get(&span) {
             if let Some(test) = condition.as_single_expr() {
                 let mut meta_ctx = Box::new(Context::new(ast.expr(test).span));
                 meta_ctx.file = ctx.file;
@@ -1507,7 +1507,7 @@ impl Analyzer<'_> {
             self.statement(&mut inner, ledger, helper, false);
         }
         if is_meta
-            && let Some(&chosen) = self.program.meta_match_decisions.get(&span)
+            && let Some(&chosen) = self.program.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)
         {
             return match arm {
@@ -1630,6 +1630,7 @@ impl Analyzer<'_> {
     ) -> Datum {
         if self
             .program
+            .staging
             .concrete_mapped
             .get(&span)
             .is_some_and(Vec::is_empty)

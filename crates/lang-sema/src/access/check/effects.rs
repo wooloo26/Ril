@@ -109,6 +109,7 @@ impl Analyzer<'_> {
         let definition = self.program.hir.operation_effect(id)?;
         let effect = self
             .program
+            .effects
             .operation_effects
             .get(&path)
             .cloned()
@@ -123,6 +124,7 @@ impl Analyzer<'_> {
         };
         let children = self
             .program
+            .effects
             .effect_instances
             .get(effect)
             .map(|instance| &instance.includes);
@@ -559,7 +561,7 @@ impl Analyzer<'_> {
             .hir
             .references_within(body_span)
             .any(|(_, ref_id)| {
-                if self.program.meta_parameters.contains(&ref_id) {
+                if self.program.staging.meta_parameters.contains(&ref_id) {
                     return false;
                 }
                 let rdef = self.program.hir.definition(ref_id);

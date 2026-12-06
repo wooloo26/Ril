@@ -316,21 +316,21 @@ impl FindingBuilder<'_, '_> {
 
 fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>> {
     let mut out: BTreeMap<FileId, Vec<Span>> = BTreeMap::new();
-    if typed.meta_if_decisions.is_empty() && typed.meta_match_decisions.is_empty() {
+    if typed.staging.meta_if_decisions.is_empty() && typed.staging.meta_match_decisions.is_empty() {
         return out;
     }
     let mut files_needed: BTreeSet<FileId> = BTreeSet::new();
-    for s in typed.meta_if_decisions.keys() {
+    for s in typed.staging.meta_if_decisions.keys() {
         files_needed.insert(s.file);
     }
-    for s in typed.meta_match_decisions.keys() {
+    for s in typed.staging.meta_match_decisions.keys() {
         files_needed.insert(s.file);
     }
     for file_id in files_needed {
         let file = typed.hir.file(file_id);
         let entry = out.entry(file_id).or_default();
         for node in file.ast.expressions() {
-            if let Some(&taken_yes) = typed.meta_if_decisions.get(&node.span)
+            if let Some(&taken_yes) = typed.staging.meta_if_decisions.get(&node.span)
                 && let lang_syntax::syntax::Expr::If { yes, no, .. } = node.value
             {
                 let pruned = if taken_yes {
@@ -342,7 +342,7 @@ fn collect_pruned_meta_spans(typed: &TypedProgram) -> BTreeMap<FileId, Vec<Span>
                     entry.push(ps);
                 }
             }
-            if let Some(&taken_idx) = typed.meta_match_decisions.get(&node.span) {
+            if let Some(&taken_idx) = typed.staging.meta_match_decisions.get(&node.span) {
                 match &node.value {
                     lang_syntax::syntax::Expr::Match { arms, .. } => {
                         for (idx, arm) in arms.iter().enumerate() {

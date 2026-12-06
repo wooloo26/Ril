@@ -892,7 +892,14 @@ impl<'a> Builder<'_, 'a> {
             .iter()
             .rev()
             .find_map(|o| o.meta_if_decisions.get(&span).copied())
-            .or_else(|| self.global.typed.meta_if_decisions.get(&span).copied())
+            .or_else(|| {
+                self.global
+                    .typed
+                    .staging
+                    .meta_if_decisions
+                    .get(&span)
+                    .copied()
+            })
     }
 
     pub(super) fn lookup_meta_match(&self, span: Span) -> Option<usize> {
@@ -900,7 +907,14 @@ impl<'a> Builder<'_, 'a> {
             .iter()
             .rev()
             .find_map(|o| o.meta_match_decisions.get(&span).copied())
-            .or_else(|| self.global.typed.meta_match_decisions.get(&span).copied())
+            .or_else(|| {
+                self.global
+                    .typed
+                    .staging
+                    .meta_match_decisions
+                    .get(&span)
+                    .copied()
+            })
     }
 
     pub(super) fn lookup_tuple_payload(&self, span: Span) -> Option<usize> {
@@ -919,6 +933,7 @@ impl<'a> Builder<'_, 'a> {
             .or_else(|| {
                 self.global
                     .typed
+                    .staging
                     .concrete_dynamic_targets
                     .get(&span)
                     .copied()
@@ -1174,6 +1189,7 @@ impl<'a> Builder<'_, 'a> {
         let depth = self
             .global
             .typed
+            .proofs
             .narrowings
             .get(&span)
             .copied()

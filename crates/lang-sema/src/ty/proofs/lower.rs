@@ -98,7 +98,7 @@ impl Checker<'_> {
         match arg {
             ProofArgVal::Expr(e) => self
                 .types
-                .get(&self.ast(env.file).expr(*e).span)
+                .get(&self.ast(env.ctx.file).expr(*e).span)
                 .is_some_and(|t| t.erased_base() == Ty::F64),
             ProofArgVal::Place(p) => {
                 p.path.is_empty()
@@ -137,9 +137,9 @@ impl Checker<'_> {
                     tf_args.push(TfLocal::Closure(*cfile, *cexpr));
                 }
                 ProofArgVal::Expr(e)
-                    if matches!(self.ast(env.file).expr(*e).value, Expr::Closure { .. }) =>
+                    if matches!(self.ast(env.ctx.file).expr(*e).value, Expr::Closure { .. }) =>
                 {
-                    tf_args.push(TfLocal::Closure(env.file, *e));
+                    tf_args.push(TfLocal::Closure(env.ctx.file, *e));
                 }
                 ProofArgVal::Range {
                     lo,
@@ -188,12 +188,12 @@ impl Checker<'_> {
                         start,
                         end,
                         inclusive,
-                    } = self.ast(env.file).expr(*e).value =>
+                    } = self.ast(env.ctx.file).expr(*e).value =>
                 {
                     let treat_float = subject_is_f64
                         || start.into_iter().chain(end).any(|b| {
                             self.types
-                                .get(&self.ast(env.file).expr(b).span)
+                                .get(&self.ast(env.ctx.file).expr(b).span)
                                 .is_some_and(|t| t.erased_base() == Ty::F64)
                         });
                     let lo_tf = start.map(|lo_e| {
@@ -322,8 +322,8 @@ impl Checker<'_> {
                 if let Some(id) = self.resolve(vp.name.span) {
                     let param_base = vp.bound.first().map(|&ty_id| {
                         let mut tenv = def_env.clone();
-                        tenv.phase = Phase::TypeEval;
-                        tenv.shadow = true;
+                        tenv.ctx.phase = Phase::TypeEval;
+                        tenv.flags.shadow = true;
                         let ty = self.type_expr(&mut tenv, ty_id);
                         self.normalize(&ty).erased_base()
                     });
@@ -416,12 +416,14 @@ impl Checker<'_> {
         &mut self,
         tf_id: DefinitionId,
     ) -> Result<LoweredTypeFn, LowerError> {
-        if let Some(cached) = self.lowered_proof_preds.get(&tf_id) {
+        if let Some(cached) = self.proof_scratch.lowered_proof_preds.get(&tf_id) {
             return cached.clone();
         }
         let mut stack = HashSet::new();
         let res = self.lower_type_fn_inner(tf_id, &mut stack);
-        self.lowered_proof_preds.insert(tf_id, res.clone());
+        self.proof_scratch
+            .lowered_proof_preds
+            .insert(tf_id, res.clone());
         res
     }
 
@@ -683,8 +685,8 @@ impl Checker<'_> {
                     };
                     let param_base = vp.bound.first().map(|&ty_id| {
                         let mut tenv = Env::new(file, self.hir.definition(id).scope);
-                        tenv.phase = Phase::TypeEval;
-                        tenv.shadow = true;
+                        tenv.ctx.phase = Phase::TypeEval;
+                        tenv.flags.shadow = true;
                         let ty = self.type_expr(&mut tenv, ty_id);
                         self.normalize(&ty).erased_base()
                     });
@@ -1710,7 +1712,7 @@ impl Checker<'_> {
                 }
             },
             Expr::Call { callee, args } => {
-                if let Some(Value::Bool(b)) = self.static_values.get(&span) {
+                if let Some(Value::Bool(b)) = self.staging.static_values.get(&span) {
                     return Ok(if *b {
                         ProofPred::True
                     } else {
@@ -1882,7 +1884,7 @@ impl Checker<'_> {
         let ast = self.ast(file);
         let node = ast.expr(expr);
         let span = node.span;
-        if let Some(Value::Int(n)) = self.static_values.get(&span)
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&span)
             && let Some(c) = n.to_i128()
         {
             return Ok(LinExpr::Const(c));
@@ -1974,7 +1976,7 @@ impl Checker<'_> {
                 })
             }
             Expr::Call { callee, args } => {
-                if let Some(Value::Int(n)) = self.static_values.get(&span)
+                if let Some(Value::Int(n)) = self.staging.static_values.get(&span)
                     && let Some(c) = n.to_i128()
                 {
                     return Ok(LinExpr::Const(c));

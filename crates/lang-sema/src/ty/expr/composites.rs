@@ -15,7 +15,7 @@ impl Checker<'_> {
         let mut last_was_safe_index_on_non_option = false;
         let mut had_option_unwrap = false;
         for &step in steps {
-            let node = self.ast(env.file).expr(step);
+            let node = self.ast(env.ctx.file).expr(step);
             ty = self.normalize(&ty);
             last_was_safe_index_on_non_option = false;
             ty = match &node.value {
@@ -122,15 +122,15 @@ impl Checker<'_> {
                 (Ty::Unknown, Ty::Unknown)
             }
         };
-        if let Expr::Range { start, end, .. } = &self.ast(env.file).expr(index).value {
+        if let Expr::Range { start, end, .. } = &self.ast(env.ctx.file).expr(index).value {
             for &value in start.iter().chain(end) {
                 self.expect(env, value, &Ty::Int);
             }
             if matches!(base, Ty::Array(_) | Ty::Str | Ty::Bytes) {
-                if !env.shadow {
+                if !env.flags.shadow {
                     if !safe {
                         if self.is_proved_slice(env, base_expr, index) {
-                            self.proved_ops.insert(span);
+                            self.proofs.proved_ops.insert(span);
                         } else {
                             self.error(
                                 Code::E0362,
@@ -139,7 +139,7 @@ impl Checker<'_> {
                             );
                         }
                     } else if self.is_proved_slice(env, base_expr, index) {
-                        self.proved_checked_ops.insert(span);
+                        self.proofs.proved_checked_ops.insert(span);
                     }
                 }
                 return base;
@@ -160,11 +160,17 @@ impl Checker<'_> {
             );
             Ty::Unknown
         } else {
-            self.require(env, self.ast(env.file).expr(index).span, &index_ty, &key);
-            if !env.shadow && env.map_store != Some(span) && matches!(base, Ty::Map(..)) {
+            self.require(
+                env,
+                self.ast(env.ctx.file).expr(index).span,
+                &index_ty,
+                &key,
+            );
+            if !env.flags.shadow && env.flags.map_store != Some(span) && matches!(base, Ty::Map(..))
+            {
                 if !safe {
                     if self.is_proved_map_index(env, base_expr, index) {
-                        self.proved_ops.insert(span);
+                        self.proofs.proved_ops.insert(span);
                     } else {
                         self.error(
                             Code::E0362,
@@ -173,16 +179,16 @@ impl Checker<'_> {
                         );
                     }
                 } else if self.is_proved_map_index(env, base_expr, index) {
-                    self.proved_checked_ops.insert(span);
+                    self.proofs.proved_checked_ops.insert(span);
                 }
             }
-            if !env.shadow
+            if !env.flags.shadow
                 && matches!(base, Ty::Array(_) | Ty::Bytes)
                 && index_ty.erased_base() == Ty::Int
             {
                 if !safe {
                     if self.is_proved_index(env, base_expr, index) {
-                        self.proved_ops.insert(span);
+                        self.proofs.proved_ops.insert(span);
                     } else {
                         self.error(
                             Code::E0362,
@@ -191,7 +197,7 @@ impl Checker<'_> {
                         );
                     }
                 } else if self.is_proved_index(env, base_expr, index) {
-                    self.proved_checked_ops.insert(span);
+                    self.proofs.proved_checked_ops.insert(span);
                 }
             }
             value
@@ -214,7 +220,7 @@ impl Checker<'_> {
             expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
         };
         if let Some(Ty::Adt(adt)) = &data {
-            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.scope) {
+            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.ctx.scope) {
                 self.error(Code::E0308, span, "opaque type construction is sealed");
                 return Ty::Unknown;
             }
@@ -284,11 +290,11 @@ impl Checker<'_> {
             if let Some(found) = found {
                 let fits = self.require(env, field.name.span, &ty, &found.ty);
                 if fits
-                    && !env.shadow
+                    && !env.flags.shadow
                     && let Some(val_expr) = field.value
                     && matches!(self.normalize(&found.ty), Ty::Refined(..) | Ty::Literal(_))
                 {
-                    let val_span = self.ast(env.file).expr(val_expr).span;
+                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
                     self.verify_ty_refinements(
                         env,
                         val_expr,
@@ -394,8 +400,10 @@ impl Checker<'_> {
         member: &mut Member,
     ) {
         let actual = self.expect(env, element, &member.ty);
-        if !env.shadow && matches!(self.normalize(&member.ty), Ty::Refined(..) | Ty::Literal(_)) {
-            let elem_span = self.ast(env.file).expr(element).span;
+        if !env.flags.shadow
+            && matches!(self.normalize(&member.ty), Ty::Refined(..) | Ty::Literal(_))
+        {
+            let elem_span = self.ast(env.ctx.file).expr(element).span;
             self.verify_ty_refinements(
                 env,
                 element,
@@ -411,9 +419,10 @@ impl Checker<'_> {
 
     pub(in crate::ty) fn infer_iterable_element_ty(&mut self, env: &Env, iterable: ExprId) -> Ty {
         let mut meta_env = env.clone();
-        meta_env.phase = Phase::MetaValue;
-        meta_env.shadow = true;
-        if let Expr::Range { start, end, .. } = self.ast(env.file).expr(iterable).value.clone() {
+        meta_env.ctx.phase = Phase::MetaValue;
+        meta_env.flags.shadow = true;
+        if let Expr::Range { start, end, .. } = self.ast(env.ctx.file).expr(iterable).value.clone()
+        {
             for e in start.into_iter().chain(end) {
                 self.expect(&mut meta_env, e, &Ty::Int);
             }
@@ -447,7 +456,7 @@ impl Checker<'_> {
             expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
         };
         if let Some(Ty::Adt(adt)) = &data {
-            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.scope) {
+            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.ctx.scope) {
                 self.error(Code::E0308, span, "opaque type construction is sealed");
                 return Ty::Unknown;
             }
@@ -458,11 +467,11 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        if !env.shadow {
-            self.static_mapped.insert(
+        if !env.flags.shadow {
+            self.staging.static_mapped.insert(
                 span,
                 StaticMapped {
-                    caller: env.clone(),
+                    caller: crate::ty::env::StagingEnv::from_env(env),
                     iterable,
                     pattern,
                     body: value,
@@ -485,8 +494,8 @@ impl Checker<'_> {
                 return Ty::Unknown;
             }
         };
-        if !env.shadow {
-            self.concrete_mapped.insert(span, items.clone());
+        if !env.flags.shadow {
+            self.staging.concrete_mapped.insert(span, items.clone());
         }
         let written_mode = self.member_mode(env, storage);
         let (mut required, open, has_schema) = match data {
@@ -585,11 +594,11 @@ impl Checker<'_> {
         expected: Option<&Ty>,
         span: Span,
     ) -> Ty {
-        if !env.shadow {
-            self.static_mapped.insert(
+        if !env.flags.shadow {
+            self.staging.static_mapped.insert(
                 span,
                 StaticMapped {
-                    caller: env.clone(),
+                    caller: crate::ty::env::StagingEnv::from_env(env),
                     iterable,
                     pattern,
                     body: value,
@@ -627,8 +636,8 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        if !env.shadow {
-            self.concrete_mapped.insert(span, items.clone());
+        if !env.flags.shadow {
+            self.staging.concrete_mapped.insert(span, items.clone());
         }
         if items.is_empty() {
             return Ty::Unit;
@@ -653,7 +662,7 @@ impl Checker<'_> {
     }
 
     fn literal_element_mode(&self, env: &Env, element: Option<ExprId>) -> MemberMode {
-        let mode = match element.map(|id| &self.ast(env.file).expr(id).value) {
+        let mode = match element.map(|id| &self.ast(env.ctx.file).expr(id).value) {
             Some(Expr::Unary { op, .. }) if op.value == "ref" => Mode::Ref,
             Some(Expr::Unary { op, .. }) if op.value == "^mut" => Mode::Shared,
             _ => Mode::Plain,

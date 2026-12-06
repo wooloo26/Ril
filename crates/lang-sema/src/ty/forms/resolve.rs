@@ -21,12 +21,12 @@ use crate::ty::{
 
 impl Checker<'_> {
     pub(in crate::ty) fn type_expr(&mut self, env: &mut Env, id: TypeId) -> Ty {
-        let node = self.ast(env.file).ty(id);
+        let node = self.ast(env.ctx.file).ty(id);
         let ty = match &node.value {
             Type::Named(path) => self.named_type(env, path),
             Type::Unit => Ty::Unit,
             Type::Tuple(items) => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let out = Ty::Tuple(
                     items
                         .iter()
@@ -35,7 +35,7 @@ impl Checker<'_> {
                             if !mode.is_plain() {
                                 self.error(
                                     Code::E0356,
-                                    self.ast(env.file).ty(*ty).span,
+                                    self.ast(env.ctx.file).ty(*ty).span,
                                     "tuple elements cannot carry member storage modes",
                                 );
                             }
@@ -43,7 +43,7 @@ impl Checker<'_> {
                         })
                         .collect(),
                 );
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 out
             }
             Type::Array(mode, item) => {
@@ -59,9 +59,9 @@ impl Checker<'_> {
                         && **base == Ty::Int
                         && let Some(TypeRefinement::IntRange { lo, hi, inclusive }) = refs.first()
                     {
-                        let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                        let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                         let elem = self.type_expr(env, *item);
-                        env.allow_domain = prev_domain;
+                        env.flags.allow_domain = prev_domain;
                         return Ty::Refined(
                             Box::new(Ty::Array(Box::new(Member {
                                 ty: elem,
@@ -78,16 +78,16 @@ impl Checker<'_> {
                         );
                     }
                 }
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let member = self.member(env, mode, *item);
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 if member.mode.variable {
                     self.error(Code::E0356, node.span, "array elements cannot be var");
                 }
                 Ty::Array(Box::new(member))
             }
             Type::Map(key, mode, item) => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let key = self.type_expr(env, *key);
                 if !self.eligible_key(env, &key, &mut HashSet::new()) {
                     self.error(
@@ -97,29 +97,29 @@ impl Checker<'_> {
                     );
                 }
                 let member = self.member(env, mode, *item);
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 if member.mode.variable {
                     self.error(Code::E0356, node.span, "map elements cannot be var");
                 }
                 Ty::Map(Box::new(key), Box::new(member))
             }
             Type::Result(ok, err) => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let ok = self.type_expr(env, *ok);
                 let err = self.type_expr(env, *err);
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 self.make_result(ok, err)
             }
             Type::Option(item) => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let item = self.type_expr(env, *item);
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 self.make_option(item)
             }
             Type::Record { fields, tail } => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let mut map = BTreeMap::new();
-                let nominal = env.nominal_fields == Some(node.span);
+                let nominal = env.flags.nominal_fields == Some(node.span);
                 for field in fields {
                     self.reject_colon_refinement_or_range(env, field.ty);
                     let member = self.member(env, &field.storage, field.ty);
@@ -156,9 +156,9 @@ impl Checker<'_> {
                 }
                 let mut open = tail.is_some();
                 if matches!(tail, Some(FieldTail::Open))
-                    && !env.allow_open_record
-                    && !env.checking_type_template
-                    && env.phase == Phase::Runtime
+                    && !env.flags.allow_open_record
+                    && !env.flags.checking_type_template
+                    && env.ctx.phase == Phase::Runtime
                 {
                     self.error(
                         Code::E0344,
@@ -167,7 +167,9 @@ impl Checker<'_> {
                     );
                 }
                 if let Some(FieldTail::Named(name)) = tail
-                    && let Some(tail) = self.resolve(name.span).and_then(|id| env.generics.get(&id))
+                    && let Some(tail) = self
+                        .resolve(name.span)
+                        .and_then(|id| env.generics.values.get(&id))
                 {
                     match tail {
                         GenericValue::Type(Ty::Record(other, remains_open)) => {
@@ -194,13 +196,13 @@ impl Checker<'_> {
                         ),
                     }
                 }
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 Ty::Record(map, open)
             }
             Type::Callable(signature) => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let out = Ty::Callable(Arc::new(self.callable(env, signature, false)));
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 out
             }
             Type::TypeFn {
@@ -208,7 +210,7 @@ impl Checker<'_> {
                 params,
                 result,
             } => {
-                if env.phase != Phase::TypeEval && !env.allow_domain {
+                if env.ctx.phase != Phase::TypeEval && !env.flags.allow_domain {
                     self.error(
                         Code::E0810,
                         node.span,
@@ -224,14 +226,14 @@ impl Checker<'_> {
                     );
                     return Ty::Unknown;
                 }
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let mut lowered_params = Vec::with_capacity(params.len());
                 for &p in params {
                     let pt = self.type_expr(env, p);
                     lowered_params.push(pt);
                 }
                 let lowered_result = self.type_expr(env, *result);
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 Ty::TypeFn {
                     params: lowered_params,
                     result: Box::new(lowered_result),
@@ -239,7 +241,7 @@ impl Checker<'_> {
             }
             Type::Unquote(expr) => {
                 let mut local = env.clone();
-                local.phase = Phase::TypeEval;
+                local.ctx.phase = Phase::TypeEval;
                 if let Some(Value::Type(ty)) = self.eval_root(&local, *expr, false) {
                     *ty
                 } else {
@@ -261,15 +263,15 @@ impl Checker<'_> {
                 self.unwrap_raw_ty(env, &ty, node.span)
             }
             Type::TypeSet(members) => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, true);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, true);
                 let evaluated: Vec<Ty> = members.iter().map(|&m| self.type_expr(env, m)).collect();
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 if let Some((base, union_members)) = Self::try_homogeneous_value_union(&evaluated) {
                     Ty::Refined(
                         Box::new(base),
                         vec![TypeRefinement::ValueUnion(union_members)],
                     )
-                } else if !env.allow_domain {
+                } else if !env.flags.allow_domain {
                     self.error(
                         Code::E0318,
                         node.span,
@@ -311,9 +313,9 @@ impl Checker<'_> {
                 }
             }
             Type::SizedArray { storage, len, elem } => {
-                let prev_domain = std::mem::replace(&mut env.allow_domain, false);
+                let prev_domain = std::mem::replace(&mut env.flags.allow_domain, false);
                 let member = self.member(env, storage, *elem);
-                env.allow_domain = prev_domain;
+                env.flags.allow_domain = prev_domain;
                 if member.mode.variable {
                     self.error(Code::E0356, node.span, "array elements cannot be var");
                 }
@@ -326,7 +328,7 @@ impl Checker<'_> {
                         {
                             self.error(
                                 Code::E0323,
-                                self.ast(env.file).expr(*e).span,
+                                self.ast(env.ctx.file).expr(*e).span,
                                 "array length must be non-negative",
                             );
                         }
@@ -410,8 +412,8 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<Vec<Value>, super::super::eval::Signal> {
         let mut meta_env = env.clone();
-        meta_env.phase = Phase::MetaValue;
-        let expr_val = self.ast(env.file).expr(iterable).value.clone();
+        meta_env.ctx.phase = Phase::MetaValue;
+        let expr_val = self.ast(env.ctx.file).expr(iterable).value.clone();
         if let syntax::Expr::Range {
             start: Some(lo),
             end: Some(hi),
@@ -480,7 +482,7 @@ impl Checker<'_> {
             Ok(items) => items,
             Err(super::super::eval::Signal::Dependent(_)) => return Ty::Unknown,
             Err(failure) => {
-                if !env.checking_type_template {
+                if !env.flags.checking_type_template {
                     self.diagnostics.push(failure.diagnostic(span));
                 }
                 return Ty::Unknown;
@@ -516,8 +518,8 @@ impl Checker<'_> {
         span: Span,
     ) -> Ty {
         let mut meta_env = env.clone();
-        meta_env.phase = Phase::MetaValue;
-        let Some(iterable) = self.eval_root(&meta_env, iterable, !env.checking_type_template)
+        meta_env.ctx.phase = Phase::MetaValue;
+        let Some(iterable) = self.eval_root(&meta_env, iterable, !env.flags.checking_type_template)
         else {
             return Ty::Unknown;
         };
@@ -576,7 +578,7 @@ impl Checker<'_> {
     fn member(&mut self, env: &mut Env, mode: &syntax::Storage, ty: TypeId) -> Member {
         let typed = self.type_expr(env, ty);
         let mode = self.member_mode(env, mode);
-        let span = self.ast(env.file).ty(ty).span;
+        let span = self.ast(env.ctx.file).ty(ty).span;
         if self.is_ctl_ty(env, &typed) {
             if mode.variable {
                 self.error(
@@ -716,6 +718,7 @@ impl Checker<'_> {
             }
             return env
                 .generics
+                .values
                 .get(&id)
                 .and_then(|arg| match arg {
                     GenericValue::Type(ty) => Some(ty.clone()),
@@ -783,8 +786,8 @@ impl Checker<'_> {
             let supplied_args = last.arguments.len();
             if supplied_args >= value_param_count && value_param_count > 0 {
                 let mut eval_env = env.clone();
-                eval_env.phase = Phase::TypeEval;
-                eval_env.shadow = true;
+                eval_env.ctx.phase = Phase::TypeEval;
+                eval_env.flags.shadow = true;
                 let ret_ty = self.check_inline_value_tf_call(&mut eval_env, id, path);
                 let ret_norm = self.normalize(&ret_ty);
                 if matches!(ret_norm, Ty::Bool) {
@@ -792,7 +795,7 @@ impl Checker<'_> {
                     return Ty::Refined(
                         Box::new(Ty::Bool),
                         vec![TypeRefinement::BoolSingleton {
-                            file: env.file,
+                            file: env.ctx.file,
                             pred,
                         }],
                     );
@@ -858,14 +861,14 @@ impl Checker<'_> {
             self.type_arguments(env, id, params, &last.arguments, path.span);
         match &decl.definition {
             TypeDefinition::Data(body) if decl.kind == TypeKind::Alias => {
-                if !self.resolving.insert(id) {
+                if !self.guards.resolving.insert(id) {
                     self.error(Code::E0313, path.span, "cyclic transparent type alias");
                     return Ty::Unknown;
                 }
-                local.allow_domain = true;
+                local.flags.allow_domain = true;
                 let ty = self.type_expr(&mut local, *body);
-                self.resolving.remove(&id);
-                if matches!(ty, Ty::Domain(_)) && !env.allow_domain {
+                self.guards.resolving.remove(&id);
+                if matches!(ty, Ty::Domain(_)) && !env.flags.allow_domain {
                     self.error(
                         Code::E0318,
                         path.span,
@@ -884,7 +887,9 @@ impl Checker<'_> {
                 }) {
                     return Ty::Unknown;
                 }
-                if u64::try_from(self.stack.len()).unwrap_or(u64::MAX) >= self.budget.min(256) {
+                if u64::try_from(self.guards.stack.len()).unwrap_or(u64::MAX)
+                    >= self.budget.min(256)
+                {
                     self.error(
                         Code::E0811,
                         path.span,
@@ -892,15 +897,15 @@ impl Checker<'_> {
                     );
                     return Ty::Unknown;
                 }
-                let call_span = env.error_span.unwrap_or(path.span);
+                let call_span = env.ctx.error_span.unwrap_or(path.span);
                 let has_unresolved = arguments.iter().any(
                     |v| matches!(v, GenericValue::Type(ty) if ty.has_unresolved_static_type()),
                 );
-                self.stack.push(id);
-                local.phase = Phase::TypeEval;
-                local.caller_scope = Some(env.effective_scope());
-                local.error_span = Some(call_span);
-                let value = if local.shadow {
+                self.guards.stack.push(id);
+                local.ctx.phase = Phase::TypeEval;
+                local.ctx.caller_scope = Some(env.effective_scope());
+                local.ctx.error_span = Some(call_span);
+                let value = if local.flags.shadow {
                     None
                 } else {
                     match self.evaluate_static(&local, *body) {
@@ -908,10 +913,10 @@ impl Checker<'_> {
                         other => self.finish_eval_unrecorded(call_span, other, true),
                     }
                 };
-                self.stack.pop();
+                self.guards.stack.pop();
                 match value {
                     Some(Value::Type(ty)) => {
-                        if matches!(*ty, Ty::Domain(_)) && !env.allow_domain {
+                        if matches!(*ty, Ty::Domain(_)) && !env.flags.allow_domain {
                             self.error(
                                 Code::E0318,
                                 path.span,
@@ -1041,7 +1046,7 @@ impl Checker<'_> {
         let Ty::Adt(value) = &adt else {
             return Ty::Unknown;
         };
-        if value.kind == AdtKind::OpaqueSum && !value.is_transparent_in(self.hir, env.scope) {
+        if value.kind == AdtKind::OpaqueSum && !value.is_transparent_in(self.hir, env.ctx.scope) {
             self.error(Code::E0308, span, "opaque sum constructors are sealed");
             return Ty::Unknown;
         }
@@ -1141,22 +1146,22 @@ impl Checker<'_> {
         expr: syntax::ExprId,
     ) -> BoundExpr {
         let mut check_env = env.clone();
-        check_env.phase = Phase::TypeEval;
-        check_env.shadow = true;
+        check_env.ctx.phase = Phase::TypeEval;
+        check_env.flags.shadow = true;
         let _ = self.expect(&mut check_env, expr, &Ty::Int);
-        let expr_span = self.ast(env.file).expr(expr).span;
-        if !self.static_values.contains_key(&expr_span)
+        let expr_span = self.ast(env.ctx.file).expr(expr).span;
+        if !self.staging.static_values.contains_key(&expr_span)
             && !matches!(
-                self.ast(env.file).expr(expr).value,
+                self.ast(env.ctx.file).expr(expr).value,
                 syntax::Expr::Literal(_)
             )
         {
             let mut eval_env = env.clone();
-            eval_env.phase = Phase::TypeEval;
-            eval_env.shadow = false;
-            eval_env.require_concrete_types = true;
+            eval_env.ctx.phase = Phase::TypeEval;
+            eval_env.flags.shadow = false;
+            eval_env.flags.require_concrete_types = true;
             if let Ok(Value::Int(n)) = self.evaluate_static(&eval_env, expr) {
-                self.static_values.insert(expr_span, Value::Int(n));
+                self.staging.static_values.insert(expr_span, Value::Int(n));
             }
         }
         self.lower_bound_expr(env, expr)
@@ -1164,9 +1169,9 @@ impl Checker<'_> {
 
     pub(in crate::ty) fn lower_bound_expr(&self, env: &Env, expr: syntax::ExprId) -> BoundExpr {
         use num_traits::ToPrimitive;
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.expr(expr);
-        if let Some(Value::Int(n)) = self.static_values.get(&node.span)
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&node.span)
             && let Some(c) = n.to_i128()
         {
             return BoundExpr::Const(c);
@@ -1187,12 +1192,12 @@ impl Checker<'_> {
                 }
             }
             syntax::Expr::Path(path) => {
-                if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+                if let Some(inner_arg) = self.erased_pre_in_len_call(env.ctx.file, expr)
                     && let Some(place) = self.resolve_place(env, inner_arg)
                 {
                     return BoundExpr::EntryLen(place, 0);
                 }
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.ctx.file, expr) {
                     if intr == lang_hir::Intrinsic::ProofLen
                         && let [arg] = val_args.as_slice()
                         && let Some(place) = self.resolve_place(env, *arg)
@@ -1288,7 +1293,7 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        BoundExpr::Expr(env.file, expr)
+        BoundExpr::Expr(env.ctx.file, expr)
     }
 
     pub(in crate::ty) fn range_endpoints_are_f64(
@@ -1298,8 +1303,8 @@ impl Checker<'_> {
         end: Option<syntax::ExprId>,
     ) -> bool {
         let mut check_env = env.clone();
-        check_env.phase = Phase::TypeEval;
-        check_env.shadow = true;
+        check_env.ctx.phase = Phase::TypeEval;
+        check_env.flags.shadow = true;
         for expr in [start, end].into_iter().flatten() {
             let ty = self.expr(&mut check_env, expr, None);
             if matches!(self.normalize(&ty).erased_base(), Ty::F64) {
@@ -1315,8 +1320,8 @@ impl Checker<'_> {
         expr: syntax::ExprId,
     ) -> crate::ty::FloatBound {
         let mut check_env = env.clone();
-        check_env.phase = Phase::TypeEval;
-        check_env.shadow = true;
+        check_env.ctx.phase = Phase::TypeEval;
+        check_env.flags.shadow = true;
         let _ = self.expect(&mut check_env, expr, &Ty::F64);
         let bound = self.lower_float_bound_expr(env, expr);
         if let crate::ty::FloatBound::Const(bits) = bound
@@ -1324,7 +1329,7 @@ impl Checker<'_> {
         {
             self.error(
                 Code::E0323,
-                self.ast(env.file).expr(expr).span,
+                self.ast(env.ctx.file).expr(expr).span,
                 "floating-point range bound cannot be NaN",
             );
         }
@@ -1336,9 +1341,9 @@ impl Checker<'_> {
         env: &Env,
         expr: syntax::ExprId,
     ) -> crate::ty::FloatBound {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let node = ast.expr(expr);
-        if let Some(Value::F64(bits)) = self.static_values.get(&node.span) {
+        if let Some(Value::F64(bits)) = self.staging.static_values.get(&node.span) {
             return crate::ty::FloatBound::Const(*bits);
         }
         match &node.value {
@@ -1373,7 +1378,7 @@ impl Checker<'_> {
             }
             _ => {}
         }
-        crate::ty::FloatBound::Expr(env.file, expr)
+        crate::ty::FloatBound::Expr(env.ctx.file, expr)
     }
 
     fn lower_value_tf_int_to_bound(
@@ -1508,8 +1513,8 @@ impl Checker<'_> {
 
     fn resolve_static_expr_type(&mut self, env: &Env, expr: syntax::ExprId, span: Span) -> Ty {
         let mut eval_env = env.clone();
-        eval_env.phase = Phase::TypeEval;
-        eval_env.shadow = true;
+        eval_env.ctx.phase = Phase::TypeEval;
+        eval_env.flags.shadow = true;
         let expr_ty = self.expr(&mut eval_env, expr, None);
         let norm = self.normalize(&expr_ty).erased_base();
         match norm {
@@ -1527,13 +1532,13 @@ impl Checker<'_> {
             Ty::Bool => Ty::Refined(
                 Box::new(Ty::Bool),
                 vec![TypeRefinement::BoolSingleton {
-                    file: env.file,
+                    file: env.ctx.file,
                     pred: BoolSingletonPred::Expr(expr),
                 }],
             ),
             Ty::Str | Ty::Bytes => {
                 let mut const_env = eval_env.clone();
-                const_env.shadow = false;
+                const_env.flags.shadow = false;
                 if let Some(val) = self.eval_root(&const_env, expr, false)
                     && matches!(val, Value::Str(_) | Value::Bytes(_))
                 {
@@ -1577,7 +1582,7 @@ impl Checker<'_> {
             .map(|a| match a {
                 syntax::GenericArg::Value(e) => Some(crate::ty::ProofAstArg::Expr(*e)),
                 syntax::GenericArg::Type(ty_id) => self
-                    .unapplied_type_fn_in_type_arg(env.file, *ty_id)
+                    .unapplied_type_fn_in_type_arg(env.ctx.file, *ty_id)
                     .map(|(id, _)| crate::ty::ProofAstArg::TypeFnRef(id)),
                 _ => None,
             })
@@ -1607,7 +1612,7 @@ impl Checker<'_> {
                 syntax::RefinementPred::Expr(expr) => {
                     self.error(
                         Code::E0306,
-                        self.ast(env.file).expr(*expr).span,
+                        self.ast(env.ctx.file).expr(*expr).span,
                         "inline refinement '(...)' requires an explicit base type",
                     );
                     Ty::Unknown
@@ -1688,14 +1693,14 @@ impl Checker<'_> {
                             .unwrap_or(&[]);
                         self.check_static_proof_args(env, tf_id, angle_args, path.span, &cur);
                         let value_args = self
-                            .extract_static_proof_angle_args(env.file, tf_id, angle_args)
+                            .extract_static_proof_angle_args(env.ctx.file, tf_id, angle_args)
                             .unwrap_or_default();
                         has_value_refinement = true;
                         cur = Ty::with_refinement(
                             cur,
                             TypeRefinement::NamedGuard {
                                 tf_id,
-                                file: env.file,
+                                file: env.ctx.file,
                                 value_args,
                                 span: path.span,
                             },
@@ -1749,16 +1754,16 @@ impl Checker<'_> {
                 }
                 syntax::RefinementPred::Expr(expr) => {
                     let mut pred_env = env.clone();
-                    pred_env.phase = Phase::TypeEval;
-                    pred_env.shadow = true;
+                    pred_env.ctx.phase = Phase::TypeEval;
+                    pred_env.flags.shadow = true;
                     let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
                     has_value_refinement = true;
                     cur = Ty::with_refinement(
                         cur,
                         TypeRefinement::ExprGuard {
-                            file: env.file,
+                            file: env.ctx.file,
                             expr: *expr,
-                            span: self.ast(env.file).expr(*expr).span,
+                            span: self.ast(env.ctx.file).expr(*expr).span,
                         },
                     );
                 }

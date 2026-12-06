@@ -272,31 +272,31 @@ impl Checker<'_> {
                 let param_place = Place::local(param_id);
                 self.seed_ty_refinements(env, &param_place, &param_ty);
             }
-            for (tf_id, extra, _) in self.param_static_proofs(env.file, p) {
+            for (tf_id, extra, _) in self.param_static_proofs(env.ctx.file, p) {
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Place(Place::local(param_id)));
                 for opt in extra {
                     arg_vals.push(ast_arg_to_proof_val(opt));
                 }
-                let mut scratch = env.refinements.dbm.clone();
+                let mut scratch = env.flow.refinements.dbm.clone();
                 if let Ok(Some(pred)) =
                     self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
                 {
                     scratch.assume(&pred);
                     scratch.forget_temps();
-                    env.refinements.dbm = scratch;
+                    env.flow.refinements.dbm = scratch;
                 }
             }
         }
         for (tf_id, args, _) in self.where_proofs_of(&fun.signature, false) {
             let arg_vals: Vec<ProofArgVal> = args.into_iter().map(ast_arg_to_proof_val).collect();
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             if let Ok(Some(pred)) =
                 self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
             {
                 scratch.assume(&pred);
                 scratch.forget_temps();
-                env.refinements.dbm = scratch;
+                env.flow.refinements.dbm = scratch;
             }
         }
         for (expr, _) in self.where_expr_proofs_of(&fun.signature, false) {
@@ -315,14 +315,16 @@ impl Checker<'_> {
                     && let Some(pid) = self.resolve(name.span)
                 {
                     let place = Place::local(pid);
-                    env.refinements.dbm.add_eq(
+                    env.flow.refinements.dbm.add_eq(
                         Atom::EntryVal(place.clone()),
                         Atom::Val(place.clone()),
                         0,
                     );
-                    env.refinements
-                        .dbm
-                        .add_eq(Atom::EntryLen(place.clone()), Atom::Len(place), 0);
+                    env.flow.refinements.dbm.add_eq(
+                        Atom::EntryLen(place.clone()),
+                        Atom::Len(place),
+                        0,
+                    );
                 }
             }
         }
@@ -334,10 +336,10 @@ impl Checker<'_> {
         guards: &[syntax::Path],
         value_expr: ExprId,
     ) {
-        if env.shadow {
+        if env.flags.shadow {
             return;
         }
-        let val_span = self.ast(env.file).expr(value_expr).span;
+        let val_span = self.ast(env.ctx.file).expr(value_expr).span;
         for guard in guards {
             let Some((tf_id, extra)) = self.extract_static_proof_guard(guard) else {
                 continue;
@@ -364,7 +366,7 @@ impl Checker<'_> {
         pattern: syntax::PatternId,
         guards: &[syntax::Path],
     ) {
-        let Pattern::Binding(_, name) = &self.ast(env.file).pattern(pattern).value else {
+        let Pattern::Binding(_, name) = &self.ast(env.ctx.file).pattern(pattern).value else {
             return;
         };
         let Some(local_id) = self.resolve(name.span) else {
@@ -379,13 +381,13 @@ impl Checker<'_> {
             for opt in extra {
                 arg_vals.push(ast_arg_to_proof_val(opt));
             }
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             if let Ok(Some(pred)) =
                 self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
             {
                 scratch.assume(&pred);
                 scratch.forget_temps();
-                env.refinements.dbm = scratch;
+                env.flow.refinements.dbm = scratch;
             }
         }
     }
@@ -400,11 +402,11 @@ impl Checker<'_> {
         let Some(p) = fun.signature.params.get(param_idx) else {
             return;
         };
-        if p.is_meta || env.shadow {
+        if p.is_meta || env.flags.shadow {
             return;
         }
-        let default_span = self.ast(env.file).expr(default_expr).span;
-        for (tf_id, extra, guard_span) in self.param_static_proofs(env.file, p) {
+        let default_span = self.ast(env.ctx.file).expr(default_expr).span;
+        for (tf_id, extra, guard_span) in self.param_static_proofs(env.ctx.file, p) {
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(ProofArgVal::Expr(default_expr));
             for opt in extra {
@@ -431,12 +433,12 @@ impl Checker<'_> {
         expr: Option<ExprId>,
         report_span: Span,
     ) {
-        if env.shadow {
+        if env.flags.shadow {
             return;
         }
-        if let Some(handler_ret) = env.active_handler_return_proofs.clone() {
+        if let Some(handler_ret) = env.fn_ctx.active_handler_return_proofs.clone() {
             if let Some(e) = expr {
-                let e_span = self.ast(env.file).expr(e).span;
+                let e_span = self.ast(env.ctx.file).expr(e).span;
                 if self.types.get(&e_span).is_some_and(|t| *t == Ty::Never) {
                     return;
                 }
@@ -450,18 +452,18 @@ impl Checker<'_> {
             }
             return;
         }
-        let refined_return_ty = env.expected_return.as_ref().and_then(|r| {
+        let refined_return_ty = env.fn_ctx.expected_return.as_ref().and_then(|r| {
             let norm = self.normalize(r);
             matches!(norm, Ty::Refined(..) | Ty::Literal(_)).then_some(norm)
         });
-        if env.return_proofs.is_empty()
-            && env.exit_where_proofs.is_empty()
+        if env.fn_ctx.return_proofs.is_empty()
+            && env.fn_ctx.exit_where_proofs.is_empty()
             && refined_return_ty.is_none()
         {
             return;
         }
         if let Some(e) = expr {
-            let e_span = self.ast(env.file).expr(e).span;
+            let e_span = self.ast(env.ctx.file).expr(e).span;
             if self.types.get(&e_span).is_some_and(|t| *t == Ty::Never) {
                 return;
             }
@@ -470,17 +472,17 @@ impl Checker<'_> {
         // because `defer` blocks execute after evaluating the return expression and before
         // returning to the caller.
         let mut exit_env = env.clone();
-        let defers = exit_env.active_defers.clone();
+        let defers = exit_env.frame.active_defers.clone();
         for defer_expr in defers {
             self.invalidate_loop_mutations(&mut exit_env, defer_expr);
         }
 
-        let is_fallible_return = exit_env.expected_return.as_ref().is_some_and(|r| {
+        let is_fallible_return = exit_env.fn_ctx.expected_return.as_ref().is_some_and(|r| {
             let norm = self.normalize(r);
             norm.is_option(self.hir) || norm.is_result(self.hir)
         });
 
-        let return_proofs = exit_env.return_proofs.clone();
+        let return_proofs = exit_env.fn_ctx.return_proofs.clone();
         for guard in return_proofs {
             let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard) else {
                 continue;
@@ -501,7 +503,7 @@ impl Checker<'_> {
                 for opt in extra {
                     arg_vals.push(ast_arg_to_proof_val(opt));
                 }
-                let mut scratch = exit_env.refinements.dbm.clone();
+                let mut scratch = exit_env.flow.refinements.dbm.clone();
                 let ok = self
                     .instantiate_proof_pred(&exit_env, &mut scratch, &lowered.pred, &arg_vals)
                     .is_some_and(|goal| scratch.entails(&goal));
@@ -535,14 +537,14 @@ impl Checker<'_> {
                 if goal_true != ProofPred::True {
                     let mut true_env = exit_env.clone();
                     self.relate(&mut true_env, ret_expr, true);
-                    let mut true_scratch = true_env.refinements.dbm.clone();
+                    let mut true_scratch = true_env.flow.refinements.dbm.clone();
                     let direct_true_ok = self
                         .instantiate_proof_pred(&true_env, &mut true_scratch, &goal_true, &arg_vals)
                         .is_some_and(|p| true_scratch.entails(&p));
                     let true_ok = if direct_true_ok {
                         true
                     } else {
-                        let mut cp_scratch = exit_env.refinements.dbm.clone();
+                        let mut cp_scratch = exit_env.flow.refinements.dbm.clone();
                         if let Some(inst_ret) =
                             self.lower_expr_to_pred(&exit_env, &mut cp_scratch, ret_expr)
                             && let Some(inst_true) = self.instantiate_proof_pred(
@@ -572,7 +574,7 @@ impl Checker<'_> {
                 if goal_false != ProofPred::True {
                     let mut false_env = exit_env.clone();
                     self.relate(&mut false_env, ret_expr, false);
-                    let mut false_scratch = false_env.refinements.dbm.clone();
+                    let mut false_scratch = false_env.flow.refinements.dbm.clone();
                     let direct_false_ok = self
                         .instantiate_proof_pred(
                             &false_env,
@@ -586,7 +588,7 @@ impl Checker<'_> {
                     let false_ok = if direct_false_ok {
                         true
                     } else {
-                        let mut cp_scratch = exit_env.refinements.dbm.clone();
+                        let mut cp_scratch = exit_env.flow.refinements.dbm.clone();
                         if let Some(inst_ret) =
                             self.lower_expr_to_pred(&exit_env, &mut cp_scratch, ret_expr)
                             && let Some(inst_false) = self.instantiate_proof_pred(
@@ -651,7 +653,7 @@ impl Checker<'_> {
             );
         }
 
-        if let Some(expected_ret) = exit_env.expected_return.clone()
+        if let Some(expected_ret) = exit_env.fn_ctx.expected_return.clone()
             && let Some(ret_expr) = expr
         {
             self.verify_ty_refinements(
@@ -663,7 +665,7 @@ impl Checker<'_> {
             );
         }
 
-        let exit_where_proofs = exit_env.exit_where_proofs.clone();
+        let exit_where_proofs = exit_env.fn_ctx.exit_where_proofs.clone();
         for pred in exit_where_proofs {
             match pred {
                 syntax::RefinementPred::Named(guard) => {
@@ -682,7 +684,7 @@ impl Checker<'_> {
                     );
                 }
                 syntax::RefinementPred::Expr(pred_expr) => {
-                    let pred_span = self.ast(exit_env.file).expr(pred_expr).span;
+                    let pred_span = self.ast(exit_env.ctx.file).expr(pred_expr).span;
                     self.verify_expr_predicate(
                         &mut exit_env,
                         pred_expr,
@@ -701,7 +703,7 @@ impl Checker<'_> {
         env: &Env,
         expr: ExprId,
     ) -> FalliblePayload {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             Expr::Path(path) if path.segments.last().is_some_and(|s| s.name.value == "None") => {
                 FalliblePayload::Vacuous
@@ -733,10 +735,10 @@ impl Checker<'_> {
         tf_id: DefinitionId,
         extra: &[Option<ProofAstArg>],
     ) -> bool {
-        let Some(call_proofs) = env.refinements.call_proofs.get(&expr).cloned() else {
+        let Some(call_proofs) = env.flow.refinements.call_proofs.get(&expr).cloned() else {
             return false;
         };
-        let mut scratch = env.refinements.dbm.clone();
+        let mut scratch = env.flow.refinements.dbm.clone();
         let temp_atom = scratch.fresh_temp();
         for cp in &call_proofs {
             if !cp.is_payload {
@@ -773,7 +775,7 @@ impl Checker<'_> {
         arg_by_formal: &[Option<ExprId>],
         call_span: Span,
     ) {
-        if env.shadow {
+        if env.flags.shadow {
             return;
         }
         let def = self.hir.definition(callee_id);
@@ -816,11 +818,11 @@ impl Checker<'_> {
             };
             for (tf_id, extra, guard_span) in self.param_static_proofs(def_file, param) {
                 had_static_proof = true;
-                let arg_span = self.ast(env.file).expr(*subject_expr).span;
+                let arg_span = self.ast(env.ctx.file).expr(*subject_expr).span;
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Expr(*subject_expr));
                 // Lower extra guard expressions in `def_file` context, mapping formal params to caller exprs!
-                let mut scratch = env.refinements.dbm.clone();
+                let mut scratch = env.flow.refinements.dbm.clone();
                 let mut extra_ok = true;
                 for opt in extra {
                     let Some(guard_arg_expr) = opt else {
@@ -871,7 +873,7 @@ impl Checker<'_> {
         }
         for (tf_id, args, guard_span) in entry_where_proofs {
             had_static_proof = true;
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(args.len());
             let mut args_ok = true;
             for opt in args {
@@ -916,7 +918,7 @@ impl Checker<'_> {
             }
         }
         if had_static_proof && all_ok {
-            self.proved_ops.insert(call_span);
+            self.proofs.proved_ops.insert(call_span);
         }
         // Check first-class `Ty::Refined` / `Ty::Literal` on parameters & `RefinementPred::Expr` in `where`.
         if let Some(call_sig) = self.callables.get(&callee_id).cloned() {
@@ -949,7 +951,7 @@ impl Checker<'_> {
                 let norm_param = self.normalize(&param.ty);
                 if Self::ty_contains_refinement(&norm_param) {
                     had_ref = true;
-                    let arg_span = self.ast(env.file).expr(*caller_expr).span;
+                    let arg_span = self.ast(env.ctx.file).expr(*caller_expr).span;
                     let subst_ty = self.substitute_ty_bounds(&norm_param, &param_bound_subst);
                     let prev_diags = self.diagnostics.len();
                     self.verify_ty_refinements_with_code(
@@ -971,7 +973,7 @@ impl Checker<'_> {
                     && let syntax::RefinementPred::Expr(pred_expr) = &wp.pred
                 {
                     had_ref = true;
-                    let mut scratch = env.refinements.dbm.clone();
+                    let mut scratch = env.flow.refinements.dbm.clone();
                     if let Some(pred) = self.lower_callee_expr_pred(
                         env,
                         &mut scratch,
@@ -996,7 +998,7 @@ impl Checker<'_> {
                 }
             }
             if had_ref && ref_all_ok {
-                self.proved_ops.insert(call_span);
+                self.proofs.proved_ops.insert(call_span);
             }
         }
     }
@@ -1008,7 +1010,7 @@ impl Checker<'_> {
         arg_by_formal: &[Option<ExprId>],
         call_expr: ExprId,
     ) {
-        if env.shadow {
+        if env.flags.shadow {
             return;
         }
         let def = self.hir.definition(callee_id);
@@ -1116,7 +1118,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             if let Some(pred) = self.lower_callee_expr_pred(
                 env,
                 &mut scratch,
@@ -1127,7 +1129,7 @@ impl Checker<'_> {
             ) {
                 scratch.assume(&pred);
                 scratch.forget_temps();
-                env.refinements.dbm = scratch;
+                env.flow.refinements.dbm = scratch;
             }
         }
         for (tf_id, extra, _) in ret_proofs {
@@ -1135,7 +1137,7 @@ impl Checker<'_> {
             let mut tf_args: Vec<TfLocal> = Vec::with_capacity(1 + extra.len());
             let ret_is_f64 = self
                 .types
-                .get(&self.ast(env.file).expr(call_expr).span)
+                .get(&self.ast(env.ctx.file).expr(call_expr).span)
                 .is_some_and(|t| t.erased_base() == Ty::F64);
             let subj_place = ProofPlace {
                 param_idx: 0,
@@ -1249,7 +1251,7 @@ impl Checker<'_> {
                 continue;
             };
             if let Some(pred) = instantiate_return_proof_pred(
-                &mut env.refinements.dbm,
+                &mut env.flow.refinements.dbm,
                 &lowered_pred,
                 &extra_resolved,
             ) {
@@ -1258,8 +1260,8 @@ impl Checker<'_> {
                         ReturnAtom::Caller(a) => Some(a.clone()),
                         _ => None,
                     }) {
-                        env.refinements.dbm.assume(&caller_pred);
-                        env.refinements.dbm.forget_temps();
+                        env.flow.refinements.dbm.assume(&caller_pred);
+                        env.flow.refinements.dbm.forget_temps();
                     }
                 } else {
                     instantiated.push(CallReturnProof {
@@ -1270,7 +1272,10 @@ impl Checker<'_> {
             }
         }
         if !instantiated.is_empty() {
-            env.refinements.call_proofs.insert(call_expr, instantiated);
+            env.flow
+                .refinements
+                .call_proofs
+                .insert(call_expr, instantiated);
         }
         for (tf_id, args, _) in exit_where_proofs {
             let mut arg_vals = Vec::with_capacity(args.len());
@@ -1290,13 +1295,13 @@ impl Checker<'_> {
                 }
             }
             if ok {
-                let mut scratch = env.refinements.dbm.clone();
+                let mut scratch = env.flow.refinements.dbm.clone();
                 if let Ok(Some(pred)) =
                     self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
                 {
                     scratch.assume(&pred);
                     scratch.forget_temps();
-                    env.refinements.dbm = scratch;
+                    env.flow.refinements.dbm = scratch;
                 }
             }
         }
@@ -1309,7 +1314,7 @@ impl Checker<'_> {
         expr: ExprId,
         unwrapped_payload: bool,
     ) {
-        let Some(proofs) = env.refinements.call_proofs.get(&expr).cloned() else {
+        let Some(proofs) = env.flow.refinements.call_proofs.get(&expr).cloned() else {
             return;
         };
         for cp in proofs {
@@ -1317,7 +1322,7 @@ impl Checker<'_> {
                 continue;
             }
             if let Some(pred) = instantiate_call_return_pred(&cp.pred, target) {
-                env.refinements.dbm.assume(&pred);
+                env.flow.refinements.dbm.assume(&pred);
             }
         }
     }
@@ -1335,7 +1340,7 @@ impl Checker<'_> {
         guard_span: Span,
         msg_prefix: &str,
     ) -> bool {
-        let mut scratch = env.refinements.dbm.clone();
+        let mut scratch = env.flow.refinements.dbm.clone();
         self.verify_proof_obligation_with_scratch(
             env,
             &mut scratch,
@@ -1487,7 +1492,7 @@ impl Checker<'_> {
                         start,
                         end,
                         inclusive,
-                    } = self.ast(env.file).expr(*e).value
+                    } = self.ast(env.ctx.file).expr(*e).value
                     {
                         let lo_v = match start {
                             Some(lo_e) => Some(Box::new(
@@ -1510,11 +1515,13 @@ impl Checker<'_> {
                         });
                     } else if let Some(c) = self.const_int_in_dbm(env, dbm, *e) {
                         out.push(Value::Int(c.into()));
-                    } else if let Some(val) =
-                        self.static_values.get(&self.ast(env.file).expr(*e).span)
+                    } else if let Some(val) = self
+                        .staging
+                        .static_values
+                        .get(&self.ast(env.ctx.file).expr(*e).span)
                     {
                         out.push(val.clone());
-                    } else if let Expr::Literal(lit) = &self.ast(env.file).expr(*e).value
+                    } else if let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(*e).value
                         && let Ok(val) = crate::ty::literal(lit)
                     {
                         out.push(val);
@@ -1527,11 +1534,13 @@ impl Checker<'_> {
                     for &e in exprs {
                         if let Some(c) = self.const_int_in_dbm(env, dbm, e) {
                             elems.push(Value::Int(c.into()));
-                        } else if let Some(val) =
-                            self.static_values.get(&self.ast(env.file).expr(e).span)
+                        } else if let Some(val) = self
+                            .staging
+                            .static_values
+                            .get(&self.ast(env.ctx.file).expr(e).span)
                         {
                             elems.push(val.clone());
-                        } else if let Expr::Literal(lit) = &self.ast(env.file).expr(e).value
+                        } else if let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(e).value
                             && let Ok(val) = crate::ty::literal(lit)
                         {
                             elems.push(val);
@@ -1646,16 +1655,16 @@ impl Checker<'_> {
             return true;
         };
         let mut local = Env::new(def_file, def.scope);
-        local.phase = Phase::TypeEval;
-        local.caller_scope = Some(env.effective_scope());
-        local.error_span = Some(report_span);
+        local.ctx.phase = Phase::TypeEval;
+        local.ctx.caller_scope = Some(env.effective_scope());
+        local.ctx.error_span = Some(report_span);
         let mut subst = HashMap::new();
         let mut type_param_ids = Vec::new();
         for tp in type_params {
             if let Some(pid) = self.resolve(tp.name.span) {
                 let gv = GenericValue::Type(self.fresh());
                 subst.insert(pid, gv.clone());
-                local.generics.insert(pid, gv);
+                local.generics_mut().values.insert(pid, gv);
                 type_param_ids.push(pid);
             }
         }
@@ -1678,7 +1687,7 @@ impl Checker<'_> {
                     }
                 }
                 let gv = GenericValue::Data(val.clone());
-                local.generics.insert(id, gv.clone());
+                local.generics_mut().values.insert(id, gv.clone());
                 bound_params.push((param, gv));
             }
         }
@@ -1686,7 +1695,10 @@ impl Checker<'_> {
             if let Some(GenericValue::Type(actual)) = subst.get(&pid) {
                 let norm = self.normalize(actual);
                 if !matches!(norm, Ty::Infer(_)) {
-                    local.generics.insert(pid, GenericValue::Type(norm));
+                    local
+                        .generics_mut()
+                        .values
+                        .insert(pid, GenericValue::Type(norm));
                 }
             }
         }
@@ -1697,9 +1709,9 @@ impl Checker<'_> {
         if self.diagnostics.len() > diags_before {
             return false;
         }
-        self.stack.push(tf_id);
+        self.guards.stack.push(tf_id);
         let result = self.evaluate_static(&local, body);
-        self.stack.pop();
+        self.guards.stack.pop();
         match result {
             Ok(Value::Bool(true)) | Err(crate::ty::eval::Signal::Return(Value::Bool(true))) => true,
             Ok(Value::Bool(false)) | Err(crate::ty::eval::Signal::Return(Value::Bool(false))) => {
@@ -1717,7 +1729,7 @@ impl Checker<'_> {
             }
             Err(crate::ty::eval::Signal::Dependent(_)) => {
                 // Fall back to Mode B if static eval hit a dependent type parameter.
-                let mut scratch = env.refinements.dbm.clone();
+                let mut scratch = env.flow.refinements.dbm.clone();
                 let arg_vals: Vec<ProofArgVal> = const_values
                     .iter()
                     .filter_map(|v| match v {
@@ -1964,7 +1976,7 @@ impl Checker<'_> {
         dbm: &mut Dbm,
         expr: ExprId,
     ) -> Option<ProofPred<Atom>> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             Expr::Literal(lit) => match crate::ty::literal(lit).ok()? {
                 Value::Bool(true) => Some(ProofPred::True),
@@ -2128,7 +2140,7 @@ impl Checker<'_> {
                 }
             },
             Expr::Call { callee, args } => {
-                if let Some(proofs) = env.refinements.call_proofs.get(&expr) {
+                if let Some(proofs) = env.flow.refinements.call_proofs.get(&expr) {
                     for cp in proofs {
                         if cp.is_payload || !cp.pred.mentions_subject_as_bool() {
                             continue;
@@ -2162,7 +2174,7 @@ impl Checker<'_> {
                 None
             }
             Expr::Path(path) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr)
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.ctx.file, expr)
                     && intr == Intrinsic::KeyIn
                     && let [k_arg, c_arg] = val_args.as_slice()
                     && let Some(c_place) = self.resolve_place(env, *c_arg)
@@ -2204,9 +2216,9 @@ impl Checker<'_> {
         dbm: &mut Dbm,
         expr: ExprId,
     ) -> Option<LinExpr<Atom>> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let span = ast.expr(expr).span;
-        if let Some(Value::Int(n)) = self.static_values.get(&span)
+        if let Some(Value::Int(n)) = self.staging.static_values.get(&span)
             && let Some(c) = n.to_i128()
         {
             return Some(LinExpr::Const(c));
@@ -2217,7 +2229,7 @@ impl Checker<'_> {
                 _ => None,
             },
             Expr::Path(path) => {
-                if let Some(inner_arg) = self.erased_pre_in_len_call(env.file, expr)
+                if let Some(inner_arg) = self.erased_pre_in_len_call(env.ctx.file, expr)
                     && let Some(p) = self.resolve_place(env, inner_arg)
                 {
                     dbm.ensure_atom(Atom::EntryLen(p.clone()));
@@ -2226,7 +2238,7 @@ impl Checker<'_> {
                         offset: 0,
                     });
                 }
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.file, expr) {
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(env.ctx.file, expr) {
                     if intr == Intrinsic::Pre
                         && let [arg] = val_args.as_slice()
                         && let Some(p) = self.resolve_place(env, *arg)
@@ -2241,7 +2253,7 @@ impl Checker<'_> {
                         && let [arg] = val_args.as_slice()
                     {
                         if let Some((_, Intrinsic::Pre, inner_args)) =
-                            self.erased_type_fn_call(env.file, *arg)
+                            self.erased_type_fn_call(env.ctx.file, *arg)
                             && let [inner_arg] = inner_args.as_slice()
                             && let Some(p) = self.resolve_place(env, *inner_arg)
                         {
@@ -2292,7 +2304,7 @@ impl Checker<'_> {
             }
             Expr::Call { callee, args } => {
                 let call_span = ast.expr(expr).span;
-                if let Some(Value::Int(n)) = self.static_values.get(&call_span)
+                if let Some(Value::Int(n)) = self.staging.static_values.get(&call_span)
                     && let Some(c) = n.to_i128()
                 {
                     return Some(LinExpr::Const(c));
@@ -2397,14 +2409,15 @@ impl Checker<'_> {
                     }
                     ProofArgVal::Expr(e) => {
                         if pp.path.is_empty()
-                            && let Expr::Raw(base) = &self.ast(env.file).expr(*e).value
+                            && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(*e).value
                             && let Some(p) = self.resolve_place(env, *base)
                         {
                             return Some(Atom::Val(p));
                         }
                         if pp.path.is_empty()
-                            && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
-                            && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
+                            && let Expr::Call { callee, args } =
+                                &self.ast(env.ctx.file).expr(*e).value
+                            && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
                             && let Some(id) = self.resolve(path.span)
                             && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
                             && let [arg] = args.as_slice()
@@ -2467,7 +2480,7 @@ impl Checker<'_> {
             ProofArgVal::Expr(e) => {
                 if pp.path.is_empty()
                     && let Some((_, Intrinsic::Pre, val_args)) =
-                        self.erased_type_fn_call(env.file, *e)
+                        self.erased_type_fn_call(env.ctx.file, *e)
                     && let [arg] = val_args.as_slice()
                     && let Some(p) = self.resolve_place(env, *arg)
                 {
@@ -2475,8 +2488,8 @@ impl Checker<'_> {
                     return Some(Atom::EntryVal(p));
                 }
                 if pp.path.is_empty()
-                    && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
-                    && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
+                    && let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
                     && let [arg] = args.as_slice()
@@ -2557,7 +2570,7 @@ impl Checker<'_> {
             ProofArgVal::Expr(e) => {
                 if pp.path.is_empty()
                     && let Some((_, Intrinsic::Pre, val_args)) =
-                        self.erased_type_fn_call(env.file, *e)
+                        self.erased_type_fn_call(env.ctx.file, *e)
                     && let [arg] = val_args.as_slice()
                     && let Some(p) = self.resolve_place(env, *arg)
                 {
@@ -2565,8 +2578,8 @@ impl Checker<'_> {
                     return Some(Atom::EntryLen(p));
                 }
                 if pp.path.is_empty()
-                    && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
-                    && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
+                    && let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::Pre)
                     && let [arg] = args.as_slice()
@@ -2576,7 +2589,7 @@ impl Checker<'_> {
                     return Some(Atom::EntryLen(p));
                 }
                 if pp.path.is_empty()
-                    && let Expr::Raw(base) = &self.ast(env.file).expr(*e).value
+                    && let Expr::Raw(base) = &self.ast(env.ctx.file).expr(*e).value
                     && let Some(p) = self.resolve_place(env, *base)
                 {
                     let atom = if pp.is_entry {
@@ -2588,8 +2601,8 @@ impl Checker<'_> {
                     return Some(atom);
                 }
                 if pp.path.is_empty()
-                    && let Expr::Call { callee, args } = &self.ast(env.file).expr(*e).value
-                    && let Expr::Path(path) = &self.ast(env.file).expr(*callee).value
+                    && let Expr::Call { callee, args } = &self.ast(env.ctx.file).expr(*e).value
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
                     && self.hir.intrinsic(id) == Some(Intrinsic::Clone)
                     && let [arg] = args.as_slice()
@@ -2646,7 +2659,7 @@ impl Checker<'_> {
             return Some(base);
         }
         let (first_seg, rest_path) = path.split_first()?;
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             Expr::Record { fields, .. } => {
                 let PathStep::Field(name) = first_seg else {
@@ -2701,7 +2714,7 @@ impl Checker<'_> {
         mut expr: ExprId,
         path: &[PathStep],
     ) -> Option<ExprId> {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         for seg in path {
             loop {
                 match &ast.expr(expr).value {
@@ -2779,7 +2792,7 @@ impl Checker<'_> {
             ProofAstArg::Expr(e) => e,
         };
         let ast = self.ast(def_file);
-        if let Some(val) = self.static_values.get(&ast.expr(guard_arg).span) {
+        if let Some(val) = self.staging.static_values.get(&ast.expr(guard_arg).span) {
             return match val {
                 Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
                 Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
@@ -2920,7 +2933,7 @@ impl Checker<'_> {
             ProofAstArg::Expr(e) => e,
         };
         let ast = self.ast(def_file);
-        if let Some(val) = self.static_values.get(&ast.expr(guard_arg).span) {
+        if let Some(val) = self.staging.static_values.get(&ast.expr(guard_arg).span) {
             return match val {
                 Value::Int(n) => Some(ProofArgVal::Const(n.to_i128()?)),
                 Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
@@ -3065,7 +3078,7 @@ impl Checker<'_> {
                 continue;
             };
             for (tf_id, extra, _) in self.param_static_proofs(pending.op_file, op_param) {
-                let mut scratch = local.refinements.dbm.clone();
+                let mut scratch = local.flow.refinements.dbm.clone();
                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                 arg_vals.push(ProofArgVal::Place(Place::local(*cl_param_id)));
                 let mut ok = true;
@@ -3089,12 +3102,12 @@ impl Checker<'_> {
                 {
                     scratch.assume(&pred);
                     scratch.forget_temps();
-                    local.refinements.dbm = scratch;
+                    local.flow.refinements.dbm = scratch;
                 }
             }
         }
         for (tf_id, args, _) in self.where_proofs_of(&op_fun.signature, false) {
-            let mut scratch = local.refinements.dbm.clone();
+            let mut scratch = local.flow.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(args.len());
             let mut ok = true;
             for opt in args {
@@ -3117,7 +3130,7 @@ impl Checker<'_> {
             {
                 scratch.assume(&pred);
                 scratch.forget_temps();
-                local.refinements.dbm = scratch;
+                local.flow.refinements.dbm = scratch;
             }
         }
         let ret_proofs = self.return_static_proofs(pending.op_file, &op_fun.signature);
@@ -3132,11 +3145,14 @@ impl Checker<'_> {
         };
         if pending.is_ctl {
             if let Some(Some(k_id)) = closure_param_ids.get(op_runtime_params.len()) {
-                local.ctl_resume_proofs.insert(*k_id, proof_ctx);
+                local
+                    .fn_ctx_mut()
+                    .ctl_resume_proofs
+                    .insert(*k_id, proof_ctx);
             }
         } else {
-            local.active_handler_return_proofs = Some(proof_ctx);
-            local.checking_fn_tail = true;
+            local.fn_ctx_mut().active_handler_return_proofs = Some(proof_ctx);
+            local.flags.checking_fn_tail = true;
         }
     }
 
@@ -3164,7 +3180,7 @@ impl Checker<'_> {
         let norm_ret = self.normalize(&op_call.result);
         let is_fallible = norm_ret.is_option(self.hir) || norm_ret.is_result(self.hir);
         let mut exit_env = env.clone();
-        let defers = exit_env.active_defers.clone();
+        let defers = exit_env.frame.active_defers.clone();
         for defer_expr in defers {
             self.invalidate_loop_mutations(&mut exit_env, defer_expr);
         }
@@ -3185,7 +3201,7 @@ impl Checker<'_> {
             } else {
                 value_expr
             };
-            let mut scratch = exit_env.refinements.dbm.clone();
+            let mut scratch = exit_env.flow.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(ProofArgVal::Expr(subject_expr));
             let mut ok = true;
@@ -3222,7 +3238,7 @@ impl Checker<'_> {
             );
         }
         for (tf_id, args, guard_span) in exit_where_proofs {
-            let mut scratch = exit_env.refinements.dbm.clone();
+            let mut scratch = exit_env.flow.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(args.len());
             let mut ok = true;
             for opt in args {
@@ -3267,8 +3283,8 @@ impl Checker<'_> {
         is_ctl: bool,
     ) {
         let op_file = self.hir.definition(op_id).name.span.file;
-        if !self.exported_return_proofs.contains_key(&op_id)
-            && !self.exported_param_proofs.contains_key(&op_id)
+        if !self.proofs.exported_return_proofs.contains_key(&op_id)
+            && !self.proofs.exported_param_proofs.contains_key(&op_id)
             && let Some(stmt) = self.hir.definition(op_id).stmt
             && let StmtKind::Function(op_fun) = &self.ast(op_file).stmt(stmt).value.kind
         {
@@ -3276,23 +3292,25 @@ impl Checker<'_> {
             self.collect_export_proofs(op_file, op_id, &op_fun);
         }
         let op_ret_proofs = self
+            .proofs
             .exported_return_proofs
             .get(&op_id)
             .cloned()
             .unwrap_or_default();
         let op_param_proofs = self
+            .proofs
             .exported_param_proofs
             .get(&op_id)
             .cloned()
             .unwrap_or_default();
-        let handler_span = self.ast(env.file).expr(handler_expr).span;
-        if let Expr::Path(path) = &self.ast(env.file).expr(handler_expr).value
+        let handler_span = self.ast(env.ctx.file).expr(handler_expr).span;
+        if let Expr::Path(path) = &self.ast(env.ctx.file).expr(handler_expr).value
             && let Some(fn_id) = self.resolve(path.span)
             && self.hir.definition(fn_id).kind == lang_hir::DefinitionKind::Function
         {
             let fn_file = self.hir.definition(fn_id).name.span.file;
-            if !self.exported_return_proofs.contains_key(&fn_id)
-                && !self.exported_param_proofs.contains_key(&fn_id)
+            if !self.proofs.exported_return_proofs.contains_key(&fn_id)
+                && !self.proofs.exported_param_proofs.contains_key(&fn_id)
                 && let Some(stmt) = self.hir.definition(fn_id).stmt
                 && let StmtKind::Function(fn_decl) = &self.ast(fn_file).stmt(stmt).value.kind
             {
@@ -3300,6 +3318,7 @@ impl Checker<'_> {
                 self.collect_export_proofs(fn_file, fn_id, &fn_decl);
             }
             let fn_param_proofs = self
+                .proofs
                 .exported_param_proofs
                 .get(&fn_id)
                 .cloned()
@@ -3315,6 +3334,7 @@ impl Checker<'_> {
             }
             if !is_ctl && !op_ret_proofs.is_empty() {
                 let fn_ret_proofs = self
+                    .proofs
                     .exported_return_proofs
                     .get(&fn_id)
                     .cloned()
@@ -3368,13 +3388,14 @@ impl Checker<'_> {
                     if let Some(p) = self.resolve_place(env, caller_expr) {
                         return Some(CallerArgRef::Place(p));
                     }
-                    if let Expr::Raw(base) = &self.ast(env.file).expr(caller_expr).value
+                    if let Expr::Raw(base) = &self.ast(env.ctx.file).expr(caller_expr).value
                         && let Some(p) = self.resolve_place(env, *base)
                     {
                         return Some(CallerArgRef::Place(p));
                     }
-                    if let Expr::Call { callee, args } = &self.ast(env.file).expr(caller_expr).value
-                        && let Expr::Path(cpath) = &self.ast(env.file).expr(*callee).value
+                    if let Expr::Call { callee, args } =
+                        &self.ast(env.ctx.file).expr(caller_expr).value
+                        && let Expr::Path(cpath) = &self.ast(env.ctx.file).expr(*callee).value
                         && let Some(cid) = self.resolve(cpath.span)
                         && self.hir.intrinsic(cid) == Some(Intrinsic::Clone)
                         && let [carg] = args.as_slice()
@@ -3386,15 +3407,15 @@ impl Checker<'_> {
                         return Some(CallerArgRef::Const(c));
                     }
                     if self.is_int_expr(env, caller_expr) {
-                        let t = env.refinements.dbm.fresh_temp();
-                        let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                        let t = env.flow.refinements.dbm.fresh_temp();
+                        let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                         self.constrain_expr(env, &mut dbm, &t, caller_expr);
-                        env.refinements.dbm = dbm;
+                        env.flow.refinements.dbm = dbm;
                         return Some(CallerArgRef::Atom(t));
                     }
-                    let mut dbm = std::mem::take(&mut env.refinements.dbm);
+                    let mut dbm = std::mem::take(&mut env.flow.refinements.dbm);
                     let key_atom = self.key_expr_to_atom(env, &mut dbm, caller_expr);
-                    env.refinements.dbm = dbm;
+                    env.flow.refinements.dbm = dbm;
                     if let Some(a) = key_atom {
                         return Some(CallerArgRef::Atom(a));
                     }

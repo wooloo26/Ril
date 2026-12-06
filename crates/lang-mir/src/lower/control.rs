@@ -1098,7 +1098,7 @@ impl Builder<'_, '_> {
             self.statement(helper)?;
         }
         if is_meta
-            && let Some(&chosen) = self.global.typed.meta_match_decisions.get(&span)
+            && let Some(&chosen) = self.global.typed.staging.meta_match_decisions.get(&span)
             && let Some(arm) = arms.get(chosen)
         {
             let result = match arm {
@@ -1522,6 +1522,7 @@ impl Builder<'_, '_> {
                 let value = binding.value?;
                 self.global
                     .typed
+                    .staging
                     .static_values
                     .get(&ast.expr(value).span)
                     .cloned()

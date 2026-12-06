@@ -601,7 +601,8 @@ impl Analyzer<'_> {
                 }))
                 .chain(
                     self.program
-                        .imported_functions
+                        .imported
+                        .functions
                         .keys()
                         .filter_map(|&definition| {
                             let function = self.function_syntax(definition)?;

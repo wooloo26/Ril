@@ -177,7 +177,7 @@ pub(super) fn check_recur_lints(
             Expr::If {
                 is_meta, yes, no, ..
             } => {
-                if *is_meta && let Some(&branch) = typed.meta_if_decisions.get(&node.span) {
+                if *is_meta && let Some(&branch) = typed.staging.meta_if_decisions.get(&node.span) {
                     if branch {
                         collect_jumps(typed, ast, *yes, out);
                     } else if let Some(n) = no {
@@ -192,7 +192,7 @@ pub(super) fn check_recur_lints(
             }
             Expr::Match { is_meta, arms, .. } => {
                 if *is_meta
-                    && let Some(&chosen) = typed.meta_match_decisions.get(&node.span)
+                    && let Some(&chosen) = typed.staging.meta_match_decisions.get(&node.span)
                     && let Some(arm) = arms.get(chosen)
                 {
                     collect_jumps(typed, ast, arm.body, out);
@@ -204,7 +204,7 @@ pub(super) fn check_recur_lints(
             }
             Expr::GuardMatch { is_meta, arms, .. } => {
                 if *is_meta
-                    && let Some(&chosen) = typed.meta_match_decisions.get(&node.span)
+                    && let Some(&chosen) = typed.staging.meta_match_decisions.get(&node.span)
                     && let Some(arm) = arms.get(chosen)
                 {
                     let b = match arm {

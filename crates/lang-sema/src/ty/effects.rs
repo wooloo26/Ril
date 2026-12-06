@@ -92,7 +92,8 @@ pub(crate) fn is_pure_spread_effect(hir: &Program, def_id: DefinitionId) -> bool
 
 impl Checker<'_> {
     pub(super) fn effect_definition(&self, label: &str) -> Option<DefinitionId> {
-        self.effect_instances
+        self.effects
+            .effect_instances
             .get(label)
             .map(|instance| instance.definition)
             .or_else(|| self.hir.effect_by_label(label))
@@ -105,7 +106,7 @@ impl Checker<'_> {
         if !is_pure_spread_effect(self.hir, def_id) {
             return vec![label.to_owned()];
         }
-        let leaves: Vec<String> = if let Some(instance) = self.effect_instances.get(label) {
+        let leaves: Vec<String> = if let Some(instance) = self.effects.effect_instances.get(label) {
             instance
                 .includes
                 .iter()
@@ -145,7 +146,7 @@ impl Checker<'_> {
 
     pub(super) fn effect_covers(&self, covering: &str, actual: &str) -> bool {
         covering == actual
-            || self.effect_instances.get(covering).map_or_else(
+            || self.effects.effect_instances.get(covering).map_or_else(
                 || self.hir.effect_covers(covering, actual),
                 |instance| instance.includes.contains(actual),
             )
@@ -167,27 +168,30 @@ impl Checker<'_> {
         });
         let (qualified, args) = qualified.unwrap_or((owner, &[]));
         let selected = self.effect_arguments(env, qualified, args, path.span);
-        let mut instance = self.effect_instances.get(&selected).cloned();
+        let mut instance = self.effects.effect_instances.get(&selected).cloned();
         let mut operation_effect = selected;
         if owner != qualified
             && let Some(outer) = &instance
         {
             let label = outer.includes.iter().find(|candidate| {
-                self.effect_instances
+                self.effects
+                    .effect_instances
                     .get(*candidate)
                     .is_some_and(|sub| sub.definition == owner)
             });
             if let Some(label) = label {
                 operation_effect = label.clone();
-                instance = self.effect_instances.get(label).cloned();
+                instance = self.effects.effect_instances.get(label).cloned();
             }
         }
-        self.operation_effects.insert(path.span, operation_effect);
+        self.effects
+            .operation_effects
+            .insert(path.span, operation_effect);
         let Some(instance) = instance else {
             return HashMap::new();
         };
         let bindings = instance.bindings.clone();
-        self.operation_instances.insert(path.span, instance);
+        self.effects.operation_instances.insert(path.span, instance);
         bindings
     }
 
@@ -221,10 +225,10 @@ impl Checker<'_> {
         // lexical parameters. Compute the bindings for every occurrence.
         let mut includes = BTreeSet::new();
         for &spread in spreads {
-            let node = self.ast(local.file).ty(spread);
+            let node = self.ast(local.ctx.file).ty(spread);
             if let Type::Named(path) = &node.value {
                 let included = self.effect_label(&mut local, path);
-                if let Some(instance) = self.effect_instances.get(&included) {
+                if let Some(instance) = self.effects.effect_instances.get(&included) {
                     includes.extend(instance.includes.iter().cloned());
                 }
                 includes.insert(included);
@@ -233,6 +237,7 @@ impl Checker<'_> {
         let mut operations = BTreeMap::new();
         for instance in &includes {
             if let Some(definition) = self
+                .effects
                 .effect_instances
                 .get(instance)
                 .map(|sub| sub.definition)
@@ -251,13 +256,13 @@ impl Checker<'_> {
                 }
             }
         }
-        self.effect_instances.insert(
+        self.effects.effect_instances.insert(
             label.clone(),
             Instance {
                 definition: effect,
                 arguments,
                 includes,
-                bindings: local.generics,
+                bindings: local.generics.values.clone(),
             },
         );
         label
@@ -273,7 +278,7 @@ impl Checker<'_> {
             if let Some(id) = self.resolve(path.span)
                 && self.hir.is_effect_param(id)
             {
-                if let Some(GenericValue::Effects(bound)) = env.generics.get(&id).cloned() {
+                if let Some(GenericValue::Effects(bound)) = env.generics.values.get(&id).cloned() {
                     row.merge(&bound);
                 } else if !row.vars.contains(&id) {
                     row.vars.push(id);
@@ -301,7 +306,7 @@ impl Checker<'_> {
             return None;
         };
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.generics.clone_from(generics);
+        local.generics_mut().values.clone_from(generics);
         let mut raw =
             self.effect_row_from_paths(&mut local, &function.signature.obligations.effects);
         raw.open |= function.signature.obligations.open_effects;

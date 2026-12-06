@@ -306,7 +306,10 @@ fn testing_attr(typed: &TypedProgram, attr_span: Span) -> Option<(&str, Option<&
     if !typed.hir.is_testing_stdlib_file(def.name.span.file) {
         return None;
     }
-    Some((def.name.value.as_str(), typed.static_values.get(&attr_span)))
+    Some((
+        def.name.value.as_str(),
+        typed.staging.static_values.get(&attr_span),
+    ))
 }
 
 fn extract_str(value: Option<&Value>) -> Option<String> {

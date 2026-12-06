@@ -42,7 +42,7 @@ pub(super) struct Plan {
 
 impl Plan {
     pub(super) fn build(checker: &mut Checker<'_>, env: &Env, ty: &Ty) -> Self {
-        let ty = check::substitute(&checker.normalize(ty), &env.generics);
+        let ty = check::substitute(&checker.normalize(ty), &env.generics.values);
         let mut builder = Builder {
             checker,
             env,
@@ -208,7 +208,7 @@ impl Builder<'_, '_> {
                     .clone();
                 match adt.kind {
                     AdtKind::Opaque | AdtKind::OpaqueSum
-                        if !adt.is_transparent_in(self.checker.hir, self.env.scope) =>
+                        if !adt.is_transparent_in(self.checker.hir, self.env.ctx.scope) =>
                     {
                         Node::Redacted(format!("<{name}>"))
                     }

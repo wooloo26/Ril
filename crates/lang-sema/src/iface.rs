@@ -119,7 +119,7 @@ impl Interface {
             }
             let signature = format!("{}", Ty::Callable(callable.clone()).display(&program.hir));
             let mut shape = (**callable).clone();
-            if function.body.is_some() || program.imported_functions.contains_key(&id) {
+            if function.body.is_some() || program.imported.functions.contains_key(&id) {
                 shape.effects.clear();
                 shape.state.clear();
             }
@@ -150,11 +150,13 @@ impl Interface {
                         .map(|param| param.is_meta)
                         .collect(),
                     parameter_proofs: program
+                        .proofs
                         .exported_param_proofs
                         .get(&id)
                         .cloned()
                         .unwrap_or_default(),
                     return_proofs: program
+                        .proofs
                         .exported_return_proofs
                         .get(&id)
                         .cloned()
@@ -313,6 +315,7 @@ impl Interface {
                                 Vec::new()
                             } else {
                                 program
+                                    .proofs
                                     .exported_type_invariants
                                     .get(&id)
                                     .cloned()
@@ -363,9 +366,9 @@ impl Interface {
                             let ty = program.bindings.get(&id)?;
                             let mut shape = ty.qualified_display(&program.hir).to_string();
                             if binding.is_meta
-                                && let Some(value) = binding
-                                    .value
-                                    .and_then(|id| program.static_values.get(&ast.expr(id).span))
+                                && let Some(value) = binding.value.and_then(|id| {
+                                    program.staging.static_values.get(&ast.expr(id).span)
+                                })
                             {
                                 shape =
                                     format!("meta {shape} = {}", crate::ty::render_shape(value));
@@ -375,7 +378,8 @@ impl Interface {
                         (StmtKind::Resource(decl), DefinitionKind::Constant) => {
                             let ty = program.bindings.get(&id)?;
                             let mut shape = ty.qualified_display(&program.hir).to_string();
-                            if let Some(value) = program.static_values.get(&decl.path_span) {
+                            if let Some(value) = program.staging.static_values.get(&decl.path_span)
+                            {
                                 shape = format!(
                                     "resource {shape} = {}",
                                     crate::ty::render_shape(value)

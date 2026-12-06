@@ -12,9 +12,15 @@ use lang_source::{
 };
 use lang_syntax::syntax::{self, Ast, Mode, Name, StmtKind, Storage};
 
-use super::narrowing::Refinements;
+pub(super) use super::env::{
+    CtlResumeProof, Env, PendingClosureParamProof, PendingHandlerProofs, Phase, StagingEnv,
+};
+pub(super) use super::sct::{
+    RecurFrame, RecurRangeSlot, RecurSlot, RecurTerminationTrack, SctMatrix, SctRel,
+};
 use super::{
-    Adt, AdtKind, Callable, GenericValue, Member, MemberMode, Parameter, Ty, TypedProgram, Value,
+    Adt, AdtKind, AdtTables, Callable, EffectTables, GenericValue, ImportedTables, Member,
+    MemberMode, Parameter, ProofTables, StagingTables, Ty, TypedProgram, Value,
 };
 
 pub(super) const DEFAULT_BUDGET: u64 = 10_000;
@@ -83,70 +89,7 @@ fn check_impl(
     ck.check_resource_privacy();
     let mut diagnostics = std::mem::take(&mut ck.diagnostics);
     if !partial && !diagnostics.is_empty() {
-        return (
-            TypedProgram {
-                hir,
-                types: HashMap::new(),
-                type_arguments: HashMap::new(),
-                bindings: HashMap::new(),
-                callables: BTreeMap::new(),
-                imported_functions: BTreeMap::new(),
-                imported_behaviors: BTreeMap::new(),
-                imported_must_consume: HashSet::new(),
-                imported_must_consume_params: HashMap::new(),
-                narrow_drops: Vec::new(),
-                static_values: HashMap::new(),
-                meta_calls: HashMap::new(),
-                static_folds: HashMap::new(),
-                static_conditions: HashMap::new(),
-                static_matches: HashMap::new(),
-                static_mapped: HashMap::new(),
-                concrete_mapped: HashMap::new(),
-                static_dynamic_members: HashMap::new(),
-                concrete_dynamic_tags: HashMap::new(),
-                concrete_dynamic_targets: HashMap::new(),
-                static_generic_wraps: HashMap::new(),
-                static_sum_dispatches: HashMap::new(),
-                concrete_sum_dispatches: HashMap::new(),
-                meta_if_decisions: HashMap::new(),
-                meta_match_decisions: HashMap::new(),
-                unreachable_match_arms: Vec::new(),
-                static_generic_arguments: HashMap::new(),
-                static_budget: 0,
-                meta_parameters: HashSet::new(),
-                inspection_scopes: HashMap::new(),
-                narrowings: HashMap::new(),
-                proved_ops: HashSet::new(),
-                proved_small_shifts: HashSet::new(),
-                proved_checked_ops: HashSet::new(),
-                proved_conditions: HashMap::new(),
-                proved_terminating_loops: HashSet::new(),
-                zero_jump_loops: HashSet::new(),
-                recur_varying_outer: HashMap::new(),
-                drained_containers: HashMap::new(),
-                proved_terminating_fns: HashSet::new(),
-                navigation_values: HashMap::new(),
-                propagation_inputs: HashMap::new(),
-                nominal_layouts: HashMap::new(),
-                sum_variant_payloads: HashMap::new(),
-                sum_must_consume: HashSet::new(),
-                record_adts: HashSet::new(),
-                effect_instances: BTreeMap::new(),
-                operation_effects: HashMap::new(),
-                operation_instances: HashMap::new(),
-                effect_applications: HashMap::new(),
-                effect_var_applications: HashMap::new(),
-                subset_tags: HashMap::new(),
-                subset_types: HashMap::new(),
-                tuple_payloads: HashMap::new(),
-                receptions: HashMap::new(),
-                exported_param_proofs: BTreeMap::new(),
-                exported_return_proofs: BTreeMap::new(),
-                exported_type_invariants: BTreeMap::new(),
-                boxed_var_captures: std::collections::BTreeSet::new(),
-            },
-            diagnostics,
-        );
+        return (TypedProgram::empty(hir), diagnostics);
     }
     let types = std::mem::take(&mut ck.types)
         .into_iter()
@@ -168,11 +111,11 @@ fn check_impl(
         .into_iter()
         .map(|(span, ty)| (span, ck.finalize(&ty)))
         .collect();
-    let nominal_layouts = std::mem::take(&mut ck.nominal_layouts)
+    let nominal_layouts = std::mem::take(&mut ck.adts.nominal_layouts)
         .into_iter()
         .map(|(id, ty)| (id, ck.finalize(&ty)))
         .collect();
-    let sum_variant_payloads = std::mem::take(&mut ck.sum_variant_payloads)
+    let sum_variant_payloads = std::mem::take(&mut ck.adts.sum_variant_payloads)
         .into_iter()
         .map(|(id, variants)| {
             (
@@ -220,111 +163,40 @@ fn check_impl(
         .collect();
     let Checker {
         callables,
-        sum_must_consume,
-        static_values,
-        meta_calls,
-        static_folds,
-        static_conditions,
-        static_matches,
-        static_mapped,
-        concrete_mapped,
-        static_dynamic_members,
-        concrete_dynamic_tags,
-        concrete_dynamic_targets,
-        static_generic_wraps,
-        static_sum_dispatches,
-        concrete_sum_dispatches,
-        meta_if_decisions,
-        meta_match_decisions,
-        unreachable_match_arms,
-        budget: static_budget,
-        meta_parameters,
+        mut staging,
+        proofs,
+        effects,
+        mut adts,
+        budget,
         inspection_scopes,
-        narrowings,
-        proved_ops,
-        proved_small_shifts,
-        proved_checked_ops,
-        proved_conditions,
-        proved_terminating_loops,
-        zero_jump_loops,
-        recur_varying_outer,
-        drained_containers,
-        proved_terminating_fns,
-        effect_instances,
-        operation_effects,
-        operation_instances,
-        effect_applications,
-        effect_var_applications,
         subset_tags,
         tuple_payloads,
         receptions,
-        record_adts,
-        narrow_drops,
-        exported_param_proofs,
-        exported_return_proofs,
-        exported_type_invariants,
         ..
     } = ck;
+    staging.static_generic_arguments = static_generic_arguments;
+    staging.static_budget = budget;
+    adts.nominal_layouts = nominal_layouts;
+    adts.sum_variant_payloads = sum_variant_payloads;
     let mut program = TypedProgram {
         hir,
         types,
         type_arguments,
         bindings,
         callables,
-        imported_functions: BTreeMap::new(),
-        imported_behaviors: BTreeMap::new(),
-        imported_must_consume: HashSet::new(),
-        imported_must_consume_params: HashMap::new(),
-        sum_must_consume,
-        narrow_drops,
-        static_values,
-        meta_calls,
-        static_folds,
-        static_conditions,
-        static_matches,
-        static_mapped,
-        concrete_mapped,
-        static_dynamic_members,
-        concrete_dynamic_tags,
-        concrete_dynamic_targets,
-        static_generic_wraps,
-        static_sum_dispatches,
-        concrete_sum_dispatches,
-        meta_if_decisions,
-        meta_match_decisions,
-        unreachable_match_arms,
-        static_generic_arguments,
-        static_budget,
-        meta_parameters,
-        inspection_scopes,
-        narrowings,
-        proved_ops,
-        proved_small_shifts,
-        proved_checked_ops,
-        proved_conditions,
-        proved_terminating_loops,
-        zero_jump_loops,
-        recur_varying_outer,
-        drained_containers,
-        proved_terminating_fns,
         navigation_values,
         propagation_inputs,
-        nominal_layouts,
-        sum_variant_payloads,
-        record_adts,
-        effect_instances,
-        operation_effects,
-        operation_instances,
-        effect_applications,
-        effect_var_applications,
         subset_tags,
         subset_types,
         tuple_payloads,
         receptions,
-        exported_param_proofs,
-        exported_return_proofs,
-        exported_type_invariants,
         boxed_var_captures: std::collections::BTreeSet::new(),
+        inspection_scopes,
+        staging,
+        proofs,
+        effects,
+        adts,
+        imported: ImportedTables::default(),
     };
     if let Err(spec_diags) = program.validate_specializations() {
         diagnostics.extend(spec_diags);
@@ -336,307 +208,41 @@ fn check_impl(
     (program, diagnostics)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Phase {
-    Runtime,
-    MetaValue,
-    TypeEval,
+#[derive(Default)]
+pub(super) struct InferState {
+    pub(super) next_infer: u32,
+    pub(super) substitutions: HashMap<u32, Ty>,
+    pub(super) effect_infers: Vec<super::EffectRow>,
 }
 
-#[derive(Clone)]
-pub(super) struct PendingClosureParamProof {
-    pub(super) cb_param_idx: usize,
-    pub(super) tf_id: DefinitionId,
-    pub(super) extra: Vec<Option<super::ProofAstArg>>,
-    pub(super) def_file: FileId,
-    pub(super) formal_to_caller: HashMap<DefinitionId, syntax::ExprId>,
+#[derive(Default)]
+pub(super) struct LocalAuthoritySets {
+    pub(super) live: HashSet<DefinitionId>,
+    pub(super) confined_locals: HashSet<DefinitionId>,
+    pub(super) exclusive_mut_locals: HashSet<DefinitionId>,
+    pub(super) shared_live: HashSet<DefinitionId>,
+    pub(super) captured_locals: HashSet<DefinitionId>,
 }
 
-#[derive(Clone)]
-pub(super) struct PendingHandlerProofs {
-    pub(super) op_id: DefinitionId,
-    pub(super) op_file: FileId,
-    pub(super) is_ctl: bool,
+#[derive(Default)]
+pub(super) struct RecursionGuards {
+    pub(super) resolving: HashSet<DefinitionId>,
+    pub(super) must_consume_active: Vec<Arc<super::Adt>>,
+    pub(super) checked: HashSet<DefinitionId>,
+    pub(super) schemes: HashSet<DefinitionId>,
+    pub(super) constants: HashSet<DefinitionId>,
+    pub(super) active_metadata: HashSet<Span>,
+    pub(super) stack: Vec<DefinitionId>,
 }
 
-#[derive(Clone)]
-pub(super) struct CtlResumeProof {
-    pub(super) op_id: DefinitionId,
-    pub(super) op_file: FileId,
-    pub(super) formal_to_local: HashMap<DefinitionId, DefinitionId>,
-}
-
-#[derive(Clone)]
-pub(super) struct RecurRangeSlot {
-    pub(super) inclusive: bool,
-    pub(super) single_cursor: bool,
-    pub(super) lo_def: Option<DefinitionId>,
-    pub(super) lo_name: Option<String>,
-    pub(super) hi_def: Option<DefinitionId>,
-    pub(super) hi_name: Option<String>,
-    pub(super) init_lo: super::dbm::Atom,
-    pub(super) init_hi: super::dbm::Atom,
-}
-
-#[derive(Clone)]
-pub(super) struct RecurSlot {
-    pub(super) is_range: Option<RecurRangeSlot>,
-    pub(super) ty: Ty,
-    pub(super) simple_def: Option<DefinitionId>,
-    pub(super) simple_name: Option<String>,
-    pub(super) acyclic_structural: bool,
-}
-
-#[derive(Clone)]
-pub(super) struct RecurFrame {
-    pub(super) slots: Vec<RecurSlot>,
-    pub(super) invariants: Vec<syntax::WhereProof>,
-    pub(super) loop_span: Span,
-    pub(super) varying_outer: HashSet<DefinitionId>,
-    pub(super) all_state_defs: Vec<DefinitionId>,
-    pub(super) tracked_containers: Vec<(DefinitionId, super::dbm::Atom)>,
-    pub(super) entry_defer_depth: usize,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(super) enum SctRel {
-    None,
-    Le,
-    Lt,
-}
-
-impl SctRel {
-    pub(super) fn compose(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::None, _) | (_, Self::None) => Self::None,
-            (Self::Lt, _) | (_, Self::Lt) => Self::Lt,
-            (Self::Le, Self::Le) => Self::Le,
-        }
-    }
-
-    pub(super) fn join(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Lt, _) | (_, Self::Lt) => Self::Lt,
-            (Self::Le, _) | (_, Self::Le) => Self::Le,
-            (Self::None, Self::None) => Self::None,
-        }
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub(super) struct SctMatrix {
-    pub(super) dim: usize,
-    pub(super) cells: Vec<SctRel>,
-}
-
-impl SctMatrix {
-    pub(super) fn new(dim: usize) -> Self {
-        Self {
-            dim,
-            cells: vec![SctRel::None; dim * dim],
-        }
-    }
-
-    pub(super) fn get(&self, row: usize, col: usize) -> SctRel {
-        self.cells
-            .get(row * self.dim + col)
-            .copied()
-            .unwrap_or(SctRel::None)
-    }
-
-    pub(super) fn set(&mut self, row: usize, col: usize, rel: SctRel) {
-        if let Some(cell) = self.cells.get_mut(row * self.dim + col) {
-            *cell = cell.join(rel);
-        }
-    }
-
-    pub(super) fn mul(&self, other: &Self) -> Self {
-        let n = self.dim;
-        let mut out = Self::new(n);
-        for i in 0..n {
-            for k in 0..n {
-                let mut acc = SctRel::None;
-                for j in 0..n {
-                    acc = acc.join(self.get(i, j).compose(other.get(j, k)));
-                }
-                out.set(i, k, acc);
-            }
-        }
-        out
-    }
-
-    pub(super) fn has_strict_diagonal(&self) -> bool {
-        (0..self.dim).any(|i| self.get(i, i) == SctRel::Lt)
-    }
-}
-
-#[derive(Clone, Default)]
-pub(super) struct RecurTerminationTrack {
-    pub(super) jump_count: usize,
-    pub(super) invalid_jump: bool,
-    pub(super) matrices: Vec<SctMatrix>,
-}
-
-impl RecurTerminationTrack {
-    /// Lee-Jones-Ben-Amram Size-Change Termination (SCT):
-    /// Close the set of jump matrices under matrix multiplication and verify that
-    /// every idempotent matrix `M` (`M * M == M`) has a strict decrease on its diagonal.
-    pub(super) fn is_terminating(&self) -> bool {
-        if self.invalid_jump {
-            return false;
-        }
-        if self.jump_count == 0 {
-            return true;
-        }
-        let Some(first) = self.matrices.first() else {
-            return false;
-        };
-        if first.dim == 0 {
-            return false;
-        }
-        let mut closure: std::collections::BTreeSet<SctMatrix> =
-            self.matrices.iter().cloned().collect();
-        let mut worklist: Vec<SctMatrix> = closure.iter().cloned().collect();
-        let base: Vec<SctMatrix> = worklist.clone();
-        const MAX_CLOSURE: usize = 256;
-        while let Some(cur) = worklist.pop() {
-            for b in &base {
-                let prod = cur.mul(b);
-                if closure.insert(prod.clone()) {
-                    if closure.len() > MAX_CLOSURE {
-                        return false;
-                    }
-                    worklist.push(prod);
-                }
-            }
-        }
-        closure
-            .iter()
-            .all(|m| m.mul(m) != *m || m.has_strict_diagonal())
-    }
-}
-
-#[derive(Clone)]
-pub(super) struct Env {
-    pub(super) file: FileId,
-    pub(super) scope: ScopeId,
-    pub(super) caller_scope: Option<ScopeId>,
-    pub(super) error_span: Option<Span>,
-    pub(super) phase: Phase,
-    pub(super) generics: HashMap<DefinitionId, GenericValue>,
-    pub(super) domains: HashMap<DefinitionId, Vec<Ty>>,
-    pub(super) dependent_bounds: Vec<(DefinitionId, Vec<syntax::TypeId>)>,
-    pub(super) meta_keys: HashMap<DefinitionId, Ty>,
-    pub(super) expected_return: Option<Ty>,
-    pub(super) inferred_return: Option<usize>,
-    pub(super) return_scope: Option<Span>,
-    pub(super) return_proofs: Vec<syntax::Path>,
-    pub(super) exit_where_proofs: Vec<syntax::RefinementPred>,
+#[derive(Default)]
+pub(super) struct ProofScratch {
+    pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
+    pub(super) lowered_proof_preds:
+        HashMap<DefinitionId, Result<super::proofs::LoweredTypeFn, super::proofs::LowerError>>,
+    pub(super) narrow_errors: HashMap<Span, (Code, Span)>,
     pub(super) pending_closure_param_proofs: Vec<PendingClosureParamProof>,
     pub(super) pending_handler_proofs: Option<PendingHandlerProofs>,
-    pub(super) active_handler_return_proofs: Option<CtlResumeProof>,
-    pub(super) ctl_resume_proofs: HashMap<DefinitionId, CtlResumeProof>,
-    pub(super) callback_param_sigs: HashMap<DefinitionId, (FileId, syntax::Signature)>,
-    pub(super) checking_fn_tail: bool,
-    pub(super) active_defers: Vec<syntax::ExprId>,
-    pub(super) shadow: bool,
-    pub(super) effects_seen: HashSet<String>,
-    pub(super) effect_vars_seen: HashSet<DefinitionId>,
-    pub(super) open_effects_seen: bool,
-    pub(super) direct_open_effects_seen: bool,
-    pub(super) refinements: Refinements,
-    pub(super) unrefined: Option<Span>,
-    pub(super) nominal_fields: Option<Span>,
-    pub(super) map_store: Option<Span>,
-    pub(super) checking_type_template: bool,
-    pub(super) allow_open_record: bool,
-    pub(super) allow_domain: bool,
-    pub(super) mode_scope: Option<bool>,
-    pub(super) staging_owner: Option<Span>,
-    pub(super) staging_gates: Vec<super::staging::StaticGate>,
-    pub(super) require_concrete_types: bool,
-    pub(super) static_boundary: Option<Span>,
-    pub(super) recur_frame: Option<RecurFrame>,
-    /// Maps a local destructured from a plain immutable parent (`sub -> parent`) for GC-safe structural SCT.
-    pub(super) structural_parents: HashMap<DefinitionId, DefinitionId>,
-    /// Maps a generic type parameter refined via `<_::(let Inner)>` to its inner representation type.
-    /// Boxed to keep `Env` stack frames small during recursive static evaluation.
-    #[allow(clippy::box_collection)]
-    pub(super) nominal_inner: Option<Box<HashMap<DefinitionId, Ty>>>,
-}
-
-impl Env {
-    pub(super) fn merge_effects_from(&mut self, other: &Self) {
-        self.effects_seen.extend(other.effects_seen.iter().cloned());
-        self.effect_vars_seen
-            .extend(other.effect_vars_seen.iter().copied());
-        self.open_effects_seen |= other.open_effects_seen;
-        self.direct_open_effects_seen |= other.direct_open_effects_seen;
-    }
-
-    pub(super) fn clear_effects_seen(&mut self) {
-        self.effects_seen.clear();
-        self.effect_vars_seen.clear();
-        self.open_effects_seen = false;
-        self.direct_open_effects_seen = false;
-    }
-
-    pub(super) fn has_effects_seen(&self) -> bool {
-        !self.effects_seen.is_empty()
-            || !self.effect_vars_seen.is_empty()
-            || self.open_effects_seen
-            || self.direct_open_effects_seen
-    }
-
-    pub(super) fn new(file: FileId, scope: ScopeId) -> Self {
-        Self {
-            file,
-            scope,
-            caller_scope: None,
-            error_span: None,
-            phase: Phase::Runtime,
-            generics: HashMap::new(),
-            domains: HashMap::new(),
-            dependent_bounds: Vec::new(),
-            meta_keys: HashMap::new(),
-            expected_return: None,
-            inferred_return: None,
-            return_scope: None,
-            return_proofs: Vec::new(),
-            exit_where_proofs: Vec::new(),
-            pending_closure_param_proofs: Vec::new(),
-            pending_handler_proofs: None,
-            active_handler_return_proofs: None,
-            ctl_resume_proofs: HashMap::new(),
-            callback_param_sigs: HashMap::new(),
-            checking_fn_tail: false,
-            active_defers: Vec::new(),
-            shadow: false,
-            effects_seen: HashSet::new(),
-            effect_vars_seen: HashSet::new(),
-            open_effects_seen: false,
-            direct_open_effects_seen: false,
-            refinements: Refinements::default(),
-            unrefined: None,
-            nominal_fields: None,
-            map_store: None,
-            checking_type_template: false,
-            allow_open_record: false,
-            allow_domain: false,
-            mode_scope: Some(false),
-            staging_owner: None,
-            staging_gates: Vec::new(),
-            require_concrete_types: false,
-            static_boundary: None,
-            recur_frame: None,
-            structural_parents: HashMap::new(),
-            nominal_inner: None,
-        }
-    }
-
-    pub(super) fn effective_scope(&self) -> ScopeId {
-        self.caller_scope.unwrap_or(self.scope)
-    }
 }
 
 pub(super) struct Checker<'a> {
@@ -646,74 +252,23 @@ pub(super) struct Checker<'a> {
     pub(super) generic_arguments: HashMap<Span, HashMap<DefinitionId, GenericValue>>,
     pub(super) bindings: HashMap<DefinitionId, Ty>,
     pub(super) callables: BTreeMap<DefinitionId, Arc<Callable>>,
-    pub(super) static_values: HashMap<Span, Value>,
-    pub(super) meta_calls: HashMap<Span, super::staging::MetaCall>,
-    pub(super) static_folds: HashMap<Span, super::staging::StaticFold>,
-    pub(super) static_conditions: HashMap<Span, super::staging::StaticCondition>,
-    pub(super) static_matches: HashMap<Span, super::staging::StaticMatch>,
-    pub(super) static_mapped: HashMap<Span, super::staging::StaticMapped>,
-    pub(super) concrete_mapped: HashMap<Span, Vec<Value>>,
-    pub(super) static_dynamic_members: HashMap<Span, super::staging::StaticDynamicMember>,
-    pub(super) concrete_dynamic_tags: HashMap<Span, String>,
-    pub(super) concrete_dynamic_targets: HashMap<Span, DefinitionId>,
-    pub(super) static_generic_wraps: HashMap<Span, super::staging::StaticGenericWrap>,
-    pub(super) static_sum_dispatches: HashMap<Span, super::staging::StaticSumDispatch>,
-    pub(super) concrete_sum_dispatches: HashMap<Span, Vec<(String, usize)>>,
-    pub(super) meta_if_decisions: HashMap<Span, bool>,
-    pub(super) meta_match_decisions: HashMap<Span, usize>,
-    pub(super) unreachable_match_arms: Vec<Span>,
-    pub(super) meta_parameters: HashSet<DefinitionId>,
-    pub(super) inspection_scopes: HashMap<Span, ScopeId>,
-    next_infer: u32,
-    substitutions: HashMap<u32, Ty>,
-    pub(super) effect_infers: Vec<super::EffectRow>,
-    pub(super) resolving: HashSet<DefinitionId>,
-    pub(super) must_consume_active: Vec<Arc<super::Adt>>,
-    checked: HashSet<DefinitionId>,
-    schemes: HashSet<DefinitionId>,
-    pub(super) live: HashSet<DefinitionId>,
-    pub(super) confined_locals: HashSet<DefinitionId>,
-    pub(super) exclusive_mut_locals: HashSet<DefinitionId>,
-    pub(super) shared_live: HashSet<DefinitionId>,
-    pub(super) captured_locals: HashSet<DefinitionId>,
-    pub(super) implicit_exits: Vec<ImplicitExits>,
-    pub(super) narrowings: HashMap<Span, usize>,
-    pub(super) proved_ops: HashSet<Span>,
-    pub(super) proved_small_shifts: HashSet<Span>,
-    pub(super) proved_checked_ops: HashSet<Span>,
-    pub(super) proved_conditions: HashMap<Span, bool>,
-    pub(super) proved_terminating_loops: HashSet<Span>,
-    pub(super) zero_jump_loops: HashSet<Span>,
-    pub(super) recur_varying_outer: HashMap<Span, HashSet<Span>>,
-    pub(super) drained_containers: HashMap<Span, Vec<Span>>,
-    pub(super) proved_terminating_fns: HashSet<DefinitionId>,
-    pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
-    pub(super) lowered_proof_preds:
-        HashMap<DefinitionId, Result<super::proofs::LoweredTypeFn, super::proofs::LowerError>>,
-    pub(super) exported_param_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
-    pub(super) exported_return_proofs: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
-    pub(super) exported_type_invariants: BTreeMap<DefinitionId, Vec<super::proofs::ExportProof>>,
     pub(super) navigation_values: HashMap<Span, Ty>,
     pub(super) propagation_inputs: HashMap<Span, Ty>,
-    pub(super) nominal_layouts: HashMap<DefinitionId, Ty>,
-    pub(super) sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
-    pub(super) sum_must_consume: HashSet<DefinitionId>,
-    pub(super) record_adts: HashSet<DefinitionId>,
-    pub(super) effect_instances: BTreeMap<String, super::effects::Instance>,
-    pub(super) operation_effects: HashMap<Span, String>,
-    pub(super) operation_instances: HashMap<Span, super::effects::Instance>,
-    pub(super) effect_applications: HashMap<Span, Vec<String>>,
-    pub(super) effect_var_applications: HashMap<Span, Vec<DefinitionId>>,
     pub(super) subset_tags: HashMap<Span, Vec<String>>,
     pub(super) subset_types: HashMap<Span, Ty>,
     pub(super) tuple_payloads: HashMap<Span, usize>,
     pub(super) receptions: HashMap<Span, Vec<super::reception::Adjustment>>,
-    pub(super) narrow_errors: HashMap<Span, (Code, Span)>,
-    pub(super) narrow_drops: Vec<super::NarrowDrop>,
+    pub(super) inspection_scopes: HashMap<Span, ScopeId>,
+    pub(super) staging: StagingTables,
+    pub(super) proofs: ProofTables,
+    pub(super) effects: EffectTables,
+    pub(super) adts: AdtTables,
+    pub(super) infer: InferState,
+    pub(super) locals: LocalAuthoritySets,
+    pub(super) guards: RecursionGuards,
+    pub(super) proof_scratch: ProofScratch,
+    pub(super) implicit_exits: Vec<ImplicitExits>,
     pub(super) pending_clone_checks: Vec<(Env, Ty, Span)>,
-    constants: HashSet<DefinitionId>,
-    active_metadata: HashSet<Span>,
-    pub(super) stack: Vec<DefinitionId>,
     pub(super) budget: u64,
 }
 
@@ -733,98 +288,67 @@ impl<'a> Checker<'a> {
             generic_arguments: HashMap::new(),
             bindings: HashMap::new(),
             callables: BTreeMap::new(),
-            static_values: HashMap::new(),
-            meta_calls: HashMap::new(),
-            static_folds: HashMap::new(),
-            static_conditions: HashMap::new(),
-            static_matches: HashMap::new(),
-            static_mapped: HashMap::new(),
-            concrete_mapped: HashMap::new(),
-            static_dynamic_members: HashMap::new(),
-            concrete_dynamic_tags: HashMap::new(),
-            concrete_dynamic_targets: HashMap::new(),
-            static_generic_wraps: HashMap::new(),
-            static_sum_dispatches: HashMap::new(),
-            concrete_sum_dispatches: HashMap::new(),
-            meta_if_decisions: HashMap::new(),
-            meta_match_decisions: HashMap::new(),
-            unreachable_match_arms: Vec::new(),
-            meta_parameters: HashSet::new(),
-            next_infer: 0,
-            substitutions: HashMap::new(),
-            effect_infers: Vec::new(),
-            resolving: HashSet::new(),
-            must_consume_active: Vec::new(),
-            checked: HashSet::new(),
-            schemes: HashSet::new(),
-            live: HashSet::new(),
-            confined_locals: HashSet::new(),
-            exclusive_mut_locals: HashSet::new(),
-            shared_live: HashSet::new(),
-            captured_locals: HashSet::new(),
-            implicit_exits: Vec::new(),
-            inspection_scopes: HashMap::new(),
-            narrowings: HashMap::new(),
-            proved_ops: HashSet::new(),
-            proved_small_shifts: HashSet::new(),
-            proved_checked_ops: HashSet::new(),
-            proved_conditions: HashMap::new(),
-            proved_terminating_loops: HashSet::new(),
-            zero_jump_loops: HashSet::new(),
-            recur_varying_outer: HashMap::new(),
-            drained_containers: HashMap::new(),
-            proved_terminating_fns: HashSet::new(),
-            recur_sct: HashMap::new(),
-            lowered_proof_preds: HashMap::new(),
-            exported_param_proofs: BTreeMap::new(),
-            exported_return_proofs: BTreeMap::new(),
-            exported_type_invariants: BTreeMap::new(),
-            propagation_inputs: HashMap::new(),
-            nominal_layouts: HashMap::new(),
-            sum_variant_payloads: HashMap::new(),
-            sum_must_consume: HashSet::new(),
-            record_adts: HashSet::new(),
-            effect_instances: BTreeMap::new(),
-            operation_effects: HashMap::new(),
-            operation_instances: HashMap::new(),
-            effect_applications: HashMap::new(),
-            effect_var_applications: HashMap::new(),
             navigation_values: HashMap::new(),
+            propagation_inputs: HashMap::new(),
             subset_tags: HashMap::new(),
             subset_types: HashMap::new(),
             tuple_payloads: HashMap::new(),
             receptions: HashMap::new(),
-            narrow_errors: HashMap::new(),
-            narrow_drops: Vec::new(),
+            inspection_scopes: HashMap::new(),
+            staging: StagingTables::default(),
+            proofs: ProofTables::default(),
+            effects: EffectTables::default(),
+            adts: AdtTables::default(),
+            infer: InferState::default(),
+            locals: LocalAuthoritySets::default(),
+            guards: RecursionGuards::default(),
+            proof_scratch: ProofScratch::default(),
+            implicit_exits: Vec::new(),
             pending_clone_checks: Vec::new(),
-            constants: HashSet::new(),
-            active_metadata: HashSet::new(),
-            stack: Vec::new(),
             budget: budget.unwrap_or(DEFAULT_BUDGET),
         }
     }
 
     pub(super) fn for_static_evaluation(program: &'a TypedProgram) -> Self {
-        let mut checker = Self::new(&program.hir, Some(program.static_budget));
+        let mut checker = Self::new(&program.hir, Some(program.staging.static_budget));
         checker.types.clone_from(&program.types);
         checker.bindings.clone_from(&program.bindings);
         checker.callables.clone_from(&program.callables);
-        checker.checked.extend(program.callables.keys().copied());
-        checker.static_values.clone_from(&program.static_values);
-        checker.meta_parameters.clone_from(&program.meta_parameters);
+        checker
+            .guards
+            .checked
+            .extend(program.callables.keys().copied());
+        checker
+            .staging
+            .static_values
+            .clone_from(&program.staging.static_values);
+        checker
+            .staging
+            .meta_parameters
+            .clone_from(&program.staging.meta_parameters);
         checker
             .generic_arguments
-            .clone_from(&program.static_generic_arguments);
-        checker.narrowings.clone_from(&program.narrowings);
+            .clone_from(&program.staging.static_generic_arguments);
+        checker
+            .proofs
+            .narrowings
+            .clone_from(&program.proofs.narrowings);
         checker
             .navigation_values
             .clone_from(&program.navigation_values);
         checker.tuple_payloads.clone_from(&program.tuple_payloads);
-        checker.nominal_layouts.clone_from(&program.nominal_layouts);
         checker
+            .adts
+            .nominal_layouts
+            .clone_from(&program.adts.nominal_layouts);
+        checker
+            .adts
             .sum_variant_payloads
-            .clone_from(&program.sum_variant_payloads);
-        checker.record_adts.clone_from(&program.record_adts);
+            .clone_from(&program.adts.sum_variant_payloads);
+        checker
+            .adts
+            .record_adts
+            .clone_from(&program.adts.record_adts);
         checker
     }
 
@@ -870,14 +394,14 @@ impl<'a> Checker<'a> {
     }
 
     pub(super) fn fresh(&mut self) -> Ty {
-        let id = self.next_infer;
-        self.next_infer += 1;
+        let id = self.infer.next_infer;
+        self.infer.next_infer += 1;
         Ty::Infer(id)
     }
 
     pub(super) fn fresh_effect(&mut self) -> usize {
-        let id = self.effect_infers.len();
-        self.effect_infers.push(super::EffectRow::default());
+        let id = self.infer.effect_infers.len();
+        self.infer.effect_infers.push(super::EffectRow::default());
         id
     }
 
@@ -895,7 +419,7 @@ impl<'a> Checker<'a> {
             if !seen.insert(id) {
                 continue;
             }
-            if let Some(bound) = self.effect_infers.get(id) {
+            if let Some(bound) = self.infer.effect_infers.get(id) {
                 for eff in &bound.concrete {
                     if !out.concrete.contains(eff) {
                         out.concrete.push(eff.clone());
@@ -923,6 +447,7 @@ impl<'a> Checker<'a> {
             return false;
         }
         let def = self
+            .effects
             .effect_instances
             .get(effect)
             .map(|inst| inst.definition)
@@ -936,24 +461,26 @@ impl<'a> Checker<'a> {
 
     pub(super) fn normalize(&self, ty: &Ty) -> Ty {
         if let Ty::Infer(var) = ty
-            && let Some(replace) = self.substitutions.get(var)
+            && let Some(replace) = self.infer.substitutions.get(var)
         {
             return self.normalize(replace);
         }
         transform(ty, &mut |ty| match ty {
-            Ty::Infer(var) if self.substitutions.contains_key(var) => Some(self.normalize(ty)),
+            Ty::Infer(var) if self.infer.substitutions.contains_key(var) => {
+                Some(self.normalize(ty))
+            }
             _ => None,
         })
     }
 
     pub(super) fn finalize(&self, ty: &Ty) -> Ty {
         if let Ty::Infer(var) = ty
-            && let Some(replace) = self.substitutions.get(var)
+            && let Some(replace) = self.infer.substitutions.get(var)
         {
             return self.finalize(replace);
         }
         transform(ty, &mut |ty| match ty {
-            Ty::Infer(var) if self.substitutions.contains_key(var) => Some(self.finalize(ty)),
+            Ty::Infer(var) if self.infer.substitutions.contains_key(var) => Some(self.finalize(ty)),
             Ty::Callable(call) if !call.effect_infers.is_empty() => {
                 let row = self.normalize_effect_row(&super::EffectRow {
                     concrete: call.effects.clone(),
@@ -1031,7 +558,7 @@ impl<'a> Checker<'a> {
 
     pub(super) fn resolve_mode_path_value(&self, env: &Env, path: &syntax::Path) -> Option<Value> {
         let id = self.resolve(path.span)?;
-        if let Some(GenericValue::Data(val)) = env.generics.get(&id) {
+        if let Some(GenericValue::Data(val)) = env.generics.values.get(&id) {
             return Some(val.clone());
         }
         let def = self.hir.definition(id);
@@ -1057,7 +584,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(expr) = storage.slot_expr {
             let mut meta_env = env.clone();
-            meta_env.phase = Phase::MetaValue;
+            meta_env.ctx.phase = Phase::MetaValue;
             if let Some(val) = self.eval_root(&meta_env, expr, false)
                 && let Some(is_var) = Self::value_as_slot(&val)
             {
@@ -1075,7 +602,7 @@ impl<'a> Checker<'a> {
         }
         if let Some(expr) = storage.access_expr {
             let mut meta_env = env.clone();
-            meta_env.phase = Phase::MetaValue;
+            meta_env.ctx.phase = Phase::MetaValue;
             if let Some(val) = self.eval_root(&meta_env, expr, false) {
                 if storage.slot_expr.is_none()
                     && storage.slot_path.is_none()
@@ -1182,7 +709,7 @@ impl<'a> Checker<'a> {
             None
         });
         if !occurs {
-            self.substitutions.insert(id, ty.clone());
+            self.infer.substitutions.insert(id, ty.clone());
         }
         !occurs
     }
@@ -1198,6 +725,7 @@ impl<'a> Checker<'a> {
         );
         has_guards
             || self
+                .adts
                 .nominal_layouts
                 .get(&def_id)
                 .is_some_and(|rep| matches!(self.normalize(rep), Ty::Refined(..) | Ty::Literal(_)))
@@ -1346,7 +874,7 @@ impl<'a> Checker<'a> {
         pattern: syntax::PatternId,
         scrutinee: syntax::ExprId,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let parent_def = match &ast.expr(scrutinee).value {
             syntax::Expr::Path(p) => self.resolve(p.span),
             _ => None,
@@ -1354,7 +882,7 @@ impl<'a> Checker<'a> {
         let Some(parent) = parent_def else {
             return;
         };
-        if self.live.contains(&parent) {
+        if self.locals.live.contains(&parent) {
             return;
         }
         self.collect_strict_subterm_bindings(env, pattern, parent, false);
@@ -1367,19 +895,19 @@ impl<'a> Checker<'a> {
         parent: DefinitionId,
         inside_deconstruct: bool,
     ) {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.pattern(pattern).value {
             syntax::Pattern::Binding(st, name) if inside_deconstruct => {
                 if !st.variable
                     && st.mode == Mode::Plain
                     && let Some(id) = self.resolve(name.span)
                 {
-                    env.structural_parents.insert(id, parent);
+                    env.frame.structural_parents.insert(id, parent);
                 }
             }
             syntax::Pattern::Rest(Some(name)) if inside_deconstruct => {
                 if let Some(id) = self.resolve(name.span) {
-                    env.structural_parents.insert(id, parent);
+                    env.frame.structural_parents.insert(id, parent);
                 }
             }
             syntax::Pattern::Constructor(_, Some(args)) | syntax::Pattern::Wrap(_, args) => {
@@ -1403,7 +931,7 @@ impl<'a> Checker<'a> {
                         && f.storage.mode == Mode::Plain
                         && let Some(id) = self.resolve(f.name.span)
                     {
-                        env.structural_parents.insert(id, parent);
+                        env.frame.structural_parents.insert(id, parent);
                     }
                 }
             }
@@ -1423,14 +951,14 @@ impl<'a> Checker<'a> {
         expr: syntax::ExprId,
         ancestor: DefinitionId,
     ) -> bool {
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(expr).value {
             syntax::Expr::Path(p) => {
                 let Some(mut cur) = self.resolve(p.span) else {
                     return false;
                 };
                 let mut steps = 0usize;
-                while let Some(&parent) = env.structural_parents.get(&cur) {
+                while let Some(&parent) = env.frame.structural_parents.get(&cur) {
                     if parent == ancestor {
                         return true;
                     }
@@ -1474,6 +1002,7 @@ impl<'a> Checker<'a> {
             (_, Ty::Refined(b_base, _)) => self.fits(env, &actual, b_base),
             (Ty::Param(id), _) => env
                 .generics
+                .values
                 .get(id)
                 .and_then(|arg| match arg {
                     GenericValue::Type(ty) => Some(ty),
@@ -1482,6 +1011,7 @@ impl<'a> Checker<'a> {
                 .is_some_and(|found| found != &actual && self.fits(env, found, &expected)),
             (_, Ty::Param(id)) => env
                 .generics
+                .values
                 .get(id)
                 .and_then(|arg| match arg {
                     GenericValue::Type(ty) => Some(ty),
@@ -1542,7 +1072,7 @@ impl<'a> Checker<'a> {
                             (GenericValue::Effects(actual), GenericValue::Effects(expected)) => {
                                 if !expected.infers.is_empty() {
                                     for &eid in &expected.infers {
-                                        if let Some(slot) = self.effect_infers.get_mut(eid) {
+                                        if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
                                             slot.merge(actual);
                                         }
                                     }
@@ -1557,7 +1087,7 @@ impl<'a> Checker<'a> {
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.scope)
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -1565,7 +1095,7 @@ impl<'a> Checker<'a> {
             }
             (_, Ty::Adt(adt))
                 if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.scope)
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -1618,7 +1148,7 @@ impl<'a> Checker<'a> {
         };
         if matches!(kind, AdtKind::Opaque | AdtKind::OpaqueSum) {
             let dummy = make_adt(Vec::new());
-            if !dummy.is_transparent_in(self.hir, env.scope) {
+            if !dummy.is_transparent_in(self.hir, env.ctx.scope) {
                 active.remove(&(def_id, param_idx));
                 return false;
             }
@@ -1633,15 +1163,16 @@ impl<'a> Checker<'a> {
         };
         let result = match kind {
             AdtKind::Nominal | AdtKind::Opaque => {
-                if let Some(layout) = self.nominal_layouts.get(&def_id).cloned() {
+                if let Some(layout) = self.adts.nominal_layouts.get(&def_id).cloned() {
                     self.ty_is_covariant_in(env, &layout, param_id, active)
                 } else if let lang_syntax::syntax::TypeDefinition::Data(ty_id) = decl.definition {
                     let mut local = Env::new(def_file, def.scope);
-                    local.shadow = true;
+                    local.flags.shadow = true;
                     for gp in &decl.generics {
                         if let Some(pid) = self.resolve(gp.name.span) {
                             local
-                                .generics
+                                .generics_mut()
+                                .values
                                 .insert(pid, GenericValue::Type(Ty::Param(pid)));
                         }
                     }
@@ -1653,7 +1184,7 @@ impl<'a> Checker<'a> {
             }
             AdtKind::Sum | AdtKind::OpaqueSum => {
                 let payloads: Vec<Ty> =
-                    if let Some(variants) = self.sum_variant_payloads.get(&def_id) {
+                    if let Some(variants) = self.adts.sum_variant_payloads.get(&def_id) {
                         variants.values().flatten().cloned().collect()
                     } else {
                         let args = decl
@@ -1800,6 +1331,7 @@ impl<'a> Checker<'a> {
             (Ty::Refined(..), _) | (_, Ty::Refined(..)) => false,
             (Ty::Param(id), _) => env
                 .generics
+                .values
                 .get(id)
                 .and_then(|arg| match arg {
                     GenericValue::Type(ty) => Some(ty),
@@ -1808,6 +1340,7 @@ impl<'a> Checker<'a> {
                 .is_some_and(|found| found != &a && self.equiv(env, found, &b)),
             (_, Ty::Param(id)) => env
                 .generics
+                .values
                 .get(id)
                 .and_then(|arg| match arg {
                     GenericValue::Type(ty) => Some(ty),
@@ -1861,7 +1394,7 @@ impl<'a> Checker<'a> {
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.scope)
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -1869,7 +1402,7 @@ impl<'a> Checker<'a> {
             }
             (_, Ty::Adt(adt))
                 if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.scope)
+                    && adt.is_transparent_in(self.hir, env.ctx.scope)
                     && !self.has_type_invariants(adt.definition) =>
             {
                 self.representation(env, adt)
@@ -2131,7 +1664,7 @@ impl<'a> Checker<'a> {
     fn callable_equiv(&mut self, env: &Env, a: &Callable, b: &Callable) -> bool {
         let effects_eq = if !b.effect_infers.is_empty() && a.effect_infers.is_empty() {
             for &eid in &b.effect_infers {
-                if let Some(slot) = self.effect_infers.get_mut(eid) {
+                if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
                     slot.merge(&super::EffectRow {
                         concrete: a.effects.clone(),
                         vars: a.effect_vars.clone(),
@@ -2144,7 +1677,7 @@ impl<'a> Checker<'a> {
             true
         } else if !a.effect_infers.is_empty() && b.effect_infers.is_empty() {
             for &eid in &a.effect_infers {
-                if let Some(slot) = self.effect_infers.get_mut(eid) {
+                if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
                     slot.merge(&super::EffectRow {
                         concrete: b.effects.clone(),
                         vars: b.effect_vars.clone(),
@@ -2264,7 +1797,7 @@ impl<'a> Checker<'a> {
                 .copied()
                 .collect();
             for &eid in &expected.effect_infers {
-                if let Some(slot) = self.effect_infers.get_mut(eid) {
+                if let Some(slot) = self.infer.effect_infers.get_mut(eid) {
                     slot.merge(&super::EffectRow {
                         concrete: extra_concrete.clone(),
                         vars: extra_vars.clone(),
@@ -2352,7 +1885,7 @@ impl<'a> Checker<'a> {
         if self.fits(env, actual, expected) {
             return true;
         }
-        if let Some((code, cause_span)) = self.narrow_errors.get(&span).copied() {
+        if let Some((code, cause_span)) = self.proof_scratch.narrow_errors.get(&span).copied() {
             self.error_diag(
                 Diagnostic::error(code, span, "previous narrowing no longer holds")
                     .with_label(cause_span, "narrowing invalidated here"),
@@ -2429,7 +1962,7 @@ impl<'a> Checker<'a> {
             self.normalize(&one)
         } else if self.fits(env, &one, &two) {
             self.normalize(&two)
-        } else if env.phase != Phase::Runtime
+        } else if env.ctx.phase != Phase::Runtime
             && matches!((&one, &two), (Ty::TypeValue(_), Ty::TypeValue(_)))
         {
             Ty::TypeValue(None)

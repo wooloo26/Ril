@@ -80,7 +80,7 @@ pub(super) fn walk_expr(
                     index,
                     safe: true,
                 } = &ast.expr(*left).value
-                && typed.proved_checked_ops.contains(&l_span)
+                && typed.proofs.proved_checked_ops.contains(&l_span)
                 && ctx.may_fire(&registry::REDUNDANT_CHECKED_ACCESS_FALLBACK)
             {
                 suppress_left_checked = Some(l_span);
@@ -252,7 +252,10 @@ pub(super) fn walk_expr(
         } => {
             if !*is_meta
                 && let Some(cond_expr) = condition.as_single_expr()
-                && let Some(&always) = typed.proved_conditions.get(&ast.expr(cond_expr).span)
+                && let Some(&always) = typed
+                    .proofs
+                    .proved_conditions
+                    .get(&ast.expr(cond_expr).span)
                 && ctx.may_fire(&registry::REDUNDANT_BOUNDS_CHECK)
             {
                 let cond_span = ast.expr(cond_expr).span;
@@ -793,7 +796,7 @@ pub(super) fn walk_expr(
             // `redundant_checked_access`: driven STRICTLY by DBM `proved_checked_ops` (never heuristic!).
             if *safe
                 && flags.suppress_checked_index_span != Some(span)
-                && typed.proved_checked_ops.contains(&span)
+                && typed.proofs.proved_checked_ops.contains(&span)
                 && ctx.may_fire(&registry::REDUNDANT_CHECKED_ACCESS)
             {
                 ctx.report(

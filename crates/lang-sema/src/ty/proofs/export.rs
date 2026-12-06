@@ -182,10 +182,14 @@ impl Checker<'_> {
         let (param_proofs, return_proofs) =
             self.export_signature_proofs(file, &fun.signature, &result_ty);
         if !param_proofs.is_empty() {
-            self.exported_param_proofs.insert(fn_id, param_proofs);
+            self.proofs
+                .exported_param_proofs
+                .insert(fn_id, param_proofs);
         }
         if !return_proofs.is_empty() {
-            self.exported_return_proofs.insert(fn_id, return_proofs);
+            self.proofs
+                .exported_return_proofs
+                .insert(fn_id, return_proofs);
         }
     }
 
@@ -209,11 +213,11 @@ impl Checker<'_> {
             let subject = TfLocal::Place(subject_place.clone());
             proofs.push(self.export_single_guard(file, guard, subject, &empty, false));
         }
-        if let Some(rep) = self.nominal_layouts.get(&type_id).cloned() {
+        if let Some(rep) = self.adts.nominal_layouts.get(&type_id).cloned() {
             self.export_ty_refinements(&rep, &subject_place, &empty, false, &mut proofs);
         }
         if !proofs.is_empty() {
-            self.exported_type_invariants.insert(type_id, proofs);
+            self.proofs.exported_type_invariants.insert(type_id, proofs);
         }
     }
 
@@ -254,7 +258,7 @@ impl Checker<'_> {
                 continue;
             };
             let guard_span = guard.span;
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             let mut arg_vals = Vec::with_capacity(1 + extra.len());
             arg_vals.push(subject.clone());
             let mut extra_ok = true;
@@ -300,11 +304,11 @@ impl Checker<'_> {
             }
         }
         if all_ok {
-            self.proved_ops.insert(report_span);
+            self.proofs.proved_ops.insert(report_span);
         }
     }
 
-    /// Auto-seeds static type invariants into `env.refinements.dbm` when a value of type `ty`
+    /// Auto-seeds static type invariants into `env.flow.refinements.dbm` when a value of type `ty`
     /// is bound or received (cycle-safe, depth-bounded, atom-cap-safe).
     pub(in crate::ty) fn seed_type_invariants(&mut self, env: &mut Env, place: &Place, ty: &Ty) {
         let mut seen = HashSet::new();
@@ -319,14 +323,17 @@ impl Checker<'_> {
         depth: usize,
         seen: &mut HashSet<DefinitionId>,
     ) {
-        if depth > 4 || env.refinements.dbm.unsat || env.refinements.dbm.atom_count() >= 56 {
+        if depth > 4
+            || env.flow.refinements.dbm.unsat
+            || env.flow.refinements.dbm.atom_count() >= 56
+        {
             return;
         }
         let norm = self.normalize(ty);
         match norm {
             Ty::Adt(adt) => {
                 if adt.kind == crate::ty::AdtKind::Opaque
-                    && !adt.is_transparent_in(self.hir, env.scope)
+                    && !adt.is_transparent_in(self.hir, env.ctx.scope)
                 {
                     return;
                 }
@@ -364,10 +371,10 @@ impl Checker<'_> {
                                 continue;
                             };
                             for target in &targets {
-                                if env.refinements.dbm.atom_count() >= 56 {
+                                if env.flow.refinements.dbm.atom_count() >= 56 {
                                     break;
                                 }
-                                let mut scratch = env.refinements.dbm.clone();
+                                let mut scratch = env.flow.refinements.dbm.clone();
                                 let mut arg_vals = Vec::with_capacity(1 + extra.len());
                                 arg_vals.push(ProofArgVal::Place(target.clone()));
                                 let mut ok = true;
@@ -398,7 +405,7 @@ impl Checker<'_> {
                                 {
                                     scratch.assume(&pred);
                                     scratch.forget_temps();
-                                    env.refinements.dbm = scratch;
+                                    env.flow.refinements.dbm = scratch;
                                 }
                             }
                         }
@@ -561,7 +568,7 @@ impl Checker<'_> {
         arg_by_formal: &[Option<ExprId>],
         call_span: Span,
     ) {
-        if env.shadow || call.preconditions.is_empty() {
+        if env.flags.shadow || call.preconditions.is_empty() {
             return;
         }
         let arg_vals: Vec<ProofArgVal> = arg_by_formal
@@ -570,7 +577,7 @@ impl Checker<'_> {
             .collect();
         for pre in &call.preconditions {
             let Some(ref pred) = pre.pred else { continue };
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             if let Some(goal) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals)
                 && !scratch.entails(&goal)
             {
@@ -594,12 +601,13 @@ impl Checker<'_> {
         for (idx, opt) in arg_by_formal.iter().enumerate() {
             let Some(expr) = opt else { continue };
             if let Some(p) = self.resolve_place(env, *expr) {
-                let tv = env.refinements.dbm.fresh_temp();
-                let tl = env.refinements.dbm.fresh_temp();
-                env.refinements
+                let tv = env.flow.refinements.dbm.fresh_temp();
+                let tl = env.flow.refinements.dbm.fresh_temp();
+                env.flow
+                    .refinements
                     .dbm
                     .add_eq(tv.clone(), Atom::Val(p.clone()), 0);
-                env.refinements.dbm.add_eq(tl.clone(), Atom::Len(p), 0);
+                env.flow.refinements.dbm.add_eq(tl.clone(), Atom::Len(p), 0);
                 snaps.push((idx, tv, tl));
             }
         }
@@ -616,7 +624,7 @@ impl Checker<'_> {
         entry_snaps: &[(usize, Atom, Atom)],
         call_expr: ExprId,
     ) {
-        if env.shadow || call.postconditions.is_empty() {
+        if env.flags.shadow || call.postconditions.is_empty() {
             return;
         }
         let mut return_proofs = Vec::new();
@@ -663,7 +671,7 @@ impl Checker<'_> {
                         ReturnAtom::Caller(a) => Some(a.clone()),
                         _ => None,
                     }) {
-                        env.refinements.dbm.assume(&caller_pred);
+                        env.flow.refinements.dbm.assume(&caller_pred);
                     }
                 } else {
                     return_proofs.push(CallReturnProof {
@@ -674,7 +682,10 @@ impl Checker<'_> {
             }
         }
         if !return_proofs.is_empty() {
-            env.refinements.call_proofs.insert(call_expr, return_proofs);
+            env.flow
+                .refinements
+                .call_proofs
+                .insert(call_expr, return_proofs);
         }
     }
 
@@ -698,11 +709,11 @@ impl Checker<'_> {
             .collect();
         for pre in &expected.preconditions {
             let Some(ref pred) = pre.pred else { continue };
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             if let Some(inst) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals) {
                 scratch.assume(&inst);
                 scratch.forget_temps();
-                env.refinements.dbm = scratch;
+                env.flow.refinements.dbm = scratch;
             }
         }
     }
@@ -715,7 +726,7 @@ impl Checker<'_> {
         param_ids: &[Option<DefinitionId>],
         body_expr: ExprId,
     ) {
-        if env.shadow || expected.postconditions.is_empty() {
+        if env.flags.shadow || expected.postconditions.is_empty() {
             return;
         }
         // Split `if cond { yes } else { no }` so each branch is checked under its narrowed DBM.
@@ -724,29 +735,29 @@ impl Checker<'_> {
             yes,
             no: Some(no),
             ..
-        } = self.ast(env.file).expr(body_expr).value.clone()
+        } = self.ast(env.ctx.file).expr(body_expr).value.clone()
             && let Some(cond) = condition.as_single_expr()
         {
             let mut yes_env = env.clone();
             self.relate(&mut yes_env, cond, true);
-            if !yes_env.refinements.dbm.unsat {
+            if !yes_env.flow.refinements.dbm.unsat {
                 self.verify_closure_expected_postconditions(&yes_env, expected, param_ids, yes);
             }
             let mut no_env = env.clone();
             self.relate(&mut no_env, cond, false);
-            if !no_env.refinements.dbm.unsat {
+            if !no_env.flow.refinements.dbm.unsat {
                 self.verify_closure_expected_postconditions(&no_env, expected, param_ids, no);
             }
             return;
         }
-        if let Expr::Block { statements, .. } = self.ast(env.file).expr(body_expr).value.clone()
+        if let Expr::Block { statements, .. } = self.ast(env.ctx.file).expr(body_expr).value.clone()
             && let Some(&last) = statements.last()
-            && let StmtKind::Expr(tail) = self.ast(env.file).stmt(last).value.kind
+            && let StmtKind::Expr(tail) = self.ast(env.ctx.file).stmt(last).value.kind
         {
             self.verify_closure_expected_postconditions(env, expected, param_ids, tail);
             return;
         }
-        let body_span = self.ast(env.file).expr(body_expr).span;
+        let body_span = self.ast(env.ctx.file).expr(body_expr).span;
         let mut arg_vals = Vec::with_capacity(1 + param_ids.len());
         arg_vals.push(ProofArgVal::Expr(body_expr));
         for opt in param_ids {
@@ -759,7 +770,7 @@ impl Checker<'_> {
                 continue;
             }
             let Some(ref pred) = post.pred else { continue };
-            let mut scratch = env.refinements.dbm.clone();
+            let mut scratch = env.flow.refinements.dbm.clone();
             if let Some(goal) = self.instantiate_proof_pred(env, &mut scratch, pred, &arg_vals)
                 && !scratch.entails(&goal)
             {
@@ -784,7 +795,7 @@ impl Checker<'_> {
         if !self.is_int_expr(env, body_expr) {
             return out;
         }
-        let mut scratch = env.refinements.dbm.clone();
+        let mut scratch = env.flow.refinements.dbm.clone();
         let ret_t = scratch.fresh_temp();
         self.constrain_expr(env, &mut scratch, &ret_t, body_expr);
         let mut conjuncts = Vec::new();
@@ -838,7 +849,7 @@ impl Checker<'_> {
         report_span: Span,
         msg_prefix: &str,
     ) {
-        if env.shadow || invariants.is_empty() || env.refinements.dbm.unsat {
+        if env.flags.shadow || invariants.is_empty() || env.flow.refinements.dbm.unsat {
             return;
         }
         for wp in invariants {

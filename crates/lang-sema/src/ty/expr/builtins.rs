@@ -111,12 +111,12 @@ impl Checker<'_> {
             Ty::Callable(c) if c.is_ctl => true,
             Ty::Param(id) => {
                 // A type match can select one type from the declared domain.
-                if let Some(GenericValue::Type(ty)) = env.generics.get(&id)
+                if let Some(GenericValue::Type(ty)) = env.generics.values.get(&id)
                     && *ty != Ty::Param(id)
                 {
                     return self.nonclonable(env, ty, root, proof);
                 }
-                env.domains.get(&id).is_none_or(|domain| {
+                env.generics.domains.get(&id).is_none_or(|domain| {
                     domain
                         .iter()
                         .any(|ty| self.nonclonable(env, ty, root, proof))
@@ -187,7 +187,7 @@ impl Checker<'_> {
         {
             let base = self.expr(env, base_arg.value, expected);
             let is_inline_closure = matches!(
-                self.ast(env.file).expr(update.value).value,
+                self.ast(env.ctx.file).expr(update.value).value,
                 syntax::Expr::Closure { .. }
             );
             self.check_derive_root(env, &base, span, is_inline_closure);
@@ -207,23 +207,23 @@ impl Checker<'_> {
             }));
             let mut cb_env = env.clone();
             if let syntax::Expr::Closure { params, .. } =
-                &self.ast(env.file).expr(update.value).value
+                &self.ast(env.ctx.file).expr(update.value).value
                 && let Some(first_param) = params.first()
                 && let Some(param_name) = &first_param.name
                 && let Some(draft_id) = self.resolve(param_name.span)
             {
-                let mut dbm = cb_env.refinements.dbm.clone();
+                let mut dbm = cb_env.flow.refinements.dbm.clone();
                 let target = crate::ty::dbm::Atom::Len(crate::ty::dbm::Place::local(draft_id));
                 self.constrain_len_expr(env, &mut dbm, &target, base_arg.value);
-                cb_env.refinements.dbm = dbm;
+                cb_env.flow.refinements.dbm = dbm;
                 self.seed_type_invariants(
                     &mut cb_env,
                     &crate::ty::dbm::Place::local(draft_id),
                     &base,
                 );
             }
-            let actual_cb = if env.phase == Phase::MetaValue
-                && let syntax::Expr::Path(path) = &self.ast(env.file).expr(update.value).value
+            let actual_cb = if env.ctx.phase == Phase::MetaValue
+                && let syntax::Expr::Path(path) = &self.ast(env.ctx.file).expr(update.value).value
                 && let Some(fn_id) = self.resolve(path.span)
                 && self.hir.definition(fn_id).kind == DefinitionKind::Function
                 && self.is_meta_fn(fn_id)
@@ -234,7 +234,7 @@ impl Checker<'_> {
                     .any(|p| p.is_meta)
             {
                 let path = path.clone();
-                let update_span = self.ast(env.file).expr(update.value).span;
+                let update_span = self.ast(env.ctx.file).expr(update.value).span;
                 let fn_ty = self.path_expr(&mut cb_env, &path, Some(&callback), true);
                 let fn_ty = if let Some(seg) = path.segments.last()
                     && !seg.arguments.is_empty()
@@ -257,7 +257,7 @@ impl Checker<'_> {
                 span,
                 crate::ty::NarrowDropCause::OpenStateCall,
             );
-            if !env.shadow {
+            if !env.flags.shadow {
                 env.merge_effects_from(&cb_env);
                 self.collect_open_callback_effects_seen(env, &callback, &actual_cb);
             }
@@ -297,7 +297,7 @@ impl Checker<'_> {
                 if let Some(arg) = args.first()
                     && arg.mode != Mode::Plain
                 {
-                    let arg_span = self.ast(env.file).expr(arg.value).span;
+                    let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
                     if self.is_value_ty(env, &first) {
                         self.error(
                             Code::E0401,
@@ -331,7 +331,7 @@ impl Checker<'_> {
             }
             Some(Intrinsic::UnwindCtl) => {
                 if let Some(arg) = args.first() {
-                    let arg_span = self.ast(env.file).expr(arg.value).span;
+                    let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
                     if arg.mode != Mode::Plain {
                         self.error(
                             Code::E0406,
@@ -357,7 +357,7 @@ impl Checker<'_> {
                 Ty::Callable(call) if call.parameters.is_empty() => {
                     if args.first().is_some_and(|arg| {
                         !matches!(
-                            self.ast(env.file).expr(arg.value).value,
+                            self.ast(env.ctx.file).expr(arg.value).value,
                             Expr::Closure { .. }
                         )
                     }) && (call.open_effects
@@ -414,17 +414,19 @@ impl Checker<'_> {
                 let mut ids = Vec::new();
                 self.collect_pattern_defs(env, pat, &mut ids);
                 for id in ids {
-                    self.meta_parameters.insert(id);
+                    self.staging.meta_parameters.insert(id);
                 }
             }
         } else if let Some(name) = &param.name {
             self.define_name(name, ty.clone());
             if let Some(id) = self.resolve(name.span) {
                 if param.is_meta {
-                    self.meta_parameters.insert(id);
+                    self.staging.meta_parameters.insert(id);
                 }
                 if let Some(val) = static_val {
-                    env.generics.insert(id, GenericValue::Data(val.clone()));
+                    env.generics_mut()
+                        .values
+                        .insert(id, GenericValue::Data(val.clone()));
                 }
             }
         }
@@ -450,7 +452,7 @@ impl Checker<'_> {
             return Ty::Unknown;
         };
         if value_arg.mode != Mode::Plain {
-            let arg_span = self.ast(env.file).expr(value_arg.value).span;
+            let arg_span = self.ast(env.ctx.file).expr(value_arg.value).span;
             self.error(
                 Code::E0406,
                 arg_span,
@@ -480,8 +482,8 @@ impl Checker<'_> {
             }
         };
 
-        let handler_span = self.ast(env.file).expr(handler_arg.value).span;
-        let (params, body) = match &self.ast(env.file).expr(handler_arg.value).value {
+        let handler_span = self.ast(env.ctx.file).expr(handler_arg.value).span;
+        let (params, body) = match &self.ast(env.ctx.file).expr(handler_arg.value).value {
             Expr::Closure { params, body, .. } => (params.clone(), *body),
             _ => {
                 self.error(
@@ -523,11 +525,11 @@ impl Checker<'_> {
             );
         }
 
-        if !env.shadow {
-            self.static_sum_dispatches.insert(
+        if !env.flags.shadow {
+            self.staging.static_sum_dispatches.insert(
                 span,
                 crate::ty::staging::StaticSumDispatch {
-                    caller: env.clone(),
+                    caller: crate::ty::env::StagingEnv::from_env(env),
                     subject: value_arg.value,
                     case_param: case_param.clone(),
                     payload_param: payload_param.clone(),
@@ -550,31 +552,31 @@ impl Checker<'_> {
 
         let mut linear_payload_ty: Option<Ty> = None;
         let result = if let Some(cases) = concrete_cases {
-            if !env.shadow {
-                self.concrete_sum_dispatches.insert(
+            if !env.flags.shadow {
+                self.staging.concrete_sum_dispatches.insert(
                     span,
                     cases.iter().map(|(t, ps)| (t.clone(), ps.len())).collect(),
                 );
             }
             let mut joined = Ty::Never;
-            let body_span = self.ast(env.file).expr(body).span;
+            let body_span = self.ast(env.ctx.file).expr(body).span;
             for (tag, payloads) in cases {
                 let mut local = env.clone();
-                local.expected_return = expected.cloned();
-                local.inferred_return = if expected.is_none() {
+                local.fn_ctx_mut().expected_return = expected.cloned();
+                local.fn_ctx_mut().inferred_return = if expected.is_none() {
                     Some(self.implicit_exits.len())
                 } else {
                     None
                 };
-                if local.inferred_return.is_some() {
+                if local.fn_ctx.inferred_return.is_some() {
                     self.implicit_exits.push(Default::default());
                 }
-                local.return_scope = Some(body_span);
-                local.recur_frame = None;
-                local.checking_fn_tail = false;
-                local.active_defers.clear();
-                local.return_proofs.clear();
-                local.exit_where_proofs.clear();
+                local.fn_ctx_mut().return_scope = Some(body_span);
+                local.frame.recur_frame = None;
+                local.flags.checking_fn_tail = false;
+                local.frame.active_defers.clear();
+                local.fn_ctx_mut().return_proofs.clear();
+                local.fn_ctx_mut().exit_where_proofs.clear();
 
                 let case_val = Value::Record(BTreeMap::from([
                     ("arity".into(), Value::Int(payloads.len().into())),
@@ -596,7 +598,7 @@ impl Checker<'_> {
                 self.bind_dispatch_param(&mut local, payload_param, &payload_ty, None);
                 let arm_body_ty = self.expr(&mut local, body, expected);
                 let mut arm_ty = arm_body_ty;
-                if let Some(exit_idx) = local.inferred_return
+                if let Some(exit_idx) = local.fn_ctx.inferred_return
                     && let Some(returns) = self
                         .implicit_exits
                         .get(exit_idx)
@@ -612,21 +614,21 @@ impl Checker<'_> {
             joined
         } else {
             let mut local = env.clone();
-            local.expected_return = expected.cloned();
-            local.inferred_return = if expected.is_none() {
+            local.fn_ctx_mut().expected_return = expected.cloned();
+            local.fn_ctx_mut().inferred_return = if expected.is_none() {
                 Some(self.implicit_exits.len())
             } else {
                 None
             };
-            if local.inferred_return.is_some() {
+            if local.fn_ctx.inferred_return.is_some() {
                 self.implicit_exits.push(Default::default());
             }
-            local.return_scope = Some(self.ast(env.file).expr(body).span);
-            local.recur_frame = None;
-            local.checking_fn_tail = false;
-            local.active_defers.clear();
-            local.return_proofs.clear();
-            local.exit_where_proofs.clear();
+            local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
+            local.frame.recur_frame = None;
+            local.flags.checking_fn_tail = false;
+            local.frame.active_defers.clear();
+            local.fn_ctx_mut().return_proofs.clear();
+            local.fn_ctx_mut().exit_where_proofs.clear();
 
             self.bind_dispatch_param(&mut local, case_param, &case_ty, None);
             let payload_ty = if let Some(explicit_payload_ty) = payload_param.ty {
@@ -636,7 +638,7 @@ impl Checker<'_> {
             };
             self.bind_dispatch_param(&mut local, payload_param, &payload_ty, None);
             let mut arm_ty = self.expr(&mut local, body, expected);
-            if let Some(exit_idx) = local.inferred_return
+            if let Some(exit_idx) = local.fn_ctx.inferred_return
                 && let Some(returns) = self
                     .implicit_exits
                     .get(exit_idx)
@@ -657,7 +659,7 @@ impl Checker<'_> {
             }
             if let Some(pat) = payload_param.pattern {
                 self.types
-                    .insert(self.ast(env.file).pattern(pat).span, lin_ty);
+                    .insert(self.ast(env.ctx.file).pattern(pat).span, lin_ty);
             }
         }
 

@@ -91,7 +91,7 @@ impl Checker<'_> {
             && let [Value::Record(record)] = values.as_mut_slice()
             && let [arg] = args
             && matches!(
-                self.ast(env.file).expr(arg.value).value,
+                self.ast(env.ctx.file).expr(arg.value).value,
                 Expr::Record { name: None, .. }
             )
         {
@@ -124,7 +124,7 @@ impl Checker<'_> {
                     };
                 if !defaults.is_empty() {
                     let mut def_env = Env::new(def_file, def_scope);
-                    def_env.phase = env.phase;
+                    def_env.ctx.phase = env.ctx.phase;
                     let mut def_slots = Frame::default();
                     for (field_name, default_expr) in defaults {
                         let val =
@@ -150,7 +150,7 @@ impl Checker<'_> {
         span: Span,
         fuel: &mut Budget,
     ) -> Eval {
-        let node = self.ast(env.file).expr(callee);
+        let node = self.ast(env.ctx.file).expr(callee);
         if let Expr::Path(path) = &node.value {
             let id = self.resolve(path.span).ok_or_else(|| nonstatic(span))?;
             let def = self.hir.definition(id);
@@ -338,7 +338,7 @@ impl Checker<'_> {
                             };
                             fuel.step(span)?;
                             let value = self.evaluate(env, slots, argument.value, fuel)?;
-                            let argument_span = self.ast(env.file).expr(argument.value).span;
+                            let argument_span = self.ast(env.ctx.file).expr(argument.value).span;
                             let ty = self
                                 .types
                                 .get(&argument_span)
@@ -377,7 +377,7 @@ impl Checker<'_> {
                         .map(|(_, value)| value)
                         .collect();
                     if values.is_empty()
-                        && matches!(self.types.get(&self.ast(env.file).expr(callee).span),
+                        && matches!(self.types.get(&self.ast(env.ctx.file).expr(callee).span),
                             Some(Ty::Callable(call)) if matches!(call.parameters.as_slice(), [parameter] if self.normalize(&parameter.ty) == Ty::Unit))
                     {
                         values.push(Value::Unit);
@@ -460,7 +460,7 @@ impl Checker<'_> {
             return Err(nonstatic(span));
         };
         let base = self.evaluate(env, slots, base.value, fuel)?;
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         let Expr::Closure { params, body, .. } = &ast.expr(update.value).value else {
             if let Expr::Path(path) = &ast.expr(update.value).value
                 && let Some(fn_id) = self.resolve(path.span)
@@ -551,7 +551,7 @@ impl Checker<'_> {
                 "Meta::dispatch requires a sum value",
             ));
         };
-        let (params, body) = match &self.ast(env.file).expr(handler_arg.value).value {
+        let (params, body) = match &self.ast(env.ctx.file).expr(handler_arg.value).value {
             Expr::Closure { params, body, .. } => (params.clone(), *body),
             _ => return Err(nonstatic(span)),
         };
@@ -584,7 +584,8 @@ impl Checker<'_> {
             && let Some(id) = self.resolve(name.span)
         {
             local
-                .generics
+                .generics_mut()
+                .values
                 .insert(id, GenericValue::Data(case_val.clone()));
             slots.locals.insert(id, case_val);
         }
@@ -635,21 +636,21 @@ impl Checker<'_> {
     ) -> Eval {
         let def = self.hir.definition(id);
         let mut local = Env::new(def.name.span.file, def.scope);
-        local.caller_scope = if self.hir.is_stdlib_file(def.name.span.file) {
+        local.ctx.caller_scope = if self.hir.is_stdlib_file(def.name.span.file) {
             Some(env.effective_scope())
         } else {
-            env.caller_scope
+            env.ctx.caller_scope
         };
-        local.generics.clone_from(&env.generics);
-        let ast = self.ast(local.file);
+        local.generics_mut().values.clone_from(&env.generics.values);
+        let ast = self.ast(local.ctx.file);
         let stmt = def.stmt.ok_or_else(|| nonstatic(span))?;
         let StmtKind::Function(fun) = &ast.stmt(stmt).value.kind else {
             return Err(nonstatic(span));
         };
-        local.phase = if fun.is_meta {
+        local.ctx.phase = if fun.is_meta {
             Phase::MetaValue
         } else {
-            match env.phase {
+            match env.ctx.phase {
                 Phase::TypeEval => Phase::TypeEval,
                 _ => Phase::MetaValue,
             }
@@ -663,15 +664,16 @@ impl Checker<'_> {
         }
         let body = fun.body.ok_or_else(|| nonstatic(span))?;
         self.function(&local, fun);
-        local.require_concrete_types = env.require_concrete_types;
+        local.flags.require_concrete_types = env.flags.require_concrete_types;
         if let Some(arguments) = self.generic_arguments.get(&span) {
             local
-                .generics
+                .generics_mut()
+                .values
                 .extend(arguments.iter().map(|(&id, argument)| {
                     let argument = match argument {
                         GenericValue::Type(ty) => GenericValue::Type(crate::ty::check::substitute(
                             &self.normalize(ty),
-                            &env.generics,
+                            &env.generics.values,
                         )),
                         value => value.clone(),
                     };
@@ -727,7 +729,7 @@ impl Checker<'_> {
                 }
             }
             if !guards.is_empty() {
-                local.generics.extend(
+                local.generics_mut().values.extend(
                     slots
                         .locals
                         .iter()
@@ -779,7 +781,7 @@ impl Checker<'_> {
         fuel: &mut Budget,
     ) -> Eval {
         fuel.step(span)?;
-        let ast = self.ast(env.file);
+        let ast = self.ast(env.ctx.file);
         match &ast.expr(id).value {
             Expr::Closure { params, body, .. } if params.len() == input.len() => {
                 let mut bindings = Values::new();
@@ -865,10 +867,10 @@ impl Checker<'_> {
                 generics,
             } => {
                 let mut local = Env::new(file, scope);
-                local.phase = env.phase;
-                local.caller_scope = env.caller_scope;
-                local.require_concrete_types = env.require_concrete_types;
-                local.generics = generics.into_iter().collect();
+                local.ctx.phase = env.ctx.phase;
+                local.ctx.caller_scope = env.ctx.caller_scope;
+                local.flags.require_concrete_types = env.flags.require_concrete_types;
+                local.generics_mut().values = generics.into_iter().collect();
                 let mut local_slots = Frame {
                     locals: captures.into_iter().collect(),
                     ..Frame::default()
@@ -895,7 +897,7 @@ impl Checker<'_> {
         let Some(target_arg) = args.first() else {
             return Err(nonstatic(span));
         };
-        let target_res = match &self.ast(env.file).expr(target_arg.value).value {
+        let target_res = match &self.ast(env.ctx.file).expr(target_arg.value).value {
             Expr::Path(path) => self.hir.resolve(path.span),
             _ => None,
         };

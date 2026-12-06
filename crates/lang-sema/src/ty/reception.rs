@@ -24,7 +24,7 @@ impl Checker<'_> {
         if self.fits(env, &actual, expected) {
             return actual;
         }
-        let span = self.ast(env.file).expr(expression).span;
+        let span = self.ast(env.ctx.file).expr(expression).span;
         let mut adjustments = Vec::new();
         if self.adjustments(
             env,

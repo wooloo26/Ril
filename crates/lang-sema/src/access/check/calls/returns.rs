@@ -527,7 +527,7 @@ impl Analyzer<'_> {
             }
             let fun = self.function_syntax(id)?;
             if fun.body.is_none()
-                && let Some(export) = self.program.imported_functions.get(&id)
+                && let Some(export) = self.program.imported.functions.get(&id)
             {
                 let signature = self.program.callables.get(&id)?;
                 outputs.push(self.imported_callback_result(fun, signature, export, entry)?);

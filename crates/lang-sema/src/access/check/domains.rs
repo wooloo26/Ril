@@ -376,7 +376,7 @@ impl Analyzer<'_> {
         domains: &mut Domains,
         analysis: &mut Analysis,
     ) {
-        for (&id, export) in &self.program.imported_functions {
+        for (&id, export) in &self.program.imported.functions {
             if export.domain.is_empty() {
                 continue;
             }

@@ -238,7 +238,7 @@ impl<'program> Analyzer<'program> {
                 self.generic_linear_calls.push((id, span));
             }
             if fun.body.is_none() {
-                if let Some(export) = self.program.imported_functions.get(&id) {
+                if let Some(export) = self.program.imported.functions.get(&id) {
                     return self.imported_call(
                         ctx,
                         ledger,
@@ -608,6 +608,7 @@ impl<'program> Analyzer<'program> {
         span: Span,
     ) -> &'p str {
         self.program
+            .effects
             .effect_applications
             .get(&span)
             .and_then(|effects| effects.get(declaration))
@@ -623,7 +624,7 @@ impl<'program> Analyzer<'program> {
         indirect: bool,
         span: Span,
     ) {
-        if let Some(applied_list) = self.program.effect_applications.get(&span).cloned() {
+        if let Some(applied_list) = self.program.effects.effect_applications.get(&span).cloned() {
             for (index, template) in signature.effects.iter().enumerate() {
                 let applied = applied_list
                     .get(index)
@@ -657,7 +658,13 @@ impl<'program> Analyzer<'program> {
                 }
             }
         }
-        if let Some(applied_vars) = self.program.effect_var_applications.get(&span).cloned() {
+        if let Some(applied_vars) = self
+            .program
+            .effects
+            .effect_var_applications
+            .get(&span)
+            .cloned()
+        {
             for var in applied_vars {
                 self.use_effect_var(ctx, ledger, var, span);
             }
@@ -875,11 +882,13 @@ impl<'program> Analyzer<'program> {
         );
         let template_includes = self
             .program
+            .effects
             .effect_instances
             .get(template)
             .map(|instance| &instance.includes);
         let applied_includes = self
             .program
+            .effects
             .effect_instances
             .get(applied)
             .map(|instance| &instance.includes);
