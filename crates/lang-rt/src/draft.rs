@@ -2,7 +2,7 @@ use crate::{GcRuntime, Object, Value};
 
 #[derive(PartialEq, Eq)]
 pub(crate) enum DraftSlot {
-    Field(String),
+    RecordSlot(usize),
     Element(usize),
     MapValue(usize),
 }
@@ -10,7 +10,7 @@ pub(crate) enum DraftSlot {
 impl DraftSlot {
     fn value_mut<'a>(&self, object: &'a mut Object) -> Option<&'a mut Value> {
         match (self, object) {
-            (Self::Field(key), Object::Record(values)) => values.get_mut(key),
+            (Self::RecordSlot(index), Object::Record { fields, .. }) => fields.get_mut(*index),
             (
                 Self::Element(index),
                 Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. },
@@ -147,7 +147,7 @@ impl GcRuntime {
         match self.object(value)? {
             object @ (Object::Array(_)
             | Object::Tuple(_)
-            | Object::Record(_)
+            | Object::Record { .. }
             | Object::Map(_)
             | Object::Tag1 { .. }
             | Object::Tag2 { .. }

@@ -89,7 +89,10 @@ pub enum Object {
     Bytes(std::borrow::Cow<'static, [u8]>),
     Array(Vec<Value>),
     Tuple(Vec<Value>),
-    Record(BTreeMap<String, Value>),
+    Record {
+        shape: u32,
+        fields: Box<[Value]>,
+    },
     Map(RtMap),
     Tag1 {
         tag: u32,
@@ -128,8 +131,8 @@ impl Object {
                 visit(*a);
                 visit(*b);
             }
-            Self::Record(fields) => {
-                for &v in fields.values() {
+            Self::Record { fields, .. } => {
+                for &v in fields {
                     visit(v);
                 }
             }
@@ -184,6 +187,7 @@ pub struct GcRuntime {
     roots: BTreeMap<Value, usize>,
     static_str_cache: HashMap<(usize, usize), Value>,
     tag_names: Vec<String>,
+    record_shapes: Vec<Vec<String>>,
     mark_stack: Vec<Value>,
     #[cfg(not(miri))]
     active: u64,
@@ -211,6 +215,7 @@ impl GcRuntime {
             roots: BTreeMap::new(),
             static_str_cache: HashMap::new(),
             tag_names: RESERVED_TAG_NAMES.iter().map(|&s| s.to_owned()).collect(),
+            record_shapes: Vec::new(),
             mark_stack: Vec::new(),
             #[cfg(not(miri))]
             active: 0,
@@ -256,6 +261,38 @@ impl GcRuntime {
             .map(String::as_str)
             .filter(|s| !s.is_empty())
             .unwrap_or("?")
+    }
+
+    pub fn register_record_shape(&mut self, id: u32, fields: Vec<String>) {
+        let idx = id as usize;
+        if idx >= self.record_shapes.len() {
+            self.record_shapes.resize_with(idx + 1, Vec::new);
+        }
+        if let Some(slot) = self.record_shapes.get_mut(idx) {
+            *slot = fields;
+        }
+    }
+
+    pub fn register_record_shapes(&mut self, shapes: &[Vec<String>]) {
+        for (idx, fields) in shapes.iter().enumerate() {
+            if let Ok(id) = u32::try_from(idx) {
+                self.register_record_shape(id, fields.clone());
+            }
+        }
+    }
+
+    #[inline]
+    pub fn record_shape_names(&self, id: u32) -> &[String] {
+        self.record_shapes
+            .get(id as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    #[inline]
+    pub fn record_field_index(&self, shape: u32, name: &str) -> Option<usize> {
+        self.record_shape_names(shape)
+            .binary_search_by(|f| f.as_str().cmp(name))
+            .ok()
     }
 
     pub fn report_stats_if_enabled(&self) {
@@ -503,57 +540,24 @@ impl GcRuntime {
         self.live_count
     }
 
-    /// Updates or inserts a record field without cloning the key string when the field already exists.
+    /// Updates a static-layout record field by dynamic string key (binary search on shape names).
     pub fn set_record_field(&mut self, target: Value, key: Value, value: Value) -> bool {
-        let (Some((t_idx, t_gen)), Some((k_idx, k_gen))) = (target.slot_parts(), key.slot_parts())
-        else {
+        let Some(Object::Str(key_str)) = self.object(key) else {
             return false;
         };
-        if t_idx == k_idx || t_idx >= self.slots.len() || k_idx >= self.slots.len() {
-            return false;
-        }
-        let (target_entry, key_entry) = if t_idx < k_idx {
-            let (left, right) = self.slots.split_at_mut(k_idx);
-            let Some(t) = left.get_mut(t_idx) else {
-                return false;
-            };
-            let Some(k) = right.first() else {
-                return false;
-            };
-            (t, k)
-        } else {
-            let (left, right) = self.slots.split_at_mut(t_idx);
-            let Some(k) = left.get(k_idx) else {
-                return false;
-            };
-            let Some(t) = right.first_mut() else {
-                return false;
-            };
-            (t, k)
-        };
-        if target_entry.generation != t_gen || key_entry.generation != k_gen {
-            return false;
-        }
-        let SlotState::Occupied {
-            object: Object::Str(key_str),
-            ..
-        } = &key_entry.state
-        else {
+        let Some(Object::Record { shape, .. }) = self.object(target) else {
             return false;
         };
-        let SlotState::Occupied {
-            object: Object::Record(fields),
-            ..
-        } = &mut target_entry.state
-        else {
+        let Some(idx) = self.record_field_index(*shape, key_str.as_str()) else {
             return false;
         };
-        let k = key_str.as_str();
-        if let Some(slot) = fields.get_mut(k) {
-            *slot = value;
-        } else {
-            fields.insert(k.to_owned(), value);
-        }
+        let Some(Object::Record { fields, .. }) = self.object_mut(target) else {
+            return false;
+        };
+        let Some(slot) = fields.get_mut(idx) else {
+            return false;
+        };
+        *slot = value;
         true
     }
 }

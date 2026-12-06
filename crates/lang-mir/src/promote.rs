@@ -25,7 +25,7 @@ fn promote_function(function: &mut Function) {
 
 #[derive(Clone, Debug)]
 enum AllocKind {
-    Record,
+    Record { len: usize, init: Vec<Register> },
     Tuple,
     Array,
     Tag(u64, Vec<Register>),
@@ -58,19 +58,6 @@ struct Candidate {
 }
 
 enum CandidateUse {
-    RecordStore {
-        block: BlockId,
-        key: String,
-        value: Register,
-        normal: BlockId,
-        keep_result: bool,
-    },
-    RecordLoad {
-        block: BlockId,
-        key: String,
-        normal: BlockId,
-        keep_result: bool,
-    },
     Append {
         block: BlockId,
         value: Register,
@@ -272,7 +259,6 @@ fn has_bit(words: &[u64], index: usize) -> bool {
 
 fn promote_pass(function: &mut Function) -> bool {
     let cfg = Cfg::build(function);
-    let mut const_text = HashMap::new();
     let mut const_int = HashMap::new();
     let mut const_u64 = HashMap::new();
     for &block_id in &cfg.order {
@@ -281,11 +267,6 @@ fn promote_pass(function: &mut Function) -> bool {
         };
         for (reg, inst) in &block.instructions {
             match inst {
-                Instruction::Text(bytes) => {
-                    if let Ok(text) = std::str::from_utf8(bytes) {
-                        const_text.insert(*reg, text.to_owned());
-                    }
-                }
                 Instruction::Integer(bytes) => {
                     if let Ok(text) = std::str::from_utf8(bytes)
                         && let Ok(value) = text.parse::<usize>()
@@ -333,7 +314,38 @@ fn promote_pass(function: &mut Function) -> bool {
             continue;
         };
         let kind = match (*symbol, arguments.as_slice()) {
-            ("lrt_record", []) => AllocKind::Record,
+            ("lrt_record0", [_]) => AllocKind::Record {
+                len: 0,
+                init: Vec::new(),
+            },
+            ("lrt_record1", [_, v0]) => AllocKind::Record {
+                len: 1,
+                init: vec![*v0],
+            },
+            ("lrt_record2", [_, v0, v1]) => AllocKind::Record {
+                len: 2,
+                init: vec![*v0, *v1],
+            },
+            ("lrt_record3", [_, v0, v1, v2]) => AllocKind::Record {
+                len: 3,
+                init: vec![*v0, *v1, *v2],
+            },
+            ("lrt_record4", [_, v0, v1, v2, v3]) => AllocKind::Record {
+                len: 4,
+                init: vec![*v0, *v1, *v2, *v3],
+            },
+            ("lrt_record_new", [_, len_reg]) => {
+                let Some(&len) = const_u64.get(len_reg) else {
+                    continue;
+                };
+                let Ok(len) = usize::try_from(len) else {
+                    continue;
+                };
+                AllocKind::Record {
+                    len,
+                    init: Vec::new(),
+                }
+            }
             ("lrt_tuple", []) => AllocKind::Tuple,
             ("lrt_array", []) => AllocKind::Array,
             ("lrt_tag1", [id_reg, v0]) => {
@@ -520,22 +532,32 @@ fn promote_pass(function: &mut Function) -> bool {
                         continue;
                     };
                     let parsed = match (&cand.kind, *symbol, arguments.as_slice()) {
-                        (AllocKind::Record, "lrt_store", [_, key_reg, val_reg]) => const_text
-                            .get(key_reg)
-                            .map(|key| CandidateUse::RecordStore {
+                        (
+                            AllocKind::Record { len, .. },
+                            "lrt_record_set",
+                            [_, idx_reg, val_reg],
+                        ) => const_u64
+                            .get(idx_reg)
+                            .and_then(|&n| usize::try_from(n).ok())
+                            .filter(|&idx| idx < *len)
+                            .map(|index| CandidateUse::IndexStore {
                                 block: block_id,
-                                key: key.clone(),
+                                index,
                                 value: *val_reg,
                                 normal: *normal,
                                 keep_result: *keep_result,
                             }),
-                        (AllocKind::Record, "lrt_load", [_, key_reg]) => {
-                            const_text.get(key_reg).map(|key| CandidateUse::RecordLoad {
-                                block: block_id,
-                                key: key.clone(),
-                                normal: *normal,
-                                keep_result: *keep_result,
-                            })
+                        (AllocKind::Record { len, .. }, "lrt_record_get", [_, idx_reg]) => {
+                            const_u64
+                                .get(idx_reg)
+                                .and_then(|&n| usize::try_from(n).ok())
+                                .filter(|&idx| idx < *len)
+                                .map(|index| CandidateUse::IndexLoad {
+                                    block: block_id,
+                                    index,
+                                    normal: *normal,
+                                    keep_result: *keep_result,
+                                })
                         }
                         (
                             AllocKind::Tuple | AllocKind::Array | AllocKind::Tag(_, _),
@@ -606,50 +628,46 @@ fn promote_pass(function: &mut Function) -> bool {
             continue;
         }
         match &cand.kind {
-            AllocKind::Record => {
-                if !validate_record(&cfg, &cand) {
+            AllocKind::Record { len, init } => {
+                let len = *len;
+                let init = init.clone();
+                if init.len() != len && !validate_record(&cfg, &cand) {
                     continue;
                 }
-                let mut keys = BTreeSet::new();
-                for item in &cand.uses {
-                    match item {
-                        CandidateUse::RecordStore { key, .. }
-                        | CandidateUse::RecordLoad { key, .. } => {
-                            keys.insert(key.clone());
-                        }
-                        _ => {}
-                    }
-                }
                 let base = function.stack_slots;
-                let slots: BTreeMap<_, _> = keys
-                    .into_iter()
-                    .enumerate()
-                    .map(|(offset, key)| (key, base + offset))
-                    .collect();
-                function.stack_slots += slots.len();
-                rewrite_allocation(function, cand.alloc_block, cand.def_block);
+                function.stack_slots += len;
+                rewrite_allocation_with_inits(
+                    function,
+                    cand.alloc_block,
+                    cand.def_block,
+                    base,
+                    &init,
+                );
                 for item in cand.uses {
                     match item {
-                        CandidateUse::RecordStore {
+                        CandidateUse::IndexStore {
                             block,
-                            key,
+                            index,
                             value,
                             normal,
                             keep_result,
                         } => {
-                            if let Some(&slot) = slots.get(&key) {
-                                rewrite_store(function, block, slot, value, normal, keep_result);
-                            }
+                            rewrite_store(
+                                function,
+                                block,
+                                base + index,
+                                value,
+                                normal,
+                                keep_result,
+                            );
                         }
-                        CandidateUse::RecordLoad {
+                        CandidateUse::IndexLoad {
                             block,
-                            key,
+                            index,
                             normal,
                             keep_result,
                         } => {
-                            if let Some(&slot) = slots.get(&key) {
-                                rewrite_load(function, block, slot, normal, keep_result);
-                            }
+                            rewrite_load(function, block, base + index, normal, keep_result);
                         }
                         CandidateUse::EqConstFalse { block, inst_idx } => {
                             if let Some(b) = function.blocks.get_mut(block.0)
@@ -755,7 +773,6 @@ fn promote_pass(function: &mut Function) -> bool {
                                 *inst = Instruction::Handle(2);
                             }
                         }
-                        _ => {}
                     }
                 }
                 promoted_any = true;
@@ -766,16 +783,16 @@ fn promote_pass(function: &mut Function) -> bool {
 }
 
 fn validate_record(cfg: &Cfg, cand: &Candidate) -> bool {
-    let mut stores: BTreeMap<&str, Vec<BlockId>> = BTreeMap::new();
+    let mut stores: BTreeMap<usize, Vec<BlockId>> = BTreeMap::new();
     for item in &cand.uses {
-        if let CandidateUse::RecordStore { key, normal, .. } = item {
-            stores.entry(key.as_str()).or_default().push(*normal);
+        if let CandidateUse::IndexStore { index, normal, .. } = item {
+            stores.entry(*index).or_default().push(*normal);
         }
     }
     for item in &cand.uses {
-        if let CandidateUse::RecordLoad { block, key, .. } = item {
+        if let CandidateUse::IndexLoad { block, index, .. } = item {
             let initialized = stores
-                .get(key.as_str())
+                .get(index)
                 .is_some_and(|normals| normals.iter().any(|&normal| cfg.dominates(normal, *block)));
             if !initialized {
                 return false;
@@ -838,7 +855,6 @@ fn validate_sequence(
                     return None;
                 }
             }
-            _ => return None,
         }
     }
     Some(ordered)
@@ -849,10 +865,6 @@ fn alloc_reg(function: &mut Function) -> Register {
     function.registers += 1;
     function.reg_types.push(super::MirTy::Any);
     id
-}
-
-fn rewrite_allocation(function: &mut Function, alloc_block: BlockId, normal: BlockId) {
-    rewrite_allocation_with_inits(function, alloc_block, normal, 0, &[]);
 }
 
 fn rewrite_allocation_with_inits(

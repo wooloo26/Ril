@@ -142,6 +142,17 @@ impl<'a> Lowering<'a> {
         id
     }
 
+    pub(super) fn intern_record_shape(&mut self, fields: Vec<String>) -> u32 {
+        if let Some(&id) = self.record_shape_index.get(&fields) {
+            return id;
+        }
+        let id = u32::try_from(self.record_shapes.len())
+            .unwrap_or_else(|_| lang_source::ice!("record shape table overflow"));
+        self.record_shapes.push(fields.clone());
+        self.record_shape_index.insert(fields, id);
+        id
+    }
+
     pub(super) fn effect_op_id(&mut self, label: &str) -> u64 {
         if let Some(&id) = self.effect_ops.get(label) {
             return id;

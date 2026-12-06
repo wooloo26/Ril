@@ -171,10 +171,8 @@ impl<'a> Builder<'_, 'a> {
                 Ok(self.register())
             }
             Expr::Record { name, fields } => {
-                let record = self.runtime("lrt_record", Vec::new());
                 let mut provided = BTreeMap::new();
                 for field in fields {
-                    let key = self.string(&field.name.value);
                     let value = if let Some(value) = field.value {
                         self.expr(value)?
                     } else {
@@ -184,20 +182,18 @@ impl<'a> Builder<'_, 'a> {
                             .ok_or_else(|| self.unsupported(field.name.span, "record shorthand"))?;
                         self.read(def, field.name.span)?
                     };
-                    self.runtime("lrt_store", vec![record, key, value]);
                     provided.insert(field.name.value.clone(), value);
                 }
                 if let Some(name) = name {
-                    self.defaults(name, record, &provided)?;
+                    self.defaults(name, &mut provided)?;
                 }
-                Ok(record)
+                Ok(self.build_record(provided))
             }
             Expr::MappedRecord { name, value, .. } => {
                 let items =
                     self.global
                         .typed
                         .eval_mapped_items(span, &self.statics, &self.types)?;
-                let record = self.runtime("lrt_record", Vec::new());
                 let mut provided = BTreeMap::new();
                 for item in items {
                     let key_str = match &item {
@@ -223,14 +219,12 @@ impl<'a> Builder<'_, 'a> {
                     self.overlays.pop();
                     self.statics = old_statics;
                     let lowered = lowered?;
-                    let key = self.string(&key_str);
-                    self.runtime("lrt_store", vec![record, key, lowered]);
                     provided.insert(key_str, lowered);
                 }
                 if let Some(name) = name {
-                    self.defaults(name, record, &provided)?;
+                    self.defaults(name, &mut provided)?;
                 }
-                Ok(record)
+                Ok(self.build_record(provided))
             }
             Expr::MappedTuple { value, .. } => {
                 let items =
@@ -335,7 +329,14 @@ impl<'a> Builder<'_, 'a> {
             }
             Expr::Raw(base) => self.expr(*base),
             Expr::Member { base, member, .. } => {
+                let base_ty = self.global.typed.types.get(&self.ast().expr(*base).span);
                 let base = self.collection(*base)?;
+                if let Member::Name(name) = member
+                    && let Some(slot) = self.record_field_slot(base_ty, &name.value)
+                {
+                    let idx = self.instruction(Instruction::RawU64(slot as u64));
+                    return Ok(self.runtime("lrt_record_get", vec![base, idx]));
+                }
                 let key = self.member_key(member)?;
                 Ok(self.runtime("lrt_load", vec![base, key]))
             }
@@ -483,8 +484,7 @@ impl<'a> Builder<'_, 'a> {
     pub(super) fn defaults(
         &mut self,
         name: &lang_syntax::syntax::Path,
-        record: Register,
-        fields: &BTreeMap<String, Register>,
+        provided: &mut BTreeMap<String, Register>,
     ) -> Result<()> {
         use lang_syntax::syntax::{Type, TypeDefinition};
         let Some(mut id) = self.global.resolve(name.span) else {
@@ -518,13 +518,12 @@ impl<'a> Builder<'_, 'a> {
         let file = std::mem::replace(&mut self.file, definition.name.span.file);
         let result = (|| {
             for field in declared {
-                if let Some(&value) = fields.get(&field.name.value) {
+                if let Some(&value) = provided.get(&field.name.value) {
                     self.bind_name(&field.name, value);
                 } else if let Some(default) = field.default {
                     let value = self.expr(default)?;
                     self.bind_name(&field.name, value);
-                    let key = self.string(&field.name.value);
-                    self.runtime("lrt_store", vec![record, key, value]);
+                    provided.insert(field.name.value.clone(), value);
                 }
             }
             Ok(())
@@ -532,6 +531,40 @@ impl<'a> Builder<'_, 'a> {
         self.file = file;
         self.locals = old;
         result
+    }
+
+    pub(super) fn build_record(&mut self, provided: BTreeMap<String, Register>) -> Register {
+        let keys: Vec<String> = provided.keys().cloned().collect();
+        let values: Vec<Register> = provided.into_values().collect();
+        let shape_id = self.global.intern_record_shape(keys);
+        let shape = self.instruction(Instruction::RawU64(u64::from(shape_id)));
+        match values.as_slice() {
+            [] => self.runtime("lrt_record0", vec![shape]),
+            [v0] => self.runtime("lrt_record1", vec![shape, *v0]),
+            [v0, v1] => self.runtime("lrt_record2", vec![shape, *v0, *v1]),
+            [v0, v1, v2] => self.runtime("lrt_record3", vec![shape, *v0, *v1, *v2]),
+            [v0, v1, v2, v3] => self.runtime("lrt_record4", vec![shape, *v0, *v1, *v2, *v3]),
+            _ => {
+                let len = self.instruction(Instruction::RawU64(values.len() as u64));
+                let record = self.runtime("lrt_record_new", vec![shape, len]);
+                for (i, val) in values.into_iter().enumerate() {
+                    let idx = self.instruction(Instruction::RawU64(i as u64));
+                    self.runtime("lrt_record_set", vec![record, idx, val]);
+                }
+                record
+            }
+        }
+    }
+
+    pub(super) fn record_field_slot(&self, ty: Option<&Ty>, field: &str) -> Option<usize> {
+        let mut concrete = self.concrete(ty?).erased_base();
+        while let Ty::Draft(inner) = concrete {
+            concrete = *inner;
+        }
+        let Ty::Record(fields, false) = concrete else {
+            return None;
+        };
+        fields.keys().position(|k| k == field)
     }
 
     pub(super) fn constant(&mut self, value: &Value, span: Span) -> Result<Register> {
@@ -558,13 +591,12 @@ impl<'a> Builder<'_, 'a> {
                 array
             }
             Value::Record(fields) => {
-                let record = self.runtime("lrt_record", Vec::new());
+                let mut provided = BTreeMap::new();
                 for (key, item) in fields {
-                    let key = self.string(key);
                     let item = self.constant(item, span)?;
-                    self.runtime("lrt_store", vec![record, key, item]);
+                    provided.insert(key.clone(), item);
                 }
-                record
+                self.build_record(provided)
             }
             Value::Map(fields) => {
                 let map = self.runtime("lrt_map", Vec::new());

@@ -448,12 +448,10 @@ impl GcRuntime {
                 }
                 h
             }
-            Some(Object::Record(fields)) => {
-                let mut h = mix64(0x2004_u64 ^ (fields.len() as u64));
-                for (name, &val) in fields {
-                    let kh = hash_bytes(0x2005, name.as_bytes());
-                    let vh = self.bisim_hash_depth(val, depth - 1);
-                    h = mix64(h.wrapping_add(mix64(kh ^ vh)));
+            Some(Object::Record { shape, fields }) => {
+                let mut h = mix64(0x2004_u64 ^ u64::from(*shape) ^ (fields.len() as u64));
+                for &val in fields {
+                    h = mix64(h.wrapping_add(self.bisim_hash_depth(val, depth - 1)));
                 }
                 h
             }

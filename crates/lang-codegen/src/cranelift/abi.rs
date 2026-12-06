@@ -75,6 +75,7 @@ impl<M: Module> MirToClifTranslator<'_, M> {
         &mut self,
         entry: FunctionId,
         tag_names: &[String],
+        record_shapes: &[Vec<String>],
     ) -> Result<(FuncId, String)> {
         let mut context = self.module.make_context();
         context.func.signature = self.signature(0, Some(types::I32));
@@ -109,6 +110,32 @@ impl<M: Module> MirToClifTranslator<'_, M> {
                 &mut builder,
                 "lrt_register_tag",
                 &[rt, tag_id, ptr, len],
+                None,
+            )?;
+        }
+        for (idx, fields) in record_shapes.iter().enumerate() {
+            let encoded = fields.join("\0");
+            let data = self
+                .module
+                .declare_anonymous_data(false, false)
+                .map_err(diagnostic)?;
+            let mut description = cranelift_module::DataDescription::new();
+            description.define(if encoded.is_empty() {
+                Box::new([0])
+            } else {
+                encoded.as_bytes().into()
+            });
+            self.module
+                .define_data(data, &description)
+                .map_err(diagnostic)?;
+            let global = self.module.declare_data_in_func(data, builder.func);
+            let ptr = builder.ins().symbol_value(types::I64, global);
+            let len = number(&mut builder, encoded.len())?;
+            let shape_id = number(&mut builder, idx)?;
+            self.native(
+                &mut builder,
+                "lrt_register_shape",
+                &[rt, shape_id, ptr, len],
                 None,
             )?;
         }

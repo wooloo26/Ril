@@ -225,6 +225,7 @@ pub struct Program {
     pub source_locs: Vec<SourceLocEntry>,
     pub rodata: Vec<ConstBlob>,
     pub tag_names: Vec<String>,
+    pub record_shapes: Vec<Vec<String>>,
 }
 
 impl Program {

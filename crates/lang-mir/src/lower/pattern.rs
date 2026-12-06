@@ -104,10 +104,17 @@ impl Builder<'_, '_> {
                 self.test_slice(*text, elements, value, yes, no)?;
             }
             Pattern::Record { fields, .. } => {
+                let pat_ty = self.global.typed.types.get(&node.span);
                 for item in fields.iter().filter(|item| item.pattern.is_some()) {
                     if let Some(pattern) = item.pattern {
-                        let key = self.string(&item.name.value);
-                        let field = self.runtime("lrt_load", vec![value, key]);
+                        let field =
+                            if let Some(slot) = self.record_field_slot(pat_ty, &item.name.value) {
+                                let idx = self.instruction(Instruction::RawU64(slot as u64));
+                                self.runtime("lrt_record_get", vec![value, idx])
+                            } else {
+                                let key = self.string(&item.name.value);
+                                self.runtime("lrt_load", vec![value, key])
+                            };
                         let next = self.block(0);
                         self.test_pattern(pattern, field, next, no)?;
                         self.current = Some(next);
@@ -305,9 +312,16 @@ impl Builder<'_, '_> {
                 }
             }
             Pattern::Record { fields, .. } => {
+                let pat_ty = self.global.typed.types.get(&node.span);
                 for field in fields {
-                    let key = self.string(&field.name.value);
-                    let next = self.runtime("lrt_load", vec![value, key]);
+                    let next = if let Some(slot) = self.record_field_slot(pat_ty, &field.name.value)
+                    {
+                        let idx = self.instruction(Instruction::RawU64(slot as u64));
+                        self.runtime("lrt_record_get", vec![value, idx])
+                    } else {
+                        let key = self.string(&field.name.value);
+                        self.runtime("lrt_load", vec![value, key])
+                    };
                     if let Some(item) = field.pattern {
                         self.bind(item, next)?;
                     } else {

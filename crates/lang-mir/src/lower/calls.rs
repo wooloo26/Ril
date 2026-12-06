@@ -20,10 +20,8 @@ impl Builder<'_, '_> {
             [arg] => {
                 if let Expr::Record { name: None, fields } = &self.ast().expr(arg.value).value {
                     let fields = fields.clone();
-                    let record = self.runtime("lrt_record", Vec::new());
                     let mut provided = BTreeMap::new();
                     for field in &fields {
-                        let key = self.string(&field.name.value);
                         let value = if let Some(value) = field.value {
                             self.expr(value)?
                         } else {
@@ -32,11 +30,10 @@ impl Builder<'_, '_> {
                             })?;
                             self.read(def, field.name.span)?
                         };
-                        self.runtime("lrt_store", vec![record, key, value]);
                         provided.insert(field.name.value.clone(), value);
                     }
-                    self.defaults(path, record, &provided)?;
-                    return Ok(record);
+                    self.defaults(path, &mut provided)?;
+                    return Ok(self.build_record(provided));
                 }
                 self.expr(arg.value)
             }

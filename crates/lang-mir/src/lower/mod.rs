@@ -82,6 +82,8 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         rodata_index: HashMap::new(),
         tag_names: reserved_tags,
         tag_index,
+        record_shapes: Vec::new(),
+        record_shape_index: HashMap::new(),
         effect_ops: HashMap::new(),
         top_level_fns: collect_top_level_functions(typed),
         boxed: captured_slots(typed),
@@ -102,6 +104,7 @@ pub(super) fn lower(typed: &TypedProgram) -> Result<Program> {
         source_locs: lowering.source_locs,
         rodata: lowering.rodata,
         tag_names: lowering.tag_names,
+        record_shapes: lowering.record_shapes,
     })
 }
 
@@ -134,6 +137,8 @@ pub(super) fn lower_tests(
         rodata_index: HashMap::new(),
         tag_names: reserved_tags,
         tag_index,
+        record_shapes: Vec::new(),
+        record_shape_index: HashMap::new(),
         effect_ops: HashMap::new(),
         top_level_fns: collect_top_level_functions(typed),
         boxed: captured_slots(typed),
@@ -161,6 +166,7 @@ pub(super) fn lower_tests(
             source_locs: lowering.source_locs,
             rodata: lowering.rodata,
             tag_names: lowering.tag_names,
+            record_shapes: lowering.record_shapes,
         },
         test_fns,
     })
@@ -213,6 +219,8 @@ struct Lowering<'a> {
     rodata_index: HashMap<[u8; 32], usize>,
     tag_names: Vec<String>,
     tag_index: HashMap<String, u32>,
+    record_shapes: Vec<Vec<String>>,
+    record_shape_index: HashMap<Vec<String>, u32>,
     effect_ops: HashMap<String, u64>,
     top_level_fns: HashSet<DefinitionId>,
     boxed: BTreeSet<DefinitionId>,

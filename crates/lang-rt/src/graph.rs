@@ -116,13 +116,20 @@ impl GcRuntime {
                 ) if ta == tb && aa.len() == bb.len() => {
                     pending.extend(aa.iter().copied().zip(bb.iter().copied()));
                 }
-                (Some(Object::Record(a)), Some(Object::Record(b))) if a.len() == b.len() => {
-                    for ((k, x), (other, y)) in a.iter().zip(b) {
-                        if k != other {
-                            return Ok(false);
-                        }
-                        pending.push((*x, *y));
-                    }
+                (
+                    Some(Object::Record {
+                        shape: sa,
+                        fields: fa,
+                    }),
+                    Some(Object::Record {
+                        shape: sb,
+                        fields: fb,
+                    }),
+                ) if fa.len() == fb.len()
+                    && (*sa == *sb
+                        || self.record_shape_names(*sa) == self.record_shape_names(*sb)) =>
+                {
+                    pending.extend(fa.iter().copied().zip(fb.iter().copied()));
                 }
                 (Some(Object::Map(a)), Some(Object::Map(b))) if a.len() == b.len() => {
                     for &(hash, key, value) in a.entries() {
@@ -211,12 +218,16 @@ impl GcRuntime {
                     tag,
                     values: values.into_iter().map(copy).collect::<Result<_, _>>()?,
                 },
-                Object::Record(fields) => Object::Record(
-                    fields
-                        .into_iter()
-                        .map(|(key, value)| Ok((key, copy(value)?)))
-                        .collect::<Result<_, _>>()?,
-                ),
+                Object::Record { shape, fields } => {
+                    let mut cloned = Vec::with_capacity(fields.len());
+                    for value in fields {
+                        cloned.push(copy(value)?);
+                    }
+                    Object::Record {
+                        shape,
+                        fields: cloned.into_boxed_slice(),
+                    }
+                }
                 Object::Map(map) => {
                     let mut cloned = crate::RtMap::new();
                     for &(hash, key, value) in map.entries() {
@@ -256,7 +267,7 @@ impl GcRuntime {
             | Object::Tag1 { .. }
             | Object::Tag2 { .. }
             | Object::TagN { .. }
-            | Object::Record(_)
+            | Object::Record { .. }
             | Object::Map(_) => {
                 // Pin unfinished copies until every incoming edge has been rebuilt.
                 let copy = self.alloc(Object::Array(Vec::new()));
@@ -316,7 +327,9 @@ impl GcRuntime {
             _ => None,
         };
         let field = |name: &str| match descriptor {
-            Some(Object::Record(fields)) => fields.get(name).copied(),
+            Some(Object::Record { shape, fields }) => self
+                .record_field_index(*shape, name)
+                .and_then(|idx| fields.get(idx).copied()),
             _ => None,
         };
         let result = match value {
@@ -352,10 +365,11 @@ impl GcRuntime {
                         .collect::<Vec<_>>()
                         .join(", ")
                 ),
-                Some(Object::Record(fields)) => format!(
+                Some(Object::Record { shape, fields }) => format!(
                     ".{{ {} }}",
-                    fields
+                    self.record_shape_names(*shape)
                         .iter()
+                        .zip(fields.iter())
                         .map(|(name, &value)| format!("{name}: {}", render(value, field(name))))
                         .collect::<Vec<_>>()
                         .join(", ")

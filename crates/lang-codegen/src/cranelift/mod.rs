@@ -181,6 +181,7 @@ pub struct JitTestSession {
     module: cranelift_jit::JITModule,
     functions: Vec<FuncId>,
     tag_names: Vec<String>,
+    record_shapes: Vec<Vec<String>>,
 }
 
 #[cfg(feature = "native-runtime")]
@@ -197,6 +198,7 @@ impl JitTestSession {
             module,
             functions,
             tag_names: program.tag_names.clone(),
+            record_shapes: program.record_shapes.clone(),
         })
     }
 
@@ -213,6 +215,7 @@ impl JitTestSession {
         let address = self.module.get_finalized_function(func_id);
         let mut rt = lang_rt::Runtime::new_with_stress(gc_stress);
         rt.gc.register_tag_names(&self.tag_names);
+        rt.gc.register_record_shapes(&self.record_shapes);
         // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
         // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
         let execute = unsafe {
@@ -241,6 +244,7 @@ impl JitTestSession {
         let address = self.module.get_finalized_function(func_id);
         let mut rt = lang_rt::Runtime::new_captured(gc_stress);
         rt.gc.register_tag_names(&self.tag_names);
+        rt.gc.register_record_shapes(&self.record_shapes);
         // SAFETY: every 0-arg Ril MIR function uses the uniform C ABI (*mut Runtime, i64) -> i64,
         // `rt` is a valid aligned Runtime, and `self.module` stays alive across the call.
         let execute = unsafe {
@@ -391,7 +395,8 @@ impl<'a, M: Module> MirToClifTranslator<'a, M> {
             }
         }
         let entry = if cgu_partition.is_none_or(|(_, cgu)| cgu == 0) {
-            let (entry, wrapper) = compiler.wrapper(program.entry, &program.tag_names)?;
+            let (entry, wrapper) =
+                compiler.wrapper(program.entry, &program.tag_names, &program.record_shapes)?;
             if emit_text {
                 use std::fmt::Write as _;
                 writeln!(ir, "\n; executable entry\n{wrapper}").map_err(diagnostic)?;

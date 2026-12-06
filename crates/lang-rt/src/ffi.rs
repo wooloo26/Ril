@@ -2,7 +2,7 @@
 //! A Runtime pointer belongs to one executing program. Generated code publishes
 //! every managed value needed after a safepoint in its current root frame.
 
-use std::{collections::BTreeMap, io::Write as _};
+use std::io::Write as _;
 
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive as _, ToPrimitive as _};
@@ -326,9 +326,97 @@ runtime_functions! {
         let item = result.map(|text| rt.gc.alloc(Object::Str(RtStr::new(text))));
         text::option(&mut rt.gc, item)
     }
+    fn lrt_register_shape(rt, id: u64, data: *const u8, len: usize) {
+        // SAFETY: generated startup passes a rodata symbol alive for the program lifetime.
+        let data = unsafe { raw_bytes(data, len) };
+        if let Ok(shape_id) = u32::try_from(id) {
+            let fields = if data.is_empty() {
+                Vec::new()
+            } else {
+                data.split(|&b| b == 0)
+                    .map(|part| std::str::from_utf8(part).unwrap_or("").to_owned())
+                    .collect()
+            };
+            rt.gc.register_record_shape(shape_id, fields);
+        }
+    }
     fn lrt_array(rt) -> Value { rt.gc.alloc(Object::Array(Vec::new())) }
     fn lrt_tuple(rt) -> Value { rt.gc.alloc(Object::Tuple(Vec::new())) }
-    fn lrt_record(rt) -> Value { rt.gc.alloc(Object::Record(BTreeMap::new())) }
+    fn lrt_record0(rt, shape: u64) -> Value {
+        let shape = u32::try_from(shape).unwrap_or(0);
+        rt.gc.alloc(Object::Record { shape, fields: Box::new([]) })
+    }
+    fn lrt_record1(rt, shape: u64, f0: Value) -> Value {
+        let shape = u32::try_from(shape).unwrap_or(0);
+        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0]) })
+    }
+    fn lrt_record2(rt, shape: u64, f0: Value, f1: Value) -> Value {
+        let shape = u32::try_from(shape).unwrap_or(0);
+        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0, f1]) })
+    }
+    fn lrt_record3(rt, shape: u64, f0: Value, f1: Value, f2: Value) -> Value {
+        let shape = u32::try_from(shape).unwrap_or(0);
+        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0, f1, f2]) })
+    }
+    fn lrt_record4(rt, shape: u64, f0: Value, f1: Value, f2: Value, f3: Value) -> Value {
+        let shape = u32::try_from(shape).unwrap_or(0);
+        rt.gc.alloc(Object::Record { shape, fields: Box::new([f0, f1, f2, f3]) })
+    }
+    fn lrt_record_new(rt, shape: u64, len: u64) -> Value {
+        let shape = u32::try_from(shape).unwrap_or(0);
+        let len = usize::try_from(len).unwrap_or(0);
+        rt.gc.alloc(Object::Record { shape, fields: vec![Value::UNIT; len].into_boxed_slice() })
+    }
+    fn lrt_record_get(rt, target: Value, idx: u64) -> Value {
+        let idx = usize::try_from(idx).unwrap_or(usize::MAX);
+        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let target = if has_drafts {
+            rt.gc.draft_read(target).unwrap_or(target)
+        } else {
+            target
+        };
+        let Some(Object::Record { fields, .. }) = rt.gc.object(target) else {
+            rt.raise("expected record");
+            return Value::UNIT;
+        };
+        let Some(&value) = fields.get(idx) else {
+            rt.raise("record field index out of bounds");
+            return Value::UNIT;
+        };
+        if !has_drafts {
+            return value;
+        }
+        let child = rt.gc.draft_child(target, DraftSlot::RecordSlot(idx), value);
+        rt.checked(child.ok_or("record field missing"))
+    }
+    fn lrt_record_set(rt, target: Value, idx: u64, value: Value) -> Value {
+        let idx = usize::try_from(idx).unwrap_or(usize::MAX);
+        let has_drafts = !rt.gc.draft_nodes.is_empty();
+        let target = if has_drafts {
+            rt.gc.draft_read(target).unwrap_or(target)
+        } else {
+            target
+        };
+        let value = if has_drafts {
+            match rt.gc.draft_insertion(target, value) {
+                Ok(v) => v,
+                Err(message) => return rt.checked(Err(message)),
+            }
+        } else {
+            value
+        };
+        match rt.gc.object_mut(target) {
+            Some(Object::Record { fields, .. }) => {
+                if let Some(slot) = fields.get_mut(idx) {
+                    *slot = value;
+                } else {
+                    rt.raise("record field index out of bounds");
+                }
+            }
+            _ => rt.raise("expected record"),
+        }
+        Value::UNIT
+    }
     fn lrt_map(rt) -> Value { rt.gc.alloc(Object::Map(RtMap::new())) }
     fn lrt_array_pop(rt, target: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);
@@ -783,7 +871,7 @@ fn store(rt: &mut Runtime, target: Value, key: Value, value: Value) -> Value {
                 _ => rt.raise("index out of bounds"),
             }
         }
-        Some(Object::Record(_)) => {
+        Some(Object::Record { .. }) => {
             if !rt.gc.set_record_field(target, key, value) {
                 rt.raise("invalid destination for object update");
             }
@@ -812,13 +900,14 @@ fn load(rt: &mut Runtime, target: Value, key: Value) -> Option<Value> {
         target
     };
     let (slot, value) = match rt.gc.object(target)? {
-        Object::Record(fields) => {
+        Object::Record { shape, fields } => {
             let key_str = borrow_str(rt, key)?;
-            let value = fields.get(key_str).copied()?;
+            let idx = rt.gc.record_field_index(*shape, key_str)?;
+            let value = fields.get(idx).copied()?;
             if !has_drafts {
                 return Some(value);
             }
-            (DraftSlot::Field(key_str.to_owned()), value)
+            (DraftSlot::RecordSlot(idx), value)
         }
         Object::Array(values) | Object::Tuple(values) | Object::TagN { values, .. } => {
             let index = key

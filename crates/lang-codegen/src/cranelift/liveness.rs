@@ -54,6 +54,7 @@ fn target_is_safepoint(target: &Target) -> bool {
             "lrt_is_tag"
                 | "lrt_is_tag_id"
                 | "lrt_register_tag"
+                | "lrt_register_shape"
                 | "lrt_len"
                 | "lrt_closure_address"
                 | "lrt_closure_environment"

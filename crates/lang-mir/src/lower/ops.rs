@@ -34,11 +34,19 @@ impl Builder<'_, '_> {
                     base,
                     member,
                     safe: false,
-                } => Destination::Object(
-                    self.expr(*base)?,
-                    self.member_key(member)?,
-                    self.is_draft(*base),
-                ),
+                } => {
+                    let is_draft = self.is_draft(*base);
+                    let base_ty = self.global.typed.types.get(&self.ast().expr(*base).span);
+                    let base_reg = self.expr(*base)?;
+                    if !is_draft
+                        && let Member::Name(name) = member
+                        && let Some(slot) = self.record_field_slot(base_ty, &name.value)
+                    {
+                        Destination::RecordField(base_reg, slot)
+                    } else {
+                        Destination::Object(base_reg, self.member_key(member)?, is_draft)
+                    }
+                }
                 Expr::Index {
                     base,
                     index,
@@ -53,6 +61,10 @@ impl Builder<'_, '_> {
             } else {
                 Some(match target {
                     Destination::Local(slot) => self.read(slot, node.span)?,
+                    Destination::RecordField(base, slot) => {
+                        let idx = self.instruction(Instruction::RawU64(slot as u64));
+                        self.runtime("lrt_record_get", vec![base, idx])
+                    }
                     Destination::Object(base, key, draft) => {
                         let base = if draft {
                             self.draft(DraftOp::Read, vec![base])
@@ -89,6 +101,10 @@ impl Builder<'_, '_> {
                     } else {
                         self.locals.insert(slot, right);
                     }
+                }
+                Destination::RecordField(base, slot) => {
+                    let idx = self.instruction(Instruction::RawU64(slot as u64));
+                    self.runtime("lrt_record_set", vec![base, idx, right]);
                 }
                 Destination::Object(base, key, true) => {
                     self.draft(DraftOp::Write, vec![base, key, right]);
@@ -283,8 +299,16 @@ impl Builder<'_, '_> {
                     if *safe {
                         value = self.navigation_payload(value, join, &names);
                     }
-                    let key = self.member_key(member)?;
-                    value = self.runtime("lrt_load", vec![value, key]);
+                    if !*safe
+                        && let Member::Name(name) = member
+                        && let Some(slot) = self.record_field_slot(receiver, &name.value)
+                    {
+                        let idx = self.instruction(Instruction::RawU64(slot as u64));
+                        value = self.runtime("lrt_record_get", vec![value, idx]);
+                    } else {
+                        let key = self.member_key(member)?;
+                        value = self.runtime("lrt_load", vec![value, key]);
+                    }
                 }
                 Expr::Index { index, safe, .. } => {
                     if *safe {
@@ -420,5 +444,6 @@ impl Builder<'_, '_> {
 
 enum Destination {
     Local(lang_hir::DefinitionId),
+    RecordField(Register, usize),
     Object(Register, Register, bool),
 }
