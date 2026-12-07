@@ -515,13 +515,6 @@ impl<A: Clone + Eq> ProofPred<A> {
     {
         match self {
             Self::Bool { atom, .. } => f(atom),
-            Self::IsTag { target, .. } => f(target),
-            Self::Forall {
-                container,
-                lo,
-                hi,
-                pred,
-            } => f(container) || f(lo) || f(hi) || pred.any_atom(f),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_bool_atom(f)),
             _ => false,
         }

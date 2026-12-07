@@ -4,15 +4,15 @@ use std/array
 use std/core::(
     AtLeast,
     Between,
+    ImpliesAtLeastLen,
     InBounds,
     Len,
     Nat,
     NonEmpty,
     None,
     Ordering,
-    SameLen,
     Some,
-    ImpliesAtLeastLen,
+    bytes_from_array,
     len,
 )
 
@@ -30,11 +30,85 @@ pub meta let MAX_SCALAR: int = 0x10FFFF
 pub fn scalar_at(text: str, index |> InBounds<text>) -> |> Between<0, MAX_SCALAR>
 
 -- Returns all Unicode scalar code points of `text` as a new `[]int`.
-pub fn scalars(text: str) -> new []int |> SameLen<text>
+-- Purely self-hosted over UTF-8 byte decoding (`encode_utf8`).
+pub fn scalars(text: str) -> new []int {
+    let bs = encode_utf8(text)
+    let n = len(bs)
+    let mut out: []int = []
+    recur 0..n as i {
+        let b0 = bs[i]
+        match {
+            b0 < 0x80 -> {
+                Array::push(mut out, b0)
+                recur(i + 1)
+            }
+            b0 < 0xE0 && i + 1 < n -> {
+                let cp = ((b0 & 0x1F) << 6) | (bs[i + 1] & 0x3F)
+                Array::push(mut out, cp)
+                recur(i + 2)
+            }
+            b0 < 0xF0 && i + 2 < n -> {
+                let cp = ((b0 & 0x0F) << 12) | ((bs[i + 1] & 0x3F) << 6) | (bs[i + 2] & 0x3F)
+                Array::push(mut out, cp)
+                recur(i + 3)
+            }
+            i + 3 < n -> {
+                let cp = ((b0 & 0x07) << 18) | ((bs[i + 1] & 0x3F) << 12) |
+                    ((bs[i + 2] & 0x3F) << 6) |
+                    (bs[i + 3] & 0x3F)
+                Array::push(mut out, cp)
+                recur(i + 4)
+            }
+            _ -> recur(n)
+        }
+    }
+    out
+}
 
 -- Builds a `str` from an array of Unicode scalar code points, returning `None` if any
 -- entry is not a valid Unicode scalar value (`0..=0x10FFFF` excluding surrogates).
-pub fn from_scalars(via values: []int) -> new ?str |> SameLen<values>
+-- Purely self-hosted over UTF-8 byte encoding (`bytes_from_array` + `decode_utf8`).
+pub fn from_scalars(via values: []int) -> new ?str {
+    let n = len(values)
+    let mut buf: []int = []
+    let ok = recur 0..n as i {
+        let cp = values[i]
+        match {
+            cp < 0 || cp > MAX_SCALAR || in(cp, 0xD800..=0xDFFF) -> false
+            cp <= 0x7F -> {
+                Array::push(mut buf, cp)
+                recur(i + 1)
+            }
+            cp <= 0x7FF -> {
+                Array::push(mut buf, 0xC0 | (cp >> 6))
+                Array::push(mut buf, 0x80 | (cp & 0x3F))
+                recur(i + 1)
+            }
+            cp <= 0xFFFF -> {
+                Array::push(mut buf, 0xE0 | (cp >> 12))
+                Array::push(mut buf, 0x80 | ((cp >> 6) & 0x3F))
+                Array::push(mut buf, 0x80 | (cp & 0x3F))
+                recur(i + 1)
+            }
+            _ -> {
+                Array::push(mut buf, 0xF0 | (cp >> 18))
+                Array::push(mut buf, 0x80 | ((cp >> 12) & 0x3F))
+                Array::push(mut buf, 0x80 | ((cp >> 6) & 0x3F))
+                Array::push(mut buf, 0x80 | (cp & 0x3F))
+                recur(i + 1)
+            }
+        }
+    } else {
+        true
+    }
+    if !ok {
+        return None
+    }
+    match bytes_from_array(ref buf) {
+        Some(bs) -> decode_utf8(bs)
+        None -> None
+    }
+}
 
 -- Encodes `text` into its UTF-8 `bytes` representation.
 pub fn encode_utf8(text: str) -> bytes

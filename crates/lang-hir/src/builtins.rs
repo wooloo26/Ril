@@ -127,6 +127,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some(PlatformTargetArch),
         ),
         prim("Core", "panic", Both, Some("lrt_panic"), Some(Panic)),
+        prim(
+            "Core",
+            "bytes_from_array",
+            Both,
+            Some("lrt_bytes_from_array"),
+            Some(BytesFromArray),
+        ),
         // Io / Env / Fs / Process
         prim("Io", "print_raw", Runtime, Some("lrt_print"), Some(Print)),
         prim(
@@ -368,13 +375,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("lrt_array_swap"),
             Some(ArraySwap),
         ),
-        prim(
-            "Array",
-            "remove",
-            Both,
-            Some("lrt_array_remove"),
-            Some(ArrayRemove),
-        ),
         // Map
         prim(
             "Map",
@@ -423,20 +423,6 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         ),
         prim(
             "String",
-            "scalars",
-            Both,
-            Some("lrt_str_scalars"),
-            Some(StringScalars),
-        ),
-        prim(
-            "String",
-            "from_scalars",
-            Both,
-            Some("lrt_str_from_scalars"),
-            Some(StringFromScalars),
-        ),
-        prim(
-            "String",
             "encode_utf8",
             Both,
             Some("lrt_encode_utf8"),
@@ -449,19 +435,10 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
             Some("lrt_decode_utf8"),
             Some(StringDecodeUtf8),
         ),
-        // Bytes
-        prim(
-            "Bytes",
-            "from_array",
-            Both,
-            Some("lrt_bytes_from_array"),
-            Some(BytesFromArray),
-        ),
         // Meta
         prim("Meta", "type_name", Static, None, Some(TypeName)),
         prim("Meta", "fields", Static, None, Some(Fields)),
         prim("Meta", "tuple_len", Static, None, Some(ReflectTupleLen)),
-        prim("Meta", "sum_tags", Static, None, Some(SumTags)),
         prim("Meta", "sum_cases", Static, None, Some(SumCases)),
         prim("Meta", "dispatch", Both, None, Some(MetaDispatch)),
         prim("Meta", "type_kind", Static, None, Some(ReflectTypeKind)),

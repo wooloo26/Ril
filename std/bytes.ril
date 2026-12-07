@@ -11,12 +11,15 @@ use std/core::(
     SameLen,
     Some,
     WithinLen,
+    bytes_from_array,
     len,
 )
 use std/string
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
-pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values>
+pub fn from_array(via values: []int) -> new ?bytes |> SameLen<values> {
+    bytes_from_array(values)
+}
 
 -- Copies every byte of `data` into a new `[]int` (`0..=255`).
 pub fn to_array(data: bytes) -> new []int |> SameLen<data> {

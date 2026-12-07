@@ -255,10 +255,6 @@ impl GcArray {
         self.with_vec(Vec::pop)
     }
 
-    pub(crate) fn remove(&mut self, index: usize) -> Value {
-        self.with_vec(|v| v.remove(index))
-    }
-
     pub(crate) fn swap(&mut self, i: usize, j: usize) {
         self.as_mut_slice().swap(i, j);
     }
@@ -337,10 +333,6 @@ impl GcFloatArray {
 
     pub(crate) fn pop(&mut self) -> Option<f64> {
         self.with_vec(Vec::pop)
-    }
-
-    pub(crate) fn remove(&mut self, index: usize) -> f64 {
-        self.with_vec(|v| v.remove(index))
     }
 
     pub(crate) fn swap(&mut self, i: usize, j: usize) {

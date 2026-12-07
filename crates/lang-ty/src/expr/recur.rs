@@ -1358,15 +1358,10 @@ impl Checker<'_> {
             ) {
                 if let Expr::Path(p) = &ast.expr(callee).value
                     && let Some(def_id) = self.checker.resolve(p.span)
-                    && matches!(
+                    && (matches!(
                         self.checker.hir.intrinsic(def_id),
-                        Some(
-                            Intrinsic::ArrayPop
-                                | Intrinsic::ArrayRemove
-                                | Intrinsic::MapPopEntry
-                                | Intrinsic::MapRemove,
-                        )
-                    )
+                        Some(Intrinsic::ArrayPop | Intrinsic::MapPopEntry | Intrinsic::MapRemove)
+                    ) || self.checker.is_array_stdlib_callee(def_id, "remove"))
                     && let Some(arg0) = first_arg
                     && let Expr::Path(ap) = &ast.expr(arg0).value
                     && let Some(root) = self.checker.resolve(ap.span)

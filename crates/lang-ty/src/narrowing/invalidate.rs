@@ -349,8 +349,9 @@ impl Checker<'_> {
         self.writes_place_preserving_len(env, coll_expr, cause_span);
     }
 
-    pub(crate) fn note_array_pop(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
+    pub(crate) fn note_array_pop(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) -> bool {
         self.writes_place_preserving_len(env, expr, cause_span);
+        let mut proved_nonempty = false;
         if let Some(coll) = self.resolve_place(env, expr) {
             self.invalidate_shared_aliases(env, &coll, false);
             let len_atom = Atom::Len(coll.clone());
@@ -360,6 +361,7 @@ impl Checker<'_> {
                 .dbm
                 .lb(&len_atom)
                 .is_some_and(|l| l >= 1);
+            proved_nonempty = ge1;
             if !ge1 {
                 let (_, pre) = env.flow.refinements.dbm.fresh_pop_pre_len();
                 env.flow
@@ -383,6 +385,7 @@ impl Checker<'_> {
                     }
                 });
         }
+        proved_nonempty
     }
 
     pub(crate) fn note_array_clear(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {

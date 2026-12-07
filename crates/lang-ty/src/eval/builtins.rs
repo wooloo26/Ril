@@ -41,21 +41,6 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
             }
             Ok(Value::Str(out))
         }
-        (StringScalars, [Value::Str(text)]) => Ok(Value::Array(
-            text.chars()
-                .map(|scalar| Value::Int(u32::from(scalar).into()))
-                .collect(),
-        )),
-        (StringFromScalars, [Value::Array(items)]) => {
-            let text = items
-                .iter()
-                .map(|value| match value {
-                    Value::Int(value) => value.to_u32().and_then(char::from_u32),
-                    _ => None,
-                })
-                .collect::<Option<String>>();
-            Ok(option(text.map(Value::Str)))
-        }
         (BytesFromArray, [Value::Array(items)]) => {
             let bytes = items
                 .iter()
@@ -97,10 +82,10 @@ pub(super) fn eval_text(intrinsic: Intrinsic, args: &[Value], span: Span) -> Opt
         (PlatformTargetOs, []) => Ok(Value::Str(std::env::consts::OS.to_owned())),
         (PlatformTargetArch, []) => Ok(Value::Str(std::env::consts::ARCH.to_owned())),
         (
-            StringAt | StringConcatMany | StringScalars | StringFromScalars | BytesFromArray
-            | StringEncodeUtf8 | StringDecodeUtf8 | NumericParseF64 | MathFloor | MathCeil
-            | MathRound | MathTrunc | MathSqrt | MathPow | MathExp | MathLn | MathSin | MathCos
-            | MathTan | MathAtan2 | PlatformTargetOs | PlatformTargetArch,
+            StringAt | StringConcatMany | BytesFromArray | StringEncodeUtf8 | StringDecodeUtf8
+            | NumericParseF64 | MathFloor | MathCeil | MathRound | MathTrunc | MathSqrt | MathPow
+            | MathExp | MathLn | MathSin | MathCos | MathTan | MathAtan2 | PlatformTargetOs
+            | PlatformTargetArch,
             _,
         ) => Err(nonstatic(span)),
         _ => return None,
@@ -198,38 +183,6 @@ impl Checker<'_> {
                     _ => Ok(Value::Bool(self.is_must_consume_ty(env, &target))),
                 }
             }
-            (SumTags, [Value::Type(ty)]) => match self.normalize(ty) {
-                Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                    Err(Signal::Dependent(span))
-                }
-                Ty::Adt(adt) => {
-                    if adt.kind != AdtKind::Sum {
-                        return Err(Signal::Error(
-                            Code::E0301,
-                            span,
-                            "sum_tags requires a sum type",
-                        ));
-                    }
-                    if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
-                        return Err(Signal::Error(
-                            Code::E0308,
-                            span,
-                            "type representation is sealed",
-                        ));
-                    }
-                    Ok(Value::Array(
-                        self.sum_variants(&adt)
-                            .into_keys()
-                            .map(Value::Str)
-                            .collect(),
-                    ))
-                }
-                _ => Err(Signal::Error(
-                    Code::E0301,
-                    span,
-                    "sum_tags requires a sum type",
-                )),
-            },
             (SumCases, [Value::Type(ty)]) => match self.normalize(ty) {
                 Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
                     Err(Signal::Dependent(span))

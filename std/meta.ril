@@ -251,12 +251,21 @@ pub meta fn fields<T |> RecordTarget>(target: Type<T>) -> []Field
 pub meta fn tuple_len<T |> TupleTarget>(target: Type<T>) -> int
 
 -- Enumerates the deduplicated variant tag names of an accessible sum type in UTF-8 byte order.
+-- Purely self-hosted over `Meta::sum_cases`.
 --
 -- ```ril
 -- type Shape { Circle(f64); Rect(f64, f64); Origin }
 -- meta let TAGS = Meta::sum_tags(<Shape>) -- ["Circle", "Origin", "Rect"]
 -- ```
-pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str
+pub meta fn sum_tags<T |> SumTarget>(target: Type<T>) -> []str {
+    let cs = sum_cases(target)
+    let mut out: []str = []
+    recur 0..len(cs) as i {
+        Array::push(mut out, cs[i].tag)
+        recur(i + 1)
+    }
+    out
+}
 
 -- Enumerates the structural descriptors of all cases of an accessible sum type in UTF-8 byte order.
 --

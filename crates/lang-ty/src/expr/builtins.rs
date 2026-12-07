@@ -311,7 +311,6 @@ impl Checker<'_> {
                 Intrinsic::Len
                 | Intrinsic::Clone
                 | Intrinsic::Fields
-                | Intrinsic::SumTags
                 | Intrinsic::RecoverPanic
                 | Intrinsic::UnwindCtl,
             ) => Some(1..=1),

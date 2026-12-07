@@ -323,22 +323,6 @@ runtime_functions! {
         };
         rt.gc.int_i64(i64::from(item))
     }
-    fn lrt_str_scalars(rt, value: Value) -> Value {
-        let codes: Vec<i64> = match rt.gc.object(value) {
-            Some(ObjRef::Str(text)) => text
-                .as_str()
-                .chars()
-                .map(|scalar| i64::from(u32::from(scalar)))
-                .collect(),
-            _ => return rt.checked(Err("String::scalars requires str")),
-        };
-        let items: Vec<Value> = codes.into_iter().map(|code| rt.gc.int_i64(code)).collect();
-        rt.gc.alloc_array(items)
-    }
-    fn lrt_str_from_scalars(rt, values: Value) -> Value {
-        let result = text::scalars(&rt.gc, values).map(|text| rt.gc.alloc(Object::Str(RtStr::new(text))));
-        text::option(&mut rt.gc, result)
-    }
     fn lrt_bytes_from_array(rt, values: Value) -> Value {
         let result = text::bytes(&rt.gc, values)
             .map(|bytes| rt.gc.alloc(Object::Bytes(std::borrow::Cow::Owned(bytes))));
@@ -729,25 +713,6 @@ runtime_functions! {
             _ => rt.raise("Array::swap requires an array"),
         }
         Value::UNIT
-    }
-    fn lrt_array_remove(rt, target: Value, index: Value) -> Value {
-        let target = rt.gc.draft_read(target).unwrap_or(target);
-        let Some(index) = rt.gc.integer(index).and_then(|n| n.to_usize()) else {
-            rt.raise("index out of bounds");
-            return Value::UNIT;
-        };
-        match rt.gc.object_mut(target) {
-            Some(ObjMut::Array(values)) if index < values.len() => values.remove(index),
-            Some(ObjMut::FloatArray(values)) if index < values.len() => {
-                let f = values.remove(index);
-                rt.gc.alloc_f64(f.to_bits())
-            }
-            Some(ObjMut::Array(_) | ObjMut::FloatArray(_)) => {
-                rt.raise("index out of bounds");
-                Value::UNIT
-            }
-            _ => rt.checked(Err("Array::remove requires an array")),
-        }
     }
     fn lrt_map_replace(rt, target: Value, key: Value, value: Value) -> Value {
         let target = rt.gc.draft_read(target).unwrap_or(target);

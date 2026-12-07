@@ -350,7 +350,7 @@ fn eliminate_redundant_loads(function: &mut Function) -> bool {
                     "lrt_array_set" | "lrt_array_swap" => {
                         avail.retain(|k, _| !matches!(k, LoadKey::ArrayGet(..)));
                     }
-                    "lrt_append" | "lrt_array_pop" | "lrt_array_remove" => {
+                    "lrt_append" | "lrt_array_pop" => {
                         avail.retain(|k, _| {
                             !matches!(
                                 k,

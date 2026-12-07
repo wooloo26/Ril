@@ -217,6 +217,10 @@ pub sub Ctl {
 -- with `E0831`) and never completes normally.
 pub fn panic(message: str) -> never
 
+-- Package-internal primitive building `bytes` from byte integers (`0..=255`),
+-- shared by `std/bytes` and `std/string` without introducing a module cycle.
+pkg fn bytes_from_array(via values: []int) -> new ?bytes |> SameLen<values>
+
 -- Dual-phase assertion that calls `panic(message)` (or fails static evaluation with `E0830`)
 -- when `condition` is `false`.
 pub fn assert(condition: bool, message: str = "assertion failed") -> ()

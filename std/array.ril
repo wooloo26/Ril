@@ -54,7 +54,24 @@ pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> () {
 
 -- Removes and returns the element at `index` in `xs`, shifting subsequent elements left.
 -- Supports destructive extraction from arrays holding must-consume values.
-pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) -> T
+pub fn remove<T>(mut xs: [via]T, index |> InBounds<xs>) -> T {
+    let end_idx = Core::len(ref xs) - 1
+    recur index as i
+    where
+        (i >= 0)
+        (i <= end_idx)
+        (Core::Len<xs> == end_idx + 1)
+    {
+        if i < end_idx {
+            swap(mut xs, i, i + 1)
+            recur(i + 1)
+        }
+    }
+    let popped = pop(mut xs)
+    match popped {
+        Some(item) -> item
+    }
+}
 
 -- Returns the first element of `xs`, or `None` if empty.
 pub fn first<T>(via xs: []T) &return(xs) -> new ?T {

@@ -393,8 +393,9 @@ impl Checker<'_> {
 
         let is_bounds_intrinsic = matches!(
             self.hir.intrinsic(callee_id),
-            Some(Intrinsic::ArraySwap | Intrinsic::ArrayRemove | Intrinsic::StringAt)
-        ) || self.is_array_stdlib_callee(callee_id, "insert");
+            Some(Intrinsic::ArraySwap | Intrinsic::StringAt)
+        ) || self.is_array_stdlib_callee(callee_id, "insert")
+            || self.is_array_stdlib_callee(callee_id, "remove");
         let failure_code = if is_bounds_intrinsic {
             Code::E0362
         } else {

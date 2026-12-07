@@ -231,29 +231,6 @@ impl Checker<'_> {
                                 Err(defect(span, "static Array::swap index out of bounds"))
                             }
                         }
-                        Some(Intrinsic::ArrayRemove) => {
-                            let [array, index] = args else {
-                                return Err(nonstatic(span));
-                            };
-                            fuel.step(span)?;
-                            let place = self.eval_place(env, slots, array.value, fuel)?;
-                            let Value::Int(index) = self.evaluate(env, slots, index.value, fuel)?
-                            else {
-                                return Err(defect(span, "static Array::remove index must be int"));
-                            };
-                            let Value::Array(items) = place.slot(slots, false)? else {
-                                return Err(defect(span, "static Array::remove requires an array"));
-                            };
-                            let Some(idx) = num_traits::ToPrimitive::to_usize(&index)
-                                .filter(|&idx| idx < items.len())
-                            else {
-                                return Err(defect(
-                                    span,
-                                    "static Array::remove index out of bounds",
-                                ));
-                            };
-                            Ok(items.remove(idx))
-                        }
                         Some(Intrinsic::MapReplace) => {
                             let [map, key, value] = args else {
                                 return Err(nonstatic(span));

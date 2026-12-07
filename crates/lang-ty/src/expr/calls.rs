@@ -815,7 +815,35 @@ impl Checker<'_> {
         };
 
         // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
-        self.apply_call_invalidation(env, &call, mutation_kind, args, &bound.arg_by_formal, span);
+        let pop_proved_nonempty = self.apply_call_invalidation(
+            env,
+            &call,
+            mutation_kind,
+            args,
+            &bound.arg_by_formal,
+            span,
+        );
+        if pop_proved_nonempty
+            && !env.flags.shadow
+            && def_id.is_some_and(|id| {
+                self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPop)
+                    || self.is_array_stdlib_callee(id, "pop_front")
+            })
+        {
+            env.flow
+                .refinements
+                .call_proofs
+                .entry(call_expr)
+                .or_default()
+                .push(crate::proofs::CallReturnProof {
+                    pred: crate::dbm::ProofPred::IsTag {
+                        target: crate::proofs::ReturnAtom::SubjectVal(Vec::new()),
+                        tag: "Some".into(),
+                        negated: false,
+                    },
+                    is_payload: false,
+                });
+        }
 
         // Pack/Unpack: mutating a sub-field or `::_` inner of a mutable-invariant ADT unpacks its root.
         for arg in args {
@@ -1513,10 +1541,9 @@ impl Checker<'_> {
             CallMutationKind::ArrayInsert
         } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArraySwap) {
             CallMutationKind::ArraySwap
-        } else if matches!(
-            self.hir.intrinsic(id),
-            Some(lang_hir::Intrinsic::ArrayPop | lang_hir::Intrinsic::ArrayRemove)
-        ) || self.is_array_stdlib_callee(id, "pop_front")
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPop)
+            || self.is_array_stdlib_callee(id, "pop_front")
+            || self.is_array_stdlib_callee(id, "remove")
         {
             CallMutationKind::ArrayPopOrRemove
         } else if self.is_array_clear_callee(id) {
@@ -1665,7 +1692,8 @@ impl Checker<'_> {
         args: &[Argument],
         arg_by_formal: &[Option<ExprId>],
         span: Span,
-    ) {
+    ) -> bool {
+        let mut pop_proved_nonempty = false;
         let ast = self.ast(env.ctx.file);
         if call.is_ctl
             || call.open_effects
@@ -1769,7 +1797,9 @@ impl Checker<'_> {
                             self.writes_place_preserving_len(env, argument.value, span);
                         }
                         CallMutationKind::ArrayPopOrRemove => {
-                            self.note_array_pop(env, argument.value, span);
+                            if self.note_array_pop(env, argument.value, span) && is_first {
+                                pop_proved_nonempty = true;
+                            }
                         }
                         CallMutationKind::ArrayClear => {
                             self.note_array_clear(env, argument.value, span);
@@ -1799,6 +1829,7 @@ impl Checker<'_> {
                 }
             }
         }
+        pop_proved_nonempty
     }
 
     fn record_call_effects_and_constraints(

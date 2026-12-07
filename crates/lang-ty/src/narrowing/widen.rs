@@ -469,10 +469,9 @@ impl Checker<'_> {
                     }
                     return Some(());
                 }
-            } else if matches!(
-                self.hir.intrinsic(id),
-                Some(Intrinsic::ArrayPop | Intrinsic::ArrayRemove)
-            ) || self.is_array_stdlib_callee(id, "pop_front")
+            } else if self.hir.intrinsic(id) == Some(Intrinsic::ArrayPop)
+                || self.is_array_stdlib_callee(id, "pop_front")
+                || self.is_array_stdlib_callee(id, "remove")
             {
                 if let Some(&(Mode::Mut, coll_e)) = args.first()
                     && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)

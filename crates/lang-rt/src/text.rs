@@ -54,16 +54,6 @@ pub(crate) fn str_at(gc: &GcRuntime, text: Value, index: Value) -> Option<u32> {
     text.scalar_at(index).map(u32::from)
 }
 
-pub(crate) fn scalars(gc: &GcRuntime, values: Value) -> Option<String> {
-    let ObjRef::Array(values) = gc.object(values)? else {
-        return None;
-    };
-    values
-        .iter()
-        .map(|&value| char::from_u32(gc.integer(value)?.to_u32()?))
-        .collect()
-}
-
 pub(crate) fn bytes(gc: &GcRuntime, values: Value) -> Option<Vec<u8>> {
     let ObjRef::Array(values) = gc.object(values)? else {
         return None;
