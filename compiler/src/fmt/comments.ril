@@ -1,0 +1,351 @@
+-- Lossless monotonic comment store for `ril fmt`.
+--
+-- Guarantees an exact bijection between input `--` comments and emitted `--` comments,
+-- preserving comment text verbatim.
+
+use std/array
+use std/string
+use pkg/cst
+use pkg/fmt/doc as DocMod
+use pkg/fmt/doc::(DocArena, DocId)
+use pkg/span::(SourceFile, Span)
+use pkg/span as SpanMod
+use pkg/token::(Kind, Token, Trivia, TriviaKind)
+
+-- A single `--` line comment with precomputed line and blank-line metadata.
+pub type Comment = .{
+    span: Span,
+    text: str,
+    line: int,
+    is_trailing: bool,
+    is_lint_directive: bool,
+    blank_before: bool,
+    blank_after: bool,
+}
+
+-- Monotonic cursor over all `--` line comments in a source file.
+pub type CommentStore = .{
+    comments: []Comment,
+    var cursor: int,
+}
+
+fn trim_end_horiz_ws(s: str) -> str {
+    let data = String::encode_utf8(s)
+    let n = len(data)
+    let end = recur n as i {
+        if i > 0 && in(i - 1, 0..n) &&
+            (data[i - 1] == ' ' || data[i - 1] == '\t' || data[i - 1] == '\r') {
+            recur(i - 1)
+        } else {
+            i
+        }
+    }
+    match {
+        end == n -> s
+        in(end, 0..=n) -> String::decode_utf8(data[0..end]) ?? ""
+        _ -> ""
+    }
+}
+
+fn has_blank_line_before(data: bytes, start: int) -> bool {
+    let n = len(data)
+    let lim = if start <= n { start } else { n }
+    recur lim as i, 0 as nl {
+        if i <= 0 {
+            return false
+        }
+        let prev = i - 1
+        if !in(prev, 0..n) {
+            return false
+        }
+        let b = data[prev]
+        match {
+            b == '\n' -> {
+                let next_nl = nl + 1
+                if next_nl >= 2 { true } else { recur(prev, next_nl) }
+            }
+            b == ' ' || b == '\t' || b == '\r' -> recur(prev, nl)
+            _ -> false
+        }
+    }
+}
+
+fn has_blank_line_after(data: bytes, end: int) -> bool {
+    let n = len(data)
+    let start = if end < 0 { 0 } else { end }
+    recur start..n as i, 0 as nl {
+        let b = data[i]
+        match {
+            b == '\n' -> {
+                let next_nl = nl + 1
+                if next_nl >= 2 { true } else { recur(i + 1, next_nl) }
+            }
+            b == ' ' || b == '\t' || b == '\r' -> recur(i + 1, nl)
+            _ -> false
+        }
+    } else {
+        false
+    }
+}
+
+fn contains_sorted(ref lines: []int, target: int) -> bool {
+    let n = len(ref lines)
+    recur 0..n as lo..hi {
+        if lo < hi {
+            let mid = lo + (hi - lo) / 2
+            let v = lines[mid]
+            match {
+                v == target -> true
+                v < target -> recur((mid + 1)..hi)
+                _ -> recur(lo..mid)
+            }
+        } else {
+            false
+        }
+    }
+}
+
+-- Builds a `CommentStore` from the source file, code tokens, and trivia list.
+pub fn build(
+    ref source: SourceFile,
+    via tokens: []Token,
+    via trivia: []Trivia,
+) -> new CommentStore {
+    let mut code_lines: []int = []
+    recur 0..len(tokens) as i {
+        let tok = tokens[i]
+        if tok.kind != Kind::Newline && tok.kind != Kind::Eof {
+            if let Some(loc) = SpanMod::location(ref source, tok.span.start) {
+                let n = len(ref code_lines)
+                if n == 0 || code_lines[n - 1] != loc.line {
+                    Array::push(mut code_lines, loc.line)
+                }
+            }
+            let last_byte = if tok.span.end > tok.span.start {
+                tok.span.end - 1
+            } else {
+                tok.span.start
+            }
+            if let Some(end_loc) = SpanMod::location(ref source, last_byte) {
+                let n = len(ref code_lines)
+                if n == 0 || code_lines[n - 1] != end_loc.line {
+                    Array::push(mut code_lines, end_loc.line)
+                }
+            }
+        }
+        recur(i + 1)
+    }
+    Array::sort(mut code_lines)
+
+    let mut comments: []Comment = []
+    recur 0..len(trivia) as i {
+        let triv = trivia[i]
+        if triv.kind == TriviaKind::LineComment {
+            let raw = trim_end_horiz_ws(SpanMod::slice_span(ref source, triv.span))
+            let line = match SpanMod::location(ref source, triv.span.start) {
+                Some(loc) -> loc.line
+                None -> 1
+            }
+            let is_trailing = contains_sorted(ref code_lines, line)
+            let is_lint_directive = Cst::is_lint_directive_comment(String::trim_start(raw))
+            let blank_before = has_blank_line_before(source.data, triv.span.start)
+            let blank_after = has_blank_line_after(source.data, triv.span.end)
+            Array::push(
+                mut comments,
+                Comment.{
+                    span: SpanMod::copy_span(triv.span),
+                    text: raw,
+                    line,
+                    is_trailing,
+                    is_lint_directive,
+                    blank_before,
+                    blank_after,
+                },
+            )
+        }
+        recur(i + 1)
+    }
+    CommentStore.{ comments, cursor: 0 }
+}
+
+-- Peeks at the next unconsumed comment without advancing the cursor.
+pub fn peek(ref store: CommentStore) -> new ?Comment {
+    let idx = store.cursor
+    if in(idx, 0..len(ref store.comments)) {
+        let c = store.comments[idx]
+        Some(
+            Comment.{
+                span: SpanMod::copy_span(c.span),
+                text: c.text,
+                line: c.line,
+                is_trailing: c.is_trailing,
+                is_lint_directive: c.is_lint_directive,
+                blank_before: c.blank_before,
+                blank_after: c.blank_after,
+            },
+        )
+    } else {
+        None
+    }
+}
+
+-- Returns true if any unconsumed comment starts in `[start_byte, end_byte)`.
+pub fn has_comment_in(ref store: CommentStore, start_byte: int, end_byte: int) -> bool {
+    let n = len(ref store.comments)
+    let cur = if store.cursor < 0 { 0 } else { store.cursor }
+    recur cur..n as i {
+        let c = store.comments[i]
+        match {
+            c.span.start >= end_byte -> false
+            c.span.start >= start_byte -> true
+            _ -> recur(i + 1)
+        }
+    } else {
+        false
+    }
+}
+
+-- Consumes and formats all leading comments before `before_byte`.
+-- Returns `(doc, had_comments)`.
+pub fn emit_leading(
+    mut store: CommentStore,
+    mut arena: DocArena,
+    before_byte: int,
+    allow_initial_blank: bool,
+) -> new (DocId, bool) {
+    let mut parts: []DocId = []
+    var count = 0
+    var last_blank_after = false
+    let n = len(ref store.comments)
+    let start_cur = if store.cursor < 0 { 0 } else { store.cursor }
+
+    recur start_cur..n as i {
+        let c = store.comments[i]
+        if c.span.start >= before_byte {
+            return finish_leading(mut arena, ref parts, count, last_blank_after)
+        }
+        store.cursor = i + 1
+        match {
+            count > 0 -> {
+                let sep = if c.blank_before {
+                    DocMod::blank_line(mut arena)
+                } else {
+                    DocMod::hard_line(mut arena)
+                }
+                Array::push(mut parts, sep)
+            }
+            allow_initial_blank &&
+                c.blank_before -> Array::push(mut parts, DocMod::blank_line(mut arena))
+            _ -> ()
+        }
+        Array::push(mut parts, DocMod::text(mut arena, c.text))
+        last_blank_after = c.blank_after
+        count += 1
+        recur(i + 1)
+    }
+    finish_leading(mut arena, ref parts, count, last_blank_after)
+}
+
+fn finish_leading(
+    mut arena: DocArena,
+    ref parts: []DocId,
+    count: int,
+    last_blank_after: bool,
+) -> new (DocId, bool) {
+    if count == 0 {
+        return (DocMod::EMPTY, false)
+    }
+    let tail = if last_blank_after {
+        DocMod::blank_line(mut arena)
+    } else {
+        DocMod::hard_line(mut arena)
+    }
+    let mut all: []DocId = []
+    Array::extend(mut all, ref parts)
+    Array::push(mut all, tail)
+    (DocMod::concat(mut arena, ref all), true)
+}
+
+-- If the next unconsumed comment is a trailing inline comment on `node_end_line`
+-- starting before `limit_byte`, consumes it and returns `LineSuffix(" " + comment)`.
+pub fn emit_trailing_on_line(
+    mut store: CommentStore,
+    mut arena: DocArena,
+    node_end_line: int,
+    limit_byte: int,
+) -> new ?DocId {
+    let Some(c) = peek(ref store) else {
+        return None
+    }
+    if !c.is_trailing || c.line != node_end_line || c.span.start >= limit_byte {
+        return None
+    }
+    store.cursor += 1
+    let sp = DocMod::text(mut arena, " ")
+    let body = DocMod::text(mut arena, c.text)
+    let merged = DocMod::concat(mut arena, [sp, body])
+    Some(DocMod::line_suffix(mut arena, merged))
+}
+
+-- If the node's own line ends with a trailing `-- lint:` directive before `limit_byte`,
+-- consumes and returns it so the caller can hoist it cleanly above a wrapped node.
+pub fn take_trailing_directive_on_line(
+    mut store: CommentStore,
+    node_end_line: int,
+    limit_byte: int,
+) -> new ?Comment {
+    let Some(c) = peek(ref store) else {
+        return None
+    }
+    if c.is_trailing && c.is_lint_directive && c.line == node_end_line &&
+        c.span.start < limit_byte {
+        store.cursor += 1
+        return Some(c)
+    }
+    None
+}
+
+-- Consumes all remaining comments before `before_byte` (e.g. before `}`, `]`, `)`, or EOF).
+pub fn emit_dangling(
+    mut store: CommentStore,
+    mut arena: DocArena,
+    before_byte: int,
+    has_preceding_items: bool,
+) -> new (DocId, bool) {
+    let mut parts: []DocId = []
+    var count = 0
+    let n = len(ref store.comments)
+    let start_cur = if store.cursor < 0 { 0 } else { store.cursor }
+
+    recur start_cur..n as i {
+        let c = store.comments[i]
+        if c.span.start >= before_byte {
+            if count == 0 {
+                return (DocMod::EMPTY, false)
+            }
+            return (DocMod::concat(mut arena, ref parts), true)
+        }
+        store.cursor = i + 1
+        if count > 0 || has_preceding_items {
+            let sep = if c.blank_before {
+                DocMod::blank_line(mut arena)
+            } else {
+                DocMod::hard_line(mut arena)
+            }
+            Array::push(mut parts, sep)
+        }
+        Array::push(mut parts, DocMod::text(mut arena, c.text))
+        count += 1
+        recur(i + 1)
+    }
+    if count == 0 {
+        (DocMod::EMPTY, false)
+    } else {
+        (DocMod::concat(mut arena, ref parts), true)
+    }
+}
+
+-- Returns true if every comment in the input stream has been emitted.
+pub fn is_exhausted(ref store: CommentStore) -> bool {
+    store.cursor == len(ref store.comments)
+}

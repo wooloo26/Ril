@@ -2,7 +2,7 @@
 
 /// Returns `true` if `trimmed_line` is a lint directive comment (`-- lint:` or `--! lint:`).
 ///
-/// Used by `lang-syntax::fmt`, `lang-lint`, `lang-lsp::protocol::extract_doc_comment`, and
+/// Used by `lang-lint`, `lang-lsp::protocol::extract_doc_comment`, and
 /// doc-comment checks so directive lines never break or pollute `--` documentation comments.
 pub fn is_lint_directive_comment(trimmed_line: &str) -> bool {
     let rest = if let Some(after) = trimmed_line.strip_prefix("--!") {

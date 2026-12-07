@@ -118,11 +118,7 @@ pub(crate) fn run(
                     for file in &report.modified_files {
                         print!(
                             "{}",
-                            lang_syntax::fmt::unified_diff(
-                                &file.path,
-                                &file.original,
-                                &file.updated
-                            )
+                            crate::common::unified_diff(&file.path, &file.original, &file.updated)
                         );
                     }
                 }

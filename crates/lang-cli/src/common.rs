@@ -404,3 +404,181 @@ pub(crate) fn display(diagnostics: Vec<Diagnostic>) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+/// Generates a compact unified diff between `original` and `revised` with 3 lines of context.
+pub(crate) fn unified_diff(label: &str, original: &str, revised: &str) -> String {
+    if original == revised {
+        return String::new();
+    }
+    let old: Vec<&str> = original.lines().collect();
+    let new: Vec<&str> = revised.lines().collect();
+
+    let mut prefix = 0usize;
+    while prefix < old.len() && prefix < new.len() && old.get(prefix) == new.get(prefix) {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while prefix + suffix < old.len()
+        && prefix + suffix < new.len()
+        && old.get(old.len() - 1 - suffix) == new.get(new.len() - 1 - suffix)
+    {
+        suffix += 1;
+    }
+
+    let old_mid = old.get(prefix..old.len() - suffix).unwrap_or(&[]);
+    let new_mid = new.get(prefix..new.len() - suffix).unwrap_or(&[]);
+
+    #[derive(Clone, Copy)]
+    enum Op<'a> {
+        Equal(&'a str),
+        Delete(&'a str),
+        Insert(&'a str),
+    }
+
+    let mut ops: Vec<Op<'_>> = Vec::with_capacity(old.len() + new.len());
+    for &line in old.get(..prefix).unwrap_or(&[]) {
+        ops.push(Op::Equal(line));
+    }
+
+    if old_mid.len().saturating_mul(new_mid.len()) <= 250_000 {
+        let m = old_mid.len();
+        let n = new_mid.len();
+        let stride = n + 1;
+        let mut dp = vec![0u32; (m + 1) * stride];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                let val = if old_mid.get(i) == new_mid.get(j) {
+                    dp.get((i + 1) * stride + (j + 1)).copied().unwrap_or(0) + 1
+                } else {
+                    let down = dp.get((i + 1) * stride + j).copied().unwrap_or(0);
+                    let right = dp.get(i * stride + (j + 1)).copied().unwrap_or(0);
+                    down.max(right)
+                };
+                if let Some(slot) = dp.get_mut(i * stride + j) {
+                    *slot = val;
+                }
+            }
+        }
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if old_mid.get(i) == new_mid.get(j) {
+                if let Some(&l) = old_mid.get(i) {
+                    ops.push(Op::Equal(l));
+                }
+                i += 1;
+                j += 1;
+            } else {
+                let down = dp.get((i + 1) * stride + j).copied().unwrap_or(0);
+                let right = dp.get(i * stride + (j + 1)).copied().unwrap_or(0);
+                if down >= right {
+                    if let Some(&l) = old_mid.get(i) {
+                        ops.push(Op::Delete(l));
+                    }
+                    i += 1;
+                } else {
+                    if let Some(&l) = new_mid.get(j) {
+                        ops.push(Op::Insert(l));
+                    }
+                    j += 1;
+                }
+            }
+        }
+        while i < m {
+            if let Some(&l) = old_mid.get(i) {
+                ops.push(Op::Delete(l));
+            }
+            i += 1;
+        }
+        while j < n {
+            if let Some(&l) = new_mid.get(j) {
+                ops.push(Op::Insert(l));
+            }
+            j += 1;
+        }
+    } else {
+        for &l in old_mid {
+            ops.push(Op::Delete(l));
+        }
+        for &l in new_mid {
+            ops.push(Op::Insert(l));
+        }
+    }
+
+    for &line in old.get(old.len() - suffix..).unwrap_or(&[]) {
+        ops.push(Op::Equal(line));
+    }
+
+    let context = 3usize;
+    let changed: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, op)| (!matches!(op, Op::Equal(_))).then_some(idx))
+        .collect();
+    if changed.is_empty() {
+        return String::new();
+    }
+
+    let mut out = format!("--- a/{label}\n+++ b/{label}\n");
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for idx in changed {
+        let start = idx.saturating_sub(context);
+        let end = (idx + context + 1).min(ops.len());
+        if let Some(last) = hunks.last_mut()
+            && start <= last.1
+        {
+            last.1 = end;
+        } else {
+            hunks.push((start, end));
+        }
+    }
+
+    for (h_start, h_end) in hunks {
+        let mut old_line = 1usize;
+        let mut new_line = 1usize;
+        for op in ops.get(..h_start).unwrap_or(&[]) {
+            match op {
+                Op::Equal(_) => {
+                    old_line += 1;
+                    new_line += 1;
+                }
+                Op::Delete(_) => old_line += 1,
+                Op::Insert(_) => new_line += 1,
+            }
+        }
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        for op in ops.get(h_start..h_end).unwrap_or(&[]) {
+            match op {
+                Op::Equal(_) => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+                Op::Delete(_) => old_count += 1,
+                Op::Insert(_) => new_count += 1,
+            }
+        }
+        out.push_str(&format!(
+            "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n"
+        ));
+        for op in ops.get(h_start..h_end).unwrap_or(&[]) {
+            match op {
+                Op::Equal(l) => {
+                    out.push(' ');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+                Op::Delete(l) => {
+                    out.push('-');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+                Op::Insert(l) => {
+                    out.push('+');
+                    out.push_str(l);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    out
+}

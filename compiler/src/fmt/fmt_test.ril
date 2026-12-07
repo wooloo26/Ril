@@ -1,0 +1,255 @@
+-- Unit and property tests for the self-hosted canonical Ril formatter (`pkg/fmt`).
+
+use std/string
+use std/testing
+use pkg/fmt/mod as Fmt
+use pkg/parser/cursor::(FileKind)
+use pkg/span as SpanMod
+use pkg/span::(FileId)
+
+fn lines(parts: []str) -> str {
+    let joined = String::join(parts, "\n")
+    "{joined}\n"
+}
+
+fn fmt_idempotent(src_text: str) -> str {
+    let source = SpanMod::from_str(FileId::(1), "pkg/fmt_test.ril", src_text)
+    let out1 = match Fmt::format_source(source, FileKind::Module) {
+        Ok(s) -> s
+        Err(_) -> {
+            Testing::fail("formatter rejected valid input:\n{src_text}")
+            ""
+        }
+    }
+    let source2 = SpanMod::from_str(FileId::(1), "pkg/fmt_test.ril", out1)
+    let out2 = match Fmt::format_source(source2, FileKind::Module) {
+        Ok(s) -> s
+        Err(_) -> {
+            Testing::fail("formatter rejected its own output:\n{out1}")
+            ""
+        }
+    }
+    Testing::eq(out1, out2)
+    out1
+}
+
+meta(Testing::Test)
+fn preserves_strings_tight_nominals_and_operators() -> () {
+    let strings_src = lines(
+        [
+            "fn demo(msg: str = \"hello\") -> str {{",
+            "    let a = \"x\"",
+            "    if a == \"x\" {{",
+            "        let pair = (\"a\", \"b\")",
+            "        let _ = pair",
+            "        \"{{msg}}:ok\"",
+            "    }} else {{",
+            "        \"fallback\"",
+            "    }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(strings_src), strings_src)
+
+    let nominals_src = lines(
+        [
+            "use Option::(Some, None)",
+            "type UserId(int)",
+            "type Point(int, int)",
+            "type User(.{{ id: int }})",
+            "type Conn<S>(sub .{{ fd: int }})",
+            "type Cursor(.{{ data: bytes, sub var pos: int = 0 }})",
+            "type Secret sub {{",
+            "    A",
+            "    B(int)",
+            "}}",
+            "fn demo() -> () {{",
+            "    let id = UserId::(42)",
+            "    let pt = Point::((1, 2))",
+            "    let u = User::(.{{ id: 1 }})",
+            "    let c = Conn<int>::(.{{ fd: 3 }})",
+            "    let User::(.{{ id: n }}) = u",
+            "    let _ = (id, pt, c, n)",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(nominals_src), nominals_src)
+
+    let ops_in = "fn bits(a: int, b: int) -> int {{\n    (a^b) + (a<<1) + (b>>1)\n}}\n"
+    let ops_exp = "fn bits(a: int, b: int) -> int {{\n    (a ^ b) + (a << 1) + (b >> 1)\n}}\n"
+    Testing::eq(fmt_idempotent(ops_in), ops_exp)
+}
+
+meta(Testing::Test)
+fn zig_trailing_comma_and_comments_and_meta_space() -> () {
+    let expanded = "fn f(\n    a: int,\n    b: int,\n) -> int {{\n    a + b\n}}\n"
+    Testing::eq(fmt_idempotent(expanded), expanded)
+
+    let collapsed = "fn f(\n    a: int,\n    b: int\n) -> int {{\n    a + b\n}}\n"
+    Testing::eq(fmt_idempotent(collapsed), "fn f(a: int, b: int) -> int {{\n    a + b\n}}\n")
+
+    let comments_src = lines(
+        [
+            "-- Doc comment.",
+            "-- lint: allow(unused_binding)",
+            "fn f() -> int {{",
+            "    let x = meta (1 + 2) -- inline note",
+            "    x",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(comments_src), comments_src)
+}
+
+meta(Testing::Test)
+fn dependent_types_let_chains_in_and_higher_order_type_fns() -> () {
+    let dep_src = lines(
+        [
+            "type Nat = 0..",
+            "type Method = \"GET\" | \"POST\"",
+            "",
+            "fn demo(mut xs: [mut; n]int, i: 0..n) -> (n + 1)",
+            "where",
+            "    -> (Len<xs> == n)",
+            "{{",
+            "    match {{",
+            "        i == 0 -> 1",
+            "        _ -> xs[i]",
+            "    }}",
+            "}}",
+        ],
+    )
+    let dep_out = fmt_idempotent(dep_src)
+    assert(String::contains(dep_out, "type Nat = 0.."))
+    assert(String::contains(dep_out, "type Method = \"GET\" | \"POST\""))
+    assert(String::contains(dep_out, "[mut; n]int, i: 0..n) -> (n + 1)"))
+    assert(String::contains(dep_out, "-> (Len<xs> == n)"))
+
+    let let_chains = lines(
+        [
+            "fn demo(opt: ?int, pair: (int, ?int)) -> int {{",
+            "    if let Some(x) = opt && x > 0 {{",
+            "        match pair {{",
+            "            (a, b) if a > 0 && let Some(v) = b -> a + v + x",
+            "            _ -> x",
+            "        }}",
+            "    }} else {{",
+            "        match {{",
+            "            let Some(v) = opt && v < 0 -> -v",
+            "            _ -> 0",
+            "        }}",
+            "    }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(let_chains), let_chains)
+
+    let in_src = lines(
+        [
+            "fn demo(x: int, n: int, m: [str: int]) -> int {{",
+            "    let a = in(x, 0..n) && in(\"k\", m)",
+            "    let b = x |> in(0..=n)",
+            "    let _ = (a, b)",
+            "    match x {{",
+            "        ..0 -> -1",
+            "        0..n -> x",
+            "        n.. -> n",
+            "    }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(in_src), in_src)
+
+    let ho_src = lines(
+        [
+            "type ElemOf = \\Target -> match <Target> {{",
+            "    <type(let Elem) -> bool> -> <Elem>",
+            "    <type(..) -> bool> -> <int>",
+            "    _ -> <()>",
+            "}}",
+            "",
+            "type Neg = \\x: T, p: type(T) -> bool, T -> !p<x>",
+        ],
+    )
+    Testing::eq(fmt_idempotent(ho_src), ho_src)
+}
+
+meta(Testing::Test)
+fn loop_spec_where_comments_and_unified_diff() -> () {
+    let loop_src = lines(
+        [
+            "fn demo(n: 0..) -> int {{",
+            "    recur 0 as i",
+            "    where",
+            "        -- loop invariant comment",
+            "        (i >= 0) -- trailing invariant comment",
+            "        -- loop helper comment",
+            "        type NonNeg = 0..",
+            "        -- dangling loop where comment",
+            "    {{",
+            "        match {{",
+            "            -- guard arm comment",
+            "            i < n -> recur(i + 1) -- trailing arm comment",
+            "            -- fallback arm comment",
+            "            _ -> finish(i)",
+            "        where",
+            "            -- guard helper comment",
+            "            fn finish(k: int) -> int {{",
+            "                k",
+            "            }}",
+            "            -- dangling guard where comment",
+            "        }}",
+            "    }}",
+            "}}",
+        ],
+    )
+    Testing::eq(fmt_idempotent(loop_src), loop_src)
+
+    let diff = Fmt::unified_diff("pkg/a.ril", "a\nb\nc\n", "a\nB\nc\n")
+    assert(String::contains(diff, "--- a/pkg/a.ril"))
+    assert(String::contains(diff, "-b\n+B\n"))
+}
+
+fn next_rand(seed: int) -> int {
+    let mask = 0x7FFF_FFFF
+    ((seed * 1103515245) + 12345) & mask
+}
+
+meta(Testing::Test)
+fn deterministic_prng_formatter_idempotency_property() -> () {
+    let decl_frags: []str = [
+        "fn f(x: int, y: int) -> int {{\n    x + y\n}}\n",
+        "fn g(a: ?int) -> int {{\n    a ?? 0 |> f\n}}\n",
+        "type Pair = (int, str)\n",
+        "type Tag {{\n    One\n    Two(int)\n}}\n",
+        "-- leading comment\nlet X: int = 42\n",
+        "fn h(c: bool) -> int {{\n    if c {{ 1 }} else {{ 2 }}\n}}\n",
+    ]
+    let n = len(decl_frags)
+    recur 0..24 as trial, 0x1357_9BDF as seed {
+        let mut sb = String::builder()
+        let next_seed = recur 0..4 as k, seed as s {
+            let s1 = next_rand(s)
+            let idx = s1 % n
+            if in(idx, 0..n) {
+                String::push(mut sb, decl_frags[idx])
+            }
+            if (s1 & 1) == 1 {
+                String::push(mut sb, "\n")
+            }
+            recur(k + 1, s1)
+        } else {
+            s
+        }
+        let sample = String::finish(ref sb)
+        let source = SpanMod::from_str(FileId::(1), "pkg/prop.ril", sample)
+        if let Ok(out1) = Fmt::format_source_auto(source) {
+            let source2 = SpanMod::from_str(FileId::(1), "pkg/prop.ril", out1)
+            match Fmt::format_source_auto(source2) {
+                Ok(out2) -> Testing::eq(out1, out2)
+                Err(_) -> Testing::fail("idempotency reformat failed")
+            }
+        }
+        recur(trial + 1, next_seed)
+    }
+}

@@ -1,0 +1,225 @@
+-- Compact 3-context-line unified diff generator matching `ril fmt --diff`.
+
+use std/array
+use std/string
+
+type DiffOp {
+    Equal(str)
+    Delete(str)
+    Insert(str)
+}
+
+type Hunk = .{
+    start: int,
+    end: int,
+}
+
+fn split_rust_lines(text: str) -> new []str {
+    if text == "" {
+        return []
+    }
+    let stripped = String::strip_suffix(text, "\n") ?? text
+    String::split(stripped, "\n")
+}
+
+fn push_lcs_ops(mut ops: []DiffOp, ref old_mid: []str, ref new_mid: []str) -> () {
+    let m = len(ref old_mid)
+    let n = len(ref new_mid)
+    if m * n > 250000 {
+        recur 0..m as i {
+            Array::push(mut ops, DiffOp::Delete(old_mid[i]))
+            recur(i + 1)
+        }
+        recur 0..n as j {
+            Array::push(mut ops, DiffOp::Insert(new_mid[j]))
+            recur(j + 1)
+        }
+        return ()
+    }
+    let stride = n + 1
+    let total = (m + 1) * stride
+    let mut dp: []int = []
+    recur 0..total as k {
+        Array::push(mut dp, 0)
+        recur(k + 1)
+    }
+    recur 0..m as ri {
+        let i = m - 1 - ri
+        recur 0..n as rj {
+            let j = n - 1 - rj
+            let val = if old_mid[i] == new_mid[j] {
+                dp[(i + 1) * stride + (j + 1)] + 1
+            } else {
+                let down = dp[(i + 1) * stride + j]
+                let right = dp[i * stride + (j + 1)]
+                if down >= right { down } else { right }
+            }
+            dp[i * stride + j] = val
+            recur(rj + 1)
+        }
+        recur(ri + 1)
+    }
+    let max_steps = m + n
+    let (end_i, end_j) = recur 0..max_steps as step, 0 as i, 0 as j {
+        if i < m && j < n {
+            if old_mid[i] == new_mid[j] {
+                Array::push(mut ops, DiffOp::Equal(old_mid[i]))
+                recur(step + 1, i + 1, j + 1)
+            }
+            let down = dp[(i + 1) * stride + j]
+            let right = dp[i * stride + (j + 1)]
+            if down >= right {
+                Array::push(mut ops, DiffOp::Delete(old_mid[i]))
+                recur(step + 1, i + 1, j)
+            }
+            Array::push(mut ops, DiffOp::Insert(new_mid[j]))
+            recur(step + 1, i, j + 1)
+        }
+        (i, j)
+    } else {
+        (i, j)
+    }
+    let ei = if end_i >= 0 { end_i } else { 0 }
+    let ej = if end_j >= 0 { end_j } else { 0 }
+    recur ei..m as i {
+        Array::push(mut ops, DiffOp::Delete(old_mid[i]))
+        recur(i + 1)
+    }
+    recur ej..n as j {
+        Array::push(mut ops, DiffOp::Insert(new_mid[j]))
+        recur(j + 1)
+    }
+}
+
+fn slice_str_range(ref xs: []str, start: int, end: int) -> new []str {
+    let n = len(ref xs)
+    let lo = if start < 0 { 0 } else { start }
+    let hi = if end > n { n } else { end }
+    if lo < hi { xs[lo..hi] } else { [] }
+}
+
+fn collect_hunks(ref ops: []DiffOp, context: int) -> new []Hunk {
+    let n = len(ref ops)
+    let mut hunks: []Hunk = []
+    recur 0..n as idx {
+        let is_eq = match ops[idx] {
+            DiffOp::Equal(_) -> true
+            _ -> false
+        }
+        if !is_eq {
+            let start = if idx > context { idx - context } else { 0 }
+            let end = if idx + context + 1 < n { idx + context + 1 } else { n }
+            let hn = len(ref hunks)
+            if hn > 0 && start <= hunks[hn - 1].end {
+                let prev = hunks[hn - 1]
+                hunks[hn - 1] = Hunk.{ start: prev.start, end }
+            } else {
+                Array::push(mut hunks, Hunk.{ start, end })
+            }
+        }
+        recur(idx + 1)
+    }
+    hunks
+}
+
+fn format_hunk(mut sb: String::Builder, ref ops: []DiffOp, h: Hunk) -> () {
+    let n = len(ref ops)
+    var old_line = 1
+    var new_line = 1
+    let hs0 = if h.start < 0 { 0 } else { h.start }
+    let hs = if hs0 < n { hs0 } else { n }
+    let he0 = if h.end < hs { hs } else { h.end }
+    let he = if he0 < n { he0 } else { n }
+    recur 0..hs as i {
+        match ops[i] {
+            DiffOp::Equal(_) -> {
+                old_line += 1
+                new_line += 1
+            }
+            DiffOp::Delete(_) -> old_line += 1
+            DiffOp::Insert(_) -> new_line += 1
+        }
+        recur(i + 1)
+    }
+    var old_count = 0
+    var new_count = 0
+    recur hs..he as i {
+        match ops[i] {
+            DiffOp::Equal(_) -> {
+                old_count += 1
+                new_count += 1
+            }
+            DiffOp::Delete(_) -> old_count += 1
+            DiffOp::Insert(_) -> new_count += 1
+        }
+        recur(i + 1)
+    }
+    String::push(mut sb, "@@ -{old_line},{old_count} +{new_line},{new_count} @@\n")
+    recur hs..he as i {
+        match ops[i] {
+            DiffOp::Equal(l) -> String::push(mut sb, " {l}\n")
+            DiffOp::Delete(l) -> String::push(mut sb, "-{l}\n")
+            DiffOp::Insert(l) -> String::push(mut sb, "+{l}\n")
+        }
+        recur(i + 1)
+    }
+}
+
+-- Generates a compact unified diff between `original` and `revised` with 3 lines of context.
+pub fn unified_diff(label: str, original: str, revised: str) -> str {
+    if original == revised {
+        return ""
+    }
+    let old = split_rust_lines(original)
+    let rev = split_rust_lines(revised)
+    let olen = len(ref old)
+    let nlen = len(ref rev)
+    let min_len = if olen < nlen { olen } else { nlen }
+
+    let prefix = recur 0..min_len as i {
+        if old[i] == rev[i] { recur(i + 1) } else { i }
+    } else {
+        min_len
+    }
+    let max_suffix = min_len - prefix
+    let suffix = recur 0..max_suffix as s {
+        let oi = olen - 1 - s
+        let ni = nlen - 1 - s
+        if in(oi, 0..olen) && in(ni, 0..nlen) && old[oi] == rev[ni] {
+            recur(s + 1)
+        }
+        s
+    } else {
+        max_suffix
+    }
+
+    let mut ops: []DiffOp = []
+    recur 0..prefix as i {
+        if in(i, 0..olen) {
+            Array::push(mut ops, DiffOp::Equal(old[i]))
+        }
+        recur(i + 1)
+    }
+    let old_mid = slice_str_range(ref old, prefix, olen - suffix)
+    let new_mid = slice_str_range(ref rev, prefix, nlen - suffix)
+    push_lcs_ops(mut ops, ref old_mid, ref new_mid)
+    let tail_start = olen - suffix
+    recur tail_start..olen as i {
+        if in(i, 0..olen) {
+            Array::push(mut ops, DiffOp::Equal(old[i]))
+        }
+        recur(i + 1)
+    }
+
+    let hunks = collect_hunks(ref ops, 3)
+    if len(ref hunks) == 0 {
+        return ""
+    }
+    let mut sb = String::builder()
+    String::push(mut sb, "--- a/{label}\n+++ b/{label}\n")
+    recur 0..len(ref hunks) as i {
+        format_hunk(mut sb, ref ops, hunks[i])
+        recur(i + 1)
+    }
+    String::finish(ref sb)
+}

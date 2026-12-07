@@ -1,8 +1,9 @@
 #![forbid(unsafe_code)]
 
+use lang_driver::fmt_tool::format_source;
 use lang_driver::{CompileOptions, Compiler, Driver};
 use lang_source::span::{FileId, SourceFile};
-use lang_syntax::{cst::CstFile, fmt::format_source, parser::FileKind};
+use lang_syntax::{cst::CstFile, parser::FileKind};
 use lang_test::{Unit, VirtualPackage};
 
 #[test]

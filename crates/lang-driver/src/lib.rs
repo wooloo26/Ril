@@ -24,6 +24,7 @@ use lang_test::{CheckResult, ExecOutput, Stage, TestDriver, Unit, VirtualPackage
 use lang_ty::{self as ty, TypedProgram};
 
 pub mod fix;
+pub mod fmt_tool;
 mod incremental;
 pub mod inspect;
 mod native;
@@ -46,7 +47,7 @@ pub fn format_file(path: &std::path::Path) -> Result<String, String> {
     let source =
         lang_source::span::SourceFile::from_bytes(FileId::from_path(path), path.to_owned(), &bytes)
             .map_err(|diag| diag.to_string())?;
-    lang_syntax::fmt::format_source_auto(&source).map_err(|diags| {
+    fmt_tool::format_source_auto(&source).map_err(|diags| {
         diags
             .into_iter()
             .map(|d| d.to_string())

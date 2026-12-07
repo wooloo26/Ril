@@ -495,7 +495,7 @@ pub fn fix_virtual_package(
                 } else {
                     FileKind::Module
                 };
-                if let Ok(formatted) = lang_syntax::fmt::format_source(&sf, kind) {
+                if let Ok(formatted) = crate::fmt_tool::format_source(&sf, kind) {
                     to_fmt.push((vpath.clone(), formatted));
                 }
             }

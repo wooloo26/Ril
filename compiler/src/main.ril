@@ -1,4 +1,4 @@
--- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `parse`, `parse-check`).
+-- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `parse`, `parse-check`, `fmt`).
 
 use std/array
 use std/env
@@ -9,7 +9,9 @@ use std/process
 use std/string
 use pkg/cst
 use pkg/diag
+use pkg/fmt/mod as Fmt
 use pkg/lexer
+use pkg/parser/cursor::(FileKind)
 use pkg/parser/mod as Parser
 use pkg/span as SpanMod
 use pkg/token
@@ -239,10 +241,214 @@ fn check_single_parse_file(f: str) @Fs::Read @Io::Ops -> bool {
     }
 }
 
-fn run_cli(args: []str) @Fs::Read @Io::Ops -> int {
+fn parse_fmt_kind(name: str) -> new ?FileKind {
+    match name {
+        "module" -> Some(FileKind::Module)
+        "interface" -> Some(FileKind::Interface)
+        "executable" -> Some(FileKind::Executable)
+        "snippet" -> Some(FileKind::Snippet)
+        _ -> None
+    }
+}
+
+fn emit_fmt_diags(via diags: []Diag::Diagnostic) @Io::Ops -> () {
+    recur 0..len(diags) as i {
+        let d = diags[i]
+        let code = Diag::code_str(d.code)
+        let msg = String::replace(String::replace(d.message, "\n", "\\n"), "\t", "\\t")
+        Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{msg}")
+        recur(i + 1)
+    }
+}
+
+fn cmd_fmt_stdin(
+    kind_name: str,
+    label: str,
+    check_only: bool,
+    show_diff: bool,
+) @Io::Ops -> int {
+    let raw = match Io::read_stdin_bytes() {
+        Ok(b) -> b
+        Err(msg) -> {
+            Io::eprintln("error: failed to read stdin: {msg}")
+            return 2
+        }
+    }
+    let id = SpanMod::file_id_from_path(label)
+    let src = match SpanMod::from_bytes(id, label, raw) {
+        Ok(s) -> s
+        Err(err) -> {
+            let msg = String::replace(String::replace(err.message, "\n", "\\n"), "\t", "\\t")
+            Io::eprintln("DIAG\tE0104\t{err.span.start}\t{err.span.end}\t{msg}")
+            return 1
+        }
+    }
+    let formatted = match {
+        kind_name == "auto" -> Fmt::format_source_auto(src)
+        _ -> match parse_fmt_kind(kind_name) {
+            Some(k) -> Fmt::format_source(src, k)
+            None -> {
+                Io::eprintln("error: unknown --kind '{kind_name}'")
+                return 2
+            }
+        }
+    }
+    match formatted {
+        Err(diags) -> {
+            emit_fmt_diags(diags)
+            1
+        }
+        Ok(out) -> {
+            if check_only || show_diff {
+                if out != src.text {
+                    if show_diff {
+                        Io::print(Fmt::unified_diff(label, src.text, out))
+                    }
+                    return 1
+                }
+                return 0
+            }
+            Io::print(out)
+            0
+        }
+    }
+}
+
+fn format_single_file(
+    f: str,
+    kind_name: str,
+    check_only: bool,
+    show_diff: bool,
+) @Fs::Read @Fs::Write @Io::Ops -> int {
+    let raw = match Fs::read_bytes(f) {
+        Ok(b) -> b
+        Err(msg) -> {
+            Io::eprintln("error: failed to read {f}: {msg}")
+            return 2
+        }
+    }
+    let id = SpanMod::file_id_from_path(f)
+    let src = match SpanMod::from_bytes(id, f, raw) {
+        Ok(s) -> s
+        Err(err) -> {
+            Io::eprintln("error: {f}: {err.message}")
+            return 2
+        }
+    }
+    if Cst::is_suite_file(src.text) {
+        return 0
+    }
+    let formatted = match {
+        kind_name == "auto" -> Fmt::format_source_auto(src)
+        _ -> match parse_fmt_kind(kind_name) {
+            Some(k) -> Fmt::format_source(src, k)
+            None -> {
+                Io::eprintln("error: unknown --kind '{kind_name}'")
+                return 2
+            }
+        }
+    }
+    match formatted {
+        Err(diags) -> {
+            emit_fmt_diags(diags)
+            2
+        }
+        Ok(out) -> {
+            if out == src.text {
+                return 0
+            }
+            if show_diff {
+                Io::print(Fmt::unified_diff(f, src.text, out))
+            }
+            if check_only || show_diff {
+                return 1
+            }
+            match Fs::write_text(f, out) {
+                Ok(()) -> 0
+                Err(msg) -> {
+                    Io::eprintln("error: failed to write {f}: {msg}")
+                    2
+                }
+            }
+        }
+    }
+}
+
+fn cmd_fmt(rest: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
+    var use_stdin = false
+    var check_only = false
+    var show_diff = false
+    var kind_name = "auto"
+    var label = "<stdin>"
+    let mut paths: []str = []
+    let n = len(rest)
+    recur 0..n as i {
+        let a = rest[i]
+        match {
+            a == "--stdin" -> {
+                use_stdin = true
+                recur(i + 1)
+            }
+            a == "--check" -> {
+                check_only = true
+                recur(i + 1)
+            }
+            a == "--diff" -> {
+                show_diff = true
+                recur(i + 1)
+            }
+            a == "--kind" && i + 1 < n -> {
+                kind_name = rest[i + 1]
+                recur(i + 2)
+            }
+            a == "--path" && i + 1 < n -> {
+                label = rest[i + 1]
+                recur(i + 2)
+            }
+            _ -> {
+                Array::push(mut paths, a)
+                recur(i + 1)
+            }
+        }
+    }
+    if use_stdin {
+        return cmd_fmt_stdin(kind_name, label, check_only, show_diff)
+    }
+    let mut files: []str = []
+    recur 0..len(ref paths) as i {
+        let p = paths[i]
+        match {
+            String::ends_with(p, ".ril") -> Array::push(mut files, p)
+            _ -> if let Err(msg) = collect_ril_files(p, mut files) {
+                Io::eprintln("error: {msg}")
+                return 2
+            }
+        }
+        recur(i + 1)
+    }
+    Array::sort(mut files)
+    var changed = 0
+    var errors = 0
+    recur 0..len(ref files) as i {
+        let status = format_single_file(files[i], kind_name, check_only, show_diff)
+        match status {
+            1 -> changed += 1
+            2 -> errors += 1
+            _ -> ()
+        }
+        recur(i + 1)
+    }
+    match {
+        errors > 0 -> 2
+        changed > 0 && (check_only || show_diff) -> 1
+        _ -> 0
+    }
+}
+
+fn run_cli(args: []str) @Fs::Read @Fs::Write @Io::Ops -> int {
     if len(args) < 2 {
         Io::eprintln(
-            "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...>>",
+            "usage: compiler <lex <file> | cst-check <paths...> | parse <file> | parse-check <paths...> | fmt ...>",
         )
         return 2
     }
@@ -276,6 +482,10 @@ fn run_cli(args: []str) @Fs::Read @Io::Ops -> int {
                 ["std", "examples", "tools", "compiler"]
             }
             cmd_parse_check(targets)
+        }
+        "fmt" -> {
+            let rest: []str = if len(args) > 2 { args[2..] } else { [] }
+            cmd_fmt(rest)
         }
         other -> {
             Io::eprintln("unknown subcommand: {other}")

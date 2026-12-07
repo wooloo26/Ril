@@ -1,0 +1,574 @@
+-- Arena-based Wadler-Lindig pretty-printer IR for `ril fmt`.
+--
+-- Canonical parameters:
+-- - Target line width: 100 Unicode scalar columns
+-- - Indentation: 4 ASCII spaces
+-- - Line endings: LF only, single trailing newline, max 1 consecutive blank line
+
+use std/array
+use std/string
+
+-- Maximum target line width in Unicode scalar columns.
+pub meta let MAX_WIDTH: int = 100
+
+-- Indentation step in ASCII spaces.
+pub meta let INDENT_WIDTH: int = 4
+
+-- Dense index into `DocArena`.
+pub type DocId(int)
+
+-- Canonical empty document handle (`DocId::(0)`).
+pub meta let EMPTY: DocId = DocId::(0)
+
+-- Layout IR node stored in `DocArena`.
+pub type Doc {
+    Empty
+    Text(str)
+    RawText(str)
+    Concat(int, int)
+    Indent(DocId)
+    Line
+    SoftLine
+    HardLine
+    BlankLine
+    IfBreak(DocId, DocId)
+    Group(DocId, bool)
+    LineSuffix(DocId)
+    ForceFlat(DocId)
+}
+
+-- Arena storing `Doc` nodes and flattened `Concat` child lists.
+pub type DocArena = .{
+    mut nodes: []Doc,
+    mut items: []DocId,
+}
+
+-- Creates a new `DocArena` initialized with `Doc::Empty` at index `0`.
+pub fn new_arena() -> new DocArena {
+    let mut nodes: []Doc = []
+    Array::push(mut nodes, Doc::Empty)
+    DocArena.{ nodes, items: [] }
+}
+
+fn push_node(mut arena: DocArena, doc: Doc) -> DocId {
+    let id = len(ref arena.nodes)
+    Array::push(mut arena.nodes, doc)
+    DocId::(id)
+}
+
+-- Returns the empty document handle.
+pub fn empty() -> DocId {
+    EMPTY
+}
+
+-- Interns a text node (or `EMPTY` if `s == ""`).
+pub fn text(mut arena: DocArena, s: str) -> DocId {
+    if s == "" { EMPTY } else { push_node(mut arena, Doc::Text(s)) }
+}
+
+-- Interns a raw multi-line literal text node (preserving internal newlines verbatim).
+pub fn raw_text(mut arena: DocArena, s: str) -> DocId {
+    if s == "" { EMPTY } else { push_node(mut arena, Doc::RawText(s)) }
+}
+
+-- Interns a breakable space (`" "` when flat, newline + indent when broken).
+pub fn line(mut arena: DocArena) -> DocId {
+    push_node(mut arena, Doc::Line)
+}
+
+-- Interns a soft break (`""` when flat, newline + indent when broken).
+pub fn soft_line(mut arena: DocArena) -> DocId {
+    push_node(mut arena, Doc::SoftLine)
+}
+
+-- Interns a mandatory line break.
+pub fn hard_line(mut arena: DocArena) -> DocId {
+    push_node(mut arena, Doc::HardLine)
+}
+
+-- Interns a mandatory blank line (capped at 1 empty line).
+pub fn blank_line(mut arena: DocArena) -> DocId {
+    push_node(mut arena, Doc::BlankLine)
+}
+
+-- Indents `body` by `INDENT_WIDTH` spaces when broken.
+pub fn indent(mut arena: DocArena, body: DocId) -> DocId {
+    if body == EMPTY { EMPTY } else { push_node(mut arena, Doc::Indent(body)) }
+}
+
+-- Emits `broken` in break mode and `flat` in flat/force-flat mode.
+pub fn if_break(mut arena: DocArena, broken: DocId, flat: DocId) -> DocId {
+    push_node(mut arena, Doc::IfBreak(broken, flat))
+}
+
+-- Wraps `body` in a Wadler-Lindig group.
+pub fn group(mut arena: DocArena, body: DocId) -> DocId {
+    push_node(mut arena, Doc::Group(body, false))
+}
+
+-- Wraps `body` in a group with optional forced break.
+pub fn group_forced(mut arena: DocArena, body: DocId, force_break: bool) -> DocId {
+    push_node(mut arena, Doc::Group(body, force_break))
+}
+
+-- Schedules `body` to emit right before the next line break (for trailing comments).
+pub fn line_suffix(mut arena: DocArena, body: DocId) -> DocId {
+    push_node(mut arena, Doc::LineSuffix(body))
+}
+
+-- Forces `body` to print flat regardless of enclosing group mode.
+pub fn force_flat(mut arena: DocArena, body: DocId) -> DocId {
+    push_node(mut arena, Doc::ForceFlat(body))
+}
+
+-- Concatenates `parts`, skipping `EMPTY` entries.
+pub fn concat(mut arena: DocArena, via parts: []DocId) -> DocId {
+    let n = len(parts)
+    let mut non_empty: []DocId = []
+    recur 0..n as i {
+        let part = parts[i]
+        if part != EMPTY {
+            Array::push(mut non_empty, part)
+        }
+        recur(i + 1)
+    }
+    let m = len(ref non_empty)
+    match m {
+        0 -> EMPTY
+        1 -> non_empty[0]
+        _ -> {
+            let start = len(ref arena.items)
+            Array::extend(mut arena.items, ref non_empty)
+            push_node(mut arena, Doc::Concat(start, m))
+        }
+    }
+}
+
+-- Concatenates `parts` and wraps them in a group.
+pub fn group_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
+    let c = concat(mut arena, parts)
+    group(mut arena, c)
+}
+
+-- Concatenates `parts` and wraps them in a possibly force-broken group.
+pub fn group_concat_forced(mut arena: DocArena, via parts: []DocId, force_break: bool) -> DocId {
+    let c = concat(mut arena, parts)
+    group_forced(mut arena, c, force_break)
+}
+
+-- Concatenates `parts` and indents them by `INDENT_WIDTH`.
+pub fn indent_concat(mut arena: DocArena, via parts: []DocId) -> DocId {
+    let c = concat(mut arena, parts)
+    indent(mut arena, c)
+}
+
+fn get_doc(ref arena: DocArena, id: DocId) -> Doc {
+    let idx = id::_
+    if in(idx, 0..len(ref arena.nodes)) {
+        arena.nodes[idx]
+    } else {
+        Doc::Empty
+    }
+}
+
+type Mode {
+    Flat
+    Break
+    ForceFlat
+}
+
+type Cmd = .{
+    indent: int,
+    mode: Mode,
+    doc: DocId,
+}
+
+type SuffixItem = .{
+    indent: int,
+    doc: DocId,
+}
+
+fn push_concat_rev(
+    ref arena: DocArena,
+    mut stack: []Cmd,
+    start: int,
+    count: int,
+    cmd: Cmd,
+) -> () {
+    let total = len(ref arena.items)
+    recur 0..count as offset {
+        let idx = start + (count - 1 - offset)
+        if in(idx, 0..total) {
+            Array::push(
+                mut stack,
+                Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: arena.items[idx] },
+            )
+        }
+        recur(offset + 1)
+    }
+}
+
+fn copy_cmd(via c: Cmd) -> new Cmd {
+    let mode = match c.mode {
+        Mode::Flat -> Mode::Flat
+        Mode::Break -> Mode::Break
+        Mode::ForceFlat -> Mode::ForceFlat
+    }
+    Cmd.{ indent: c.indent, mode, doc: c.doc }
+}
+
+fn fits_pop(mut stack: []Cmd, ref initial: []Cmd, next_outer: int) -> new ?(Cmd, int) {
+    match Array::pop(mut stack) {
+        Some(cmd) -> Some((copy_cmd(cmd), next_outer))
+        None ->
+            if next_outer > 0 && in(next_outer - 1, 0..len(ref initial)) {
+                let next_i = next_outer - 1
+                Some((copy_cmd(initial[next_i]), next_i))
+            } else {
+                None
+            }
+    }
+}
+
+-- lint: allow(may_diverge) -- explicit stack traversal over finite DocArena DAG
+fn fits(ref arena: DocArena, start_rem: int, ref initial: []Cmd, extra: Cmd) -> bool {
+    let mut stack: []Cmd = [extra]
+    recur start_rem as remaining, len(ref initial) as next_outer {
+        if remaining < 0 {
+            return false
+        }
+        let Some((cmd, outer_after)) = fits_pop(mut stack, ref initial, next_outer) else {
+            return true
+        }
+        match get_doc(ref arena, cmd.doc) {
+            Doc::Empty -> recur(remaining, outer_after)
+            Doc::Text(s) -> recur(remaining - len(s), outer_after)
+            Doc::RawText(s) -> match String::split_once(s, "\n") {
+                Some((prefix, _)) -> {
+                    let rem_after = remaining - len(prefix)
+                    cmd.mode == Mode::ForceFlat && rem_after >= 0
+                }
+                None -> recur(remaining - len(s), outer_after)
+            }
+            Doc::Concat(start, count) -> {
+                push_concat_rev(ref arena, mut stack, start, count, cmd)
+                recur(remaining, outer_after)
+            }
+            Doc::Indent(inner) -> {
+                Array::push(
+                    mut stack,
+                    Cmd.{ indent: cmd.indent + INDENT_WIDTH, mode: cmd.mode, doc: inner },
+                )
+                recur(remaining, outer_after)
+            }
+            Doc::Line -> match cmd.mode {
+                Mode::Flat | Mode::ForceFlat -> recur(remaining - 1, outer_after)
+                Mode::Break -> true
+            }
+            Doc::SoftLine -> match cmd.mode {
+                Mode::Flat | Mode::ForceFlat -> recur(remaining, outer_after)
+                Mode::Break -> true
+            }
+            Doc::HardLine | Doc::BlankLine -> cmd.mode == Mode::Break
+            Doc::IfBreak(broken, flat) -> {
+                let target = if cmd.mode == Mode::Break { broken } else { flat }
+                Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: target })
+                recur(remaining, outer_after)
+            }
+            Doc::Group(body, force_break) -> {
+                if force_break && cmd.mode != Mode::ForceFlat {
+                    return false
+                }
+                let child_mode = if cmd.mode == Mode::ForceFlat {
+                    Mode::ForceFlat
+                } else {
+                    Mode::Flat
+                }
+                Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: child_mode, doc: body })
+                recur(remaining, outer_after)
+            }
+            Doc::LineSuffix(_) -> {
+                if cmd.mode == Mode::Flat {
+                    return false
+                }
+                recur(remaining, outer_after)
+            }
+            Doc::ForceFlat(inner) -> {
+                Array::push(
+                    mut stack,
+                    Cmd.{ indent: cmd.indent, mode: Mode::ForceFlat, doc: inner },
+                )
+                recur(remaining, outer_after)
+            }
+        }
+    }
+}
+
+fn trim_end_spaces(s: str) -> str {
+    let data = String::encode_utf8(s)
+    let n = len(data)
+    let end = recur n as i {
+        if i > 0 && in(i - 1, 0..n) && data[i - 1] == ' ' {
+            recur(i - 1)
+        } else {
+            i
+        }
+    }
+    match {
+        end == n -> s
+        in(end, 0..=n) -> String::decode_utf8(data[0..end]) ?? ""
+        _ -> ""
+    }
+}
+
+fn strip_trailing_spaces(mut chunks: []str) -> () {
+    recur 0..len(ref chunks) as step {
+        let n = len(ref chunks)
+        if n == 0 {
+            return ()
+        }
+        let last = chunks[n - 1]
+        let trimmed = trim_end_spaces(last)
+        match {
+            trimmed == "" -> {
+                let _ = Array::pop(mut chunks)
+                recur(step + 1)
+            }
+            trimmed != last -> {
+                chunks[n - 1] = trimmed
+                return ()
+            }
+            _ -> return ()
+        }
+    }
+}
+
+fn spaces_str(count: int) -> str {
+    if count <= 0 {
+        ""
+    } else {
+        String::repeat(" ", count)
+    }
+}
+
+fn flush_pending_newlines(
+    mut chunks: []str,
+    col: int,
+    emitted_any: bool,
+    pending_newlines: int,
+    pending_indent: int,
+) -> int {
+    if pending_newlines == 0 {
+        return col
+    }
+    if emitted_any {
+        strip_trailing_spaces(mut chunks)
+        let nl = if pending_newlines >= 2 { "\n\n" } else { "\n" }
+        Array::push(mut chunks, nl)
+        if pending_indent > 0 {
+            Array::push(mut chunks, spaces_str(pending_indent))
+        }
+        return pending_indent
+    }
+    col
+}
+
+fn requeue_suffixes(mut stack: []Cmd, mut suffixes: []SuffixItem) -> () {
+    let n = len(ref suffixes)
+    recur 0..n as offset {
+        let idx = n - 1 - offset
+        let item = suffixes[idx]
+        Array::push(mut stack, Cmd.{ indent: item.indent, mode: Mode::ForceFlat, doc: item.doc })
+        recur(offset + 1)
+    }
+    recur 0..n as step {
+        let _ = Array::pop(mut suffixes)
+        recur(step + 1)
+    }
+}
+
+fn trim_end_spaces_and_newlines(s: str) -> str {
+    let data = String::encode_utf8(s)
+    let n = len(data)
+    let end = recur n as i {
+        if i > 0 && in(i - 1, 0..n) && (data[i - 1] == ' ' || data[i - 1] == '\n') {
+            recur(i - 1)
+        } else {
+            i
+        }
+    }
+    match {
+        end == n -> s
+        in(end, 0..=n) -> String::decode_utf8(data[0..end]) ?? ""
+        _ -> ""
+    }
+}
+
+-- Renders `root` from `arena` into canonical LF-terminated text.
+-- lint: allow(may_diverge) -- explicit stack traversal over finite DocArena DAG
+pub fn render(ref arena: DocArena, root: DocId) -> str {
+    let mut chunks: []str = []
+    let mut suffixes: []SuffixItem = []
+    let mut stack: []Cmd = [Cmd.{ indent: 0, mode: Mode::Break, doc: root }]
+    var col = 0
+    var emitted_any = false
+    var pending_newlines = 0
+    var pending_indent = 0
+
+    recur {
+        if len(ref stack) == 0 && len(ref suffixes) > 0 {
+            requeue_suffixes(mut stack, mut suffixes)
+        }
+        let Some(cmd) = Array::pop(mut stack) else {
+            return finalize_output(ref chunks)
+        }
+        match get_doc(ref arena, cmd.doc) {
+            Doc::Empty -> ()
+            Doc::Text(s) -> {
+                col =
+                    flush_pending_newlines(
+                        mut chunks,
+                        col,
+                        emitted_any,
+                        pending_newlines,
+                        pending_indent,
+                    )
+                pending_newlines = 0
+                Array::push(mut chunks, s)
+                col += len(s)
+                emitted_any = true
+            }
+            Doc::RawText(s) -> {
+                col =
+                    flush_pending_newlines(
+                        mut chunks,
+                        col,
+                        emitted_any,
+                        pending_newlines,
+                        pending_indent,
+                    )
+                pending_newlines = 0
+                Array::push(mut chunks, s)
+                match String::split_last_once(s, "\n") {
+                    Some((_, tail)) -> col = len(tail)
+                    None -> col += len(s)
+                }
+                emitted_any = true
+            }
+            Doc::Concat(start, count) -> push_concat_rev(ref arena, mut stack, start, count, cmd)
+            Doc::Indent(inner) ->
+                Array::push(
+                    mut stack,
+                    Cmd.{ indent: cmd.indent + INDENT_WIDTH, mode: cmd.mode, doc: inner },
+                )
+            Doc::Line -> match cmd.mode {
+                Mode::Flat | Mode::ForceFlat -> {
+                    col =
+                        flush_pending_newlines(
+                            mut chunks,
+                            col,
+                            emitted_any,
+                            pending_newlines,
+                            pending_indent,
+                        )
+                    pending_newlines = 0
+                    Array::push(mut chunks, " ")
+                    col += 1
+                    emitted_any = true
+                }
+                Mode::Break ->
+                    match {
+                        len(ref suffixes) > 0 -> {
+                            Array::push(mut stack, cmd)
+                            requeue_suffixes(mut stack, mut suffixes)
+                        }
+                        emitted_any -> {
+                            pending_newlines = max_at_least_one(pending_newlines)
+                            pending_indent = cmd.indent
+                        }
+                        _ -> ()
+                    }
+            }
+            Doc::SoftLine ->
+                if cmd.mode == Mode::Break {
+                    match {
+                        len(ref suffixes) > 0 -> {
+                            Array::push(mut stack, cmd)
+                            requeue_suffixes(mut stack, mut suffixes)
+                        }
+                        emitted_any -> {
+                            pending_newlines = max_at_least_one(pending_newlines)
+                            pending_indent = cmd.indent
+                        }
+                        _ -> ()
+                    }
+                }
+            Doc::HardLine ->
+                match {
+                    len(ref suffixes) > 0 -> {
+                        Array::push(mut stack, cmd)
+                        requeue_suffixes(mut stack, mut suffixes)
+                    }
+                    emitted_any -> {
+                        pending_newlines = max_at_least_one(pending_newlines)
+                        pending_indent = cmd.indent
+                    }
+                    _ -> ()
+                }
+            Doc::BlankLine ->
+                match {
+                    len(ref suffixes) > 0 -> {
+                        Array::push(mut stack, cmd)
+                        requeue_suffixes(mut stack, mut suffixes)
+                    }
+                    emitted_any -> {
+                        pending_newlines = 2
+                        pending_indent = cmd.indent
+                    }
+                    _ -> ()
+                }
+            Doc::IfBreak(broken, flat) -> {
+                let target = if cmd.mode == Mode::Break { broken } else { flat }
+                Array::push(mut stack, Cmd.{ indent: cmd.indent, mode: cmd.mode, doc: target })
+            }
+            Doc::Group(body, force_break) -> {
+                let mode = match {
+                    cmd.mode == Mode::ForceFlat -> Mode::ForceFlat
+                    force_break -> Mode::Break
+                    _ -> {
+                        let eff_col = if pending_newlines > 0 { pending_indent } else { col }
+                        let probe = Cmd.{ indent: cmd.indent, mode: Mode::Flat, doc: body }
+                        if fits(ref arena, MAX_WIDTH - eff_col, ref stack, probe) {
+                            Mode::Flat
+                        } else {
+                            Mode::Break
+                        }
+                    }
+                }
+                Array::push(mut stack, Cmd.{ indent: cmd.indent, mode, doc: body })
+            }
+            Doc::LineSuffix(suffix) ->
+                Array::push(mut suffixes, SuffixItem.{ indent: cmd.indent, doc: suffix })
+            Doc::ForceFlat(inner) ->
+                Array::push(
+                    mut stack,
+                    Cmd.{ indent: cmd.indent, mode: Mode::ForceFlat, doc: inner },
+                )
+        }
+        recur()
+    }
+}
+
+fn max_at_least_one(v: int) -> int {
+    if v < 1 { 1 } else { v }
+}
+
+fn finalize_output(ref chunks: []str) -> str {
+    let joined = String::concat_all(ref chunks)
+    let trimmed = trim_end_spaces_and_newlines(joined)
+    if trimmed == "" {
+        ""
+    } else {
+        "{trimmed}\n"
+    }
+}

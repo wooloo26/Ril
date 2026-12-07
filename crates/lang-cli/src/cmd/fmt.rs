@@ -6,7 +6,7 @@ use std::{
 
 use clap::Args;
 
-use crate::common::{MessageFormat, render_diagnostic, resolve_cli_roots};
+use crate::common::{MessageFormat, render_diagnostic, resolve_cli_roots, unified_diff};
 
 #[derive(Args)]
 pub(crate) struct FmtArgs {
@@ -39,7 +39,7 @@ fn format_buffer(
     let Some(source) = sources.get(file_id) else {
         return Ok(None);
     };
-    match lang_syntax::fmt::format_source_auto(source) {
+    match lang_driver::fmt_tool::format_source_auto(source) {
         Ok(formatted) => Ok(Some(formatted)),
         Err(diags) => {
             for diag in &diags {
@@ -85,10 +85,7 @@ pub(crate) fn run(args: FmtArgs) -> Result<ExitCode, String> {
             return Ok(ExitCode::from(2));
         };
         if args.diff {
-            print!(
-                "{}",
-                lang_syntax::fmt::unified_diff("<stdin>", &original, &formatted)
-            );
+            print!("{}", unified_diff("<stdin>", &original, &formatted));
         } else if !args.check {
             std::io::stdout()
                 .write_all(formatted.as_bytes())
@@ -147,10 +144,7 @@ pub(crate) fn run(args: FmtArgs) -> Result<ExitCode, String> {
         if formatted != original {
             if args.diff {
                 let label = path.display().to_string();
-                print!(
-                    "{}",
-                    lang_syntax::fmt::unified_diff(&label, &original, &formatted)
-                );
+                print!("{}", unified_diff(&label, &original, &formatted));
                 needs_formatting = true;
             } else if args.check {
                 report_unformatted(&path.display().to_string(), args.message_format);

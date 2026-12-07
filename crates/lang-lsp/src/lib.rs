@@ -33,7 +33,7 @@ use lang_source::{
     fix::DiagnosticTag,
     span::{FileId, SourceFile},
 };
-use lang_syntax::{directive, fmt, parser::FileKind};
+use lang_syntax::{directive, parser::FileKind};
 use serde_json::{Value, json};
 
 use crate::{
@@ -539,9 +539,9 @@ fn formatting(state: &LspState, params: &Value) -> Option<Value> {
         .and_then(lang_driver::detect_stdlib_file)
         .is_some()
     {
-        fmt::format_source(&source, FileKind::Module).ok()?
+        lang_driver::fmt_tool::format_source(&source, FileKind::Module).ok()?
     } else {
-        fmt::format_source_auto(&source).ok()?
+        lang_driver::fmt_tool::format_source_auto(&source).ok()?
     };
     if formatted == *text {
         return Some(json!([]));

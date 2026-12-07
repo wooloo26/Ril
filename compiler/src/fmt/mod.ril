@@ -1,0 +1,58 @@
+-- Public entry points for the self-hosted canonical Ril formatter (`ril fmt`).
+
+use pkg/diag::(Diagnostic)
+use pkg/fmt/comments
+use pkg/fmt/diff
+use pkg/fmt/doc as DocMod
+use pkg/fmt/printer as PrinterMod
+use pkg/fmt/tokens
+use pkg/lexer
+use pkg/lexer::(LexOutput)
+use pkg/parser/cursor::(FileKind)
+use pkg/parser/mod as Parser
+use pkg/span::(SourceFile)
+
+-- Formats `source` canonically with an explicit `FileKind`, refusing files with lex/parse errors.
+pub fn format_source(source: SourceFile, kind: FileKind) -> new !<str, []Diagnostic> {
+    let lexed = Lexer::lex_with_recovery(source)
+    format_source_with_lex(source, kind, lexed)
+}
+
+-- Formats `source` using an already-lexed `LexOutput` (single-lex fast path).
+pub fn format_source_with_lex(
+    source: SourceFile,
+    kind: FileKind,
+    lexed: LexOutput,
+) &return(lexed) -> new !<str, []Diagnostic> {
+    if len(lexed.diagnostics) > 0 {
+        return Err(lexed.diagnostics)
+    }
+    let parsed = Parser::parse_with_recovery(source, lexed.tokens, kind)
+    if len(parsed.diagnostics) > 0 {
+        return Err(parsed.diagnostics)
+    }
+    let token_index = Tokens::build(lexed.tokens)
+    let mut pr = PrinterMod::new_printer(
+        source,
+        parsed.ast,
+        token_index,
+        Comments::build(ref source, lexed.tokens, lexed.trivia),
+    )
+    let root = PrinterMod::print_file(mut pr)
+    Ok(DocMod::render(ref pr.arena, root))
+}
+
+-- Formats `source` while inferring `FileKind` from its top-level token stream.
+pub fn format_source_auto(source: SourceFile) -> new !<str, []Diagnostic> {
+    let lexed = Lexer::lex_with_recovery(source)
+    if len(lexed.diagnostics) > 0 {
+        return Err(lexed.diagnostics)
+    }
+    let kind = Parser::infer_file_kind(source, lexed.tokens)
+    format_source_with_lex(source, kind, lexed)
+}
+
+-- Generates a compact unified diff between `original` and `revised` with 3 lines of context.
+pub fn unified_diff(label: str, original: str, revised: str) -> str {
+    Diff::unified_diff(label, original, revised)
+}

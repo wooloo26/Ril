@@ -269,8 +269,9 @@ fn main() -> () {
         fmt_src.as_bytes(),
     )
     .map_err(|d| format!("source failed: {d:?}"))?;
-    let formatted = lang_syntax::fmt::format_source(&source, lang_syntax::parser::FileKind::Module)
-        .map_err(|d| format!("format failed: {d:?}"))?;
+    let formatted =
+        lang_driver::fmt_tool::format_source(&source, lang_syntax::parser::FileKind::Module)
+            .map_err(|d| format!("format failed: {d:?}"))?;
     assert_eq!(formatted, fmt_src);
 
     Ok(())
