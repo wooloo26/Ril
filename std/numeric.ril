@@ -46,22 +46,18 @@ pub fn parse_int_radix(text: str, radix |> Between<2, 36>) -> new ?int {
     let first = data[0]
     let idx = if first == '-' || first == '+' { 1 } else { 0 }
     let neg = first == '-'
-    if idx < 0 || idx >= n {
+    if !in(idx, 0..n) {
         return None
     }
-    recur idx..n as i..end, 0 as acc {
-        match {
-            i < end -> {
-                let d = digit_value(data[i])
-                if d < 0 || d >= radix {
-                    None
-                } else {
-                    recur((i + 1)..end, acc * radix + d)
-                }
-            }
-            neg -> Some(-acc)
-            _ -> Some(acc)
+    recur idx..n as i, 0 as acc {
+        let d = digit_value(data[i])
+        if !in(d, 0..radix) {
+            None
+        } else {
+            recur(i + 1, acc * radix + d)
         }
+    } else {
+        if neg { Some(-acc) } else { Some(acc) }
     }
 }
 

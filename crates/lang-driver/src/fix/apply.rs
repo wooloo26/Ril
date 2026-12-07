@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use lang_access::AnalysisMode;
 use lang_source::{
     diag::{Code, Severity},
-    fix::{FixSafety, TextEdit},
+    fix::{FixKind, FixSafety, TextEdit},
     span::FileId,
 };
 use lang_test::VirtualPackage;
@@ -144,7 +144,7 @@ fn batch_is_safe(
     compiler: &Compiler,
     candidate_pkg: &VirtualPackage,
     baseline_errors: &BTreeMap<String, usize>,
-    has_unsafe: bool,
+    check_total_errors: bool,
 ) -> Result<(), String> {
     let check = compiler.analyze_partial_with_mode(candidate_pkg, AnalysisMode::Check);
     if check.stage == "parse" {
@@ -154,11 +154,11 @@ fn batch_is_safe(
     if let Some(code) = containment_regression(baseline_errors, &after_errors) {
         return Err(format!("edit introduced containment error {code}"));
     }
-    if has_unsafe {
+    if check_total_errors {
         let prev_total: usize = baseline_errors.values().sum();
         let next_total: usize = after_errors.values().sum();
         if next_total > prev_total {
-            return Err("unsafe edit increased compiler error count".into());
+            return Err("edit increased compiler error count".into());
         }
     }
     Ok(())
@@ -173,9 +173,17 @@ pub(super) fn apply_with_guardrails(
     skipped: &mut Vec<SkippedFix>,
 ) -> (Vec<CandidateFix>, usize) {
     let refs: Vec<&CandidateFix> = selected.iter().collect();
-    let has_unsafe = selected.iter().any(|c| c.fix.safety == FixSafety::Unsafe);
+    let needs_error_check =
+        |c: &CandidateFix| c.fix.safety == FixSafety::Unsafe || c.fix.kind == FixKind::Lint;
+    let batch_check_errors = selected.iter().any(needs_error_check);
     if let Some(candidate_pkg) = apply_edits_to_package(pkg, partial, &refs)
-        && batch_is_safe(compiler, &candidate_pkg, baseline_errors, has_unsafe).is_ok()
+        && batch_is_safe(
+            compiler,
+            &candidate_pkg,
+            baseline_errors,
+            batch_check_errors,
+        )
+        .is_ok()
     {
         *pkg = candidate_pkg;
         return (selected, 0);
@@ -185,12 +193,17 @@ pub(super) fn apply_with_guardrails(
     let mut accepted = Vec::new();
     let mut dropped = 0;
     for cand in selected {
-        let single_unsafe = cand.fix.safety == FixSafety::Unsafe;
+        let single_check_errors = needs_error_check(&cand);
         let Some(candidate_pkg) = apply_edits_to_package(pkg, partial, &[&cand]) else {
             dropped += 1;
             continue;
         };
-        match batch_is_safe(compiler, &candidate_pkg, baseline_errors, single_unsafe) {
+        match batch_is_safe(
+            compiler,
+            &candidate_pkg,
+            baseline_errors,
+            single_check_errors,
+        ) {
             Ok(()) => {
                 // Only commit single fix if it does not conflict with already-accepted edits;
                 // because `selected` is already non-overlapping, re-applying accepted + cand together works.
@@ -201,7 +214,7 @@ pub(super) fn apply_with_guardrails(
                         compiler,
                         &combined,
                         baseline_errors,
-                        accepted.iter().any(|c| c.fix.safety == FixSafety::Unsafe),
+                        accepted.iter().any(needs_error_check),
                     )
                     .is_ok()
                 {

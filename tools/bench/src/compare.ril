@@ -1,0 +1,417 @@
+-- Cross-language benchmark harness comparing Ril AOT against C (gcc -O3),
+-- Rust (rustc -O), and Python 3.
+
+use std/array
+use std/cli
+use std/env
+use std/fmt
+use std/fs
+use std/io
+use std/json
+use std/numeric
+use std/path
+use std/process
+use std/string
+use std/time
+use pkg/common
+
+type ToolAvailability = .{
+    has_gcc: bool,
+    has_rustc: bool,
+    has_python: bool,
+}
+
+type CompareCfg = .{
+    root: str,
+    ril_bin: str,
+    build_flags: []str,
+    tmp_root: str,
+    warmup: int,
+    runs: int,
+    ril_only: bool,
+    gc_stats: bool,
+    tools: ToolAvailability,
+}
+
+pkg type CompareRecord = .{
+    name: str,
+    compile_ms: f64,
+    ril_median_ms: f64,
+    ril_min_ms: f64,
+    ril_p95_ms: f64,
+    ril_mean_ms: f64,
+    c_median_ms: ?f64,
+    rust_median_ms: ?f64,
+    python_median_ms: ?f64,
+    gc: ?Common::GcReport,
+}
+
+fn probe_tool(tool: str) @Process::Ops -> bool {
+    match Process::run_args(tool, ["--version"]) {
+        Ok(out) -> Process::is_ok(ref out)
+        Err(_) -> false
+    }
+}
+
+fn detect_tools(ril_only: bool) @Process::Ops -> new ToolAvailability {
+    if ril_only {
+        return ToolAvailability.{ has_gcc: false, has_rustc: false, has_python: false }
+    }
+    ToolAvailability.{
+        has_gcc: probe_tool("gcc"),
+        has_rustc: probe_tool("rustc"),
+        has_python: probe_tool("python3"),
+    }
+}
+
+fn run_c_ref(
+    cfg: CompareCfg,
+    name: str,
+    compare_dir: str,
+) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+    let c_src = Path::join(Path::join(compare_dir, "c"), "{name}.c")
+    if !cfg.tools.has_gcc || !Fs::is_file(c_src) {
+        return Ok(None)
+    }
+    let c_exe = Path::join(cfg.tmp_root, "{name}_c")
+    let out = Process::run_args("gcc", ["-O3", "-march=native", c_src, "-lm", "-o", c_exe])?
+    if !Process::is_ok(ref out) {
+        let err = Process::stderr_text(ref out)
+        return Err("failed compiling C reference {c_src}: {err}")
+    }
+    let stats = Common::run_timed_cmd(c_exe, [], cfg.warmup, cfg.runs, "{name} (C)")?
+    Ok(Some(stats.median_ms))
+}
+
+fn run_rust_ref(
+    cfg: CompareCfg,
+    name: str,
+    compare_dir: str,
+) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+    let rs_src = Path::join(Path::join(compare_dir, "rust"), "{name}.rs")
+    if !cfg.tools.has_rustc || !Fs::is_file(rs_src) {
+        return Ok(None)
+    }
+    let rs_exe = Path::join(cfg.tmp_root, "{name}_rs")
+    let out = Process::run_args("rustc", ["-O", "-C", "target-cpu=native", rs_src, "-o", rs_exe])?
+    if !Process::is_ok(ref out) {
+        let err = Process::stderr_text(ref out)
+        return Err("failed compiling Rust reference {rs_src}: {err}")
+    }
+    let stats = Common::run_timed_cmd(rs_exe, [], cfg.warmup, cfg.runs, "{name} (Rust)")?
+    Ok(Some(stats.median_ms))
+}
+
+fn run_python_ref(
+    cfg: CompareCfg,
+    name: str,
+    compare_dir: str,
+) @Fs::Read @Time::Clock @Process::Ops -> new !<?f64, str> {
+    let py_src = Path::join(Path::join(compare_dir, "python"), "{name}.py")
+    if !cfg.tools.has_python || !Fs::is_file(py_src) {
+        return Ok(None)
+    }
+    let py_warmup = match {
+        cfg.warmup <= 0 -> 0
+        cfg.warmup - 1 > 1 -> cfg.warmup - 1
+        _ -> 1
+    }
+    let py_runs = Numeric::min(cfg.runs, 5)
+    let stats = Common::run_timed_cmd("python3", [py_src], py_warmup, py_runs, "{name} (Python)")?
+    Ok(Some(stats.median_ms))
+}
+
+fn run_compare_one(
+    cfg: CompareCfg,
+    bench_file: str,
+) @Fs::Read @Time::Clock @Process::Ops -> new !<CompareRecord, str> {
+    let name = Path::file_stem(bench_file) ?? bench_file
+    let ril_exe = Path::join(cfg.tmp_root, "{name}_ril")
+    let compile_ms = Common::build_ril_bench(cfg.ril_bin, cfg.build_flags, bench_file, ril_exe)?
+    let ril_stats = Common::run_timed_cmd(ril_exe, [], cfg.warmup, cfg.runs, name)?
+    let gc = if cfg.gc_stats {
+        Common::collect_gc_stats(ril_exe, name)?
+    } else {
+        None
+    }
+    let compare_dir = Path::join(Path::join(cfg.root, "benches"), "compare")
+    let c_median_ms = if cfg.ril_only {
+        None
+    } else {
+        run_c_ref(cfg, name, compare_dir)?
+    }
+    let rust_median_ms = if cfg.ril_only {
+        None
+    } else {
+        run_rust_ref(cfg, name, compare_dir)?
+    }
+    let python_median_ms = if cfg.ril_only {
+        None
+    } else {
+        run_python_ref(cfg, name, compare_dir)?
+    }
+    Ok(
+        CompareRecord.{
+            name,
+            compile_ms,
+            ril_median_ms: ril_stats.median_ms,
+            ril_min_ms: ril_stats.min_ms,
+            ril_p95_ms: ril_stats.p95_ms,
+            ril_mean_ms: ril_stats.mean_ms,
+            c_median_ms,
+            rust_median_ms,
+            python_median_ms,
+            gc,
+        },
+    )
+}
+
+fn opt_ms_txt(v: ?f64) -> str {
+    match v {
+        Some(ms) -> Common::fmt_fixed_safe(ms, 2)
+        None -> "-"
+    }
+}
+
+fn opt_json_float(v: ?f64) -> new Json::Value {
+    match v {
+        Some(ms) -> Json::Value::Float(ms)
+        None -> Json::Value::Null
+    }
+}
+
+pkg fn format_compare_header(markdown: bool) -> str {
+    if markdown {
+        "| Benchmark | Ril(ms) | Base | C -O3 | Rust -O | Py3 | Ril/C | Allocs | GC(ms) |"
+    } else {
+        let c0 = Fmt::pad_right("Benchmark", 24)
+        let c1 = Fmt::pad_left("Ril(ms)", 9)
+        let c2 = Fmt::pad_left("Base", 10)
+        let c3 = Fmt::pad_left("C -O3", 9)
+        let c4 = Fmt::pad_left("Rust -O", 9)
+        let c5 = Fmt::pad_left("Py3", 9)
+        let c6 = Fmt::pad_left("Ril/C", 8)
+        let c7 = Fmt::pad_left("Allocs", 10)
+        let c8 = Fmt::pad_left("GC(ms)", 10)
+        "{c0} {c1} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
+    }
+}
+
+pkg fn format_compare_row(
+    rec: CompareRecord,
+    base_ms: ?f64,
+    markdown: bool,
+) -> str {
+    let base_txt = match base_ms {
+        Some(b) ->
+            if b > 0.0 && rec.ril_median_ms > 0.0 {
+                "{Common::fmt_fixed_safe(b / rec.ril_median_ms, 2)}x"
+            } else {
+                "-"
+            }
+        None -> "-"
+    }
+    let ril_txt = Common::fmt_fixed_safe(rec.ril_median_ms, 2)
+    let c_txt = opt_ms_txt(rec.c_median_ms)
+    let rs_txt = opt_ms_txt(rec.rust_median_ms)
+    let py_txt = opt_ms_txt(rec.python_median_ms)
+    let ratio_txt = match rec.c_median_ms {
+        Some(c) ->
+            if c > 0.0 {
+                "{Common::fmt_fixed_safe(rec.ril_median_ms / c, 1)}x"
+            } else {
+                "-"
+            }
+        None -> "-"
+    }
+    let (allocs_txt, gc_ms_txt) = match rec.gc {
+        Some(g) -> ("{g.allocs}", "{Common::fmt_fixed_safe(g.gc_pause_ms, 2)}({g.gc_cycles})")
+        None -> ("-", "-")
+    }
+    if markdown {
+        "| `{rec.name}` | {ril_txt} | {base_txt} | {c_txt} | {rs_txt} | {py_txt} | {ratio_txt} | {allocs_txt} | {gc_ms_txt} |"
+    } else {
+        let c0 = Fmt::pad_right(rec.name, 24)
+        let c1 = Fmt::pad_left(ril_txt, 9)
+        let c2 = Fmt::pad_left(base_txt, 10)
+        let c3 = Fmt::pad_left(c_txt, 9)
+        let c4 = Fmt::pad_left(rs_txt, 9)
+        let c5 = Fmt::pad_left(py_txt, 9)
+        let c6 = Fmt::pad_left(ratio_txt, 8)
+        let c7 = Fmt::pad_left(allocs_txt, 10)
+        let c8 = Fmt::pad_left(gc_ms_txt, 10)
+        "{c0} {c1} {c2} {c3} {c4} {c5} {c6} {c7} {c8}"
+    }
+}
+
+pkg fn compare_records_to_json(records: []CompareRecord) -> str {
+    let items: []Json::Value = {
+        let mut arr: []Json::Value = []
+        recur 0..len(records) as i {
+            let r = records[i]
+            let obj: [str: Json::Value] = {
+                let mut m: [str: Json::Value] = [:]
+                m["name"] = Json::Value::Str(r.name)
+                m["compile_ms"] = Json::Value::Float(r.compile_ms)
+                m["ril_median_ms"] = Json::Value::Float(r.ril_median_ms)
+                m["ril_min_ms"] = Json::Value::Float(r.ril_min_ms)
+                m["ril_p95_ms"] = Json::Value::Float(r.ril_p95_ms)
+                m["ril_mean_ms"] = Json::Value::Float(r.ril_mean_ms)
+                m["c_median_ms"] = opt_json_float(r.c_median_ms)
+                m["rust_median_ms"] = opt_json_float(r.rust_median_ms)
+                m["python_median_ms"] = opt_json_float(r.python_median_ms)
+                m["gc"] =
+                    match r.gc {
+                        Some(g) -> Common::gc_to_json(g)
+                        None -> Json::Value::Null
+                    }
+                m
+            }
+            Array::push(mut arr, Json::Value::Object(obj))
+            recur(i + 1)
+        }
+        arr
+    }
+    let root: [str: Json::Value] = ["benchmarks": Json::Value::Array(items)]
+    Json::stringify_pretty(Json::Value::Object(root))
+}
+
+pkg fn run_compare_cli(
+    argv: []str,
+    tmp_root: str,
+) @Fs::Ops @Time::Clock @Process::Ops @Io::Ops @Env::Ops -> int {
+    let spec = Cli::Spec::(
+        .{
+            flags: ["help", "h", "ril-only", "no-gc-stats"],
+            options: [
+                "root",
+                "compiler",
+                "flags",
+                "warmup",
+                "runs",
+                "filter",
+                "json",
+                "compare",
+                "format",
+            ],
+        },
+    )
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("bench compare: {e}")
+            return 2
+        }
+    }
+    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+        Io::println(
+            "Usage: bench compare [--root DIR] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--ril-only] [--no-gc-stats] [--format table|markdown] [--json OUT] [--compare BASE.json]",
+        )
+        return 0
+    }
+    if len(parsed.positionals) > 0 {
+        Io::eprintln("bench compare: unexpected argument '{parsed.positionals[0]}'")
+        return 2
+    }
+
+    let fmt_opt = Cli::get_opt(ref parsed, "format") ?? "table"
+    let markdown = match fmt_opt {
+        "table" -> false
+        "markdown" -> true
+        _ -> {
+            Io::eprintln("bench compare: invalid --format '{fmt_opt}' (expected table or markdown)")
+            return 2
+        }
+    }
+
+    let root = Cli::get_opt(ref parsed, "root") ?? "."
+    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(ref parsed, "compiler"))
+    if !Fs::exists(compiler_bin) {
+        Io::eprintln("bench compare: ril binary not found at {compiler_bin}")
+        return 2
+    }
+
+    let flags_str = Cli::get_opt(ref parsed, "flags")
+        ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
+    let build_flags = String::split_whitespace(flags_str)
+    let warmup = Options::and_then(Cli::get_opt(ref parsed, "warmup"), Numeric::parse_int) ?? 2
+    let runs = Options::and_then(Cli::get_opt(ref parsed, "runs"), Numeric::parse_int) ?? 7
+    let filter_substr = Cli::get_opt(ref parsed, "filter") ?? ""
+    let ril_only = Cli::has_flag(ref parsed, "ril-only")
+    let gc_stats = !Cli::has_flag(ref parsed, "no-gc-stats")
+    let baseline: [str: (f64, f64)] = match Cli::get_opt(ref parsed, "compare") {
+        Some(path) -> Common::load_baseline(path)
+        None -> [:]
+    }
+
+    let bench_files = match Common::discover_bench_files(root, filter_substr) {
+        Ok(xs) -> xs
+        Err(e) -> {
+            Io::eprintln("bench compare: {e}")
+            return 2
+        }
+    }
+
+    let tools = detect_tools(ril_only)
+    let cfg = CompareCfg.{
+        root,
+        ril_bin: compiler_bin,
+        build_flags,
+        tmp_root,
+        warmup,
+        runs,
+        ril_only,
+        gc_stats,
+        tools,
+    }
+
+    let bin_name = Path::file_name(compiler_bin) ?? compiler_bin
+    let flags_disp = String::join(build_flags, " ")
+    let header = format_compare_header(markdown)
+    if !markdown {
+        Io::println(
+            "=== Cross-Language Benchmark ({bin_name} {flags_disp}, warmup={warmup}, runs={runs}) ===",
+        )
+    }
+    Io::println(header)
+    if markdown {
+        Io::println("| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    } else {
+        Io::println(String::repeat("-", len(header)))
+    }
+
+    let records: []CompareRecord = {
+        let mut out: []CompareRecord = []
+        recur 0..len(bench_files) as i {
+            let bf = bench_files[i]
+            match run_compare_one(cfg, bf) {
+                Ok(rec) -> {
+                    let base_ms = match baseline?[rec.name] {
+                        Some((_, b)) -> Some(b)
+                        None -> None
+                    }
+                    Io::println(format_compare_row(rec, base_ms, markdown))
+                    Array::push(mut out, rec)
+                }
+                Err(e) -> {
+                    Io::eprintln("bench compare: {e}")
+                    return 1
+                }
+            }
+            recur(i + 1)
+        }
+        out
+    }
+
+    if let Some(json_out) = Cli::get_opt(ref parsed, "json") {
+        let payload = compare_records_to_json(records)
+        match Common::write_json_file(json_out, payload) {
+            Ok() -> Io::println("Saved JSON report to {json_out}")
+            Err(e) -> {
+                Io::eprintln("bench compare: failed to write {json_out}: {e}")
+                return 1
+            }
+        }
+    }
+    0
+}

@@ -48,13 +48,10 @@ fn strip_heading_inline(text: str) -> str {
     let data = String::encode_utf8(text)
     let n = len(data)
     let mut b = String::builder()
-    recur 0..n as i..end_n {
-        if i >= end_n {
-            return String::finish(mut b)
-        }
+    recur 0..n as i {
         let c = data[i]
         if c == '`' || c == '*' {
-            recur((i + 1)..end_n)
+            recur(i + 1)
         }
         if c == '[' {
             -- Keep link label, skip `](url)`
@@ -63,12 +60,14 @@ fn strip_heading_inline(text: str) -> str {
                 let k = find_byte(data, j + 2, ')')
                 if in(k, j + 2..n) && data[k] == ')' {
                     String::push(mut b, strip_heading_inline(Bytes::slice_utf8(data, i + 1, j)))
-                    recur((k + 1)..end_n)
+                    recur(k + 1)
                 }
             }
         }
         String::push(mut b, Bytes::slice_utf8(data, i, i + 1))
-        recur((i + 1)..end_n)
+        recur(i + 1)
+    } else {
+        String::finish(mut b)
     }
 }
 
@@ -109,19 +108,19 @@ fn scan_html_anchors(line: str, mut anchors: Set<str>) -> () {
         if i + 5 >= end_n {
             return ()
         }
-        if data[i] == 105 && data[i + 1] == 100 && data[i + 2] == 61 && data[i + 3] == 34 {
+        if data[i] == 'i' && data[i + 1] == 'd' && data[i + 2] == '=' && data[i + 3] == '"' {
             let start = i + 4
-            let end = find_byte(data, start, 34)
+            let end = find_byte(data, start, '"')
             if in(end, start..n) {
                 Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
                 recur((end + 1)..end_n)
             }
         }
-        if data[i] == 110 && data[i + 1] == 97 && data[i + 2] == 109 && data[i + 3] == 101 &&
-            data[i + 4] == 61 &&
-            data[i + 5] == 34 {
+        if data[i] == 'n' && data[i + 1] == 'a' && data[i + 2] == 'm' && data[i + 3] == 'e' &&
+            data[i + 4] == '=' &&
+            data[i + 5] == '"' {
             let start = i + 6
-            let end = find_byte(data, start, 34)
+            let end = find_byte(data, start, '"')
             if in(end, start..n) {
                 Set::insert(mut anchors, Bytes::slice_utf8(data, start, end))
                 recur((end + 1)..end_n)
@@ -138,7 +137,7 @@ fn skip_inline_code(data: bytes, start: int) -> int {
         if !in(cur, 0..n) {
             return cur
         }
-        if data[cur] != 96 {
+        if data[cur] != '`' {
             recur(cur + 1)
         }
         let (after_close, close) = count_byte_run(data, cur, 96)
@@ -153,7 +152,7 @@ fn skip_inline_code(data: bytes, start: int) -> int {
 fn scan_link_target(data: bytes, start_pos: int) -> new (int, str) {
     let n = len(data)
     let start = recur start_pos..n as cur..hi {
-        if in(cur, 0..hi) && (data[cur] == 32 || data[cur] == 9) {
+        if in(cur, 0..hi) && (data[cur] == ' ' || data[cur] == '\t') {
             recur((cur + 1)..hi)
         } else {
             cur
@@ -198,7 +197,7 @@ fn scan_links(line: str, line_no: int, mut links: []Link) -> () {
             }
             recur((i + 1)..end_n)
         }
-        if c == 93 && i + 1 < end_n && data[i + 1] == 40 {
+        if c == ']' && i + 1 < end_n && data[i + 1] == '(' {
             let (end, target) = scan_link_target(data, i + 2)
             if target != "" {
                 Array::push(mut links, Link.{ target, line: line_no })
@@ -291,12 +290,14 @@ pub fn parse_document(path: str, text: str) -> new Document {
         -- Check for backtick or tilde fence opening/closing.
         let (is_fence_line, ch, run) = if tlen >= 3 && (tdata[0] == '`' || tdata[0] == '~') {
             let c0 = tdata[0]
-            let r = recur 0..tlen as ri..rn {
-                if ri < rn && tdata[ri] == c0 {
-                    recur((ri + 1)..rn)
+            let r = recur 0..tlen as ri {
+                if tdata[ri] == c0 {
+                    recur(ri + 1)
                 } else {
                     ri
                 }
+            } else {
+                ri
             }
             (r >= 3, c0, r)
         } else {
@@ -328,11 +329,7 @@ pub fn parse_document(path: str, text: str) -> new Document {
                 }
                 ch == fence_char && run >= fence_len && info == "" -> {
                     let content = String::finish(mut fence_body)
-                    let sections: []str = {
-                        let mut s: []str = []
-                        Array::extend(mut s, ref sec_titles)
-                        s
-                    }
+                    let sections = sec_titles[0..len(ref sec_titles)]
                     Array::push(
                         mut blocks,
                         Ebnf::CodeBlock.{

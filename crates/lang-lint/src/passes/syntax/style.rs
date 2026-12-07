@@ -564,21 +564,24 @@ fn check_redundant_nominal_invariant_syntax(
     let Some(between) = src.get(base_node.span.end..range_span.start) else {
         return;
     };
-    if !between.contains(')') {
-        return;
-    }
+    let has_close_paren = between.contains(')');
     let replace_span = Span::new(file_id, base_node.span.start, range_span.end);
+    let replacement = if has_close_paren {
+        format!("{range_txt})")
+    } else {
+        range_txt.to_owned()
+    };
     let fix = Fix {
         id: format!(
             "redundant_nominal_invariant_syntax:{}:{}",
             file_id.0, decl_span.start
         ),
-        title: format!("Simplify payload to `({range_txt})`"),
+        title: format!("Simplify payload to `{range_txt}`"),
         safety: FixSafety::Safe,
         kind: FixKind::Lint,
         is_preferred: true,
         is_organize_imports: false,
-        edits: vec![TextEdit::new(replace_span, format!("{range_txt})"))],
+        edits: vec![TextEdit::new(replace_span, replacement)],
         delta: None,
     };
     ctx.report(
@@ -586,7 +589,7 @@ fn check_redundant_nominal_invariant_syntax(
         replace_span,
         format!("redundant base type before `|> {range_txt}`; write the range directly inside the payload"),
     )
-    .with_help(format!("replace `(...) |> {range_txt}` with `({range_txt})`"))
+    .with_help(format!("replace with `({range_txt})`"))
     .with_fix(fix);
 }
 

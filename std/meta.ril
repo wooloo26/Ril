@@ -295,7 +295,7 @@ pub type SumTagOf = \tag: str, T |> SumTarget -> str_contains(sum_tags(<T>), tag
 pub meta fn type_attrs<T |> DeclaredTarget, A>(target: Type<T>, attr: Type<A>) -> []A
 
 -- Returns all field-level metadata attributes of type `A` attached to root field `key`
--- on nominal/opaque record `target`.
+-- on nominal record `target`.
 --
 -- ```ril
 -- type Tag(str)
@@ -342,7 +342,7 @@ pub meta fn sub_fn_names<S>(target: S) -> []str
 -- Returns all metadata attributes of type `A` attached to function `name` inside `sub` namespace `target`.
 pub meta fn sub_fn_attrs<S, A>(target: S, name: str, attr: Type<A>) -> []A
 
--- Reports whether root field `key` on nominal/opaque record `target` declares a default value.
+-- Reports whether root field `key` on nominal record `target` declares a default value.
 pub meta fn has_default<
     T |> NominalRecordTarget,
 >(
@@ -362,7 +362,7 @@ pub meta fn has_default<
     }
 }
 
--- Evaluates and returns the static default value of root field `key` on nominal/opaque record
+-- Evaluates and returns the static default value of root field `key` on nominal record
 -- `target`, returning `None` if no default is declared.
 --
 -- ```ril

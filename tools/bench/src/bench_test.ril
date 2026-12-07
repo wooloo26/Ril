@@ -1,0 +1,181 @@
+-- Pure in-memory unit & integration tests for `tools/bench` (`bench` and `bench compare`).
+
+use std/array
+use std/env
+use std/fs
+use std/io
+use std/json
+use std/process
+use std/string
+use std/testing
+use std/time
+use pkg/common
+use pkg/compare
+
+meta(Testing::Test)
+fn test_summarize_samples_and_gc_parse() -> () {
+    let mut odd = [3000000, 1000000, 2000000]
+    let s1 = Common::summarize_samples(mut odd)
+    Testing::eq(s1.min_ms, 1.0)
+    Testing::eq(s1.median_ms, 2.0)
+    Testing::eq(s1.mean_ms, 2.0)
+
+    let mut even = [4000000, 1000000, 2000000, 3000000]
+    let s2 = Common::summarize_samples(mut even)
+    Testing::eq(s2.median_ms, 2.5)
+
+    let stderr = #"noise
+RIL_GC_STATS {"allocs": 42, "gc_cycles": 2, "gc_pause_ms": 0.75, "gc_max_pause_ms": 0.5, "peak_live": 12, "peak_slots": 8}
+more"#
+    let gc = Testing::some(Common::parse_gc_stats(stderr))
+    Testing::eq(gc.allocs, 42)
+    Testing::eq(gc.gc_cycles, 2)
+    Testing::eq(gc.peak_live, 12)
+}
+
+meta(Testing::Test)
+fn test_load_baseline_both_schemas() -> () {
+    let files: [str: bytes] = [
+        "/base_compare.json": String::encode_utf8(
+            #"{"benchmarks": [{"name": "nbody", "compile_ms": 10.0, "ril_median_ms": 18.0}]}"#,
+        ),
+        "/base_default.json": String::encode_utf8(
+            #"[{"name": "sieve", "compile_ms": 5.0, "median_ms": 9.5}]"#,
+        ),
+    ]
+    let ((b1, b2), _) = Fs::with_memory(files, \-> {
+        (Common::load_baseline("/base_compare.json"), Common::load_baseline("/base_default.json"))
+    })
+    Testing::eq(b1?["nbody"], Some((10.0, 18.0)))
+    Testing::eq(b2?["sieve"], Some((5.0, 9.5)))
+}
+
+meta(Testing::Test)
+fn test_compare_end_to_end_with_fakes() -> () {
+    let init_files: [str: bytes] = [
+        "/repo/target/release/ril": bytes"bin",
+        "/repo/benches/nbody.ril": String::encode_utf8(#"fn main() -> () {}"#),
+        "/repo/benches/compare/c/nbody.c": String::encode_utf8(#"int main() { return 0; }"#),
+        "/repo/benches/compare/rust/nbody.rs": String::encode_utf8(#"fn main() {}"#),
+        "/repo/benches/compare/python/nbody.py": bytes"pass",
+        "/repo/base.json": String::encode_utf8(
+            #"{"benchmarks": [{"name": "nbody", "ril_median_ms": 20.0}]}"#,
+        ),
+    ]
+    let ((code, cap), final_files) = Fs::with_memory(init_files, \-> {
+        Env::with_fake([], [:], "/repo", \-> {
+            Time::with_fake_clock(1000000, 5000000, \-> {
+                Process::with_fake(\cmd -> {
+                    if cmd.env?["RIL_GC_STATS"] == Some("1") {
+                        let stats_line = #"RIL_GC_STATS {"allocs": 100, "gc_cycles": 1, "gc_pause_ms": 0.25, "gc_max_pause_ms": 0.25, "peak_live": 20, "peak_slots": 4}"#
+                        Ok(
+                            Process::Output.{
+                                status: 0,
+                                signal: None,
+                                timed_out: false,
+                                stdout: bytes"",
+                                stderr: String::encode_utf8("{stats_line}\n"),
+                            },
+                        )
+                    } else {
+                        Ok(
+                            Process::Output.{
+                                status: 0,
+                                signal: None,
+                                timed_out: false,
+                                stdout: bytes"",
+                                stderr: bytes"",
+                            },
+                        )
+                    }
+                }, \-> {
+                    Io::with_capture(\-> {
+                        Compare::run_compare_cli(
+                            [
+                                "--root",
+                                "/repo",
+                                "--warmup",
+                                "1",
+                                "--runs",
+                                "2",
+                                "--compare",
+                                "/repo/base.json",
+                                "--json",
+                                "/out/report.json",
+                                "--format",
+                                "markdown",
+                            ],
+                            "/tmp",
+                        )
+                    })
+                })
+            })
+        })
+    })
+    Testing::eq(code, 0)
+    Testing::eq(cap.stderr, "")
+    Testing::contains(
+        cap.stdout,
+        "| `nbody` | 5.00 | 4.00x | 5.00 | 5.00 | 5.00 | 1.0x | 100 | 0.25(1) |",
+    )
+    let raw_bytes = Testing::some(final_files?["/out/report.json"])
+    let raw_json = Testing::some(String::decode_utf8(raw_bytes))
+    let parsed = Testing::ok(Json::parse(raw_json))
+    let arr = Testing::some(
+        Options::and_then(Json::get(parsed, "benchmarks"), \v -> Json::as_array(v)),
+    )
+    Testing::eq(len(arr), 1)
+}
+
+meta(Testing::Test)
+fn test_compare_missing_compilers_and_ril_only() -> () {
+    let init_files: [str: bytes] = [
+        "/repo/target/release/ril": bytes"bin",
+        "/repo/benches/sieve.ril": String::encode_utf8(#"fn main() -> () {}"#),
+        "/repo/benches/compare/c/sieve.c": String::encode_utf8(#"int main() { return 0; }"#),
+    ]
+    let mut invoked: []str = []
+    let ((code, cap), _) = Fs::with_memory(init_files, \-> {
+        Env::with_fake([], [:], "/repo", \-> {
+            Time::with_fake_clock(0, 2000000, \-> {
+                Process::with_fake(\cmd -> {
+                    Array::push(mut invoked, cmd.program)
+                    if cmd.program == "gcc" || cmd.program == "rustc" {
+                        Err("not found")
+                    } else {
+                        Ok(
+                            Process::Output.{
+                                status: 0,
+                                signal: None,
+                                timed_out: false,
+                                stdout: bytes"",
+                                stderr: bytes"",
+                            },
+                        )
+                    }
+                }, \-> {
+                    Io::with_capture(\-> {
+                        Compare::run_compare_cli(
+                            [
+                                "--root",
+                                "/repo",
+                                "--warmup",
+                                "0",
+                                "--runs",
+                                "1",
+                                "--ril-only",
+                                "--no-gc-stats",
+                            ],
+                            "/tmp",
+                        )
+                    })
+                })
+            })
+        })
+    })
+    Testing::eq(code, 0)
+    Testing::contains(cap.stdout, "sieve")
+    assert(!Array::contains(ref invoked, "gcc"))
+    assert(!Array::contains(ref invoked, "rustc"))
+    assert(!Array::contains(ref invoked, "python3"))
+}

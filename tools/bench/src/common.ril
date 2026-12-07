@@ -1,0 +1,265 @@
+-- Shared benchmark statistics, compiler resolution, timed execution, and JSON helpers.
+
+use std/array
+use std/env
+use std/fmt
+use std/fs
+use std/json
+use std/math
+use std/numeric
+use std/path
+use std/process
+use std/string
+use std/time
+
+pkg type GcReport = .{
+    allocs: int,
+    gc_cycles: int,
+    gc_pause_ms: f64,
+    gc_max_pause_ms: f64,
+    peak_live: int,
+    peak_slots: int,
+}
+
+pkg type SampleStats = .{
+    median_ms: f64,
+    min_ms: f64,
+    p95_ms: f64,
+    mean_ms: f64,
+}
+
+pkg fn ns_to_ms(ns: int) -> f64 {
+    Numeric::to_f64(ns) / 1000000.0
+}
+
+pkg fn fmt_fixed_safe(v: f64, decimals |> Between<0, 12>) -> str {
+    if Math::is_finite(v) {
+        Fmt::fixed(v, decimals)
+    } else {
+        "NaN"
+    }
+}
+
+pkg fn json_num(obj: Json::Value, key: str) -> f64 {
+    match Json::get(obj, key) {
+        Some(Json::Value::Float(f)) -> f
+        Some(Json::Value::Int(i)) -> Numeric::to_f64(i)
+        _ -> 0.0
+    }
+}
+
+pkg fn json_int(obj: Json::Value, key: str) -> int {
+    match Json::get(obj, key) {
+        Some(Json::Value::Int(i)) -> i
+        _ -> 0
+    }
+}
+
+pkg fn parse_gc_stats(stderr_text: str) -> new ?GcReport {
+    let ls = String::lines(stderr_text)
+    recur 0..len(ls) as i {
+        if let Some(rest) = String::strip_prefix(ls[i], "RIL_GC_STATS ") &&
+            let Ok(val) = Json::parse(rest) {
+            return Some(
+                GcReport.{
+                    allocs: json_int(val, "allocs"),
+                    gc_cycles: json_int(val, "gc_cycles"),
+                    gc_pause_ms: json_num(val, "gc_pause_ms"),
+                    gc_max_pause_ms: json_num(val, "gc_max_pause_ms"),
+                    peak_live: json_int(val, "peak_live"),
+                    peak_slots: json_int(val, "peak_slots"),
+                },
+            )
+        }
+        recur(i + 1)
+    }
+    None
+}
+
+pkg fn gc_to_json(g: GcReport) -> new Json::Value {
+    let gc_obj: [str: Json::Value] = {
+        let mut gm: [str: Json::Value] = [:]
+        gm["allocs"] = Json::Value::Int(g.allocs)
+        gm["gc_cycles"] = Json::Value::Int(g.gc_cycles)
+        gm["gc_pause_ms"] = Json::Value::Float(g.gc_pause_ms)
+        gm["gc_max_pause_ms"] = Json::Value::Float(g.gc_max_pause_ms)
+        gm["peak_live"] = Json::Value::Int(g.peak_live)
+        gm["peak_slots"] = Json::Value::Int(g.peak_slots)
+        gm
+    }
+    Json::Value::Object(gc_obj)
+}
+
+pkg fn load_baseline(path: str) @Fs::Read -> new [str: (f64, f64)] {
+    let mut out: [str: (f64, f64)] = [:]
+    let Ok(text) = Fs::read_text(path) else {
+        return out
+    }
+    let Ok(root) = Json::parse(text) else {
+        return out
+    }
+    let maybe_items: ?[]Json::Value = match Json::as_array(root) {
+        Some(xs) -> Some(xs)
+        None -> Options::and_then(Json::get(root, "benchmarks"), \v -> Json::as_array(v))
+    }
+    if let Some(items) = maybe_items {
+        recur 0..len(items) as idx {
+            let item = items[idx]
+            let name = Options::and_then(Json::get(item, "name"), \v -> Json::as_str(v)) ?? ""
+            let c_ms = json_num(item, "compile_ms")
+            let r_med = json_num(item, "ril_median_ms")
+            let med = json_num(item, "median_ms")
+            let r_ms = match {
+                r_med > 0.0 -> r_med
+                med > 0.0 -> med
+                _ -> json_num(item, "run_ms")
+            }
+            if name != "" {
+                out[name] = (c_ms, r_ms)
+            }
+            recur(idx + 1)
+        }
+    }
+    out
+}
+
+pkg fn summarize_samples(mut samples: []int) -> new SampleStats {
+    Array::sort(mut samples)
+    let n = len(ref samples)
+    if n == 0 {
+        return SampleStats.{ median_ms: 0.0, min_ms: 0.0, p95_ms: 0.0, mean_ms: 0.0 }
+    }
+    let min_ms = ns_to_ms(samples[0])
+    let mid = n / 2
+    let median_ms = if (n & 1) == 1 {
+        ns_to_ms(samples[mid])
+    } else {
+        (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
+    }
+    let p95_idx = ((n - 1) * 95) / 100
+    let p95_ms = ns_to_ms(samples[p95_idx])
+    let total_ns = recur 0..n as i, 0 as acc {
+        recur(i + 1, acc + samples[i])
+    } else {
+        acc
+    }
+    let mean_ms = ns_to_ms(total_ns) / Numeric::to_f64(n)
+    SampleStats.{ median_ms, min_ms, p95_ms, mean_ms }
+}
+
+pkg fn run_timed_cmd(
+    program: str,
+    args: []str,
+    warmup: int,
+    runs: int,
+    label: str,
+) @Time::Clock @Process::Ops -> new !<SampleStats, str> {
+    let warmup_count = if warmup < 0 { 0 } else { warmup }
+    recur 0..warmup_count as w {
+        let warm_out = Process::run_args(program, args)?
+        if !Process::is_ok(ref warm_out) {
+            let err_text = Process::stderr_text(ref warm_out)
+            return Err("benchmark {label} failed in warmup (exit {warm_out.status}): {err_text}")
+        }
+        recur(w + 1)
+    }
+
+    let iter_count = if runs < 1 { 1 } else { runs }
+    let mut samples: []int = []
+    recur 0..iter_count as r {
+        let rt0 = Time::now_ns()
+        let run_out = Process::run_args(program, args)?
+        let rt1 = Time::now_ns()
+        if !Process::is_ok(ref run_out) {
+            let err_text = Process::stderr_text(ref run_out)
+            return Err("benchmark {label} failed (exit {run_out.status}): {err_text}")
+        }
+        Array::push(mut samples, rt1 - rt0)
+        recur(r + 1)
+    }
+    let stats = summarize_samples(mut samples)
+    Ok(stats)
+}
+
+pkg fn collect_gc_stats(exe: str, label: str) @Process::Ops -> new !<?GcReport, str> {
+    let stats_cmd = Process::Command::(.{ program: exe, env: ["RIL_GC_STATS": "1"] })
+    let stats_out = Process::run(stats_cmd)?
+    if !Process::is_ok(ref stats_out) {
+        let err_text = Process::stderr_text(ref stats_out)
+        return Err("benchmark {label} failed in gc-stats run: {err_text}")
+    }
+    Ok(parse_gc_stats(Process::stderr_text(ref stats_out)))
+}
+
+pkg fn build_ril_bench(
+    ril_bin: str,
+    build_flags: []str,
+    bench_file: str,
+    exe: str,
+) @Time::Clock @Process::Ops -> new !<f64, str> {
+    let frozen_args: []str = {
+        let mut args: []str = ["build"]
+        recur 0..len(build_flags) as i {
+            let flag = build_flags[i]
+            if flag != "" {
+                Array::push(mut args, flag)
+            }
+            recur(i + 1)
+        }
+        Array::push(mut args, bench_file)
+        Array::push(mut args, "-o")
+        Array::push(mut args, exe)
+        args
+    }
+    let t0 = Time::now_ns()
+    let build_out = Process::run_args(ril_bin, frozen_args)?
+    let t1 = Time::now_ns()
+    if !Process::is_ok(ref build_out) {
+        let err_text = Process::stderr_text(ref build_out)
+        return Err("failed to compile {bench_file}: {err_text}")
+    }
+    Ok(ns_to_ms(t1 - t0))
+}
+
+pkg fn resolve_compiler(root: str, cli_opt: ?str) @Env::Ops @Fs::Read -> str {
+    if let Some(p) = cli_opt {
+        return p
+    }
+    if let Some(p) = Env::get("RIL_BIN") {
+        return p
+    }
+    let rel = Path::join(root, "target/release/ril")
+    if Fs::exists(rel) {
+        return rel
+    }
+    Path::join(root, "target/debug/ril")
+}
+
+pkg fn discover_bench_files(root: str, filter_substr: str) @Fs::Read -> new !<[]str, str> {
+    let bench_dir = Path::join(root, "benches")
+    let entries = match Fs::read_dir(bench_dir) {
+        Ok(xs) -> xs
+        Err(e) -> return Err("cannot read {bench_dir}: {e}")
+    }
+    let mut xs: []str = []
+    recur 0..len(entries) as i {
+        let entry = entries[i]
+        let full = Path::join(bench_dir, entry.name)
+        let ext_ok = Path::extension(full) == Some("ril")
+        let stem = Path::file_stem(full) ?? entry.name
+        let name_ok = filter_substr == "" || String::contains(stem, filter_substr)
+        if ext_ok && name_ok {
+            Array::push(mut xs, full)
+        }
+        recur(i + 1)
+    }
+    Array::sort(mut xs)
+    Ok(xs)
+}
+
+pkg fn write_json_file(path: str, payload: str) @Fs::Write -> new !<(), str> {
+    if let Some(parent) = Path::parent(path) && parent != "" && parent != "." {
+        Fs::create_dir_all(parent)?
+    }
+    Fs::write_text(path, "{payload}\n")
+}

@@ -162,7 +162,7 @@ fn merge_order_run<
         let take_right = if i < mid && j < right {
             let ia = order[i]
             let ib = order[j]
-            if in(ia, 0..Core::len(ref xs)) && ib >= 0 && ib < Core::len(ref xs) {
+            if in(ia, 0..Core::len(ref xs)) && in(ib, 0..Core::len(ref xs)) {
                 let a = xs[ia]
                 let b = xs[ib]
                 meta if <T> == <f64> {
@@ -266,7 +266,7 @@ where
                 j < Core::len(ref order) {
                 let ia = order[i]
                 let ib = order[j]
-                if in(ia, 0..Core::len(ref xs)) && ib >= 0 && ib < Core::len(ref xs) {
+                if in(ia, 0..Core::len(ref xs)) && in(ib, 0..Core::len(ref xs)) {
                     compare(xs[ia], xs[ib]) == Ordering::Greater
                 } else {
                     false

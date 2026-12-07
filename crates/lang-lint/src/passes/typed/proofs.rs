@@ -268,6 +268,83 @@ pub(super) fn check_redundant_proof_base_types(
     fun: &Function,
     callable: Option<&Callable>,
 ) {
+    if ctx.may_fire(&registry::PREFER_RANGE_TYPE_OVER_BETWEEN) {
+        let file_path = typed
+            .hir
+            .file(file_id)
+            .path
+            .to_string_lossy()
+            .replace('\\', "/");
+        if !file_path.ends_with("std/core.ril") {
+            let check_between = |ctx: &mut LintContext<'_>, guard: &lang_syntax::syntax::Path| {
+                let Some(tf_id) = typed.hir.resolve_static_proof_guard(guard) else {
+                    return;
+                };
+                let def = typed.hir.definition(tf_id);
+                if !matches!(def.name.value.as_str(), "Between" | "BetweenF")
+                    || !typed
+                        .hir
+                        .file(def.name.span.file)
+                        .path
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .ends_with("std/core.ril")
+                {
+                    return;
+                }
+                let Some(seg) = guard.segments.last() else {
+                    return;
+                };
+                let [
+                    lang_syntax::syntax::GenericArg::Value(lo_id),
+                    lang_syntax::syntax::GenericArg::Value(hi_id),
+                ] = seg.arguments.as_slice()
+                else {
+                    return;
+                };
+                let lo_sp = ast.expr(*lo_id).span;
+                let hi_sp = ast.expr(*hi_id).span;
+                let (Some(lo_txt), Some(hi_txt)) = (
+                    src.get(lo_sp.start..lo_sp.end).map(str::trim),
+                    src.get(hi_sp.start..hi_sp.end).map(str::trim),
+                ) else {
+                    return;
+                };
+                let repl = format!("{lo_txt}..={hi_txt}");
+                ctx.report(
+                    &registry::PREFER_RANGE_TYPE_OVER_BETWEEN,
+                    guard.span,
+                    format!(
+                        "`{}` can be written as first-class range `{repl}`",
+                        def.name.value
+                    ),
+                )
+                .with_help(format!("use `{repl}`"))
+                .with_fix(Fix {
+                    id: format!(
+                        "prefer_range_type_over_between:{}:{}",
+                        file_id.0, guard.span.start
+                    ),
+                    title: format!("Replace with `{repl}`"),
+                    safety: FixSafety::Safe,
+                    kind: FixKind::Lint,
+                    is_preferred: true,
+                    is_organize_imports: false,
+                    edits: vec![TextEdit::new(guard.span, repl)],
+                    delta: None,
+                });
+            };
+            for param in &fun.signature.params {
+                for guard in &param.guards {
+                    check_between(ctx, guard);
+                }
+            }
+            for guard in &fun.signature.guards {
+                check_between(ctx, guard);
+            }
+        }
+    }
+
     if !ctx.may_fire(&registry::REDUNDANT_PROOF_BASE_TYPE) {
         return;
     }

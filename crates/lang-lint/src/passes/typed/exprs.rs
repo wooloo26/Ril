@@ -41,6 +41,13 @@ pub(super) fn walk_expr(
             statements,
             helpers,
         } => {
+            if helpers.is_empty()
+                && !clean_flags.in_loop
+                && !super::util::is_stdlib_non_test_file(typed, file_id, clean_flags.file_path)
+                && ctx.may_fire(&registry::MANUAL_CLONE_VIA_EXTEND)
+            {
+                check_manual_clone_via_extend(ctx, env, span, statements);
+            }
             let block_flags = WalkFlags {
                 in_recur_body_direct: flags.in_recur_body_direct,
                 ..clean_flags
@@ -115,8 +122,17 @@ pub(super) fn walk_expr(
             }
 
             // `prefer_in_range`: `x >= lo && x < hi` / `x <= hi` -> `in(x, lo..hi)` / `in(x, lo..=hi)`
-            if op.value == "&&" && ctx.may_fire(&registry::PREFER_IN_RANGE) {
-                check_prefer_in_range(ctx, env, span, *left, *right, clean_flags.file_path);
+            // and `x < lo || x >= hi` / `x > hi` -> `!in(x, lo..hi)` / `!in(x, lo..=hi)` (int only).
+            if matches!(op.value.as_str(), "&&" | "||") && ctx.may_fire(&registry::PREFER_IN_RANGE)
+            {
+                check_prefer_in_range(ctx, env, &op.value, *left, *right, clean_flags.file_path);
+            }
+
+            // `prefer_char_literal`: `data[i] == 32` -> `data[i] == ' '`
+            if matches!(op.value.as_str(), "==" | "!=")
+                && ctx.may_fire(&registry::PREFER_CHAR_LITERAL)
+            {
+                check_prefer_char_literal(ctx, env, *left, *right);
             }
 
             // `self_assignment`: `x = x`
@@ -158,6 +174,24 @@ pub(super) fn walk_expr(
                         "use `let mut b = String::builder()`, `String::push(mut b, ...)`, and `String::finish(ref b)`",
                     );
                 }
+            }
+
+            // `array_concat_in_loop`: `xs = Array::concat(xs, ...)` on outer var []T in loop.
+            if clean_flags.in_loop
+                && op.value == "="
+                && matches!(
+                    typed.types.get(&l_span).map(unwrap_refined_ty),
+                    Some(Ty::Array(..))
+                )
+                && ctx.may_fire(&registry::ARRAY_CONCAT_IN_LOOP)
+                && is_array_concat_of_place(typed, ast, *right, l_txt, src)
+            {
+                ctx.report(
+                    &registry::ARRAY_CONCAT_IN_LOOP,
+                    span,
+                    "repeated `Array::concat` onto the same array in a loop is O(n²)",
+                )
+                .with_help("use `let mut` with `Array::push` or `Array::extend` instead");
             }
 
             // `self_comparison`: exempt `f64` (and generic/composite types that may contain `f64`)
@@ -207,34 +241,55 @@ pub(super) fn walk_expr(
                 }
             }
 
-            // `redundant_bool_branch`: `x == true` → `x`, `x == false` → `!x`.
-            if op.value == "=="
-                && matches!(typed.types.get(&l_span), Some(Ty::Bool))
-                && let Expr::Literal(lit) = &ast.expr(*right).value
-                && lit.kind == LiteralKind::Bool
+            // `redundant_bool_branch`: `x == true` / `true == x` / `x != false` → `x`,
+            // `x == false` / `false == x` / `x != true` → `!x`.
+            if matches!(op.value.as_str(), "==" | "!=")
                 && ctx.may_fire(&registry::REDUNDANT_BOOL_BRANCH)
             {
-                let repl = if lit.text == "true" {
-                    l_txt.to_owned()
+                let bool_cmp = if matches!(typed.types.get(&l_span), Some(Ty::Bool))
+                    && let Expr::Literal(lit) = &ast.expr(*right).value
+                    && lit.kind == LiteralKind::Bool
+                {
+                    Some((*left, l_txt, lit.text == "true"))
+                } else if matches!(typed.types.get(&r_span), Some(Ty::Bool))
+                    && let Expr::Literal(lit) = &ast.expr(*left).value
+                    && lit.kind == LiteralKind::Bool
+                {
+                    Some((*right, r_txt, lit.text == "true"))
                 } else {
-                    format!("!{l_txt}")
+                    None
                 };
-                let fix = Fix {
-                    id: format!("redundant_bool_branch:{}:{}", file_id.0, span.start),
-                    title: format!("Simplify to `{repl}`"),
-                    safety: FixSafety::Safe,
-                    kind: FixKind::Lint,
-                    is_preferred: true,
-                    is_organize_imports: false,
-                    edits: vec![TextEdit::new(span, repl)],
-                    delta: None,
-                };
-                ctx.report(
-                    &registry::REDUNDANT_BOOL_BRANCH,
-                    span,
-                    "redundant comparison with boolean literal",
-                )
-                .with_fix(fix);
+                if let Some((other_id, other_txt, lit_val)) = bool_cmp
+                    && !other_txt.is_empty()
+                {
+                    let keep_positive = (op.value == "==") == lit_val;
+                    let repl = if keep_positive {
+                        other_txt.to_owned()
+                    } else if matches!(
+                        ast.expr(other_id).value,
+                        Expr::Binary { .. } | Expr::Unary { .. } | Expr::Pipeline { .. }
+                    ) {
+                        format!("!({other_txt})")
+                    } else {
+                        format!("!{other_txt}")
+                    };
+                    let fix = Fix {
+                        id: format!("redundant_bool_branch:{}:{}", file_id.0, span.start),
+                        title: format!("Simplify to `{repl}`"),
+                        safety: FixSafety::Safe,
+                        kind: FixKind::Lint,
+                        is_preferred: true,
+                        is_organize_imports: false,
+                        edits: vec![TextEdit::new(span, repl)],
+                        delta: None,
+                    };
+                    ctx.report(
+                        &registry::REDUNDANT_BOOL_BRANCH,
+                        span,
+                        "redundant comparison with boolean literal",
+                    )
+                    .with_fix(fix);
+                }
             }
 
             let left_flags = WalkFlags {
@@ -448,6 +503,7 @@ pub(super) fn walk_expr(
             }
             walk_expr(ctx, env, *body, loop_flags);
             super::recur::check_recur_string_accum(ctx, typed, ast, src, span, inits, *body);
+            super::recur::check_recur_array_concat(ctx, typed, ast, src, inits, *body);
             if let Some(exit) = exit {
                 walk_expr(ctx, env, *exit, clean_flags);
             }
@@ -865,10 +921,43 @@ pub(super) fn walk_expr(
     }
 }
 
+fn rightmost_in_chain(ast: &lang_syntax::syntax::Ast, mut id: ExprId, chain_op: &str) -> ExprId {
+    while let Expr::Binary { op, right, .. } = &ast.expr(id).value {
+        if op.value == chain_op {
+            id = *right;
+        } else {
+            break;
+        }
+    }
+    id
+}
+
+fn is_pure_range_subject(ast: &lang_syntax::syntax::Ast, id: ExprId) -> bool {
+    if is_simple_place(ast, id) && is_pure_syntactic(ast, id) {
+        return true;
+    }
+    if let Expr::Binary { op, left, right } = &ast.expr(id).value
+        && matches!(op.value.as_str(), "+" | "-")
+    {
+        return (is_simple_place(ast, *left)
+            && matches!(
+                &ast.expr(*right).value,
+                Expr::Literal(l) if l.kind == LiteralKind::Int
+            ))
+            || (op.value == "+"
+                && is_simple_place(ast, *right)
+                && matches!(
+                    &ast.expr(*left).value,
+                    Expr::Literal(l) if l.kind == LiteralKind::Int
+                ));
+    }
+    false
+}
+
 pub(super) fn check_prefer_in_range(
     ctx: &mut LintContext<'_>,
     env: TypedEnv<'_>,
-    span: Span,
+    chain_op: &str,
     left: ExprId,
     right: ExprId,
     file_path: &str,
@@ -882,11 +971,13 @@ pub(super) fn check_prefer_in_range(
     if file_path.ends_with("std/core.ril") {
         return;
     }
+    let lhs_cmp = rightmost_in_chain(ast, left, chain_op);
+    let rhs_cmp = right;
     let Expr::Binary {
         op: lop,
         left: l1,
         right: r1,
-    } = &ast.expr(left).value
+    } = &ast.expr(lhs_cmp).value
     else {
         return;
     };
@@ -894,20 +985,44 @@ pub(super) fn check_prefer_in_range(
         op: rop,
         left: l2,
         right: r2,
-    } = &ast.expr(right).value
+    } = &ast.expr(rhs_cmp).value
     else {
         return;
     };
 
+    let negated = chain_op == "||";
+    // Each entry: (var, is_lo, inclusive_bound_in_range, bound_expr).
+    // For `&&`: `x >= lo` => (x, lo, inc=true), `x < hi` => (x, hi, inc=false), `x <= hi` => (x, hi, inc=true).
+    // For `||` (`!in(x, lo..hi)` / `!in(x, lo..=hi)`): `x < lo` => lo, `x >= hi` => hi (exc), `x > hi` => hi (inc).
     let candidates = |op: &str, a: ExprId, b: ExprId| -> Vec<(ExprId, bool, bool, ExprId)> {
-        match op {
-            ">=" => vec![(a, true, true, b), (b, false, true, a)],
-            "<=" => vec![(b, true, true, a), (a, false, true, b)],
-            "<" => vec![(a, false, false, b)],
-            ">" => vec![(b, false, false, a)],
-            _ => Vec::new(),
+        if !negated {
+            match op {
+                ">=" => vec![(a, true, true, b), (b, false, true, a)],
+                "<=" => vec![(b, true, true, a), (a, false, true, b)],
+                "<" => vec![(a, false, false, b)],
+                ">" => vec![(b, false, false, a)],
+                _ => Vec::new(),
+            }
+        } else {
+            match op {
+                "<" => vec![(a, true, true, b)],
+                ">" => vec![(b, true, true, a), (a, false, true, b)],
+                ">=" => vec![(a, false, false, b)],
+                "<=" => vec![(b, false, false, a)],
+                _ => Vec::new(),
+            }
         }
     };
+
+    let lhs_span = ast.expr(lhs_cmp).span;
+    let rhs_span = ast.expr(rhs_cmp).span;
+    let pair_span = Span::new(file_id, lhs_span.start, rhs_span.end);
+    if src
+        .get(pair_span.start..pair_span.end)
+        .is_some_and(|s| s.contains("--"))
+    {
+        return;
+    }
 
     let c1s = candidates(&lop.value, *l1, *r1);
     let c2s = candidates(&rop.value, *l2, *r2);
@@ -934,11 +1049,16 @@ pub(super) fn check_prefer_in_range(
             if v1_txt.is_empty() || v1_txt != v2_txt {
                 continue;
             }
-            if !is_simple_place(ast, var_expr) || !is_pure_syntactic(ast, var_expr) {
+            if !is_pure_range_subject(ast, var_expr) {
                 continue;
             }
             let var_ty = typed.types.get(&v1_span).map(unwrap_refined_ty);
-            if !matches!(var_ty, Some(Ty::Int | Ty::F64)) {
+            // Negated `||` → `!in(...)` is ONLY sound on `int` (on `f64`, NaN flips truth value).
+            if negated {
+                if !matches!(var_ty, Some(Ty::Int)) {
+                    continue;
+                }
+            } else if !matches!(var_ty, Some(Ty::Int | Ty::F64)) {
                 continue;
             }
             let lo_span = ast.expr(lo_expr).span;
@@ -960,24 +1080,296 @@ pub(super) fn check_prefer_in_range(
                 hi_raw.to_owned()
             };
             let dots = if hi_inc { "..=" } else { ".." };
-            let repl = format!("in({v1_txt}, {lo_txt}{dots}{hi_txt})");
+            let prefix = if negated { "!" } else { "" };
+            let repl = format!("{prefix}in({v1_txt}, {lo_txt}{dots}{hi_txt})");
             ctx.report(
                 &registry::PREFER_IN_RANGE,
-                span,
+                pair_span,
                 format!("range comparison can be written as `{repl}`"),
             )
             .with_help(format!("use `{repl}`"))
             .with_fix(Fix {
-                id: format!("prefer_in_range:{}:{}", file_id.0, span.start),
+                id: format!("prefer_in_range:{}:{}", file_id.0, pair_span.start),
                 title: format!("Replace with `{repl}`"),
                 safety: FixSafety::Safe,
                 kind: FixKind::Lint,
                 is_preferred: true,
                 is_organize_imports: false,
-                edits: vec![TextEdit::new(span, repl)],
+                edits: vec![TextEdit::new(pair_span, repl)],
                 delta: None,
             });
             return;
         }
     }
+}
+
+pub(super) fn is_array_concat_of_place(
+    typed: &lang_ty::TypedProgram,
+    ast: &lang_syntax::syntax::Ast,
+    rhs: ExprId,
+    target_txt: &str,
+    src: &str,
+) -> bool {
+    let Expr::Call { callee, args } = &ast.expr(rhs).value else {
+        return false;
+    };
+    if args.len() != 2 {
+        return false;
+    }
+    let Expr::Path(p) = &ast.expr(*callee).value else {
+        return false;
+    };
+    let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition()) else {
+        return false;
+    };
+    let def = typed.hir.definition(def_id);
+    if def.name.value != "concat"
+        || !typed
+            .hir
+            .file(def.name.span.file)
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("std/array.ril")
+    {
+        return false;
+    }
+    args.first().is_some_and(|a| {
+        let sp = ast.expr(a.value).span;
+        src.get(sp.start..sp.end).map(str::trim) == Some(target_txt)
+    })
+}
+
+fn check_manual_clone_via_extend(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    block_span: Span,
+    statements: &[lang_syntax::syntax::StmtId],
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        src,
+    } = env;
+    if statements.len() != 3 {
+        return;
+    }
+    let (Some(&s0), Some(&s1), Some(&s2)) =
+        (statements.first(), statements.get(1), statements.get(2))
+    else {
+        return;
+    };
+    let lang_syntax::syntax::StmtKind::Binding(b) = &ast.stmt(s0).value.kind else {
+        return;
+    };
+    if b.storage.mode != Mode::Mut || b.storage.variable {
+        return;
+    }
+    let lang_syntax::syntax::Pattern::Binding(_, tmp_name) = &ast.pattern(b.pattern).value else {
+        return;
+    };
+    let Some(init_id) = b.value else {
+        return;
+    };
+    let Expr::Array(elems) = &ast.expr(init_id).value else {
+        return;
+    };
+    if !elems.is_empty() {
+        return;
+    }
+    let Some(tmp_def) = typed.hir.def_by_name_span(tmp_name.span) else {
+        return;
+    };
+    let lang_syntax::syntax::StmtKind::Expr(call_id) = &ast.stmt(s1).value.kind else {
+        return;
+    };
+    let Expr::Call { callee, args } = &ast.expr(*call_id).value else {
+        return;
+    };
+    if args.len() != 2 {
+        return;
+    }
+    let Expr::Path(cp) = &ast.expr(*callee).value else {
+        return;
+    };
+    let Some(cdef_id) = typed.hir.resolve(cp.span).and_then(|r| r.definition()) else {
+        return;
+    };
+    let cdef = typed.hir.definition(cdef_id);
+    if cdef.name.value != "extend"
+        || !typed
+            .hir
+            .file(cdef.name.span.file)
+            .path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("std/array.ril")
+    {
+        return;
+    }
+    let (Some(a0), Some(a1)) = (args.first(), args.get(1)) else {
+        return;
+    };
+    let dst_matches = matches!(
+        &ast.expr(a0.value).value,
+        Expr::Path(p) if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(tmp_def)
+    );
+    if !dst_matches {
+        return;
+    }
+    let lang_syntax::syntax::StmtKind::Expr(ret_id) = &ast.stmt(s2).value.kind else {
+        return;
+    };
+    let ret_matches = matches!(
+        &ast.expr(*ret_id).value,
+        Expr::Path(p) if typed.hir.resolve(p.span).and_then(|r| r.definition()) == Some(tmp_def)
+    );
+    if !ret_matches {
+        return;
+    }
+    let a1_span = ast.expr(a1.value).span;
+    let Some(src_expr_txt) = src.get(a1_span.start..a1_span.end).map(str::trim) else {
+        return;
+    };
+    if src
+        .get(block_span.start..block_span.end)
+        .is_some_and(|s| s.contains("--"))
+    {
+        return;
+    }
+    let repl = match a1.mode {
+        Mode::Ref => format!("clone(ref {src_expr_txt})"),
+        Mode::Plain => format!("clone({src_expr_txt})"),
+        _ => return,
+    };
+    ctx.report(
+        &registry::MANUAL_CLONE_VIA_EXTEND,
+        block_span,
+        format!("manual array copy via `Array::extend` can be written as `{repl}`"),
+    )
+    .with_help(format!("replace block with `{repl}`"))
+    .with_fix(Fix {
+        id: format!("manual_clone_via_extend:{}:{}", file_id.0, block_span.start),
+        title: format!("Replace with `{repl}`"),
+        safety: FixSafety::Safe,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(block_span, repl)],
+        delta: None,
+    });
+}
+
+fn is_bytes_indexed_expr(
+    typed: &lang_ty::TypedProgram,
+    ast: &lang_syntax::syntax::Ast,
+    id: ExprId,
+) -> bool {
+    match &ast.expr(id).value {
+        Expr::Index {
+            base, safe: false, ..
+        } => matches!(
+            typed
+                .types
+                .get(&ast.expr(*base).span)
+                .map(unwrap_refined_ty),
+            Some(Ty::Bytes)
+        ),
+        Expr::Path(p) => {
+            let Some(def_id) = typed.hir.resolve(p.span).and_then(|r| r.definition()) else {
+                return false;
+            };
+            let def = typed.hir.definition(def_id);
+            let Some(stmt_id) = def.stmt else {
+                return false;
+            };
+            if def.name.span.file != p.span.file {
+                return false;
+            }
+            let lang_syntax::syntax::StmtKind::Binding(b) = &ast.stmt(stmt_id).value.kind else {
+                return false;
+            };
+            b.value.is_some_and(|val| match &ast.expr(val).value {
+                Expr::Index {
+                    base, safe: false, ..
+                } => matches!(
+                    typed
+                        .types
+                        .get(&ast.expr(*base).span)
+                        .map(unwrap_refined_ty),
+                    Some(Ty::Bytes)
+                ),
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+fn ascii_char_literal(raw_int: &str) -> Option<String> {
+    if raw_int.starts_with("0x")
+        || raw_int.starts_with("0X")
+        || raw_int.starts_with("0b")
+        || raw_int.starts_with("0o")
+    {
+        return None;
+    }
+    let val: u32 = raw_int.parse().ok()?;
+    match val {
+        9 => Some("'\\t'".to_owned()),
+        10 => Some("'\\n'".to_owned()),
+        13 => Some("'\\r'".to_owned()),
+        39 => Some("'\\''".to_owned()),
+        92 => Some("'\\\\'".to_owned()),
+        32..=126 => char::from_u32(val).map(|c| format!("'{c}'")),
+        _ => None,
+    }
+}
+
+fn check_prefer_char_literal(
+    ctx: &mut LintContext<'_>,
+    env: TypedEnv<'_>,
+    left: ExprId,
+    right: ExprId,
+) {
+    let TypedEnv {
+        typed,
+        file_id,
+        ast,
+        ..
+    } = env;
+    let check_pair = |val_id: ExprId, lit_id: ExprId| -> Option<(Span, String, String)> {
+        if !is_bytes_indexed_expr(typed, ast, val_id) {
+            return None;
+        }
+        let Expr::Literal(lit) = &ast.expr(lit_id).value else {
+            return None;
+        };
+        if lit.kind != LiteralKind::Int {
+            return None;
+        }
+        let ch = ascii_char_literal(&lit.text)?;
+        Some((ast.expr(lit_id).span, lit.text.clone(), ch))
+    };
+    let found = check_pair(left, right).or_else(|| check_pair(right, left));
+    let Some((lit_span, raw, ch)) = found else {
+        return;
+    };
+    ctx.report(
+        &registry::PREFER_CHAR_LITERAL,
+        lit_span,
+        format!("byte comparison with raw ASCII code `{raw}` can use character literal `{ch}`"),
+    )
+    .with_help(format!("use `{ch}`"))
+    .with_fix(Fix {
+        id: format!("prefer_char_literal:{}:{}", file_id.0, lit_span.start),
+        title: format!("Replace `{raw}` with `{ch}`"),
+        safety: FixSafety::Assist,
+        kind: FixKind::Lint,
+        is_preferred: true,
+        is_organize_imports: false,
+        edits: vec![TextEdit::new(lit_span, ch)],
+        delta: None,
+    });
 }

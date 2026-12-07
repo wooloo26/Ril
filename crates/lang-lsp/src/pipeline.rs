@@ -186,7 +186,7 @@ pub(crate) fn extract_lhs_expr_bounds(text: &str, op_start: usize) -> Option<(us
                 }
             }
             _ => {
-                // Check for statement keywords (`return`, `if`, `while`, `match`, `else`, `in`)
+                // Check for statement keywords (`return`, `let`, `var`, `if`, `else`, `recur`, `match`)
                 // at top level when separated by whitespace.
                 if paren == 0 && bracket == 0 && brace == 0 && is_ident_byte(b) {
                     let word_end = i;
@@ -207,7 +207,7 @@ pub(crate) fn extract_lhs_expr_bounds(text: &str, op_start: usize) -> Option<(us
                     if preceded_by_boundary
                         && matches!(
                             word,
-                            "return" | "let" | "var" | "if" | "else" | "while" | "for" | "match"
+                            "return" | "let" | "var" | "if" | "else" | "recur" | "match"
                         )
                         && word_end < lhs_end
                         && bytes.get(word_end).is_some_and(u8::is_ascii_whitespace)

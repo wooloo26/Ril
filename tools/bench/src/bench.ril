@@ -1,0 +1,209 @@
+-- Default Ril-only benchmark runner over `benches/*.ril`.
+
+use std/array
+use std/cli
+use std/env
+use std/fmt
+use std/fs
+use std/io
+use std/json
+use std/numeric
+use std/path
+use std/process
+use std/string
+use std/time
+use pkg/common
+
+type BenchResult = .{
+    name: str,
+    compile_ms: f64,
+    median_ms: f64,
+    min_ms: f64,
+    p95_ms: f64,
+    gc: ?Common::GcReport,
+}
+
+type BenchCfg = .{
+    ril_bin: str,
+    build_flags: []str,
+    tmp_root: str,
+    warmup: int,
+    runs: int,
+    gc_stats: bool,
+}
+
+fn format_delta(cur: f64, base: f64) -> str {
+    if base <= 0.0 || cur <= 0.0 {
+        return ""
+    }
+    let pct = ((cur - base) / base) * 100.0
+    let sign = if pct >= 0.0 { "+" } else { "" }
+    let ratio = base / cur
+    " ({sign}{Common::fmt_fixed_safe(pct, 1)}%, {Common::fmt_fixed_safe(ratio, 2)}x)"
+}
+
+fn format_gc_suffix(gc: ?Common::GcReport) -> str {
+    match gc {
+        Some(g) -> {
+            let p_txt = Common::fmt_fixed_safe(g.gc_pause_ms, 2)
+            "  allocs={g.allocs} gc={g.gc_cycles} ({p_txt}ms) peak={g.peak_live}"
+        }
+        None -> ""
+    }
+}
+
+fn run_one(
+    cfg: BenchCfg,
+    bench_file: str,
+) @Time::Clock @Process::Ops -> new !<BenchResult, str> {
+    let name = Path::file_stem(bench_file) ?? bench_file
+    let exe = Path::join(cfg.tmp_root, "{name}.bin")
+    let compile_ms = Common::build_ril_bench(cfg.ril_bin, cfg.build_flags, bench_file, exe)?
+    let stats = Common::run_timed_cmd(exe, [], cfg.warmup, cfg.runs, name)?
+    let gc = if cfg.gc_stats {
+        Common::collect_gc_stats(exe, name)?
+    } else {
+        None
+    }
+    Ok(
+        BenchResult.{
+            name,
+            compile_ms,
+            median_ms: stats.median_ms,
+            min_ms: stats.min_ms,
+            p95_ms: stats.p95_ms,
+            gc,
+        },
+    )
+}
+
+fn results_to_json(results: []BenchResult) -> str {
+    let items: []Json::Value = {
+        let mut arr: []Json::Value = []
+        recur 0..len(results) as i {
+            let r = results[i]
+            let obj: [str: Json::Value] = {
+                let mut m: [str: Json::Value] = [:]
+                m["name"] = Json::Value::Str(r.name)
+                m["compile_ms"] = Json::Value::Float(r.compile_ms)
+                m["run_ms"] = Json::Value::Float(r.median_ms)
+                m["median_ms"] = Json::Value::Float(r.median_ms)
+                m["min_ms"] = Json::Value::Float(r.min_ms)
+                m["p95_ms"] = Json::Value::Float(r.p95_ms)
+                if let Some(g) = r.gc {
+                    m["gc"] = Common::gc_to_json(g)
+                }
+                m
+            }
+            Array::push(mut arr, Json::Value::Object(obj))
+            recur(i + 1)
+        }
+        arr
+    }
+    Json::stringify_pretty(Json::Value::Array(items))
+}
+
+pkg fn run_bench_cli(
+    argv: []str,
+    tmp_root: str,
+) @Fs::Ops @Time::Clock @Process::Ops @Io::Ops @Env::Ops -> int {
+    let spec = Cli::Spec::(
+        .{
+            flags: ["help", "h", "gc-stats"],
+            options: ["compiler", "flags", "warmup", "runs", "filter", "json", "compare", "root"],
+        },
+    )
+    let parsed = match Cli::parse(argv, spec) {
+        Ok(p) -> p
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            return 2
+        }
+    }
+    if Cli::has_flag(ref parsed, "help") || Cli::has_flag(ref parsed, "h") {
+        Io::println(
+            "Usage: bench [compare] [--compiler BIN] [--flags FLAGS] [--warmup N] [--runs N] [--filter SUBSTR] [--gc-stats] [--json OUT] [--compare BASE.json] [--root DIR]",
+        )
+        return 0
+    }
+    if len(parsed.positionals) > 0 {
+        let bad = parsed.positionals[0]
+        Io::eprintln(
+            "bench: unknown subcommand or argument '{bad}' (expected 'compare' or options)",
+        )
+        return 2
+    }
+
+    let root = Cli::get_opt(ref parsed, "root") ?? "."
+    let compiler_bin = Common::resolve_compiler(root, Cli::get_opt(ref parsed, "compiler"))
+    if !Fs::exists(compiler_bin) {
+        Io::eprintln(
+            "bench: compiler binary not found: {compiler_bin} (pass --compiler or set RIL_BIN)",
+        )
+        return 2
+    }
+
+    let flags_str = Cli::get_opt(ref parsed, "flags")
+        ?? Env::get("BENCH_BUILD_FLAGS") ?? "--release"
+    let build_flags = String::split_whitespace(flags_str)
+    let warmup = Options::and_then(Cli::get_opt(ref parsed, "warmup"), Numeric::parse_int) ?? 1
+    let runs = Options::and_then(Cli::get_opt(ref parsed, "runs"), Numeric::parse_int) ?? 5
+    let filter_substr = Cli::get_opt(ref parsed, "filter") ?? ""
+    let gc_stats = Cli::has_flag(ref parsed, "gc-stats")
+    let baseline: [str: (f64, f64)] = match Cli::get_opt(ref parsed, "compare") {
+        Some(path) -> Common::load_baseline(path)
+        None -> [:]
+    }
+
+    let bench_files = match Common::discover_bench_files(root, filter_substr) {
+        Ok(xs) -> xs
+        Err(e) -> {
+            Io::eprintln("bench: {e}")
+            return 2
+        }
+    }
+
+    Io::println("=== Benchmark Suite ({compiler_bin}, warmup={warmup}, runs={runs}) ===")
+    let cfg = BenchCfg.{ ril_bin: compiler_bin, build_flags, tmp_root, warmup, runs, gc_stats }
+    let results: []BenchResult = {
+        let mut out: []BenchResult = []
+        recur 0..len(bench_files) as i {
+            let bf = bench_files[i]
+            match run_one(cfg, bf) {
+                Ok(res) -> {
+                    let c_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.compile_ms, 1), 7)
+                    let m_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.median_ms, 2), 8)
+                    let min_txt = Fmt::pad_left(Common::fmt_fixed_safe(res.min_ms, 2), 8)
+                    let name_col = Fmt::pad_right(res.name, 26)
+                    let delta = match baseline?[res.name] {
+                        Some((_, base_run)) -> format_delta(res.median_ms, base_run)
+                        None -> ""
+                    }
+                    let gc_txt = format_gc_suffix(res.gc)
+                    Io::println(
+                        "{name_col} compile={c_txt}ms  med={m_txt}ms  min={min_txt}ms{delta}{gc_txt}",
+                    )
+                    Array::push(mut out, res)
+                }
+                Err(e) -> {
+                    Io::eprintln("bench: {e}")
+                    return 1
+                }
+            }
+            recur(i + 1)
+        }
+        out
+    }
+
+    if let Some(json_out) = Cli::get_opt(ref parsed, "json") {
+        let payload = results_to_json(results)
+        match Common::write_json_file(json_out, payload) {
+            Ok() -> Io::println("wrote benchmark JSON to {json_out}")
+            Err(e) -> {
+                Io::eprintln("bench: failed to write {json_out}: {e}")
+                return 1
+            }
+        }
+    }
+    0
+}

@@ -74,7 +74,7 @@ pub fn from_scalars(via values: []int) -> new ?str {
     let ok = recur 0..n as i {
         let cp = values[i]
         match {
-            cp < 0 || cp > MAX_SCALAR || in(cp, 0xD800..=0xDFFF) -> false
+            !in(cp, 0..=MAX_SCALAR) || in(cp, 0xD800..=0xDFFF) -> false
             cp <= 0x7F -> {
                 Array::push(mut buf, cp)
                 recur(i + 1)
@@ -363,12 +363,14 @@ pub fn split_whitespace(text: str) -> new []str {
     out
 where
     fn scan_non_ws(start |> Nat) -> |> AtLeast<start> {
-        recur start..n as j..hi {
-            if j < hi && !is_whitespace_scalar(sc[j]) {
-                recur((j + 1)..hi)
+        recur start..n as j {
+            if !is_whitespace_scalar(sc[j]) {
+                recur(j + 1)
             } else {
                 j
             }
+        } else {
+            j
         }
     }
 }
@@ -549,7 +551,7 @@ pub fn trim(text: str) -> str {
         }
     }
     let end = recur n as j {
-        if j > start && j - 1 >= 0 && j - 1 < n && is_whitespace_scalar(sc[j - 1]) {
+        if j > start && in(j - 1, 0..n) && is_whitespace_scalar(sc[j - 1]) {
             recur(j - 1)
         } else {
             j
@@ -571,7 +573,7 @@ pub fn lines(text: str) -> new []str {
     }
     let final_start = recur 0..n as i, 0 as start {
         if tb[i] == '\n' {
-            let line_end = if i > start && i - 1 >= 0 && i - 1 < n && tb[i - 1] == '\r' {
+            let line_end = if i > start && in(i - 1, 0..n) && tb[i - 1] == '\r' {
                 i - 1
             } else {
                 i

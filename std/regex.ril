@@ -90,7 +90,7 @@ fn escape_node(esc: int) -> new Node {
 
 fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
     let n = len(pat)
-    let neg = start + 1 >= 0 && start + 1 < n && pat[start + 1] == '^'
+    let neg = in(start + 1, 0..n) && pat[start + 1] == '^'
     let init_pos = if neg { start + 2 } else { start + 1 }
     let mut ranges: []CharRange = []
     recur init_pos as pos {
@@ -127,7 +127,7 @@ fn parse_class(pat: bytes, start: int) -> new !<(Node, int), str> {
                 cur += 1
                 var hi = pat[cur]
                 cur += 1
-                if hi == '\\' && cur >= 0 && cur < n {
+                if hi == '\\' && in(cur, 0..n) {
                     hi = pat[cur]
                     cur += 1
                 }
@@ -172,8 +172,8 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     let mut nodes: []Node = []
     let mut alt_stack: [][]int = []
     let mut seq_stack: [][]int = []
-    var cur_alts: []int = []
-    var cur_seq: []int = []
+    var mut cur_alts: []int = []
+    var mut cur_seq: []int = []
     let n = len(pat)
 
     recur 0 as pos {
@@ -181,8 +181,8 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
             let ch = pat[pos]
             match ch {
                 '(' -> {
-                    Array::push(mut alt_stack, cur_alts)
-                    Array::push(mut seq_stack, cur_seq)
+                    Array::push(mut alt_stack, cur_alts[0..len(ref cur_alts)])
+                    Array::push(mut seq_stack, cur_seq[0..len(ref cur_seq)])
                     cur_alts = []
                     cur_seq = []
                     let next_pos = pos + 1
@@ -193,26 +193,29 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
                     recur(next_pos)
                 }
                 '|' -> {
-                    let seq_id = finish_seq(mut nodes, cur_seq)
-                    cur_alts = Array::concat(cur_alts, [seq_id])
+                    let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+                    Array::push(mut cur_alts, seq_id)
                     cur_seq = []
                     recur(pos + 1)
                 }
                 ')' -> {
-                    let seq_id = finish_seq(mut nodes, cur_seq)
-                    let group_alts = Array::concat(cur_alts, [seq_id])
-                    let group_id = finish_alts(mut nodes, group_alts)
+                    let seq_id = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+                    Array::push(mut cur_alts, seq_id)
+                    let group_id = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
                     match (Array::pop(mut alt_stack), Array::pop(mut seq_stack)) {
                         (Some(parent_alts), Some(parent_seq)) -> {
-                            cur_alts = parent_alts
-                            cur_seq = Array::concat(parent_seq, [group_id])
+                            cur_alts = []
+                            Array::extend(mut cur_alts, parent_alts)
+                            cur_seq = []
+                            Array::extend(mut cur_seq, parent_seq)
+                            Array::push(mut cur_seq, group_id)
                         }
                         _ -> return Err("unexpected ')' in regex at byte {pos}")
                     }
                     recur(pos + 1)
                 }
                 '*' | '+' | '?' -> {
-                    let slen = len(cur_seq)
+                    let slen = len(ref cur_seq)
                     if slen == 0 {
                         return Err("nothing to repeat in regex at byte {pos}")
                     }
@@ -222,28 +225,28 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
                         '+' -> push_node(mut nodes, Node::Plus(target))
                         _ -> push_node(mut nodes, Node::Quest(target))
                     }
-                    cur_seq = Array::concat(cur_seq[0..(slen - 1)], [wrapped])
+                    cur_seq[slen - 1] = wrapped
                     recur(pos + 1)
                 }
                 '[' -> {
                     let (cls_node, next_pos) = parse_class(pat, pos)?
                     let id = push_node(mut nodes, cls_node)
-                    cur_seq = Array::concat(cur_seq, [id])
+                    Array::push(mut cur_seq, id)
                     recur(next_pos)
                 }
                 '.' -> {
                     let id = push_node(mut nodes, Node::Dot)
-                    cur_seq = Array::concat(cur_seq, [id])
+                    Array::push(mut cur_seq, id)
                     recur(pos + 1)
                 }
                 '^' -> {
                     let id = push_node(mut nodes, Node::Start)
-                    cur_seq = Array::concat(cur_seq, [id])
+                    Array::push(mut cur_seq, id)
                     recur(pos + 1)
                 }
                 '$' -> {
                     let id = push_node(mut nodes, Node::End)
-                    cur_seq = Array::concat(cur_seq, [id])
+                    Array::push(mut cur_seq, id)
                     recur(pos + 1)
                 }
                 '\\' -> {
@@ -251,12 +254,12 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
                         return Err("trailing '\\' in regex")
                     }
                     let id = push_node(mut nodes, escape_node(pat[pos + 1]))
-                    cur_seq = Array::concat(cur_seq, [id])
+                    Array::push(mut cur_seq, id)
                     recur(pos + 2)
                 }
                 _ -> {
                     let id = push_node(mut nodes, Node::Lit(ch))
-                    cur_seq = Array::concat(cur_seq, [id])
+                    Array::push(mut cur_seq, id)
                     recur(pos + 1)
                 }
             }
@@ -266,9 +269,9 @@ fn parse_pattern(pat: bytes) -> new !<([]Node, int), str> {
     if len(ref alt_stack) > 0 {
         return Err("unclosed '(' in regex")
     }
-    let last_seq = finish_seq(mut nodes, cur_seq)
-    let all_alts = Array::concat(cur_alts, [last_seq])
-    let root = finish_alts(mut nodes, all_alts)
+    let last_seq = finish_seq(mut nodes, cur_seq[0..len(ref cur_seq)])
+    Array::push(mut cur_alts, last_seq)
+    let root = finish_alts(mut nodes, cur_alts[0..len(ref cur_alts)])
     Ok((nodes, root))
 }
 
@@ -496,7 +499,7 @@ where
             if sp > 0 && sp - 1 < len(ref stack) {
                 let next_sp = sp - 1
                 let pc = stack[next_sp]
-                if pc < 0 || pc >= len(insts) || pc >= len(ref visited) {
+                if !in(pc, 0..len(insts)) || pc >= len(ref visited) {
                     recur(next_sp)
                 }
                 if visited[pc] == gen {

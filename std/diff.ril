@@ -38,8 +38,8 @@ pub fn lines(left: []str, right: []str) -> new []LineOp {
                     let right_i = a * stride + (b + 1)
                     let take_insert = match {
                         a >= n -> true
-                        in(down, 0..len(ref dp)) && right_i >= 0 &&
-                            right_i < len(ref dp) -> dp[right_i] >= dp[down]
+                        in(down, 0..len(ref dp)) &&
+                            in(right_i, 0..len(ref dp)) -> dp[right_i] >= dp[down]
                         _ -> true
                     }
                     if take_insert || a >= n {
@@ -66,10 +66,9 @@ where
                 let down = (i + 1) * stride + j
                 let right_i = i * stride + (j + 1)
                 let diag = (i + 1) * stride + (j + 1)
-                if in(idx, 0..len(ref dp)) && diag >= 0 && diag < len(ref dp) && down >= 0 &&
-                    down < len(ref dp) &&
-                    right_i >= 0 &&
-                    right_i < len(ref dp) {
+                if in(idx, 0..len(ref dp)) && in(diag, 0..len(ref dp)) &&
+                    in(down, 0..len(ref dp)) &&
+                    in(right_i, 0..len(ref dp)) {
                     dp[idx] =
                         match {
                             left_line == right[j] -> dp[diag] + 1

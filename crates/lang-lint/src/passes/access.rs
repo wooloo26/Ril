@@ -82,7 +82,7 @@ pub fn run(ctx: &mut LintContext<'_>) {
                 behavior::WitnessCause::BigShift => (
                     "unbounded left shift may abort on excessive BigInt allocation (`@abort`)"
                         .to_owned(),
-                    "prove shift count is in `0..=64` (e.g. `|> Between<0, 64>` or `if k <= 64`), or justify with `-- lint: allow(may_abort) -- <reason>`",
+                    "prove shift count is in `0..=64` (e.g. `k: 0..=64` or `if k <= 64`), or justify with `-- lint: allow(may_abort) -- <reason>`",
                 ),
                 behavior::WitnessCause::DeferDoublePanic => (
                     "panicking cleanup during unwind may abort the process (`@abort`)".to_owned(),
@@ -112,12 +112,12 @@ pub fn run(ctx: &mut LintContext<'_>) {
             let (msg, help) = match site.cause {
                 behavior::WitnessCause::Loop => (
                     "`recur` loop is not statically proved terminating (`@diverge`)".to_owned(),
-                    "use a bounded range/structural `recur` or `proof rank`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                    "use a bounded range/structural `recur` or `where Rank<...>`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
                 ),
                 behavior::WitnessCause::Recursion => (
                     "recursive call cycle is not statically proved terminating (`@diverge`)"
                         .to_owned(),
-                    "add a `proof rank` measure or rewrite as bounded `recur`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
+                    "add a `where Rank<...>` measure or rewrite as bounded `recur`, or justify with `-- lint: allow(may_diverge) -- <reason>`",
                 ),
                 behavior::WitnessCause::IndirectCall => (
                     "opaque indirect call may not terminate (`@diverge`)".to_owned(),

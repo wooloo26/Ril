@@ -21,7 +21,7 @@ impl Symbol {
 
 /// Pre-interned language keywords, primitive types, and common standard-library names.
 pub const PREINTERNED: &[&str] = &[
-    // 31 keywords & contextual keywords
+    // Keywords & contextual keywords
     "let",
     "var",
     "mut",
@@ -34,7 +34,7 @@ pub const PREINTERNED: &[&str] = &[
     "defer",
     "meta",
     "type",
-    "opaque",
+    "linear",
     "sub",
     "eff",
     "with",
@@ -43,19 +43,17 @@ pub const PREINTERNED: &[&str] = &[
     "if",
     "else",
     "match",
-    "while",
-    "for",
+    "recur",
+    "in",
     "as",
     "return",
-    "break",
-    "continue",
     "pub",
     "pkg",
     "true",
     "false",
     "clone",
     "derive",
-    "raw", // 6 primitive types & never
+    // 6 primitive types & never
     "bool",
     "int",
     "f64",

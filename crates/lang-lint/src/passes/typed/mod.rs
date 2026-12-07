@@ -265,12 +265,56 @@ pub(super) fn walk_stmt(
                 )
                 .is_none()
             {
-                let _ = (bind_name, scrutinee);
-                ctx.report(
+                let mut builder = ctx.report(
                     &registry::PREFER_LET_ELSE,
                     spanned.span,
                     "`let x = match ...` with a diverging fallback arm can use `let ... else`",
                 );
+                if guards.is_empty()
+                    && ty.is_none()
+                    && let Some(stmt_src) = src.get(spanned.span.start..spanned.span.end)
+                    && !stmt_src.contains("--")
+                    && let Some(ret_name) = p.segments.first().map(|s| s.name.value.as_str())
+                    && let Some(scrut_txt) =
+                        src.get(ast.expr(*scrutinee).span.start..ast.expr(*scrutinee).span.end)
+                    && let Some(else_txt) =
+                        src.get(ast.expr(a1.body).span.start..ast.expr(a1.body).span.end)
+                    && let Some(pat_txt) = src
+                        .get(ast.pattern(a0.pattern).span.start..ast.pattern(a0.pattern).span.end)
+                    && let Pattern::Constructor(_, Some(pat_args)) = &ast.pattern(a0.pattern).value
+                    && pat_args.len() == 1
+                    && let Some(&arg_pat) = pat_args.first()
+                    && let Pattern::Binding(_, inner_bind) = &ast.pattern(arg_pat).value
+                    && inner_bind.value == ret_name
+                {
+                    let pat_span = ast.pattern(a0.pattern).span;
+                    let rel_start = inner_bind.span.start.saturating_sub(pat_span.start);
+                    let rel_end = inner_bind.span.end.saturating_sub(pat_span.start);
+                    if rel_end <= pat_txt.len() {
+                        let mut rewritten_pat = pat_txt.to_owned();
+                        rewritten_pat.replace_range(rel_start..rel_end, &bind_name.value);
+                        let else_block = if matches!(ast.expr(a1.body).value, Expr::Block { .. }) {
+                            else_txt.trim().to_owned()
+                        } else {
+                            format!("{{ {} }}", else_txt.trim())
+                        };
+                        let repl = format!(
+                            "let {rewritten_pat} = {} else {else_block}",
+                            scrut_txt.trim()
+                        );
+                        builder = builder.with_fix(Fix {
+                            id: format!("prefer_let_else:{}:{}", file_id.0, spanned.span.start),
+                            title: "Rewrite as `let ... else`".to_owned(),
+                            safety: FixSafety::Safe,
+                            kind: FixKind::Lint,
+                            is_preferred: true,
+                            is_organize_imports: false,
+                            edits: vec![TextEdit::new(spanned.span, repl)],
+                            delta: None,
+                        });
+                    }
+                }
+                let _ = builder;
             }
             exprs::walk_expr(ctx, env, *val_id, clean_flags);
             if let Some(fb) = fallback {

@@ -111,12 +111,14 @@ pub fn audit_spec(spec_text: str) -> new SpecReport {
         let trimmed = String::trim_start(raw)
         if String::starts_with(trimmed, "```") {
             let data = String::encode_utf8(trimmed)
-            let ticks = recur 0..len(data) as t..tn {
-                if t < tn && data[t] == '`' {
-                    recur((t + 1)..tn)
+            let ticks = recur 0..len(data) as t {
+                if data[t] == '`' {
+                    recur(t + 1)
                 } else {
                     t
                 }
+            } else {
+                t
             }
             let info = match data?[ticks..len(data)] {
                 Some(rest) -> String::trim(String::decode_utf8(rest) ?? "")
@@ -191,9 +193,7 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
         }
         let is_pub_decl = String::starts_with(trimmed, "pub fn ") ||
             String::starts_with(trimmed, "pub meta fn ") ||
-            String::starts_with(trimmed, "pub proof fn ") ||
             String::starts_with(trimmed, "pub type ") ||
-            String::starts_with(trimmed, "pub proof type ") ||
             String::starts_with(trimmed, "pub linear ") ||
             String::starts_with(trimmed, "pub eff ") ||
             String::starts_with(trimmed, "pub let ") ||

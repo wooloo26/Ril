@@ -426,7 +426,7 @@ pub const NEEDLESS_NOMINAL_ROUNDTRIP: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Immediate wrap/unwrap round-trip (`inner(T::(x))` or `T::(inner(w))`)",
+    summary: "Immediate wrap/unwrap round-trip (`T::(x)::_` or `T::(w::_)`)",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
@@ -722,7 +722,7 @@ pub const RECUR_SINGLE_CURSOR: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Two-endpoint `recur lo..hi as i..end` with invariant `end` can use single-cursor `recur lo..hi as i`",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -732,7 +732,7 @@ pub const RECUR_NAMED_PARTIAL_UPDATE: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Positional `recur(...)` on a multi-slot loop passes multiple slots unchanged; use named `recur(slot: expr)`",
-    fix_safety: None,
+    fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
 };
@@ -934,7 +934,7 @@ pub const NESTED_MATCH_TO_TUPLE: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Allow,
     stage: LintStage::Typed,
     summary: "Directly nested `match` on an independent pure expression can be flattened to `match (a, b)`",
-    fix_safety: Some(FixSafety::Assist),
+    fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: true,
 };
@@ -943,7 +943,7 @@ pub const PREFER_IN_RANGE: LintDescriptor = LintDescriptor {
     category: LintCategory::Idiom,
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
-    summary: "Bounded numeric range check `x >= lo && x < hi` / `x <= hi` can use `in(x, lo..hi)` / `in(x, lo..=hi)`",
+    summary: "Bounded numeric range check (`x >= lo && x < hi` or `x < lo || x >= hi`) can use `in(x, lo..hi)` / `!in(x, lo..hi)`",
     fix_safety: Some(FixSafety::Safe),
     tags: NO_TAGS,
     is_pedantic: false,
@@ -954,7 +954,7 @@ pub const REDUNDANT_BOUNDS_CHECK: LintDescriptor = LintDescriptor {
     default_level: LintLevel::Warn,
     stage: LintStage::Typed,
     summary: "Branch condition is already statically proved always true or always false by the proof solver",
-    fix_safety: Some(FixSafety::Assist),
+    fix_safety: None,
     tags: UNNECESSARY,
     is_pedantic: false,
 };
@@ -993,7 +993,7 @@ pub const REDUNDANT_NOMINAL_INVARIANT_SYNTAX: LintDescriptor = LintDescriptor {
     category: LintCategory::Style,
     default_level: LintLevel::Warn,
     stage: LintStage::Syntax,
-    summary: "Nominal/opaque range invariant repeats redundant base type before `|>`",
+    summary: "Nominal range invariant repeats redundant base type before `|>`",
     fix_safety: Some(FixSafety::Safe),
     tags: UNNECESSARY,
     is_pedantic: false,
@@ -1047,6 +1047,46 @@ pub const SHARED_PARAM_CLUSTER: LintDescriptor = LintDescriptor {
     fix_safety: None,
     tags: NO_TAGS,
     is_pedantic: true,
+};
+pub const ARRAY_CONCAT_IN_LOOP: LintDescriptor = LintDescriptor {
+    id: "array_concat_in_loop",
+    category: LintCategory::Perf,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Repeated `Array::concat` onto the same array inside a `recur` loop is O(n²); use `let mut` + `Array::push`/`Array::extend`",
+    fix_safety: None,
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const MANUAL_CLONE_VIA_EXTEND: LintDescriptor = LintDescriptor {
+    id: "manual_clone_via_extend",
+    category: LintCategory::Idiom,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Copying an array via `{ let mut tmp = []; Array::extend(mut tmp, ref src); tmp }` can use `clone(ref src)`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const PREFER_CHAR_LITERAL: LintDescriptor = LintDescriptor {
+    id: "prefer_char_literal",
+    category: LintCategory::Style,
+    default_level: LintLevel::Warn,
+    stage: LintStage::Typed,
+    summary: "Comparing a byte value against a raw printable ASCII integer can use a character literal (e.g. `' '` or `'\\n'`)",
+    fix_safety: Some(FixSafety::Assist),
+    tags: NO_TAGS,
+    is_pedantic: false,
+};
+pub const PREFER_RANGE_TYPE_OVER_BETWEEN: LintDescriptor = LintDescriptor {
+    id: "prefer_range_type_over_between",
+    category: LintCategory::Style,
+    default_level: LintLevel::Allow,
+    stage: LintStage::Typed,
+    summary: "`|> Between<lo, hi>` can be written directly as the first-class range type `lo..=hi`",
+    fix_safety: Some(FixSafety::Safe),
+    tags: NO_TAGS,
+    is_pedantic: false,
 };
 
 pub const ALL_LINTS: &[&LintDescriptor] = &[
@@ -1150,6 +1190,10 @@ pub const ALL_LINTS: &[&LintDescriptor] = &[
     &BUNDLE_UP_CAPTURES,
     &PARAMETER_TRAMPOLINE,
     &SHARED_PARAM_CLUSTER,
+    &ARRAY_CONCAT_IN_LOOP,
+    &MANUAL_CLONE_VIA_EXTEND,
+    &PREFER_CHAR_LITERAL,
+    &PREFER_RANGE_TYPE_OVER_BETWEEN,
 ];
 
 pub fn find_rule(id: &str) -> Option<&'static LintDescriptor> {

@@ -2051,7 +2051,7 @@ impl Checker<'_> {
                 self.error(
                     Code::E0338,
                     span,
-                    "'::(...)' construction is only valid for nominal or opaque wrapper types",
+                    "'::(...)' construction is only valid for nominal wrapper types",
                 );
                 return Ty::Unknown;
             }
