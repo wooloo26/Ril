@@ -903,8 +903,12 @@ impl Checker<'_> {
                 .iter()
                 .zip(&expected.parameters)
                 .all(|(a, b)| {
-                    self.parameter_callable_mode(env, a) == self.parameter_callable_mode(env, b)
+                    let am = self.parameter_callable_mode(env, a);
+                    let bm = self.parameter_callable_mode(env, b);
+                    am == bm
                         && self.fits(env, &b.ty, &a.ty)
+                        && (!matches!(am, Mode::Mut | Mode::Shared | Mode::Via)
+                            || !self.violates_mutable_refinement_invariance(env, &b.ty, &a.ty))
                 })
             && self.fits(env, &actual.result, &expected.result)
             && pre_ok

@@ -444,10 +444,7 @@ impl Checker<'_> {
         };
         if let TypeDefinition::Data(ty_id) = &decl.definition
             && decl.kind == syntax::TypeKind::Alias
-            && matches!(
-                self.ast(def_file).ty(*ty_id).value,
-                syntax::Type::Range { .. } | syntax::Type::Refined(..)
-            )
+            && self.hir.is_refinement_alias_ty(def_file, *ty_id)
         {
             let target_base = {
                 let mut alias_env = Env::new(def_file, def.scope);
@@ -581,10 +578,7 @@ impl Checker<'_> {
         };
         if let TypeDefinition::Data(ty_id) = &decl.definition
             && decl.kind == syntax::TypeKind::Alias
-            && matches!(
-                self.ast(def_file).ty(*ty_id).value,
-                syntax::Type::Range { .. } | syntax::Type::Refined(..)
-            )
+            && self.hir.is_refinement_alias_ty(def_file, *ty_id)
         {
             let target_base = {
                 let mut alias_env = Env::new(def_file, def.scope);
@@ -801,16 +795,15 @@ impl Checker<'_> {
         };
         match &decl.definition {
             TypeDefinition::Data(ty_id) if decl.kind == syntax::TypeKind::Alias => {
-                match &self.ast(def_file).ty(*ty_id).value {
-                    syntax::Type::Range { .. } | syntax::Type::Refined(..) => {
-                        let mut alias_env = Env::new(def_file, def.scope);
-                        let base = self.type_expr(&mut alias_env, *ty_id).erased_base();
-                        Some(Ty::TypeFn {
-                            params: vec![base],
-                            result: Box::new(Ty::Bool),
-                        })
-                    }
-                    _ => None,
+                if self.hir.is_refinement_alias_ty(def_file, *ty_id) {
+                    let mut alias_env = Env::new(def_file, def.scope);
+                    let base = self.type_expr(&mut alias_env, *ty_id).erased_base();
+                    Some(Ty::TypeFn {
+                        params: vec![base],
+                        result: Box::new(Ty::Bool),
+                    })
+                } else {
+                    None
                 }
             }
             TypeDefinition::Function(params, body) => {
@@ -1144,10 +1137,7 @@ impl Checker<'_> {
         match &decl.definition {
             TypeDefinition::Data(ty_id)
                 if decl.kind == syntax::TypeKind::Alias
-                    && matches!(
-                        self.ast(file).ty(*ty_id).value,
-                        syntax::Type::Range { .. } | syntax::Type::Refined(..)
-                    ) =>
+                    && self.hir.is_refinement_alias_ty(file, *ty_id) =>
             {
                 true
             }
@@ -1193,10 +1183,7 @@ impl Checker<'_> {
         match &decl.definition {
             TypeDefinition::Data(ty_id)
                 if decl.kind == syntax::TypeKind::Alias
-                    && matches!(
-                        self.ast(file).ty(*ty_id).value,
-                        syntax::Type::Range { .. } | syntax::Type::Refined(..)
-                    ) =>
+                    && self.hir.is_refinement_alias_ty(file, *ty_id) =>
             {
                 true
             }
@@ -1354,15 +1341,11 @@ impl Checker<'_> {
             };
             if let TypeDefinition::Data(ty_id) = &decl.definition
                 && decl.kind == syntax::TypeKind::Alias
+                && self.hir.is_refinement_alias_ty(def_file, *ty_id)
             {
-                match &self.ast(def_file).ty(*ty_id).value {
-                    syntax::Type::Range { .. } | syntax::Type::Refined(..) => {
-                        let mut alias_env = Env::new(def_file, def.scope);
-                        let resolved = self.type_expr(&mut alias_env, *ty_id);
-                        return Some(resolved.erased_base());
-                    }
-                    _ => {}
-                }
+                let mut alias_env = Env::new(def_file, def.scope);
+                let resolved = self.type_expr(&mut alias_env, *ty_id);
+                return Some(resolved.erased_base());
             }
             let tf_params = match &decl.definition {
                 TypeDefinition::Function(tf_params, _)

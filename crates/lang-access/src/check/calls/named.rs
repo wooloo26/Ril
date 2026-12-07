@@ -493,24 +493,33 @@ impl<'program> Analyzer<'program> {
                         for ((_, other_mode, other_val), &other_span) in
                             values.iter().zip(value_spans)
                         {
-                            if matches!(other_mode, Mode::Mut | Mode::Ref)
-                                && other_val
+                            if matches!(other_mode, Mode::Mut | Mode::Ref) {
+                                let code = if *other_mode == Mode::Mut {
+                                    Code::E0523
+                                } else {
+                                    Code::E0524
+                                };
+                                if other_val
                                     .roots
                                     .iter()
                                     .any(|root| root.mode == Access::Shared)
-                            {
-                                self.deferred_errors.push((
-                                    vec![invocation.clone()],
-                                    Diagnostic::error(
-                                        if *other_mode == Mode::Mut {
-                                            Code::E0523
-                                        } else {
-                                            Code::E0524
-                                        },
-                                        other_span,
-                                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
-                                    ),
-                                ));
+                                {
+                                    self.deferred_errors.push((
+                                        vec![invocation.clone()],
+                                        Diagnostic::error(
+                                            code,
+                                            other_span,
+                                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                                        ),
+                                    ));
+                                }
+                                self.record_non_shared_downgrade(
+                                    ctx,
+                                    other_val,
+                                    code,
+                                    vec![(invocation.clone(), true)],
+                                    other_span,
+                                );
                             }
                         }
                     }

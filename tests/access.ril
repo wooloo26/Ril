@@ -3897,3 +3897,37 @@ fn bad() -> () {
         shared.n
     })
 }
+
+-- @case array_push_mut_element_rejects_existing_writer compile-fail E0510
+fn bad() -> () {
+    let mut b = Cell.{ count: 1 }
+    let mut arr: [mut]Cell = []
+    Array::push(mut arr, mut b)
+    --                   ^ E0510
+    arr[0].count += 1
+    b.count += 1
+}
+
+-- @case array_slice_mut_elements_rejected compile-fail E0510
+fn bad() -> () {
+    let mut a: [mut]Cell = [Cell.{ count: 1 }]
+    let _ = a[0..1]
+    --      ^ E0510
+    a[0].count += 1
+}
+
+-- @case via_downgrade_across_unhandled_effect_rejects_shared_caller compile-fail E0520
+fn touch<@E>(ref c: Cell, f: fn() @E -> ()) @E -> int {
+    f()
+    c.count
+}
+fn relay<@E>(via c: Cell, f: fn() @E -> ()) @E -> int {
+    touch(ref c, f)
+}
+fn caller<@E>(f: fn() @E -> ()) @E -> int {
+    let mut c = Cell.{ count: 1 }
+    let ^mut s = c
+    s.count += 1
+    relay(^mut c, f)
+    -- ^ E0520
+}

@@ -45,7 +45,7 @@ impl<R: RootId> Dbm<R> {
             ProofPred::And(items) => items.iter().find(|p| !self.entails(p)).unwrap_or(goal),
             other => other,
         };
-        let neg = failed.negate();
+        let neg = failed.try_negate()?;
         let mut model_dbm = self.clone();
         match &neg {
             ProofPred::Or(alts) => {
@@ -109,7 +109,12 @@ impl<R: RootId> Dbm<R> {
                     }
                     let mut probe = model_dbm.clone();
                     probe.add_eq(atom.clone(), Atom::Zero, cand);
-                    if !probe.unsat {
+                    let layer2_unsat = !probe.unsat
+                        && (!probe.lin_le.is_empty()
+                            || !probe.sum_le.is_empty()
+                            || !probe.diff_eq.is_empty())
+                        && probe.check_simplex_unsat(&[]);
+                    if !probe.unsat && !layer2_unsat {
                         model_dbm = probe;
                         chosen = Some(cand);
                         break;

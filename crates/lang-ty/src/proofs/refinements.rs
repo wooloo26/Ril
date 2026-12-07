@@ -156,6 +156,14 @@ impl Checker<'_> {
             Ty::Refined(..) | Ty::Literal(_) => true,
             Ty::Tuple(items) => items.iter().any(|m| Self::ty_contains_refinement(&m.ty)),
             Ty::Record(fields, _) => fields.values().any(|m| Self::ty_contains_refinement(&m.ty)),
+            Ty::Array(item) => Self::ty_contains_refinement(&item.ty),
+            Ty::Map(key, val) => {
+                Self::ty_contains_refinement(key) || Self::ty_contains_refinement(&val.ty)
+            }
+            Ty::Adt(adt) => adt.arguments.iter().any(|arg| match arg {
+                crate::GenericValue::Type(t) => Self::ty_contains_refinement(t),
+                _ => false,
+            }),
             Ty::Draft(inner) => Self::ty_contains_refinement(inner),
             _ => false,
         }

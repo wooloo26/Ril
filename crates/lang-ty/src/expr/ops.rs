@@ -507,11 +507,17 @@ impl Checker<'_> {
                     if self.is_proved_nonzero(env, right) {
                         self.proofs.proved_ops.insert(span);
                     } else {
-                        self.error(
+                        let right_span = self.ast(env.ctx.file).expr(right).span;
+                        let mut scratch = env.flow.refinements.dbm.clone();
+                        let ra = self.expr_to_atom(env.dbm_ctx(), &mut scratch, right);
+                        let goal = crate::dbm::ProofPred::diff_ne(Some(ra), None, 0);
+                        let mut diag = lang_source::diag::Diagnostic::error(
                             Code::E0361,
-                            self.ast(env.ctx.file).expr(right).span,
+                            right_span,
                             "divisor is not statically proved non-zero; guard with 'if d != 0' or require '|> NonZero'",
                         );
+                        self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        self.diagnostics.push(diag);
                     }
                 } else if self.is_proved_nonneg(env, right) {
                     self.proofs.proved_ops.insert(span);
@@ -519,34 +525,43 @@ impl Checker<'_> {
                         self.proofs.proved_small_shifts.insert(span);
                     }
                 } else {
-                    self.error(
+                    let right_span = self.ast(env.ctx.file).expr(right).span;
+                    let mut scratch = env.flow.refinements.dbm.clone();
+                    let ra = self.expr_to_atom(env.dbm_ctx(), &mut scratch, right);
+                    let goal = crate::dbm::ProofPred::diff_le(None, Some(ra), 0);
+                    let mut diag = lang_source::diag::Diagnostic::error(
                         Code::E0361,
-                        self.ast(env.ctx.file).expr(right).span,
+                        right_span,
                         "shift count is not statically proved non-negative; guard with 'if k >= 0' or require '|> Nat'",
                     );
+                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                    self.diagnostics.push(diag);
                 }
             }
         }
         if assignment {
-            if !env.flags.shadow && matches!(self.normalize(&a), Ty::Refined(..) | Ty::Literal(_)) {
+            let norm_a = self.normalize(&a);
+            if !env.flags.shadow && Self::ty_contains_refinement(&norm_a) {
                 if name == "=" {
                     self.verify_ty_refinements(
                         env,
                         right,
-                        &a,
+                        &norm_a,
                         ast.expr(right).span,
                         "assigned value does not satisfy refined type",
                     );
                 } else {
-                    self.assign_place(env, name, left, right, ast.expr(left).span);
-                    self.verify_ty_refinements(
+                    // Sound compound assignment check: compute `new_atom = old_atom op right`
+                    // in a scratch DBM BEFORE mutating `env`, preventing circular self-proof
+                    // on dynamic places like `xs[i] += 5`.
+                    self.verify_compound_assign_refinements(
                         env,
+                        name,
                         left,
-                        &a,
+                        right,
+                        &norm_a,
                         ast.expr(right).span,
-                        "assigned value does not satisfy refined type",
                     );
-                    return Ty::Unit;
                 }
             }
             self.assign_place(env, name, left, right, ast.expr(left).span);

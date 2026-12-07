@@ -171,11 +171,9 @@ impl Checker<'_> {
                                     decl.definition,
                                     TypeDefinition::Data(ty_id)
                                         if decl.kind == syntax::TypeKind::Alias
-                                            && matches!(
-                                                self.ast(self.hir.definition(id).name.span.file)
-                                                    .ty(ty_id)
-                                                    .value,
-                                                Type::Range { .. } | Type::Refined(..)
+                                            && self.hir.is_refinement_alias_ty(
+                                                self.hir.definition(id).name.span.file,
+                                                ty_id,
                                             )
                                 )
                         )

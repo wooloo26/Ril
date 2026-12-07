@@ -364,6 +364,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         callee_id: DefinitionId,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
         arg_by_formal: &[Option<ExprId>],
         call_span: Span,
     ) {
@@ -530,21 +531,23 @@ impl Checker<'_> {
                 let Some(Some(caller_expr)) = arg_by_formal.get(idx) else {
                     continue;
                 };
+                let inst_param = crate::subst::substitute(&param.ty, generics);
                 self.extract_implicit_index_bindings(
                     env,
-                    &param.ty,
+                    &inst_param,
                     *caller_expr,
                     &mut param_bound_subst,
                 );
             }
-            // 3. Verify each refined/literal parameter type against its caller argument!
+            // 3. Verify each refined/literal parameter type (post-generic-substitution!) against its caller argument!
             let mut ref_all_ok = true;
             let mut had_ref = false;
             for (idx, param) in call_sig.parameters.iter().enumerate() {
                 let Some(Some(caller_expr)) = arg_by_formal.get(idx) else {
                     continue;
                 };
-                let norm_param = self.normalize(&param.ty);
+                let inst_param = crate::subst::substitute(&param.ty, generics);
+                let norm_param = self.normalize(&inst_param);
                 if Self::ty_contains_refinement(&norm_param) {
                     had_ref = true;
                     let arg_span = self.ast(env.ctx.file).expr(*caller_expr).span;
@@ -603,6 +606,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         callee_id: DefinitionId,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
         arg_by_formal: &[Option<ExprId>],
         call_expr: ExprId,
     ) {
@@ -632,7 +636,9 @@ impl Checker<'_> {
             })
             .collect();
         let call_sig = self.callables.get(&callee_id).cloned();
-        let ret_ty = call_sig.as_ref().map(|c| self.normalize(&c.result));
+        let ret_ty = call_sig
+            .as_ref()
+            .map(|c| self.normalize(&crate::subst::substitute(&c.result, generics)));
         let ret_has_refinement = ret_ty.as_ref().is_some_and(Self::ty_contains_refinement);
         if ret_proofs.is_empty()
             && exit_where_proofs.is_empty()

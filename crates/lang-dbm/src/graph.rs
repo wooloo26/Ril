@@ -384,24 +384,30 @@ impl<R: RootId> Dbm<R> {
                     }
                 }
             }
+            // Stage all potential increments & re-anchoring before mutating `self.pot`
+            // so overflow never leaves half-updated potentials.
+            let mut next_pot = self.pot.clone();
             for (x, d) in settled {
                 let inc = delta - d;
-                if let Some(slot) = self.pot.get_mut(x)
-                    && let Some(new_pot) = slot.checked_add(inc)
-                {
-                    *slot = new_pot;
-                }
+                let Some(slot) = next_pot.get_mut(x) else {
+                    return;
+                };
+                let Some(new_pot) = slot.checked_add(inc) else {
+                    return;
+                };
+                *slot = new_pot;
             }
-            // Re-anchor `pot[0] == 0` if vertex 0 shifted.
-            if let Some(&p0) = self.pot.first()
+            if let Some(&p0) = next_pot.first()
                 && p0 != 0
             {
-                for p in &mut self.pot {
-                    if let Some(shifted) = p.checked_sub(p0) {
-                        *p = shifted;
-                    }
+                for p in &mut next_pot {
+                    let Some(shifted) = p.checked_sub(p0) else {
+                        return;
+                    };
+                    *p = shifted;
                 }
             }
+            self.pot = next_pot;
         }
         self.upsert_edge(u, v, c);
         self.propagate_disequalities();
@@ -687,7 +693,10 @@ impl<R: RootId> Dbm<R> {
                         already_satisfied = true;
                         break;
                     }
-                    if !self.entails_direct(&disjunct.negate()) {
+                    if !disjunct
+                        .try_negate()
+                        .is_some_and(|neg| self.entails_direct(&neg))
+                    {
                         remaining.push(disjunct);
                     }
                 }
@@ -832,7 +841,8 @@ impl<R: RootId> Dbm<R> {
                 }
                 // Bounded refutation for disjunctive goals (e.g., `0 <= x <= 1 |= x == 0 || x == 1`).
                 let mut budget = 8usize;
-                self.is_refuted(&pred.negate(), &mut budget)
+                pred.try_negate()
+                    .is_some_and(|neg| self.is_refuted(&neg, &mut budget))
             }
         }
     }
@@ -923,7 +933,7 @@ impl<R: RootId> Dbm<R> {
         if self.get(u, v).is_some_and(|c| c <= bound) {
             return true;
         }
-        if !self.lin_le.is_empty() {
+        if !self.lin_le.is_empty() || !self.sum_le.is_empty() || !self.diff_eq.is_empty() {
             return self.entails_via_simplex(&ProofPred::diff_le(
                 (u != 0).then(|| lhs.clone()),
                 (v != 0).then(|| rhs.clone()),
@@ -1237,31 +1247,34 @@ impl<R: RootId> Dbm<R> {
                 out.non_equal.insert((ou, ov, k));
             }
         }
-        for &(au, av, aw, k) in &a.sum_le {
-            if let (Some(at_u), Some(at_v), Some(at_w)) =
-                (a.atoms.get(au), a.atoms.get(av), a.atoms.get(aw))
-                && let (Some(&ou), Some(&ov), Some(&ow)) = (
-                    out.index.get(at_u),
-                    out.index.get(at_v),
-                    out.index.get(at_w),
-                )
-                && b.has_sum_le(at_u, at_v, at_w, k)
-            {
-                let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
-                out.sum_le.insert((x, y, ow, k));
+        // Symmetric joins across auxiliary theories: check both `a -> b` and `b -> a`.
+        for (src, other) in [(a, b), (b, a)] {
+            for &(su, sv, sw, k) in &src.sum_le {
+                if let (Some(at_u), Some(at_v), Some(at_w)) =
+                    (src.atoms.get(su), src.atoms.get(sv), src.atoms.get(sw))
+                    && let (Some(&ou), Some(&ov), Some(&ow)) = (
+                        out.index.get(at_u),
+                        out.index.get(at_v),
+                        out.index.get(at_w),
+                    )
+                    && other.has_sum_le(at_u, at_v, at_w, k)
+                {
+                    let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
+                    out.sum_le.insert((x, y, ow, k));
+                }
             }
-        }
-        for &(at, ahi, alo, bonus) in &a.diff_eq {
-            if let (Some(at_t), Some(at_hi), Some(at_lo)) =
-                (a.atoms.get(at), a.atoms.get(ahi), a.atoms.get(alo))
-                && let (Some(&ot), Some(&ohi), Some(&olo)) = (
-                    out.index.get(at_t),
-                    out.index.get(at_hi),
-                    out.index.get(at_lo),
-                )
-                && b.has_diff_eq(at_t, at_hi, at_lo, bonus)
-            {
-                out.diff_eq.insert((ot, ohi, olo, bonus));
+            for &(st, shi, slo, bonus) in &src.diff_eq {
+                if let (Some(at_t), Some(at_hi), Some(at_lo)) =
+                    (src.atoms.get(st), src.atoms.get(shi), src.atoms.get(slo))
+                    && let (Some(&ot), Some(&ohi), Some(&olo)) = (
+                        out.index.get(at_t),
+                        out.index.get(at_hi),
+                        out.index.get(at_lo),
+                    )
+                    && other.has_diff_eq(at_t, at_hi, at_lo, bonus)
+                {
+                    out.diff_eq.insert((ot, ohi, olo, bonus));
+                }
             }
         }
         for (c, k) in &a.contains {
@@ -1289,16 +1302,25 @@ impl<R: RootId> Dbm<R> {
                 out.bool_facts.insert(place.clone(), val);
             }
         }
-        for (terms, rhs) in &a.lin_le {
+        // Symmetric `lin_le` join with RHS widening (`L <= c1` ∧ `L <= c2` => `L <= max(c1, c2)`).
+        let mut push_joined_lin_le = |canon: Vec<(usize, i128)>, crhs: i128| {
+            if let Some(existing) = out.lin_le.iter_mut().find(|(t, _)| *t == canon) {
+                if crhs < existing.1 {
+                    existing.1 = crhs;
+                }
+            } else if out.lin_le.len() < 128 {
+                out.lin_le.push((canon, crhs));
+            }
+        };
+        let mut b_lin_map: HashMap<Vec<(usize, i128)>, i128> = HashMap::new();
+        for (terms, rhs) in &b.lin_le {
             let mut mapped_out = Vec::with_capacity(terms.len());
-            let mut mapped_atoms = Vec::with_capacity(terms.len());
             let mut all_present = true;
-            for &(au, c) in terms {
-                if let Some(at) = a.atoms.get(au)
+            for &(bu, c) in terms {
+                if let Some(at) = b.atoms.get(bu)
                     && let Some(&ou) = out.index.get(at)
                 {
                     mapped_out.push((ou, c));
-                    mapped_atoms.push((at.clone(), c));
                 } else {
                     all_present = false;
                     break;
@@ -1306,11 +1328,45 @@ impl<R: RootId> Dbm<R> {
             }
             if all_present
                 && !mapped_out.is_empty()
-                && b.entails(&ProofPred::lin_le(mapped_atoms, *rhs))
+                && let Some((canon, crhs)) =
+                    crate::simplex::try_canonicalize_lin_le(mapped_out, *rhs)
             {
-                let (canon, crhs) = canonicalize_lin_le(mapped_out, *rhs);
-                if !out.lin_le.contains(&(canon.clone(), crhs)) {
-                    out.lin_le.push((canon, crhs));
+                b_lin_map
+                    .entry(canon)
+                    .and_modify(|e| *e = (*e).min(crhs))
+                    .or_insert(crhs);
+            }
+        }
+        for (src, other) in [(a, b), (b, a)] {
+            for (terms, rhs) in &src.lin_le {
+                let mut mapped_out = Vec::with_capacity(terms.len());
+                let mut mapped_atoms = Vec::with_capacity(terms.len());
+                let mut all_present = true;
+                for &(su, c) in terms {
+                    if let Some(at) = src.atoms.get(su)
+                        && let Some(&ou) = out.index.get(at)
+                    {
+                        mapped_out.push((ou, c));
+                        mapped_atoms.push((at.clone(), c));
+                    } else {
+                        all_present = false;
+                        break;
+                    }
+                }
+                if all_present
+                    && !mapped_out.is_empty()
+                    && let Some((canon, crhs)) =
+                        crate::simplex::try_canonicalize_lin_le(mapped_out, *rhs)
+                {
+                    if let Some(pred) = ProofPred::try_lin_le(mapped_atoms, *rhs)
+                        && other.entails(&pred)
+                    {
+                        push_joined_lin_le(canon, crhs);
+                    } else if std::ptr::eq(src, a)
+                        && let Some(&b_rhs) = b_lin_map.get(&canon)
+                    {
+                        push_joined_lin_le(canon, crhs.max(b_rhs));
+                    }
                 }
             }
         }
@@ -1322,18 +1378,20 @@ impl<R: RootId> Dbm<R> {
                 out.pure_apps.push((*def, args.clone(), res.clone()));
             }
         }
-        for &(au, av, aw) in &a.mul_le {
-            if let (Some(at_u), Some(at_v), Some(at_w)) =
-                (a.atoms.get(au), a.atoms.get(av), a.atoms.get(aw))
-                && let (Some(&ou), Some(&ov), Some(&ow)) = (
-                    out.index.get(at_u),
-                    out.index.get(at_v),
-                    out.index.get(at_w),
-                )
-                && b.entails_mul_le(at_u, at_v, at_w)
-            {
-                let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
-                out.mul_le.insert((x, y, ow));
+        for (src, other) in [(a, b), (b, a)] {
+            for &(su, sv, sw) in &src.mul_le {
+                if let (Some(at_u), Some(at_v), Some(at_w)) =
+                    (src.atoms.get(su), src.atoms.get(sv), src.atoms.get(sw))
+                    && let (Some(&ou), Some(&ov), Some(&ow)) = (
+                        out.index.get(at_u),
+                        out.index.get(at_v),
+                        out.index.get(at_w),
+                    )
+                    && other.entails_mul_le(at_u, at_v, at_w)
+                {
+                    let (x, y) = if ou <= ov { (ou, ov) } else { (ov, ou) };
+                    out.mul_le.insert((x, y, ow));
+                }
             }
         }
         for (at, fa) in &a.float_facts {
@@ -1344,16 +1402,20 @@ impl<R: RootId> Dbm<R> {
                 }
             }
         }
-        for &(ref lo, ref hi, strict) in &a.float_rel {
-            let c = if strict {
-                FloatConstraint::Lt
-            } else {
-                FloatConstraint::Le
-            };
-            if b.entails_float_bound(lo, c, Some(hi), false) {
-                out.float_rel.insert((lo.clone(), hi.clone(), strict));
-            } else if strict && b.entails_float_bound(lo, FloatConstraint::Le, Some(hi), false) {
-                out.float_rel.insert((lo.clone(), hi.clone(), false));
+        for (src, other) in [(a, b), (b, a)] {
+            for &(ref lo, ref hi, strict) in &src.float_rel {
+                let c = if strict {
+                    FloatConstraint::Lt
+                } else {
+                    FloatConstraint::Le
+                };
+                if other.entails_float_bound(lo, c, Some(hi), false) {
+                    out.float_rel.insert((lo.clone(), hi.clone(), strict));
+                } else if strict
+                    && other.entails_float_bound(lo, FloatConstraint::Le, Some(hi), false)
+                {
+                    out.float_rel.insert((lo.clone(), hi.clone(), false));
+                }
             }
         }
         for clause in &a.clauses {
@@ -1376,14 +1438,22 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         // Always filter non-matrix facts BEFORE `atom_idx` early return (Map/Set/str/bool places are not in `atoms`).
-        self.contains.retain(|(c, k)| c != atom && k != atom);
-        self.not_contains.retain(|(c, k)| c != atom && k != atom);
+        self.contains
+            .retain(|(c, k)| !Self::same_container_atom(c, atom) && k != atom);
+        self.not_contains
+            .retain(|(c, k)| !Self::same_container_atom(c, atom) && k != atom);
         self.bool_facts.remove(atom);
         self.pure_apps
             .retain(|(_, args, res)| res != atom && !args.iter().any(|a| a == atom));
         self.prod_eq
             .retain(|k, (a, b)| k != atom && a != atom && b != atom);
         self.float_facts.remove(atom);
+        self.float_rel
+            .retain(|(lo, hi, _)| lo != atom && hi != atom);
+        self.clauses.retain(|cl| {
+            !cl.iter()
+                .any(|p| p.any_atom(&mut |a| a == atom || Self::same_container_atom(a, atom)))
+        });
         let Some(idx) = self.atom_idx(atom) else {
             return;
         };
@@ -1562,6 +1632,12 @@ impl<R: RootId> Dbm<R> {
         self.diff_eq = new_diff_eq;
         self.lin_le = new_lin_le;
         self.mul_le = new_mul_le;
+    }
+
+    pub fn fresh_call_snap(&mut self) -> Atom<R> {
+        let id = self.next_temp;
+        self.next_temp = self.next_temp.wrapping_add(1);
+        Atom::CallSnap(id)
     }
 
     pub fn forget_temps(&mut self) {

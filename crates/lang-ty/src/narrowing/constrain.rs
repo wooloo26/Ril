@@ -709,7 +709,7 @@ impl Checker<'_> {
         self.literal_collection_len_in(env.ctx.file, expr)
     }
 
-    pub(super) fn constrain_atom_from_ty(
+    pub(crate) fn constrain_atom_from_ty(
         &self,
         dctx: DbmCtx<'_>,
         dbm: &mut Dbm,

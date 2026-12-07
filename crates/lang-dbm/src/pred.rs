@@ -1,9 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    path::{Place, ProofPlace},
-    simplex::canonicalize_lin_le,
-};
+use crate::path::{Place, ProofPlace};
 
 /// Canonical constant key used in symbolic `Contains` predicates (`In(m)` / `In(s)`).
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -117,22 +114,24 @@ impl<A: Clone + Eq> ProofPred<A> {
         Self::DiffNe { lhs, rhs, offset }
     }
 
-    pub fn diff_eq(lhs: Option<A>, rhs: Option<A>, offset: i128) -> Self {
-        let Some(neg) = offset.checked_neg() else {
-            return Self::True;
-        };
-        Self::and(vec![
+    pub fn try_diff_eq(lhs: Option<A>, rhs: Option<A>, offset: i128) -> Option<Self> {
+        let neg = offset.checked_neg()?;
+        Some(Self::and(vec![
             Self::diff_le(lhs.clone(), rhs.clone(), offset),
             Self::diff_le(rhs, lhs, neg),
-        ])
+        ]))
     }
 
-    pub fn lin_le(terms: Vec<(A, i128)>, bound: i128) -> Self
+    pub fn diff_eq(lhs: Option<A>, rhs: Option<A>, offset: i128) -> Self {
+        Self::try_diff_eq(lhs, rhs, offset).unwrap_or(Self::True)
+    }
+
+    pub fn try_lin_le(terms: Vec<(A, i128)>, bound: i128) -> Option<Self>
     where
         A: Ord,
     {
-        let (canon, rhs) = canonicalize_lin_le(terms, bound);
-        match canon.as_slice() {
+        let (canon, rhs) = crate::simplex::try_canonicalize_lin_le(terms, bound)?;
+        Some(match canon.as_slice() {
             [] => {
                 if 0 <= rhs {
                     Self::True
@@ -148,7 +147,14 @@ impl<A: Clone + Eq> ProofPred<A> {
                 terms: canon,
                 bound: rhs,
             },
-        }
+        })
+    }
+
+    pub fn lin_le(terms: Vec<(A, i128)>, bound: i128) -> Self
+    where
+        A: Ord,
+    {
+        Self::try_lin_le(terms, bound).unwrap_or(Self::True)
     }
 
     pub fn and(items: Vec<Self>) -> Self {
@@ -206,17 +212,18 @@ impl<A: Clone + Eq> ProofPred<A> {
     }
 
     /// Exact logical negation over Z in negation normal form.
-    pub fn negate(&self) -> Self {
-        match self {
+    /// Returns `None` if integer bound/coefficient negation overflows `i128`.
+    pub fn try_negate(&self) -> Option<Self> {
+        Some(match self {
             Self::True => Self::False,
             Self::False => Self::True,
             Self::DiffLe { lhs, rhs, bound } => {
-                match bound.checked_neg().and_then(|n| n.checked_sub(1)) {
-                    Some(neg) => Self::diff_le(rhs.clone(), lhs.clone(), neg),
-                    None => Self::True,
-                }
+                let neg = bound.checked_neg()?.checked_sub(1)?;
+                Self::diff_le(rhs.clone(), lhs.clone(), neg)
             }
-            Self::DiffNe { lhs, rhs, offset } => Self::diff_eq(lhs.clone(), rhs.clone(), *offset),
+            Self::DiffNe { lhs, rhs, offset } => {
+                Self::try_diff_eq(lhs.clone(), rhs.clone(), *offset)?
+            }
             Self::DiffEq3 {
                 target,
                 hi,
@@ -263,22 +270,35 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::LinLe { terms, bound } => {
                 let mut neg_terms = Vec::with_capacity(terms.len());
                 for (a, c) in terms {
-                    let Some(nc) = c.checked_neg() else {
-                        return Self::True;
-                    };
-                    neg_terms.push((a.clone(), nc));
+                    neg_terms.push((a.clone(), c.checked_neg()?));
                 }
-                match bound.checked_neg().and_then(|n| n.checked_sub(1)) {
-                    Some(nb) => Self::LinLe {
-                        terms: neg_terms,
-                        bound: nb,
-                    },
-                    None => Self::True,
+                let nb = bound.checked_neg()?.checked_sub(1)?;
+                Self::LinLe {
+                    terms: neg_terms,
+                    bound: nb,
                 }
             }
-            Self::And(ps) => Self::or(ps.iter().map(Self::negate).collect()),
-            Self::Or(ps) => Self::and(ps.iter().map(Self::negate).collect()),
-        }
+            Self::And(ps) => {
+                let mut out = Vec::with_capacity(ps.len());
+                for p in ps {
+                    out.push(p.try_negate()?);
+                }
+                Self::or(out)
+            }
+            Self::Or(ps) => {
+                let mut out = Vec::with_capacity(ps.len());
+                for p in ps {
+                    out.push(p.try_negate()?);
+                }
+                Self::and(out)
+            }
+        })
+    }
+
+    /// Exact logical negation over Z in negation normal form (conservative `True` on overflow;
+    /// use `try_negate` in goal/clause-elimination positions).
+    pub fn negate(&self) -> Self {
+        self.try_negate().unwrap_or(Self::True)
     }
 
     pub fn map_atoms<B: Clone + Eq, F>(&self, f: &mut F) -> Option<ProofPred<B>>
@@ -475,4 +495,7 @@ pub enum Atom<R> {
     /// Pre-`pop`/`pop_entry` length snapshot bridged into the immediate `Some`/`None` branch,
     /// survives `forget_temps`, projected out immediately on branch consumption.
     PopPreLen(u32),
+    /// Call-entry value/length snapshot referenced by postconditions (including deferred clauses),
+    /// survives `forget_temps`.
+    CallSnap(u32),
 }

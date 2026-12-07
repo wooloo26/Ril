@@ -62,7 +62,9 @@ impl Checker<'_> {
         if declaration.kind != TypeKind::Alias
             && let TypeDefinition::Data(id) = declaration.definition
         {
-            let node = self.ast(env.ctx.file).ty(id);
+            let ast = self.ast(env.ctx.file);
+            let peeled = lang_hir::Program::peel_refined_ty(ast, id);
+            let node = ast.ty(peeled);
             if matches!(node.value, Type::Record { .. }) {
                 env.flags.nominal_fields = Some(node.span);
             }

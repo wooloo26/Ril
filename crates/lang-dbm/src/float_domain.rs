@@ -1,7 +1,7 @@
 use crate::{
     MAX_FLOAT_RELS, RootId,
     graph::Dbm,
-    pred::{Atom, FloatConstraint, KeyConst},
+    pred::{Atom, FloatConstraint, KeyConst, ProofAtom},
 };
 
 /// Isolated IEEE-754 `f64` classification and constant-interval abstract domain per atom.
@@ -181,7 +181,8 @@ impl FloatFacts {
 impl<R: RootId> Dbm<R> {
     pub(crate) fn resolve_float_const(&self, atom: &Atom<R>) -> Option<f64> {
         match atom {
-            Atom::KeyConst(KeyConst::F64(bits)) => Some(f64::from_bits(*bits)),
+            Atom::KeyConst(KeyConst::F64(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) => Some(f64::from_bits(*bits)),
             _ => {
                 let f = self.float_facts.get(atom)?;
                 if let (Some((l, true)), Some((h, true))) = (f.lo, f.hi)
@@ -322,6 +323,9 @@ impl<R: RootId> Dbm<R> {
             };
             self.add_float_rel_edge(lo_a, hi_a, strict);
         }
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     fn add_float_rel_edge(&mut self, lo: Atom<R>, hi: Atom<R>, strict: bool) {
@@ -412,7 +416,9 @@ impl<R: RootId> Dbm<R> {
             return true;
         }
         if negated {
-            if let Atom::KeyConst(KeyConst::F64(bits)) = atom {
+            if let Atom::KeyConst(KeyConst::F64(bits))
+            | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) = atom
+            {
                 let v = f64::from_bits(*bits);
                 return match constraint {
                     FloatConstraint::NonNaN => v.is_nan(),
@@ -431,7 +437,9 @@ impl<R: RootId> Dbm<R> {
                 });
         }
         let rhs_val = rhs.and_then(|r| self.resolve_float_const(r));
-        if let Atom::KeyConst(KeyConst::F64(bits)) = atom {
+        if let Atom::KeyConst(KeyConst::F64(bits))
+        | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) = atom
+        {
             let v = f64::from_bits(*bits);
             return match constraint {
                 FloatConstraint::NonNaN => !v.is_nan(),

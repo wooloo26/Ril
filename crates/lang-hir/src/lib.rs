@@ -919,6 +919,39 @@ impl Program {
         Ok(def)
     }
 
+    /// Peels any outer `Type::Refined(Some(inner), _)` wrappers to reach the underlying base AST type.
+    pub fn peel_refined_ty(
+        ast: &lang_syntax::syntax::Ast,
+        mut ty_id: lang_syntax::syntax::TypeId,
+    ) -> lang_syntax::syntax::TypeId {
+        while let lang_syntax::syntax::Type::Refined(Some(inner), _) = ast.ty(ty_id).value {
+            ty_id = inner;
+        }
+        ty_id
+    }
+
+    /// Reports whether `ty_id` is a range, inline refinement, or homogeneous value literal/range union
+    /// alias usable as a static refinement predicate (e.g. `Nat`, `Byte`, `UnicodeScalar`, `Method`).
+    pub fn is_refinement_alias_ty(&self, file: FileId, ty_id: lang_syntax::syntax::TypeId) -> bool {
+        let ast = &self.file(file).ast;
+        match &ast.ty(ty_id).value {
+            lang_syntax::syntax::Type::Range { .. } | lang_syntax::syntax::Type::Refined(..) => {
+                true
+            }
+            lang_syntax::syntax::Type::TypeSet(members) => {
+                !members.is_empty()
+                    && members.iter().all(|&m| {
+                        matches!(
+                            ast.ty(m).value,
+                            lang_syntax::syntax::Type::Literal(_)
+                                | lang_syntax::syntax::Type::Range { .. }
+                        )
+                    })
+            }
+            _ => false,
+        }
+    }
+
     pub fn resolve_static_proof_guard(
         &self,
         path: &lang_syntax::syntax::Path,
@@ -936,11 +969,7 @@ impl Program {
                 decl.definition,
                 lang_syntax::syntax::TypeDefinition::Data(ty_id)
                     if decl.kind == lang_syntax::syntax::TypeKind::Alias
-                        && matches!(
-                            self.file(def.name.span.file).ast.ty(ty_id).value,
-                            lang_syntax::syntax::Type::Range { .. }
-                                | lang_syntax::syntax::Type::Refined(..)
-                        )
+                        && self.is_refinement_alias_ty(def.name.span.file, ty_id)
             ))
         {
             Some(id)
@@ -957,6 +986,12 @@ impl Program {
         match &ast.ty(ty).value {
             Type::Refined(..) | Type::Range { .. } | Type::SizedArray { .. } | Type::Literal(_) => {
                 true
+            }
+            Type::TypeSet(members) => {
+                !members.is_empty()
+                    && members
+                        .iter()
+                        .all(|&m| matches!(ast.ty(m).value, Type::Literal(_) | Type::Range { .. }))
             }
             Type::Option(inner) | Type::Array(_, inner) | Type::Raw(inner) => {
                 Self::ty_has_static_refinement(ast, *inner)

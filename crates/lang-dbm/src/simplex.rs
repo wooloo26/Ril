@@ -115,10 +115,11 @@ pub fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
 
 /// Canonicalize a linear inequality `Σ c_i * x_i <= rhs` over integers:
 /// merge duplicate atoms, drop zeros, divide by `g = gcd(|c_i|)`, and tighten `rhs = floor(rhs / g)`.
-pub fn canonicalize_lin_le<A: Clone + Ord>(
+/// Returns `None` if summing duplicate coefficients overflows `i128`.
+pub fn try_canonicalize_lin_le<A: Clone + Ord>(
     mut terms: Vec<(A, i128)>,
     rhs: i128,
-) -> (Vec<(A, i128)>, i128) {
+) -> Option<(Vec<(A, i128)>, i128)> {
     terms.sort_by(|(a, _), (b, _)| a.cmp(b));
     let mut merged: Vec<(A, i128)> = Vec::with_capacity(terms.len());
     for (atom, coeff) in terms {
@@ -128,18 +129,17 @@ pub fn canonicalize_lin_le<A: Clone + Ord>(
         if let Some(last) = merged.last_mut()
             && last.0 == atom
         {
-            if let Some(sum) = last.1.checked_add(coeff) {
-                last.1 = sum;
-                if last.1 == 0 {
-                    merged.pop();
-                }
+            let sum = last.1.checked_add(coeff)?;
+            last.1 = sum;
+            if last.1 == 0 {
+                merged.pop();
             }
         } else {
             merged.push((atom, coeff));
         }
     }
     if merged.is_empty() {
-        return (merged, rhs);
+        return Some((merged, rhs));
     }
     let mut g = 0u128;
     for (_, c) in &merged {
@@ -153,9 +153,18 @@ pub fn canonicalize_lin_le<A: Clone + Ord>(
             *c /= gi;
         }
         let tight_rhs = rhs.div_euclid(gi);
-        return (merged, tight_rhs);
+        return Some((merged, tight_rhs));
     }
-    (merged, rhs)
+    Some((merged, rhs))
+}
+
+/// Canonicalize a linear inequality; preserves existing signature for callers that
+/// know terms cannot overflow.
+pub fn canonicalize_lin_le<A: Clone + Ord>(
+    terms: Vec<(A, i128)>,
+    rhs: i128,
+) -> (Vec<(A, i128)>, i128) {
+    try_canonicalize_lin_le(terms, rhs).unwrap_or_else(|| (Vec::new(), 0))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -181,6 +190,7 @@ pub struct DualSimplex {
     /// True if a variable is currently basic.
     is_basic: Vec<bool>,
     unsat: bool,
+    corrupted: bool,
 }
 
 impl DualSimplex {
@@ -194,57 +204,96 @@ impl DualSimplex {
             val: vec![SmallRat::ZERO; num_orig_vars],
             is_basic: vec![false; num_orig_vars],
             unsat: false,
+            corrupted: false,
         }
     }
 
     pub fn set_lower(&mut self, var: usize, bound: i128) {
-        if self.unsat || var >= self.num_vars {
+        if self.unsat || self.corrupted || var >= self.num_vars {
             return;
         }
         let b = SmallRat::from_int(bound);
-        if let Some(u) = self.upper.get(var).copied().flatten()
-            && b.cmp_rat(u) == Some(std::cmp::Ordering::Greater)
-        {
-            self.unsat = true;
-            return;
+        if let Some(u) = self.upper.get(var).copied().flatten() {
+            match b.cmp_rat(u) {
+                Some(std::cmp::Ordering::Greater) => {
+                    self.unsat = true;
+                    return;
+                }
+                None => {
+                    self.corrupted = true;
+                    return;
+                }
+                _ => {}
+            }
         }
-        if let Some(slot) = self.lower.get_mut(var)
-            && slot.is_none_or(|cur| b.cmp_rat(cur) == Some(std::cmp::Ordering::Greater))
-        {
-            *slot = Some(b);
+        let should_tighten = match self.lower.get(var).copied().flatten() {
+            None => true,
+            Some(cur) => match b.cmp_rat(cur) {
+                Some(std::cmp::Ordering::Greater) => true,
+                None => {
+                    self.corrupted = true;
+                    return;
+                }
+                _ => false,
+            },
+        };
+        if should_tighten {
+            if let Some(slot) = self.lower.get_mut(var) {
+                *slot = Some(b);
+            }
             if !self.is_basic.get(var).copied().unwrap_or(false)
-                && self
-                    .val
-                    .get(var)
-                    .is_some_and(|&v| v.cmp_rat(b) == Some(std::cmp::Ordering::Less))
+                && let Some(&v) = self.val.get(var)
             {
-                self.update_nonbasic(var, b);
+                match v.cmp_rat(b) {
+                    Some(std::cmp::Ordering::Less) => self.update_nonbasic(var, b),
+                    None => self.corrupted = true,
+                    _ => {}
+                }
             }
         }
     }
 
     pub fn set_upper(&mut self, var: usize, bound: i128) {
-        if self.unsat || var >= self.num_vars {
+        if self.unsat || self.corrupted || var >= self.num_vars {
             return;
         }
         let b = SmallRat::from_int(bound);
-        if let Some(l) = self.lower.get(var).copied().flatten()
-            && b.cmp_rat(l) == Some(std::cmp::Ordering::Less)
-        {
-            self.unsat = true;
-            return;
+        if let Some(l) = self.lower.get(var).copied().flatten() {
+            match b.cmp_rat(l) {
+                Some(std::cmp::Ordering::Less) => {
+                    self.unsat = true;
+                    return;
+                }
+                None => {
+                    self.corrupted = true;
+                    return;
+                }
+                _ => {}
+            }
         }
-        if let Some(slot) = self.upper.get_mut(var)
-            && slot.is_none_or(|cur| b.cmp_rat(cur) == Some(std::cmp::Ordering::Less))
-        {
-            *slot = Some(b);
+        let should_tighten = match self.upper.get(var).copied().flatten() {
+            None => true,
+            Some(cur) => match b.cmp_rat(cur) {
+                Some(std::cmp::Ordering::Less) => true,
+                None => {
+                    self.corrupted = true;
+                    return;
+                }
+                _ => false,
+            },
+        };
+        if should_tighten {
+            if let Some(slot) = self.upper.get_mut(var) {
+                *slot = Some(b);
+            }
             if !self.is_basic.get(var).copied().unwrap_or(false)
-                && self
-                    .val
-                    .get(var)
-                    .is_some_and(|&v| v.cmp_rat(b) == Some(std::cmp::Ordering::Greater))
+                && let Some(&v) = self.val.get(var)
             {
-                self.update_nonbasic(var, b);
+                match v.cmp_rat(b) {
+                    Some(std::cmp::Ordering::Greater) => self.update_nonbasic(var, b),
+                    None => self.corrupted = true,
+                    _ => {}
+                }
             }
         }
     }
@@ -252,7 +301,7 @@ impl DualSimplex {
     /// Adds linear constraint `Σ c_i * x_i <= rhs` by introducing a slack variable `s = Σ c_i * x_i`
     /// with `s <= rhs`.
     pub fn add_le(&mut self, terms: &[(usize, i128)], rhs: i128) {
-        if self.unsat {
+        if self.unsat || self.corrupted {
             return;
         }
         if terms.is_empty() {
@@ -289,11 +338,13 @@ impl DualSimplex {
                         let Some(prod) = c.mul(rc) else {
                             return;
                         };
-                        add_term(&mut expr, nb, prod);
+                        if !add_term(&mut expr, nb, prod) {
+                            return;
+                        }
                     }
                 }
-            } else {
-                add_term(&mut expr, var, c);
+            } else if !add_term(&mut expr, var, c) {
+                return;
             }
         }
         let mut slack_val = SmallRat::ZERO;
@@ -321,21 +372,40 @@ impl DualSimplex {
 
     fn update_nonbasic(&mut self, nb: usize, new_val: SmallRat) {
         let Some(&old_val) = self.val.get(nb) else {
+            self.corrupted = true;
             return;
         };
         let Some(delta) = new_val.sub(old_val) else {
+            self.corrupted = true;
             return;
         };
+        let mut staged: Vec<(usize, SmallRat)> = Vec::new();
+        for (r_idx, row) in self.rows.iter().enumerate() {
+            if let Some(&(_, coeff)) = row.iter().find(|&&(v, _)| v == nb) {
+                let Some(&bvar) = self.basic_var.get(r_idx) else {
+                    self.corrupted = true;
+                    return;
+                };
+                let Some(prod) = coeff.mul(delta) else {
+                    self.corrupted = true;
+                    return;
+                };
+                let Some(&cur) = self.val.get(bvar) else {
+                    self.corrupted = true;
+                    return;
+                };
+                let Some(nv) = cur.add(prod) else {
+                    self.corrupted = true;
+                    return;
+                };
+                staged.push((bvar, nv));
+            }
+        }
         if let Some(slot) = self.val.get_mut(nb) {
             *slot = new_val;
         }
-        for (r_idx, row) in self.rows.iter().enumerate() {
-            if let Some(&(_, coeff)) = row.iter().find(|&&(v, _)| v == nb)
-                && let Some(&bvar) = self.basic_var.get(r_idx)
-                && let Some(prod) = coeff.mul(delta)
-                && let Some(slot) = self.val.get_mut(bvar)
-                && let Some(nv) = slot.add(prod)
-            {
+        for (bvar, nv) in staged {
+            if let Some(slot) = self.val.get_mut(bvar) {
                 *slot = nv;
             }
         }
@@ -372,7 +442,6 @@ impl DualSimplex {
                 new_row.push((v, nc));
             }
         }
-        // Update assignment before substituting into other rows:
         let Some(&old_leaving) = self.val.get(leaving) else {
             return false;
         };
@@ -382,39 +451,62 @@ impl DualSimplex {
         let Some(delta_entering) = delta_leaving.div(a_ij) else {
             return false;
         };
-        if let Some(slot) = self.val.get_mut(leaving) {
-            *slot = target_val;
-        }
-        if let Some(slot) = self.val.get_mut(entering)
-            && let Some(nv) = slot.add(delta_entering)
-        {
-            *slot = nv;
-        } else {
+        let Some(&old_entering) = self.val.get(entering) else {
             return false;
-        }
-        // Substitute `entering` in all other rows and update their basic values.
-        for (r, other_row) in self.rows.iter_mut().enumerate() {
+        };
+        let Some(new_entering_val) = old_entering.add(delta_entering) else {
+            return false;
+        };
+        // Stage ALL row & value updates before mutating `self` so overflow never corrupts the tableau.
+        let mut staged_rows: Vec<(usize, Vec<(usize, SmallRat)>)> = Vec::new();
+        let mut staged_vals: Vec<(usize, SmallRat)> = Vec::new();
+        for (r, other_row) in self.rows.iter().enumerate() {
             if r == row_idx {
                 continue;
             }
             let Some(pos) = other_row.iter().position(|&(v, _)| v == entering) else {
                 continue;
             };
-            let (_, coeff) = other_row.swap_remove(pos);
-            if let Some(&bvar) = self.basic_var.get(r)
-                && let Some(prod) = coeff.mul(delta_entering)
-                && let Some(slot) = self.val.get_mut(bvar)
-                && let Some(nv) = slot.add(prod)
-            {
-                *slot = nv;
-            } else {
+            let mut updated_row = other_row.clone();
+            let (_, coeff) = updated_row.swap_remove(pos);
+            let Some(&bvar) = self.basic_var.get(r) else {
                 return false;
-            }
-            for &(nv, nc) in &new_row {
-                let Some(prod) = coeff.mul(nc) else {
+            };
+            let Some(prod) = coeff.mul(delta_entering) else {
+                return false;
+            };
+            let Some(&cur_bval) = self.val.get(bvar) else {
+                return false;
+            };
+            let Some(nv) = cur_bval.add(prod) else {
+                return false;
+            };
+            staged_vals.push((bvar, nv));
+            for &(nv_var, nc) in &new_row {
+                let Some(term_prod) = coeff.mul(nc) else {
                     return false;
                 };
-                add_term(other_row, nv, prod);
+                if !add_term(&mut updated_row, nv_var, term_prod) {
+                    return false;
+                }
+            }
+            staged_rows.push((r, updated_row));
+        }
+        // Commit atomically.
+        if let Some(slot) = self.val.get_mut(leaving) {
+            *slot = target_val;
+        }
+        if let Some(slot) = self.val.get_mut(entering) {
+            *slot = new_entering_val;
+        }
+        for (bvar, nv) in staged_vals {
+            if let Some(slot) = self.val.get_mut(bvar) {
+                *slot = nv;
+            }
+        }
+        for (r, updated_row) in staged_rows {
+            if let Some(slot) = self.rows.get_mut(r) {
+                *slot = updated_row;
             }
         }
         if let Some(slot) = self.rows.get_mut(row_idx) {
@@ -433,6 +525,9 @@ impl DualSimplex {
     }
 
     pub fn check_sat(&mut self) -> SatResult {
+        if self.corrupted {
+            return SatResult::Unknown;
+        }
         if self.unsat {
             return SatResult::Unsat;
         }
@@ -443,17 +538,28 @@ impl DualSimplex {
                 let Some(&v) = self.val.get(bvar) else {
                     return SatResult::Unknown;
                 };
-                if let Some(lo) = self.lower.get(bvar).copied().flatten()
-                    && v.cmp_rat(lo) == Some(std::cmp::Ordering::Less)
-                {
-                    if violated.is_none_or(|(_, bv, _, _)| bvar < bv) {
-                        violated = Some((r_idx, bvar, lo, true));
+                if let Some(lo) = self.lower.get(bvar).copied().flatten() {
+                    match v.cmp_rat(lo) {
+                        Some(std::cmp::Ordering::Less) => {
+                            if violated.is_none_or(|(_, bv, _, _)| bvar < bv) {
+                                violated = Some((r_idx, bvar, lo, true));
+                            }
+                            continue;
+                        }
+                        None => return SatResult::Unknown,
+                        _ => {}
                     }
-                } else if let Some(hi) = self.upper.get(bvar).copied().flatten()
-                    && v.cmp_rat(hi) == Some(std::cmp::Ordering::Greater)
-                    && violated.is_none_or(|(_, bv, _, _)| bvar < bv)
-                {
-                    violated = Some((r_idx, bvar, hi, false));
+                }
+                if let Some(hi) = self.upper.get(bvar).copied().flatten() {
+                    match v.cmp_rat(hi) {
+                        Some(std::cmp::Ordering::Greater)
+                            if violated.is_none_or(|(_, bv, _, _)| bvar < bv) =>
+                        {
+                            violated = Some((r_idx, bvar, hi, false));
+                        }
+                        None => return SatResult::Unknown,
+                        _ => {}
+                    }
                 }
             }
             let Some((row_idx, _bvar, target, need_increase)) = violated else {
@@ -464,20 +570,22 @@ impl DualSimplex {
             if let Some(row) = self.rows.get(row_idx) {
                 for &(nb, coeff) in row {
                     let Some(&nb_val) = self.val.get(nb) else {
-                        continue;
+                        return SatResult::Unknown;
                     };
-                    let can_inc_nb = self
-                        .upper
-                        .get(nb)
-                        .copied()
-                        .flatten()
-                        .is_none_or(|u| nb_val.cmp_rat(u) == Some(std::cmp::Ordering::Less));
-                    let can_dec_nb = self
-                        .lower
-                        .get(nb)
-                        .copied()
-                        .flatten()
-                        .is_none_or(|l| nb_val.cmp_rat(l) == Some(std::cmp::Ordering::Greater));
+                    let can_inc_nb = match self.upper.get(nb).copied().flatten() {
+                        None => true,
+                        Some(u) => match nb_val.cmp_rat(u) {
+                            Some(ord) => ord == std::cmp::Ordering::Less,
+                            None => return SatResult::Unknown,
+                        },
+                    };
+                    let can_dec_nb = match self.lower.get(nb).copied().flatten() {
+                        None => true,
+                        Some(l) => match nb_val.cmp_rat(l) {
+                            Some(ord) => ord == std::cmp::Ordering::Greater,
+                            None => return SatResult::Unknown,
+                        },
+                    };
                     let suitable = if need_increase {
                         (coeff.is_pos() && can_inc_nb) || (coeff.is_neg() && can_dec_nb)
                     } else {
@@ -500,14 +608,15 @@ impl DualSimplex {
     }
 }
 
-fn add_term(row: &mut Vec<(usize, SmallRat)>, var: usize, coeff: SmallRat) {
+fn add_term(row: &mut Vec<(usize, SmallRat)>, var: usize, coeff: SmallRat) -> bool {
     if coeff.is_zero() {
-        return;
+        return true;
     }
     if let Some(pos) = row.iter().position(|&(v, _)| v == var) {
-        if let Some((_, slot)) = row.get_mut(pos)
-            && let Some(sum) = slot.add(coeff)
-        {
+        if let Some((_, slot)) = row.get_mut(pos) {
+            let Some(sum) = slot.add(coeff) else {
+                return false;
+            };
             if sum.is_zero() {
                 row.swap_remove(pos);
             } else {
@@ -517,4 +626,5 @@ fn add_term(row: &mut Vec<(usize, SmallRat)>, var: usize, coeff: SmallRat) {
     } else {
         row.push((var, coeff));
     }
+    true
 }

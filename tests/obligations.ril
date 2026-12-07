@@ -3138,3 +3138,45 @@ fn widen_boxed(b: Boxed<0..10>) -> Boxed<int> { b }
 type MutBox<T>(.{ var value: T })
 fn bad_widen(b: MutBox<0..10>) -> MutBox<int> { b }
 --                                              ^ E0301
+
+-- @case compound_assign_refined_array_element_rejects_overflow compile-fail E0323
+fn bad() -> () {
+    let mut xs: [](0..10) = [9]
+    xs[0] += 5
+    --       ^ E0323
+}
+
+-- @case generic_array_push_checks_substituted_element_refinement compile-fail E0323
+fn bad() -> () {
+    let mut xs: [](0..10) = []
+    Array::push(mut xs, 999)
+    --                  ^ E0323
+}
+
+-- @case shorthand_record_field_checks_refinement compile-fail E0323
+fn bad() -> int {
+    let x = 99
+    let r: .{ x: 0..10 } = .{ x }
+    --                        ^ E0323
+    r.x
+}
+
+-- @case non_literal_tuple_argument_checks_nested_refinement compile-fail E0323
+fn take(p: (int, 0..10)) -> int { p.1 }
+fn bad() -> int {
+    let p = (1, 99)
+    take(p)
+    --   ^ E0323
+}
+
+-- @case callable_mutable_param_refinement_invariance compile-fail E0534
+fn run_cb(mut xs: [1]int, cb: fn(mut [1]int) -> ()) -> () {
+    cb(mut xs)
+}
+fn bad_cb(mut xs: []int) -> () {
+    Array::push(mut xs, 1)
+}
+fn caller(mut xs: [1]int) -> () {
+    run_cb(mut xs, bad_cb)
+    --             ^ E0534
+}

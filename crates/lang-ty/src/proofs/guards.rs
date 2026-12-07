@@ -28,10 +28,7 @@ impl Checker<'_> {
         };
         if let TypeDefinition::Data(ty_id) = &decl.definition
             && decl.kind == syntax::TypeKind::Alias
-            && matches!(
-                self.ast(def.name.span.file).ty(*ty_id).value,
-                Type::Range { .. } | Type::Refined(..)
-            )
+            && self.hir.is_refinement_alias_ty(def.name.span.file, *ty_id)
         {
             return Some(Vec::new());
         }
@@ -89,10 +86,7 @@ impl Checker<'_> {
         let file = path.span.file;
         if let TypeDefinition::Data(ty_id) = &decl.definition
             && decl.kind == syntax::TypeKind::Alias
-            && matches!(
-                self.ast(def.name.span.file).ty(*ty_id).value,
-                Type::Range { .. } | Type::Refined(..)
-            )
+            && self.hir.is_refinement_alias_ty(def.name.span.file, *ty_id)
         {
             let angle_args = path
                 .segments
@@ -289,8 +283,9 @@ impl Checker<'_> {
         for (expr, _) in self.where_expr_proofs_of(&fun.signature, false) {
             self.relate_proofs(env, expr, true);
         }
-        // Seed call-entry ghost atoms (`EntryVal` / `EntryLen`) for parameters so `pre(...)`
-        // postconditions can relate exit state to call-entry state at zero runtime cost.
+        // Seed call-entry ghost atoms (`EntryVal` / `EntryLen`) for parameters (and any `Pre<p.f...>`
+        // sub-places referenced by exit `where` specs) so postconditions can relate exit state to
+        // call-entry state at zero runtime cost.
         if !fun.signature.guards.is_empty()
             || fun.signature.where_proofs.iter().any(|wp| wp.is_exit)
         {
@@ -314,6 +309,64 @@ impl Checker<'_> {
                     );
                 }
             }
+            let mut sub_places = Vec::new();
+            for wp in &fun.signature.where_proofs {
+                if wp.is_exit
+                    && let syntax::RefinementPred::Expr(expr) = &wp.pred
+                {
+                    self.collect_pre_places_in_expr(env, *expr, &mut sub_places);
+                }
+            }
+            for place in sub_places {
+                if !place.path.is_empty() {
+                    env.flow.refinements.dbm.add_eq(
+                        Atom::EntryVal(place.clone()),
+                        Atom::Val(place.clone()),
+                        0,
+                    );
+                    env.flow.refinements.dbm.add_eq(
+                        Atom::EntryLen(place.clone()),
+                        Atom::Len(place),
+                        0,
+                    );
+                }
+            }
+        }
+    }
+
+    fn collect_pre_places_in_expr(&self, env: &Env, expr: ExprId, out: &mut Vec<Place>) {
+        let ast = self.ast(env.ctx.file);
+        if let Some((_, Intrinsic::Pre, val_args)) = self.erased_type_fn_call(env.ctx.file, expr)
+            && let [arg] = val_args.as_slice()
+            && let Some(p) = self.resolve_place(env, *arg)
+            && !out.contains(&p)
+        {
+            out.push(p);
+        }
+        match &ast.expr(expr).value {
+            Expr::Binary { left, right, .. } => {
+                self.collect_pre_places_in_expr(env, *left, out);
+                self.collect_pre_places_in_expr(env, *right, out);
+            }
+            Expr::Unary { value, .. } | Expr::Raw(value) => {
+                self.collect_pre_places_in_expr(env, *value, out);
+            }
+            Expr::Call { callee, args } => {
+                self.collect_pre_places_in_expr(env, *callee, out);
+                for a in args {
+                    self.collect_pre_places_in_expr(env, a.value, out);
+                }
+            }
+            Expr::Path(path) => {
+                for seg in &path.segments {
+                    for arg in &seg.arguments {
+                        if let syntax::GenericArg::Value(e) = arg {
+                            self.collect_pre_places_in_expr(env, *e, out);
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 

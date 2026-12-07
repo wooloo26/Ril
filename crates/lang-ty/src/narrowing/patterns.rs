@@ -1347,8 +1347,9 @@ impl Checker<'_> {
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, right));
                     dbm.assign_via_temp(target.clone(), |d, t| {
                         if let Some(c) = d.exact(&r_atom) {
-                            let delta = if sign_add { c } else { c.saturating_neg() };
-                            d.add_eq(t.clone(), target.clone(), delta);
+                            if let Some(delta) = if sign_add { Some(c) } else { c.checked_neg() } {
+                                d.add_eq(t.clone(), target.clone(), delta);
+                            }
                         } else if sign_add {
                             if let Some(lb) = d.lb(&r_atom)
                                 && let Some(neg) = lb.checked_neg()

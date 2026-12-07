@@ -24,6 +24,7 @@ pub(super) struct ModeConstraint {
 pub(super) enum ModeTest {
     Overlap(Box<ViaConflict>),
     Immutable(BTreeSet<Expression>, Code),
+    NonShared(BTreeSet<Expression>, Code),
 }
 
 impl ModeTest {
@@ -36,13 +37,17 @@ impl ModeTest {
                 .iter()
                 .any(|expression| expression.select(&input) != Some(Input::Plain))
                 .then_some(*code),
+            Self::NonShared(expressions, code) => expressions
+                .iter()
+                .any(|expression| expression.select(&input) == Some(Input::Shared))
+                .then_some(*code),
         }
     }
 
     fn support_regions(&self) -> Vec<Region> {
         match self {
             Self::Overlap(overlap) => overlap.support_regions(),
-            Self::Immutable(expressions, _) => expressions
+            Self::Immutable(expressions, _) | Self::NonShared(expressions, _) => expressions
                 .iter()
                 .flat_map(|expr| expr.axes().cloned())
                 .collect(),

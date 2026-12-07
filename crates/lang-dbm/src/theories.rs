@@ -32,7 +32,14 @@ impl<R: RootId> Dbm<R> {
             return ca == cb;
         }
         if let (Some(ka), Some(kb)) = (Self::key_const_non_int(a), Self::key_const_non_int(b)) {
-            return ka == kb;
+            return match (ka, kb) {
+                (KeyConst::F64(ba), KeyConst::F64(bb)) => {
+                    let fa = f64::from_bits(*ba);
+                    let fb = f64::from_bits(*bb);
+                    !fa.is_nan() && !fb.is_nan() && fa == fb
+                }
+                _ => ka == kb,
+            };
         }
         if self.atom_idx(a).is_some() && self.atom_idx(b).is_some() {
             return self.entails_le(a, b, 0) && self.entails_le(b, a, 0);
@@ -45,7 +52,14 @@ impl<R: RootId> Dbm<R> {
             return false;
         }
         if let (Some(ka), Some(kb)) = (Self::key_const_non_int(a), Self::key_const_non_int(b)) {
-            return ka != kb;
+            return match (ka, kb) {
+                (KeyConst::F64(ba), KeyConst::F64(bb)) => {
+                    let fa = f64::from_bits(*ba);
+                    let fb = f64::from_bits(*bb);
+                    !fa.is_nan() && !fb.is_nan() && fa != fb
+                }
+                _ => ka != kb,
+            };
         }
         if let (Some(ca), Some(cb)) = (self.key_const_int(a), self.key_const_int(b)) {
             return ca != cb;
@@ -110,6 +124,9 @@ impl<R: RootId> Dbm<R> {
             }
         }
         self.contains.insert((container, key));
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     pub fn add_not_contains(&mut self, container: Atom<R>, key: Atom<R>) {
@@ -125,6 +142,9 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         self.not_contains.insert((container, key));
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     pub fn entails_contains(&self, container: &Atom<R>, key: &Atom<R>) -> bool {
@@ -220,7 +240,7 @@ impl<R: RootId> Dbm<R> {
         let new_out: Vec<Atom<R>> = self
             .not_contains
             .iter()
-            .filter(|(c, _)| c == src)
+            .filter(|(c, _)| Self::same_container_atom(c, src))
             .map(|(_, k)| k.clone())
             .collect();
         for k in new_in {
@@ -244,6 +264,9 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         self.bool_facts.insert(atom, val);
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
     }
 
     pub fn entails_bool_atom(&self, atom: &Atom<R>, val: bool) -> bool {
@@ -563,7 +586,9 @@ impl<R: RootId> Dbm<R> {
             };
             idx_terms.push((idx, *coeff));
         }
-        let (canon, rhs) = canonicalize_lin_le(idx_terms, bound);
+        let Some((canon, rhs)) = crate::simplex::try_canonicalize_lin_le(idx_terms, bound) else {
+            return;
+        };
         match canon.as_slice() {
             [] => {
                 if 0 > rhs {
@@ -625,7 +650,7 @@ impl<R: RootId> Dbm<R> {
 
     /// Runs Layer 2 Dual Simplex over all active DiffGraph edges, `sum_le`, `diff_eq`,
     /// `lin_le`, and any extra constraints `extra_le`, returning `true` iff provably unsatisfiable.
-    fn check_simplex_unsat(&self, extra_le: &[(Vec<(usize, i128)>, i128)]) -> bool {
+    pub(crate) fn check_simplex_unsat(&self, extra_le: &[(Vec<(usize, i128)>, i128)]) -> bool {
         let n = self.n();
         let mut sx = DualSimplex::new(n);
         sx.set_lower(0, 0);
@@ -669,7 +694,9 @@ impl<R: RootId> Dbm<R> {
         if self.unsat {
             return true;
         }
-        let neg = goal.negate();
+        let Some(neg) = goal.try_negate() else {
+            return false;
+        };
         let mut extra = Vec::new();
         let mut push_pred = |p: &ProofPred<Atom<R>>| -> bool {
             match p {
@@ -706,7 +733,11 @@ impl<R: RootId> Dbm<R> {
                         };
                         idx_terms.push((u, *c));
                     }
-                    let (canon, crhs) = canonicalize_lin_le(idx_terms, *bound);
+                    let Some((canon, crhs)) =
+                        crate::simplex::try_canonicalize_lin_le(idx_terms, *bound)
+                    else {
+                        return false;
+                    };
                     extra.push((canon, crhs));
                     true
                 }

@@ -369,7 +369,9 @@ impl Checker<'_> {
         if let StmtKind::Type(declaration) = &node.value.kind {
             match (&declaration.definition, operation) {
                 (TypeDefinition::Data(rep), "field_attrs") => {
-                    if let Type::Record { fields, .. } = &self.ast(local.ctx.file).ty(*rep).value
+                    let ast = self.ast(local.ctx.file);
+                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+                    if let Type::Record { fields, .. } = &ast.ty(peeled).value
                         && let Some(field) = fields.iter().find(|field| field.name.value == key)
                     {
                         return Ok(Some((local, field.attrs.clone())));
@@ -562,7 +564,9 @@ impl Checker<'_> {
         let default_expr = match &self.ast(local.ctx.file).stmt(stmt).value.kind {
             StmtKind::Type(declaration) => match &declaration.definition {
                 TypeDefinition::Data(rep) => {
-                    if let Type::Record { fields, .. } = &self.ast(local.ctx.file).ty(*rep).value {
+                    let ast = self.ast(local.ctx.file);
+                    let peeled = lang_hir::Program::peel_refined_ty(ast, *rep);
+                    if let Type::Record { fields, .. } = &ast.ty(peeled).value {
                         let Some(field) = fields.iter().find(|f| f.name.value == *key) else {
                             return Err(Signal::Error(
                                 Code::E0323,

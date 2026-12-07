@@ -146,11 +146,49 @@ impl Checker<'_> {
                         if self.is_proved_slice(env, base_expr, index) {
                             self.proofs.proved_ops.insert(span);
                         } else {
-                            self.error(
+                            let mut diag = lang_source::diag::Diagnostic::error(
                                 Code::E0362,
                                 span,
                                 "slice bounds are not statically proved in range; use '?[lo..hi]' or guard bounds before slicing",
                             );
+                            if let Some(be) = base_expr
+                                && let Some(place) = self.resolve_place(env, be)
+                            {
+                                let mut scratch = env.flow.refinements.dbm.clone();
+                                let len_a = crate::dbm::Atom::Len(place);
+                                let mut goals = Vec::new();
+                                if let Some(s) = start {
+                                    let sa = self.expr_to_atom(env.dbm_ctx(), &mut scratch, *s);
+                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                        None,
+                                        Some(sa.clone()),
+                                        0,
+                                    ));
+                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                        Some(sa),
+                                        Some(len_a.clone()),
+                                        0,
+                                    ));
+                                }
+                                if let Some(e) = end {
+                                    let ea = self.expr_to_atom(env.dbm_ctx(), &mut scratch, *e);
+                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                        None,
+                                        Some(ea.clone()),
+                                        0,
+                                    ));
+                                    goals.push(crate::dbm::ProofPred::diff_le(
+                                        Some(ea),
+                                        Some(len_a),
+                                        0,
+                                    ));
+                                }
+                                if !goals.is_empty() {
+                                    let goal = crate::dbm::ProofPred::and(goals);
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                }
+                            }
+                            self.diagnostics.push(diag);
                         }
                     } else if self.is_proved_slice(env, base_expr, index) {
                         self.proofs.proved_checked_ops.insert(span);
@@ -204,11 +242,24 @@ impl Checker<'_> {
                     if self.is_proved_index(env, base_expr, index) {
                         self.proofs.proved_ops.insert(span);
                     } else {
-                        self.error(
+                        let mut diag = lang_source::diag::Diagnostic::error(
                             Code::E0362,
                             span,
                             "index is not statically proved in bounds; use '?[i]', '|> InBounds<xs>', or guard '0 <= i && i < len(xs)'",
                         );
+                        if let Some(be) = base_expr
+                            && let Some(place) = self.resolve_place(env, be)
+                        {
+                            let mut scratch = env.flow.refinements.dbm.clone();
+                            let ia = self.expr_to_atom(env.dbm_ctx(), &mut scratch, index);
+                            let len_a = crate::dbm::Atom::Len(place);
+                            let goal = crate::dbm::ProofPred::and(vec![
+                                crate::dbm::ProofPred::diff_le(None, Some(ia.clone()), 0),
+                                crate::dbm::ProofPred::diff_le(Some(ia), Some(len_a), -1),
+                            ]);
+                            self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                        }
+                        self.diagnostics.push(diag);
                     }
                 } else if self.is_proved_index(env, base_expr, index) {
                     self.proofs.proved_checked_ops.insert(span);
@@ -309,17 +360,33 @@ impl Checker<'_> {
                 let fits = self.require(env, field.name.span, &ty, &found.ty);
                 if fits
                     && !env.flags.shadow
-                    && let Some(val_expr) = field.value
-                    && matches!(self.normalize(&found.ty), Ty::Refined(..) | Ty::Literal(_))
+                    && Self::ty_contains_refinement(&self.normalize(&found.ty))
                 {
-                    let val_span = self.ast(env.ctx.file).expr(val_expr).span;
-                    self.verify_ty_refinements(
-                        env,
-                        val_expr,
-                        &found.ty,
-                        val_span,
-                        "field value does not satisfy refined type",
-                    );
+                    if let Some(val_expr) = field.value {
+                        let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                        self.verify_ty_refinements(
+                            env,
+                            val_expr,
+                            &found.ty,
+                            val_span,
+                            "field value does not satisfy refined type",
+                        );
+                    } else if let Some(def_id) = self.resolve(field.name.span) {
+                        let dbm = env.flow.refinements.dbm.clone();
+                        self.verify_ty_refinements_on_atom(
+                            env,
+                            &dbm,
+                            crate::dbm::Atom::Val(crate::dbm::Place::local(def_id)),
+                            Some(&ty),
+                            &found.ty,
+                            crate::proofs::ProofReport {
+                                report_span: field.name.span,
+                                guard_span: field.name.span,
+                                msg_prefix: "field value does not satisfy refined type",
+                                failure_code: Code::E0323,
+                            },
+                        );
+                    }
                 }
                 if fits && !named_schema && found.ty.has_via_members() && ty != Ty::Never {
                     found.ty = ty;
@@ -370,7 +437,8 @@ impl Checker<'_> {
         let TypeDefinition::Data(ty) = decl.definition else {
             return HashSet::new();
         };
-        if let syntax::Type::Record { fields, .. } = &ast.ty(ty).value {
+        let peeled = lang_hir::Program::peel_refined_ty(ast, ty);
+        if let syntax::Type::Record { fields, .. } = &ast.ty(peeled).value {
             fields
                 .iter()
                 .filter(|field| field.default.is_some())
@@ -517,7 +585,6 @@ impl Checker<'_> {
         if !env.flags.shadow {
             self.staging.concrete_mapped.insert(span, items.clone());
         }
-        let written_mode = self.member_mode(env, storage);
         let (mut required, open, has_schema) = match data {
             Some(Ty::Record(req, open)) => (req, open, true),
             Some(Ty::Unknown) | None => (BTreeMap::new(), false, false),
@@ -586,9 +653,9 @@ impl Checker<'_> {
                     }
                 }
             } else {
-                let mut mode = written_mode;
+                let mut mode = self.member_mode(&local, storage);
                 if mode == MemberMode::PLAIN {
-                    mode = self.literal_element_mode(env, Some(value));
+                    mode = self.literal_element_mode(&local, Some(value));
                 }
                 fields.insert(key, Member { mode, ty });
             }

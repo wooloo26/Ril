@@ -744,7 +744,7 @@ impl Checker<'_> {
                                     "opaque type wrapping a must-consume payload must be declared 'opaque linear type'",
                                 );
                             }
-                            if matches!(representation, Ty::Record(..)) {
+                            if matches!(representation.erased_base(), Ty::Record(..)) {
                                 self.adts.record_adts.insert(id);
                             }
                             self.adts.nominal_layouts.insert(id, representation.clone());

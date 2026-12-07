@@ -567,22 +567,198 @@ impl Checker<'_> {
                             );
                         }
                     }
+                } else {
+                    let expr_span = self.ast(env.ctx.file).expr(expr).span;
+                    let actual_items = self.types.get(&expr_span).cloned().and_then(|t| {
+                        if let Ty::Tuple(items) = self.normalize(&t) {
+                            Some(items)
+                        } else {
+                            None
+                        }
+                    });
+                    let base_place = self.resolve_place(env, expr);
+                    for (idx, expected_member) in expected_items.iter().enumerate() {
+                        if !Self::ty_contains_refinement(&expected_member.ty) {
+                            continue;
+                        }
+                        if let Some(ref p) = base_place {
+                            let mut sub = p.clone();
+                            sub.path.push(crate::dbm::PathStep::Tuple(idx));
+                            self.verify_ty_refinements_on_atom(
+                                env,
+                                &env.flow.refinements.dbm.clone(),
+                                Atom::Val(sub),
+                                actual_items.as_ref().and_then(|v| v.get(idx)).map(|m| &m.ty),
+                                &expected_member.ty,
+                                super::ProofReport {
+                                    report_span,
+                                    guard_span: report_span,
+                                    msg_prefix,
+                                    failure_code,
+                                },
+                            );
+                        } else if let Some(actual_m) =
+                            actual_items.as_ref().and_then(|v| v.get(idx))
+                        {
+                            self.verify_ty_refinement_subsumption(
+                                env,
+                                &actual_m.ty,
+                                &expected_member.ty,
+                                report_span,
+                                msg_prefix,
+                                failure_code,
+                            );
+                        }
+                    }
                 }
             }
             Ty::Record(expected_fields, _) => {
                 if let Expr::Record { fields, .. } = self.ast(env.ctx.file).expr(expr).value.clone()
                 {
                     for field in &fields {
-                        if let Some(val_expr) = field.value
-                            && let Some(expected_member) = expected_fields.get(&field.name.value)
+                        if let Some(expected_member) = expected_fields.get(&field.name.value)
                             && Self::ty_contains_refinement(&expected_member.ty)
                         {
-                            let val_span = self.ast(env.ctx.file).expr(val_expr).span;
-                            self.verify_ty_refinements_with_code(
+                            if let Some(val_expr) = field.value {
+                                let val_span = self.ast(env.ctx.file).expr(val_expr).span;
+                                self.verify_ty_refinements_with_code(
+                                    env,
+                                    val_expr,
+                                    &expected_member.ty,
+                                    val_span,
+                                    msg_prefix,
+                                    failure_code,
+                                );
+                            } else if let Some(def_id) = self.resolve(field.name.span) {
+                                let actual_ty = self.types.get(&field.name.span).cloned();
+                                let dbm = env.flow.refinements.dbm.clone();
+                                self.verify_ty_refinements_on_atom(
+                                    env,
+                                    &dbm,
+                                    Atom::Val(crate::dbm::Place::local(def_id)),
+                                    actual_ty.as_ref(),
+                                    &expected_member.ty,
+                                    super::ProofReport {
+                                        report_span: field.name.span,
+                                        guard_span: field.name.span,
+                                        msg_prefix,
+                                        failure_code,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                } else {
+                    let expr_span = self.ast(env.ctx.file).expr(expr).span;
+                    let actual_fields = self.types.get(&expr_span).cloned().and_then(|t| {
+                        if let Ty::Record(fields, _) = self.normalize(&t) {
+                            Some(fields)
+                        } else {
+                            None
+                        }
+                    });
+                    let base_place = self.resolve_place(env, expr);
+                    for (fname, expected_member) in expected_fields {
+                        if !Self::ty_contains_refinement(&expected_member.ty) {
+                            continue;
+                        }
+                        if let Some(ref p) = base_place {
+                            let mut sub = p.clone();
+                            sub.path.push(crate::dbm::PathStep::Field(fname.clone()));
+                            let dbm = env.flow.refinements.dbm.clone();
+                            self.verify_ty_refinements_on_atom(
                                 env,
-                                val_expr,
+                                &dbm,
+                                Atom::Val(sub),
+                                actual_fields.as_ref().and_then(|m| m.get(fname)).map(|m| &m.ty),
                                 &expected_member.ty,
-                                val_span,
+                                super::ProofReport {
+                                    report_span,
+                                    guard_span: report_span,
+                                    msg_prefix,
+                                    failure_code,
+                                },
+                            );
+                        } else if let Some(actual_m) =
+                            actual_fields.as_ref().and_then(|m| m.get(fname))
+                        {
+                            self.verify_ty_refinement_subsumption(
+                                env,
+                                &actual_m.ty,
+                                &expected_member.ty,
+                                report_span,
+                                msg_prefix,
+                                failure_code,
+                            );
+                        }
+                    }
+                }
+            }
+            Ty::Adt(expected_adt)
+                if expected_adt.arguments.iter().any(|a| {
+                    matches!(a, crate::GenericValue::Type(t) if Self::ty_contains_refinement(t))
+                }) =>
+            {
+                let expr_span = self.ast(env.ctx.file).expr(expr).span;
+                // Direct `Some(e)` / `Ok(e)` / `Err(e)` constructor calls: verify payload expr directly.
+                if let Expr::Call { callee, args } = self.ast(env.ctx.file).expr(expr).value.clone()
+                    && let Expr::Path(path) = &self.ast(env.ctx.file).expr(callee).value
+                    && let Some(vid) = self.resolve(path.span)
+                    && let lang_hir::DefinitionKind::Variant(_) = self.hir.definition(vid).kind
+                    && let Some(arg) = args.first()
+                {
+                    let vname = self.hir.definition(vid).name.value.as_str();
+                    let expected_payload = if norm.is_option(self.hir) && vname == "Some" {
+                        expected_adt.arguments.first().and_then(|a| match a {
+                            crate::GenericValue::Type(t) => Some(t),
+                            _ => None,
+                        })
+                    } else if norm.is_result(self.hir) && vname == "Ok" {
+                        expected_adt.arguments.first().and_then(|a| match a {
+                            crate::GenericValue::Type(t) => Some(t),
+                            _ => None,
+                        })
+                    } else if norm.is_result(self.hir) && vname == "Err" {
+                        expected_adt.arguments.get(1).and_then(|a| match a {
+                            crate::GenericValue::Type(t) => Some(t),
+                            _ => None,
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some(ep) = expected_payload
+                        && Self::ty_contains_refinement(ep)
+                    {
+                        let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                        self.verify_ty_refinements_with_code(
+                            env,
+                            arg.value,
+                            ep,
+                            arg_span,
+                            msg_prefix,
+                            failure_code,
+                        );
+                    }
+                } else if let Some(actual_ty) = self.types.get(&expr_span).cloned()
+                    && let Ty::Adt(actual_adt) = self.normalize(&actual_ty)
+                    && actual_adt.definition == expected_adt.definition
+                {
+                    for (a_arg, e_arg) in actual_adt
+                        .arguments
+                        .iter()
+                        .zip(&expected_adt.arguments)
+                    {
+                        if let (
+                            crate::GenericValue::Type(at),
+                            crate::GenericValue::Type(et),
+                        ) = (a_arg, e_arg)
+                            && Self::ty_contains_refinement(et)
+                        {
+                            self.verify_ty_refinement_subsumption(
+                                env,
+                                at,
+                                et,
+                                report_span,
                                 msg_prefix,
                                 failure_code,
                             );
@@ -594,6 +770,334 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn verify_ty_refinements_on_atom(
+        &mut self,
+        env: &mut Env,
+        base_dbm: &crate::dbm::Dbm,
+        atom: Atom,
+        actual_ty: Option<&Ty>,
+        expected_ty: &Ty,
+        report: super::ProofReport<'_>,
+    ) {
+        use num_traits::ToPrimitive;
+        let super::ProofReport {
+            report_span,
+            msg_prefix,
+            failure_code,
+            ..
+        } = report;
+        if env.flags.shadow || base_dbm.unsat {
+            return;
+        }
+        let norm = self.normalize(expected_ty);
+        if let Some(at) = actual_ty
+            && self.equiv(env, at, &norm)
+        {
+            return;
+        }
+        match &norm {
+            Ty::Literal(Value::Int(n)) => {
+                if let Some(c) = n.to_i128() {
+                    let goal = ProofPred::diff_eq(Some(atom), None, c);
+                    if !base_dbm.entails(&goal) {
+                        let mut diag = Diagnostic::error(
+                            failure_code,
+                            report_span,
+                            format!("{msg_prefix}: value is not proved equal to {c}"),
+                        );
+                        self.attach_proof_failure_notes(&mut diag, base_dbm, &goal);
+                        self.diagnostics.push(diag);
+                    }
+                }
+            }
+            Ty::Refined(base, refs) => {
+                self.verify_ty_refinements_on_atom(
+                    env,
+                    base_dbm,
+                    atom.clone(),
+                    actual_ty,
+                    base,
+                    report,
+                );
+                let mut scratch = base_dbm.clone();
+                let subj = LinExpr::Pos {
+                    atom: atom.clone(),
+                    offset: 0,
+                };
+                for r in refs {
+                    match r {
+                        crate::TypeRefinement::IntRange { lo, hi, inclusive } => {
+                            let mut goals = Vec::new();
+                            if let Some(lo_b) = lo
+                                && let Some(lin) =
+                                    self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, lo_b)
+                                && let Some(p) = LinExpr::compare("<=", lin, subj.clone())
+                            {
+                                goals.push(p);
+                            }
+                            if let Some(hi_b) = hi
+                                && let Some(lin) =
+                                    self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, hi_b)
+                                && let Some(p) = LinExpr::compare(
+                                    if *inclusive { "<=" } else { "<" },
+                                    subj.clone(),
+                                    lin,
+                                )
+                            {
+                                goals.push(p);
+                            }
+                            if !goals.is_empty() {
+                                let goal = ProofPred::and(goals);
+                                if !scratch.entails(&goal) {
+                                    let mut diag = Diagnostic::error(
+                                        failure_code,
+                                        report_span,
+                                        format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                    );
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                        }
+                        crate::TypeRefinement::SingletonExpr(b) => {
+                            if let Some(lin) =
+                                self.bound_expr_to_lin(env.dbm_ctx(), &mut scratch, b)
+                                && let Some(goal) = LinExpr::compare("==", subj.clone(), lin)
+                                && !scratch.entails(&goal)
+                            {
+                                let mut diag = Diagnostic::error(
+                                    failure_code,
+                                    report_span,
+                                    format!(
+                                        "{msg_prefix}: value is not proved equal to '{}'",
+                                        norm.display(self.hir)
+                                    ),
+                                );
+                                self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                self.diagnostics.push(diag);
+                            }
+                        }
+                        crate::TypeRefinement::ValueUnion(elems) => {
+                            let mut disjuncts = Vec::new();
+                            for elem in elems {
+                                match elem {
+                                    crate::ValueUnionMember::Literal(Value::Int(n)) => {
+                                        if let Some(c) = n.to_i128()
+                                            && let Some(p) = LinExpr::compare(
+                                                "==",
+                                                subj.clone(),
+                                                LinExpr::Const(c),
+                                            )
+                                        {
+                                            disjuncts.push(p);
+                                        }
+                                    }
+                                    crate::ValueUnionMember::IntRange { lo, hi, inclusive } => {
+                                        let mut parts = Vec::new();
+                                        if let Some(lo_b) = lo
+                                            && let Some(lo_lin) = self.bound_expr_to_lin(
+                                                env.dbm_ctx(),
+                                                &mut scratch,
+                                                lo_b,
+                                            )
+                                            && let Some(p) =
+                                                LinExpr::compare("<=", lo_lin, subj.clone())
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if let Some(hi_b) = hi
+                                            && let Some(hi_lin) = self.bound_expr_to_lin(
+                                                env.dbm_ctx(),
+                                                &mut scratch,
+                                                hi_b,
+                                            )
+                                            && let Some(p) = LinExpr::compare(
+                                                if *inclusive { "<=" } else { "<" },
+                                                subj.clone(),
+                                                hi_lin,
+                                            )
+                                        {
+                                            parts.push(p);
+                                        }
+                                        if !parts.is_empty() {
+                                            disjuncts.push(ProofPred::and(parts));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if !disjuncts.is_empty() {
+                                let goal = ProofPred::or(disjuncts);
+                                if !scratch.entails(&goal) {
+                                    let mut diag = Diagnostic::error(
+                                        failure_code,
+                                        report_span,
+                                        format!("{msg_prefix} '{}'", norm.display(self.hir)),
+                                    );
+                                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                                    self.diagnostics.push(diag);
+                                }
+                            }
+                        }
+                        crate::TypeRefinement::NamedGuard {
+                            tf_id,
+                            file,
+                            value_args,
+                            span,
+                            ..
+                        } => {
+                            let mut arg_vals = Vec::with_capacity(1 + value_args.len());
+                            arg_vals.push(ProofArgVal::Atom(atom.clone()));
+                            let mut ok = true;
+                            for opt in value_args {
+                                if let Some(val) = self.guard_arg_for_env(env, *file, *opt) {
+                                    arg_vals.push(val);
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            if ok {
+                                self.verify_proof_obligation_with_scratch_code(
+                                    env,
+                                    &mut scratch,
+                                    *tf_id,
+                                    &arg_vals,
+                                    super::ProofReport {
+                                        report_span,
+                                        guard_span: *span,
+                                        msg_prefix,
+                                        failure_code,
+                                    },
+                                );
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn verify_ty_refinement_subsumption(
+        &mut self,
+        env: &mut Env,
+        actual_ty: &Ty,
+        expected_ty: &Ty,
+        report_span: Span,
+        msg_prefix: &str,
+        failure_code: Code,
+    ) {
+        let norm_actual = self.normalize(actual_ty);
+        let norm_expected = self.normalize(expected_ty);
+        if self.equiv(env, &norm_actual, &norm_expected) || norm_actual == Ty::Never {
+            return;
+        }
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let sym = scratch.fresh_temp();
+        self.constrain_atom_from_ty(env.dbm_ctx(), &mut scratch, &sym, &norm_actual);
+        self.verify_ty_refinements_on_atom(
+            env,
+            &scratch,
+            sym,
+            Some(&norm_actual),
+            &norm_expected,
+            super::ProofReport {
+                report_span,
+                guard_span: report_span,
+                msg_prefix,
+                failure_code,
+            },
+        );
+    }
+
+    pub(crate) fn verify_compound_assign_refinements(
+        &mut self,
+        env: &mut Env,
+        op: &str,
+        left: ExprId,
+        right: ExprId,
+        expected_ty: &Ty,
+        report_span: Span,
+    ) {
+        if env.flags.shadow || env.flow.refinements.dbm.unsat {
+            return;
+        }
+        let mut scratch = env.flow.refinements.dbm.clone();
+        let old_atom = if let Some(place) = self.resolve_place(env, left) {
+            Atom::Val(place)
+        } else {
+            let t = scratch.fresh_temp();
+            self.constrain_atom_from_ty(env.dbm_ctx(), &mut scratch, &t, expected_ty);
+            t
+        };
+        let r_atom = self
+            .resolve_place(env, right)
+            .map(Atom::Val)
+            .unwrap_or_else(|| self.expr_to_atom(env.dbm_ctx(), &mut scratch, right));
+        let new_atom = scratch.fresh_temp();
+        match op {
+            "+=" | "-=" => {
+                let sign_add = op == "+=";
+                if let Some(c) = scratch.exact(&r_atom) {
+                    if let Some(delta) = if sign_add { Some(c) } else { c.checked_neg() } {
+                        scratch.add_eq(new_atom.clone(), old_atom, delta);
+                    }
+                } else if sign_add {
+                    if let Some(lb) = scratch.lb(&r_atom)
+                        && let Some(neg) = lb.checked_neg()
+                    {
+                        scratch.add_le(old_atom.clone(), new_atom.clone(), neg);
+                    }
+                    if let Some(ub) = scratch.ub(&r_atom) {
+                        scratch.add_le(new_atom.clone(), old_atom, ub);
+                    }
+                } else {
+                    if let Some(lb) = scratch.lb(&r_atom)
+                        && let Some(neg) = lb.checked_neg()
+                    {
+                        scratch.add_le(new_atom.clone(), old_atom.clone(), neg);
+                    }
+                    if let Some(ub) = scratch.ub(&r_atom) {
+                        scratch.add_le(old_atom, new_atom.clone(), ub);
+                    }
+                }
+            }
+            _ => {
+                // Other compound assignments (*=, /=, %=, bitwise): `new_atom` is unconstrained
+                // unless constant-folded, safely rejecting unproved updates.
+                if let (Some(lv), Some(rv)) = (scratch.exact(&old_atom), scratch.exact(&r_atom)) {
+                    let res = match op {
+                        "*=" => lv.checked_mul(rv),
+                        "/=" if rv != 0 => lv.checked_div(rv),
+                        "%=" if rv != 0 => lv.checked_rem(rv),
+                        "&=" => Some(lv & rv),
+                        "|=" => Some(lv | rv),
+                        "^=" => Some(lv ^ rv),
+                        _ => None,
+                    };
+                    if let Some(v) = res {
+                        scratch.add_eq(new_atom.clone(), Atom::Zero, v);
+                    }
+                }
+            }
+        }
+        self.verify_ty_refinements_on_atom(
+            env,
+            &scratch,
+            new_atom,
+            None,
+            expected_ty,
+            super::ProofReport {
+                report_span,
+                guard_span: report_span,
+                msg_prefix: "assigned value does not satisfy refined type",
+                failure_code: Code::E0323,
+            },
+        );
+    }
+
     pub(crate) fn violates_mutable_refinement_invariance(
         &mut self,
         env: &Env,
@@ -602,8 +1106,8 @@ impl Checker<'_> {
     ) -> bool {
         let a = self.normalize(actual);
         let b = self.normalize(expected);
-        let a_has = matches!(a, Ty::Refined(..) | Ty::Literal(_));
-        let b_has = matches!(b, Ty::Refined(..) | Ty::Literal(_));
+        let a_has = Self::ty_contains_refinement(&a);
+        let b_has = Self::ty_contains_refinement(&b);
         if !a_has && !b_has {
             return false;
         }

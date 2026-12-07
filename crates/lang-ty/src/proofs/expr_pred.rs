@@ -537,14 +537,38 @@ impl Checker<'_> {
                 if let Some((_, Intrinsic::ProofLen, val_args)) =
                     self.erased_type_fn_call(def_file, expr)
                     && let [arg] = val_args.as_slice()
-                    && let Expr::Path(arg_path) = &ast.expr(*arg).value
-                    && let Some(arg_id) = self.resolve(arg_path.span)
-                    && let Some(&caller_e) = formal_to_caller.get(&arg_id)
                 {
-                    let len_atom = dbm.fresh_temp();
-                    self.constrain_len_expr(env.dbm_ctx(), dbm, &len_atom, caller_e);
+                    if let Some((_, Intrinsic::Pre, pre_args)) =
+                        self.erased_type_fn_call(def_file, *arg)
+                        && let [pre_arg] = pre_args.as_slice()
+                        && let Some(place) =
+                            self.callee_place_to_caller(env, def_file, *pre_arg, formal_to_caller)
+                    {
+                        return Some(LinExpr::Pos {
+                            atom: Atom::EntryLen(place),
+                            offset: 0,
+                        });
+                    }
+                    if let Expr::Path(arg_path) = &ast.expr(*arg).value
+                        && let Some(arg_id) = self.resolve(arg_path.span)
+                        && let Some(&caller_e) = formal_to_caller.get(&arg_id)
+                    {
+                        let len_atom = dbm.fresh_temp();
+                        self.constrain_len_expr(env.dbm_ctx(), dbm, &len_atom, caller_e);
+                        return Some(LinExpr::Pos {
+                            atom: len_atom,
+                            offset: 0,
+                        });
+                    }
+                }
+                if let Some((_, Intrinsic::Pre, pre_args)) =
+                    self.erased_type_fn_call(def_file, expr)
+                    && let [pre_arg] = pre_args.as_slice()
+                    && let Some(place) =
+                        self.callee_place_to_caller(env, def_file, *pre_arg, formal_to_caller)
+                {
                     return Some(LinExpr::Pos {
-                        atom: len_atom,
+                        atom: Atom::EntryVal(place),
                         offset: 0,
                     });
                 }
@@ -591,6 +615,48 @@ impl Checker<'_> {
                     bound_subst,
                 )?;
                 v.neg()
+            }
+            _ => None,
+        }
+    }
+
+    fn callee_place_to_caller(
+        &self,
+        env: &Env,
+        def_file: FileId,
+        expr: ExprId,
+        formal_to_caller: &HashMap<DefinitionId, ExprId>,
+    ) -> Option<crate::dbm::Place> {
+        let ast = self.ast(def_file);
+        match &ast.expr(expr).value {
+            Expr::Path(path) => {
+                let id = self.resolve(path.span)?;
+                let &caller_e = formal_to_caller.get(&id)?;
+                self.resolve_place(env, caller_e)
+            }
+            Expr::Member {
+                base,
+                member,
+                safe: false,
+            } => {
+                let mut p = self.callee_place_to_caller(env, def_file, *base, formal_to_caller)?;
+                match member {
+                    syntax::Member::Name(name) => {
+                        p.path.push(crate::dbm::PathStep::Field(name.value.clone()));
+                    }
+                    syntax::Member::Index(idx) => {
+                        p.path.push(crate::dbm::PathStep::Tuple(
+                            idx.value.parse::<usize>().ok()?,
+                        ));
+                    }
+                    syntax::Member::Computed(_) => return None,
+                }
+                Some(p)
+            }
+            Expr::Raw(inner) => {
+                let mut p = self.callee_place_to_caller(env, def_file, *inner, formal_to_caller)?;
+                p.path.push(crate::dbm::PathStep::Inner);
+                Some(p)
             }
             _ => None,
         }

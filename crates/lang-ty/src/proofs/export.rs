@@ -113,11 +113,30 @@ impl Checker<'_> {
         }
 
         for wp in &signature.where_proofs {
-            if !wp.is_exit
-                && let syntax::RefinementPred::Named(path) = &wp.pred
-                && self.hir.resolve_static_proof_guard(path).is_some()
-            {
-                param_proofs.push(self.export_where_proof(file, path, &param_locals));
+            if !wp.is_exit {
+                match &wp.pred {
+                    syntax::RefinementPred::Named(path)
+                        if self.hir.resolve_static_proof_guard(path).is_some() =>
+                    {
+                        param_proofs.push(self.export_where_proof(file, path, &param_locals));
+                    }
+                    syntax::RefinementPred::Expr(expr) => {
+                        let pred = self
+                            .lower_tf_bool(file, *expr, &param_locals, &mut HashSet::new())
+                            .ok();
+                        let fallback = if pred.is_none() {
+                            self.ast_expr_fingerprint(file, *expr)
+                        } else {
+                            String::new()
+                        };
+                        param_proofs.push(ExportProof {
+                            pred,
+                            fallback,
+                            is_payload: false,
+                        });
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -158,11 +177,30 @@ impl Checker<'_> {
             &mut return_proofs,
         );
         for wp in &signature.where_proofs {
-            if wp.is_exit
-                && let syntax::RefinementPred::Named(path) = &wp.pred
-                && self.hir.resolve_static_proof_guard(path).is_some()
-            {
-                return_proofs.push(self.export_where_proof(file, path, &return_locals));
+            if wp.is_exit {
+                match &wp.pred {
+                    syntax::RefinementPred::Named(path)
+                        if self.hir.resolve_static_proof_guard(path).is_some() =>
+                    {
+                        return_proofs.push(self.export_where_proof(file, path, &return_locals));
+                    }
+                    syntax::RefinementPred::Expr(expr) => {
+                        let pred = self
+                            .lower_tf_bool(file, *expr, &return_locals, &mut HashSet::new())
+                            .ok();
+                        let fallback = if pred.is_none() {
+                            self.ast_expr_fingerprint(file, *expr)
+                        } else {
+                            String::new()
+                        };
+                        return_proofs.push(ExportProof {
+                            pred,
+                            fallback,
+                            is_payload: false,
+                        });
+                    }
+                    _ => {}
+                }
             }
         }
         (param_proofs, return_proofs)
@@ -469,6 +507,12 @@ impl Checker<'_> {
         }
     }
 
+    fn ast_expr_fingerprint(&self, file: FileId, expr: ExprId) -> String {
+        let span = self.ast(file).expr(expr).span;
+        let tokens: Vec<_> = self.hir.file(file).token_text(span).collect();
+        tokens.join(" ")
+    }
+
     pub(crate) fn export_single_guard(
         &mut self,
         file: FileId,
@@ -589,25 +633,46 @@ impl Checker<'_> {
         }
     }
 
-    /// Snapshots call-entry values/lengths for arguments before call-site mutation invalidation,
-    /// returning `(formal_idx, entry_val_temp, entry_len_temp)`.
+    /// Snapshots call-entry values/lengths for all `(formal_idx, path)` entry places referenced
+    /// by `call.postconditions` BEFORE call-site mutation invalidation, using `Atom::CallSnap`
+    /// so deferred postcondition clauses survive `forget_temps()`.
     pub(crate) fn snapshot_call_entry_atoms(
         &self,
         env: &mut Env,
+        call: &crate::Callable,
         arg_by_formal: &[Option<ExprId>],
-    ) -> Vec<(usize, Atom, Atom)> {
-        let mut snaps = Vec::new();
-        for (idx, opt) in arg_by_formal.iter().enumerate() {
-            let Some(expr) = opt else { continue };
-            if let Some(p) = self.resolve_place(env, *expr) {
-                let tv = env.flow.refinements.dbm.fresh_temp();
-                let tl = env.flow.refinements.dbm.fresh_temp();
+    ) -> HashMap<(usize, Vec<PathStep>), (Atom, Atom)> {
+        let mut needed: Vec<(usize, Vec<PathStep>)> = Vec::new();
+        for post in &call.postconditions {
+            if let Some(ref pred) = post.pred {
+                pred.any_atom(&mut |a| {
+                    if let ProofAtom::Val(pp) | ProofAtom::Len(pp) = a
+                        && pp.is_entry
+                        && let Some(formal) = pp.param_idx.checked_sub(1)
+                    {
+                        let key = (formal, pp.path.clone());
+                        if !needed.contains(&key) {
+                            needed.push(key);
+                        }
+                    }
+                    false
+                });
+            }
+        }
+        let mut snaps = HashMap::new();
+        for (formal, path) in needed {
+            let Some(Some(expr)) = arg_by_formal.get(formal) else {
+                continue;
+            };
+            if let Some(p) = self.project_expr_to_place(env, *expr, &path) {
+                let tv = env.flow.refinements.dbm.fresh_call_snap();
+                let tl = env.flow.refinements.dbm.fresh_call_snap();
                 env.flow
                     .refinements
                     .dbm
                     .add_eq(tv.clone(), Atom::Val(p.clone()), 0);
                 env.flow.refinements.dbm.add_eq(tl.clone(), Atom::Len(p), 0);
-                snaps.push((idx, tv, tl));
+                snaps.insert((formal, path), (tv, tl));
             }
         }
         snaps
@@ -620,7 +685,7 @@ impl Checker<'_> {
         env: &mut Env,
         call: &crate::Callable,
         arg_by_formal: &[Option<ExprId>],
-        entry_snaps: &[(usize, Atom, Atom)],
+        entry_snaps: &HashMap<(usize, Vec<PathStep>), (Atom, Atom)>,
         call_expr: ExprId,
     ) {
         if env.flags.shadow || call.postconditions.is_empty() {
@@ -629,7 +694,7 @@ impl Checker<'_> {
         let mut return_proofs = Vec::new();
         for post in &call.postconditions {
             let Some(ref pred) = post.pred else { continue };
-            // Instantiate `Param(i + 1)` -> caller arg, `Entry(i + 1)` -> entry snapshot temp,
+            // Instantiate `Param(i + 1)` -> caller arg, `Entry(i + 1)` -> entry `CallSnap`,
             // and `Return(0)` -> `ReturnAtom::SubjectVal/SubjectLen`.
             let ret_pred = pred.map_atoms(&mut |a| match a {
                 ProofAtom::Const(c) => Some(ReturnAtom::Caller(Atom::KeyConst(c.clone()))),
@@ -641,11 +706,10 @@ impl Checker<'_> {
                 }
                 ProofAtom::Val(pp) => {
                     let formal = pp.param_idx.checked_sub(1)?;
-                    if pp.is_entry && pp.path.is_empty() {
+                    if pp.is_entry {
                         return entry_snaps
-                            .iter()
-                            .find(|(i, _, _)| *i == formal)
-                            .map(|(_, tv, _)| ReturnAtom::Caller(tv.clone()));
+                            .get(&(formal, pp.path.clone()))
+                            .map(|(tv, _)| ReturnAtom::Caller(tv.clone()));
                     }
                     let expr = (*arg_by_formal.get(formal)?)?;
                     let p = self.project_expr_to_place(env, expr, &pp.path)?;
@@ -653,11 +717,10 @@ impl Checker<'_> {
                 }
                 ProofAtom::Len(pp) => {
                     let formal = pp.param_idx.checked_sub(1)?;
-                    if pp.is_entry && pp.path.is_empty() {
+                    if pp.is_entry {
                         return entry_snaps
-                            .iter()
-                            .find(|(i, _, _)| *i == formal)
-                            .map(|(_, _, tl)| ReturnAtom::Caller(tl.clone()));
+                            .get(&(formal, pp.path.clone()))
+                            .map(|(_, tl)| ReturnAtom::Caller(tl.clone()));
                     }
                     let expr = (*arg_by_formal.get(formal)?)?;
                     let p = self.project_expr_to_place(env, expr, &pp.path)?;

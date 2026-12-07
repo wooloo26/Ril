@@ -236,20 +236,29 @@ impl<'program> Analyzer<'program> {
                     if cb_unhandled {
                         for ((_, other_mode, other_val), &other_span) in arguments.iter().zip(spans)
                         {
-                            if matches!(other_mode, Mode::Mut | Mode::Ref)
-                                && other_val
+                            if matches!(other_mode, Mode::Mut | Mode::Ref) {
+                                let code = if *other_mode == Mode::Mut {
+                                    Code::E0523
+                                } else {
+                                    Code::E0524
+                                };
+                                if other_val
                                     .roots
                                     .iter()
                                     .any(|root| root.mode == Access::Shared)
-                            {
-                                self.error(
-                                    if *other_mode == Mode::Mut {
-                                        Code::E0523
-                                    } else {
-                                        Code::E0524
-                                    },
+                                {
+                                    self.error(
+                                        code,
+                                        other_span,
+                                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                                    );
+                                }
+                                self.record_non_shared_downgrade(
+                                    ctx,
+                                    other_val,
+                                    code,
+                                    Vec::new(),
                                     other_span,
-                                    "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
                                 );
                             }
                         }

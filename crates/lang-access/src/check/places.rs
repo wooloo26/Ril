@@ -515,6 +515,14 @@ impl<'a> Analyzer<'a> {
         if self.program.is_value(&element.ty) || length == Some(0) {
             return slice;
         }
+        if element.mode.mode == Mode::Mut && ctx.reachable && !ctx.probing_defer {
+            self.error(
+                Code::E0510,
+                span,
+                "cannot slice an array with exclusive mut elements because the slice would alias them",
+            );
+            return slice;
+        }
         let mut project = |ledger: &mut Ledger, coordinate| {
             let mut member =
                 self.project_observed(ctx, ledger, array, (coordinate, element.mode.mode, span));

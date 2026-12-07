@@ -666,7 +666,7 @@ impl Checker<'_> {
         let mutation_kind = self.classify_call_mutation(def_id);
 
         // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
-        self.check_call_preconditions(env, &call, def_id, &bound.arg_by_formal, span);
+        self.check_call_preconditions(env, &call, &generics, def_id, &bound.arg_by_formal, span);
 
         let needs_entry_snaps = !env.flags.shadow
             && call.postconditions.iter().any(|p| {
@@ -680,9 +680,9 @@ impl Checker<'_> {
                 })
             });
         let entry_snaps = if needs_entry_snaps {
-            self.snapshot_call_entry_atoms(env, &bound.arg_by_formal)
+            self.snapshot_call_entry_atoms(env, &call, &bound.arg_by_formal)
         } else {
-            Vec::new()
+            HashMap::new()
         };
 
         // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
@@ -696,7 +696,7 @@ impl Checker<'_> {
                     DefinitionKind::Function | DefinitionKind::Primitive(_)
                 )
             {
-                self.seed_call_return_proofs(env, id, &bound.arg_by_formal, call_expr);
+                self.seed_call_return_proofs(env, id, &generics, &bound.arg_by_formal, call_expr);
                 if needs_entry_snaps {
                     self.apply_callable_postconditions(
                         env,
@@ -1376,6 +1376,7 @@ impl Checker<'_> {
         &mut self,
         env: &mut Env,
         call: &Callable,
+        generics: &HashMap<DefinitionId, crate::GenericValue>,
         def_id: Option<DefinitionId>,
         arg_by_formal: &[Option<ExprId>],
         span: Span,
@@ -1424,7 +1425,7 @@ impl Checker<'_> {
                     }
                 }
             } else {
-                self.check_call_param_proofs(env, id, arg_by_formal, span);
+                self.check_call_param_proofs(env, id, generics, arg_by_formal, span);
             }
             if !matches!(
                 self.hir.definition(id).kind,

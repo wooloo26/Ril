@@ -44,6 +44,45 @@ pub struct Interface {
     pub behavior: BTreeMap<String, crate::behavior::BehaviorSummary>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum ExportMode {
+    Plain,
+    Mut,
+    Shared,
+    Ref,
+    New,
+    Via,
+    Infer,
+}
+
+impl From<lang_syntax::syntax::Mode> for ExportMode {
+    fn from(mode: lang_syntax::syntax::Mode) -> Self {
+        match mode {
+            lang_syntax::syntax::Mode::Plain => Self::Plain,
+            lang_syntax::syntax::Mode::Mut => Self::Mut,
+            lang_syntax::syntax::Mode::Shared => Self::Shared,
+            lang_syntax::syntax::Mode::Ref => Self::Ref,
+            lang_syntax::syntax::Mode::New => Self::New,
+            lang_syntax::syntax::Mode::Via => Self::Via,
+            lang_syntax::syntax::Mode::Infer => Self::Infer,
+        }
+    }
+}
+
+impl From<ExportMode> for lang_syntax::syntax::Mode {
+    fn from(mode: ExportMode) -> Self {
+        match mode {
+            ExportMode::Plain => Self::Plain,
+            ExportMode::Mut => Self::Mut,
+            ExportMode::Shared => Self::Shared,
+            ExportMode::Ref => Self::Ref,
+            ExportMode::New => Self::New,
+            ExportMode::Via => Self::Via,
+            ExportMode::Infer => Self::Infer,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Export {
     pub signature: String,
@@ -53,6 +92,8 @@ pub struct Export {
     pub generics: Vec<Generic>,
     pub parameter_defaults: Vec<Option<String>>,
     pub meta_parameters: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameter_modes: Vec<ExportMode>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_proofs: Vec<ExportProof>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -146,6 +187,11 @@ impl Interface {
                         .parameters
                         .iter()
                         .map(|param| param.is_meta)
+                        .collect(),
+                    parameter_modes: callable
+                        .parameters
+                        .iter()
+                        .map(|param| ExportMode::from(param.mode))
                         .collect(),
                     parameter_proofs: program
                         .proofs
@@ -572,6 +618,12 @@ impl Interface {
         let mut diagnostics = Vec::new();
         for (name, baseline) in &self.functions {
             let revised = revision.functions.get(name);
+            let baseline_modes: Vec<lang_syntax::syntax::Mode> = baseline
+                .parameter_modes
+                .iter()
+                .copied()
+                .map(Into::into)
+                .collect();
             let compatible = revised.is_some_and(|export| {
                 baseline.shape == export.shape
                     && (!baseline.public || export.public)
@@ -586,7 +638,7 @@ impl Interface {
                     && export_proofs_entail(&baseline.parameter_proofs, &export.parameter_proofs)
                     && lang_ty::proofs::export_proofs_entail_post(
                         &baseline.parameter_proofs,
-                        &[],
+                        &baseline_modes,
                         &export.return_proofs,
                         &baseline.return_proofs,
                     )
@@ -610,7 +662,7 @@ impl Interface {
                     }
                     if !lang_ty::proofs::export_proofs_entail_post(
                         &baseline.parameter_proofs,
-                        &[],
+                        &baseline_modes,
                         &export.return_proofs,
                         &baseline.return_proofs,
                     ) {

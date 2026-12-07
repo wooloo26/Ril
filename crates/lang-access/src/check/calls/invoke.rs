@@ -645,6 +645,10 @@ impl<'p> Analyzer<'p> {
                 || sig.direct_open_effects
                 || !sig.effect_vars.is_empty()
                 || sig.effects.iter().any(|eff| has_unhandled(eff))
+                || sig
+                    .parameters
+                    .iter()
+                    .any(|p| p.ty.contains_any_open_effect_callable())
         }) || self
             .program
             .effects
@@ -677,20 +681,52 @@ impl<'p> Analyzer<'p> {
             });
         if may_perform_unhandled_effect && ctx.reachable && !ctx.probing_defer {
             for ((_, mode, value), &argument_span) in values.iter().zip(value_spans) {
-                if matches!(mode, Mode::Mut | Mode::Ref)
-                    && value.roots.iter().any(|root| root.mode == Access::Shared)
-                {
-                    self.error(
-                        if *mode == Mode::Mut {
-                            Code::E0523
-                        } else {
-                            Code::E0524
-                        },
-                        argument_span,
-                        "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
-                    );
+                if matches!(mode, Mode::Mut | Mode::Ref) {
+                    let code = if *mode == Mode::Mut {
+                        Code::E0523
+                    } else {
+                        Code::E0524
+                    };
+                    if value.roots.iter().any(|root| root.mode == Access::Shared) {
+                        self.error(
+                            code,
+                            argument_span,
+                            "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+                        );
+                    }
+                    self.record_non_shared_downgrade(ctx, value, code, Vec::new(), argument_span);
                 }
             }
+        }
+    }
+
+    pub(super) fn record_non_shared_downgrade(
+        &mut self,
+        ctx: &Context,
+        value: &Datum,
+        code: Code,
+        conditions: Vec<(Fact, bool)>,
+        span: Span,
+    ) {
+        let mut by_owner = BTreeMap::<Span, BTreeSet<_>>::new();
+        for root in &value.roots {
+            let expr = root.forwarded_mode().or_else(|| {
+                (root.region.selection.is_empty() && ctx.via.contains(&root.region.source))
+                    .then(|| crate::ModeExpression::Axis(Region::root(root.region.source)))
+            });
+            if let Some(expr) = expr {
+                let owner = root.entry_callable().unwrap_or(ctx.owner);
+                by_owner.entry(owner).or_default().insert(expr);
+            }
+        }
+        for (owner, expressions) in by_owner {
+            self.mode_constraints.push(super::super::domains::ModeConstraint {
+                owner,
+                conditions: conditions.clone(),
+                test: super::super::domains::ModeTest::NonShared(expressions, code),
+                span,
+                message: "shared writable source cannot downgrade to mut/ref across an unhandled effect or open @",
+            });
         }
     }
 
@@ -841,10 +877,7 @@ impl<'p> Analyzer<'p> {
                         root.explicit_share = true;
                     }
                 }
-                if member.mode.mode == Mode::Mut
-                    && !stored.roots.is_empty()
-                    && stored.roots.iter().all(|origin| origin.new)
-                {
+                if member.mode.mode == Mode::Mut && *mode == Mode::New {
                     stored.requires_new = true;
                 }
                 self.store_member(
