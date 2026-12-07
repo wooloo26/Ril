@@ -1,8 +1,8 @@
 # Ril
 
-Ril is a statically typed, expression-oriented, garbage-collected programming language that provides **static access and aliasing control** (`ref`, `mut`, `^mut`, `new`), **one-shot algebraic effects** (`eff`, `ctl`, `with`), **deterministic cleanup and must-consume linear types** (`defer`, `linear`), and **zero-cost erased refinements** discharged by a layered proof solver — without lifetimes or a borrow checker.
+Ril is a statically typed, expression-oriented, garbage-collected programming language that provides **static access and aliasing control** (`ref`, `mut`, `^mut`, `new`), **one-shot algebraic effects** (`eff`, `ctl`, `with`), **deterministic cleanup and must-consume linear types** (`defer`, `linear`), and **zero-cost erased refinements** discharged by a layered proof solver.
 
-> **Status:** Experimental (`v0.1.0`, pre-1.0). The canonical language reference is [`doc/SPEC.md`](doc/SPEC.md).
+> **Status:** Experimental. The canonical language reference is [`doc/SPEC.md`](doc/SPEC.md).
 
 ## A Quick Taste
 
