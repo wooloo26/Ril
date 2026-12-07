@@ -1,0 +1,103 @@
+-- Diagnostic codes and syntax diagnostics for the self-hosted compiler frontend.
+
+use pkg/span::(Span)
+
+-- Diagnostic error codes emitted by source loading, lexing, and parsing.
+pub type Code {
+    E0101
+    E0102
+    E0103
+    E0104
+    E0105
+    E0107
+    E0108
+    E0109
+    E0110
+    E0111
+    E0112
+    E0113
+    E0120
+    E0121
+    E0122
+    E0123
+    E0124
+    E0208
+    E0318
+    E0330
+    E0331
+    E0332
+    E0333
+    E0334
+    E0335
+    E0349
+    E0356
+    E0403
+    E0520
+    E0544
+    E0613
+    E0701
+    E0702
+    E0703
+    E0704
+    E0708
+    E0904
+    E0905
+    E0906
+}
+
+-- A syntax diagnostic with code, primary span, and message.
+pub type Diagnostic = .{
+    code: Code,
+    span: Span,
+    message: str,
+}
+
+-- Constructs a syntax `Diagnostic`.
+pub fn error(code: Code, span: Span, message: str) &return(code, span) -> new Diagnostic {
+    Diagnostic.{ code, span, message }
+}
+
+-- Formats a diagnostic `Code` as its canonical `"E0xxx"` string.
+pub fn code_str(code: Code) -> str {
+    match code {
+        Code::E0101 -> "E0101"
+        Code::E0102 -> "E0102"
+        Code::E0103 -> "E0103"
+        Code::E0104 -> "E0104"
+        Code::E0105 -> "E0105"
+        Code::E0107 -> "E0107"
+        Code::E0108 -> "E0108"
+        Code::E0109 -> "E0109"
+        Code::E0110 -> "E0110"
+        Code::E0111 -> "E0111"
+        Code::E0112 -> "E0112"
+        Code::E0113 -> "E0113"
+        Code::E0120 -> "E0120"
+        Code::E0121 -> "E0121"
+        Code::E0122 -> "E0122"
+        Code::E0123 -> "E0123"
+        Code::E0124 -> "E0124"
+        Code::E0208 -> "E0208"
+        Code::E0318 -> "E0318"
+        Code::E0330 -> "E0330"
+        Code::E0331 -> "E0331"
+        Code::E0332 -> "E0332"
+        Code::E0333 -> "E0333"
+        Code::E0334 -> "E0334"
+        Code::E0335 -> "E0335"
+        Code::E0349 -> "E0349"
+        Code::E0356 -> "E0356"
+        Code::E0403 -> "E0403"
+        Code::E0520 -> "E0520"
+        Code::E0544 -> "E0544"
+        Code::E0613 -> "E0613"
+        Code::E0701 -> "E0701"
+        Code::E0702 -> "E0702"
+        Code::E0703 -> "E0703"
+        Code::E0704 -> "E0704"
+        Code::E0708 -> "E0708"
+        Code::E0904 -> "E0904"
+        Code::E0905 -> "E0905"
+        Code::E0906 -> "E0906"
+    }
+}

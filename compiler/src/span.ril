@@ -1,0 +1,213 @@
+-- Source spans, locations, file identifiers, and UTF-8 normalized source buffers.
+
+use std/array
+use std/bytes
+use std/string
+
+-- Opaque numeric identifier for a source file.
+pub type FileId(int)
+
+-- Half-open byte span `[start, end)` within `file`.
+pub type Span = .{
+    file: FileId,
+    start: int,
+    end: int,
+}
+
+-- 1-based line and Unicode scalar column inside a source file.
+pub type Location = .{
+    line: int,
+    column: int,
+}
+
+-- Source encoding failure returned by `source_from_bytes` (`E0104`).
+pub type SourceError = .{
+    span: Span,
+    message: str,
+}
+
+-- Normalized UTF-8 source file with precomputed byte line starts.
+pub type SourceFile = .{
+    id: FileId,
+    path: str,
+    text: str,
+    data: bytes,
+    lines: []int,
+}
+
+-- Sentinel `FileId` for synthetic built-in declarations.
+pub meta let BUILTIN_FILE_ID: FileId = FileId::(-1)
+
+-- Constructs a `Span`.
+pub fn make_span(file: FileId, start: int, end: int) -> new Span {
+    Span.{ file, start, end }
+}
+
+-- Joins two spans from the same file into their minimal covering span.
+pub fn join(a: Span, b: Span) -> new Span {
+    Span.{
+        file: a.file,
+        start: if a.start < b.start { a.start } else { b.start },
+        end: if a.end > b.end { a.end } else { b.end },
+    }
+}
+
+-- Returns a deterministic, path-stable `FileId` (64-bit FNV-1a with `\` normalized to `/`).
+pub fn file_id_from_path(path: str) -> FileId {
+    let raw = String::encode_utf8(path)
+    let mask = 0xFFFF_FFFF_FFFF_FFFF
+    let prime = 0x0000_0100_0000_01B3
+    let hash = recur 0..len(raw) as i, 0xCBF2_9CE4_8422_2325 as h {
+        let b = if raw[i] == '\\' { '/' } else { raw[i] }
+        let next = ((h ^ b) * prime) & mask
+        recur(i + 1, next)
+    } else {
+        h
+    }
+    if hash == 0 {
+        FileId::(1)
+    } else {
+        FileId::(hash)
+    }
+}
+
+fn is_cont(b: int) -> bool {
+    (b & 0xC0) == 0x80
+}
+
+fn invalid_utf8_span(id: FileId, raw: bytes) -> new Span {
+    let n = len(raw)
+    recur 0 as i {
+        if i >= n {
+            return make_span(id, n, n)
+        }
+        let b0 = raw[i]
+        if b0 < 0x80 {
+            recur(i + 1)
+        }
+        if in(b0, 0xC2..=0xDF) {
+            if i + 1 < n && is_cont(raw[i + 1]) {
+                recur(i + 2)
+            }
+            let end = if i + 1 >= n { n } else { i + 1 }
+            return make_span(id, i, end)
+        }
+        if in(b0, 0xE0..=0xEF) {
+            let ok1 = i + 1 < n && is_cont(raw[i + 1]) && !(b0 == 0xE0 && raw[i + 1] < 0xA0) &&
+                !(b0 == 0xED && raw[i + 1] >= 0xA0)
+            if !ok1 {
+                let end = if i + 1 >= n { n } else { i + 1 }
+                return make_span(id, i, end)
+            }
+            if i + 2 < n && is_cont(raw[i + 2]) {
+                recur(i + 3)
+            }
+            let end = if i + 2 >= n { n } else { i + 2 }
+            return make_span(id, i, end)
+        }
+        if in(b0, 0xF0..=0xF4) {
+            let ok1 = i + 1 < n && is_cont(raw[i + 1]) && !(b0 == 0xF0 && raw[i + 1] < 0x90) &&
+                !(b0 == 0xF4 && raw[i + 1] >= 0x90)
+            if !ok1 {
+                let end = if i + 1 >= n { n } else { i + 1 }
+                return make_span(id, i, end)
+            }
+            if !(i + 2 < n && is_cont(raw[i + 2])) {
+                let end = if i + 2 >= n { n } else { i + 2 }
+                return make_span(id, i, end)
+            }
+            if i + 3 < n && is_cont(raw[i + 3]) {
+                recur(i + 4)
+            }
+            let end = if i + 3 >= n { n } else { i + 3 }
+            return make_span(id, i, end)
+        }
+        make_span(id, i, i + 1)
+    }
+}
+
+fn compute_line_starts(data: bytes) -> new []int {
+    let mut lines: []int = [0]
+    recur 0..len(data) as i {
+        if data[i] == '\n' {
+            Array::push(mut lines, i + 1)
+        }
+        recur(i + 1)
+    }
+    lines
+}
+
+-- Constructs a `SourceFile` from raw bytes, rejecting UTF-8 BOM and invalid UTF-8 (`E0104`),
+-- and normalizing `\r\n` to `\n` while preserving bare `\r` for lexer rejection (`E0105`).
+pub fn from_bytes(id: FileId, path: str, raw: bytes) -> new !<SourceFile, SourceError> {
+    if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+        return Err(SourceError.{ span: make_span(id, 0, 3), message: "UTF-8 BOM" })
+    }
+    let Some(decoded) = String::decode_utf8(raw) else {
+        return Err(SourceError.{ span: invalid_utf8_span(id, raw), message: "invalid UTF-8" })
+    }
+    let text = if String::contains(decoded, "\r\n") {
+        String::replace(decoded, "\r\n", "\n")
+    } else {
+        decoded
+    }
+    let data = String::encode_utf8(text)
+    let lines = compute_line_starts(data)
+    Ok(SourceFile.{ id, path, text, data, lines })
+}
+
+-- Constructs a `SourceFile` from already-valid UTF-8 text (normalizing `\r\n` to `\n`).
+pub fn from_str(id: FileId, path: str, raw_text: str) -> new SourceFile {
+    let text = if String::contains(raw_text, "\r\n") {
+        String::replace(raw_text, "\r\n", "\n")
+    } else {
+        raw_text
+    }
+    let data = String::encode_utf8(text)
+    let lines = compute_line_starts(data)
+    SourceFile.{ id, path, text, data, lines }
+}
+
+-- Returns a span inside `source` from byte `start` to `end`.
+pub fn span(via source: SourceFile, start: int, end: int) -> new Span {
+    Span.{ file: source.id, start, end }
+}
+
+-- Extracts the UTF-8 substring covered by byte range `[start, end)` in `source`.
+pub fn slice(via source: SourceFile, start: int, end: int) -> str {
+    Bytes::slice_utf8(source.data, start, end)
+}
+
+-- Extracts the UTF-8 substring covered by `sp` in `source`.
+pub fn slice_span(via source: SourceFile, sp: Span) -> str {
+    Bytes::slice_utf8(source.data, sp.start, sp.end)
+}
+
+-- Resolves byte `offset` to a 1-based `(line, column)` location in `source`.
+pub fn location(via source: SourceFile, offset: int) -> new ?Location {
+    let n = len(ref source.lines)
+    if !in(offset, 0..=len(source.data)) || n == 0 {
+        return None
+    }
+    let line = recur 0..n as lo..hi {
+        if lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if source.lines[mid] <= offset {
+                recur((mid + 1)..hi)
+            }
+            recur(lo..mid)
+        }
+        lo
+    }
+    if !in(line - 1, 0..n) {
+        return None
+    }
+    let line_start = source.lines[line - 1]
+    let Some(prefix_bytes) = source.data?[line_start..offset] else {
+        return None
+    }
+    let Some(prefix_str) = String::decode_utf8(prefix_bytes) else {
+        return None
+    }
+    Some(Location.{ line, column: len(prefix_str) + 1 })
+}

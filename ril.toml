@@ -2,4 +2,4 @@
 # Shared by `ril lint`, `ril fmt`, `ril fix`, and `ril check`.
 
 [targets]
-paths = ["std", "examples", "tools"]
+paths = ["std", "examples", "tools", "compiler"]

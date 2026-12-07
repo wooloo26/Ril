@@ -1,0 +1,270 @@
+-- White-box unit & property tests for the self-hosted lexer, source buffer, and lossless CST.
+
+use std/array
+use std/string
+use std/testing
+use pkg/cst
+use pkg/diag::(Code)
+use pkg/lexer
+use pkg/span::(FileId)
+use pkg/span as SpanMod
+use pkg/token
+use pkg/token::(IdentKind, Kind, Kw, Prim, SigilModifier, TriviaKind, Word)
+
+fn make_src(id: int, path: str, text: str) -> new SpanMod::SourceFile {
+    SpanMod::from_str(FileId::(id), path, text)
+}
+
+meta(Testing::Test)
+fn lex_with_recovery_collects_multiple_errors_and_preserves_trivia() -> () {
+    let src = make_src(
+        1,
+        "pkg/recover.ril",
+        "-- header comment\nlet a = 1.0e+\n-- middle comment\nlet b = 2.0e+\n",
+    )
+    let out = Lexer::lex_with_recovery(src)
+    assert(len(out.diagnostics) == 2)
+    Testing::eq(out.diagnostics[0].code, Code::E0111)
+    Testing::eq(out.diagnostics[1].code, Code::E0111)
+    let comment_count = recur 0..len(out.trivia) as i, 0 as c {
+        let next = if out.trivia[i].kind == TriviaKind::LineComment { c + 1 } else { c }
+        recur(i + 1, next)
+    } else {
+        c
+    }
+    Testing::eq(comment_count, 2)
+    let has_ws = recur 0..len(out.trivia) as i {
+        if out.trivia[i].kind == TriviaKind::Whitespace {
+            true
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
+    assert(has_ws)
+}
+
+meta(Testing::Test)
+fn tight_brace_unary_minus_lexes_as_brace_and_minus() -> () {
+    let src = make_src(2, "pkg/neg.ril", "fn neg() -> int {{-1}}\n")
+    let tokens = Testing::ok(Lexer::lex(src))
+    let mut texts: []str = []
+    recur 0..len(tokens) as i {
+        let t = tokens[i]
+        if t.kind != Kind::Newline && t.kind != Kind::Eof {
+            Array::push(mut texts, Token::token_text(src, t))
+        }
+        recur(i + 1)
+    }
+    Testing::eq(ref texts, ["fn", "neg", "(", ")", "->", "int", "{{", "-", "1", "}}"])
+}
+
+meta(Testing::Test)
+fn word_kind_and_canonical_casing_classify_pascal_and_constants() -> () {
+    let pascals = ["T", "T1", "V2", "A10", "V2Beta", "Sha256", "Point"]
+    recur 0..len(pascals) as i {
+        let w = pascals[i]
+        Testing::eq(Token::word_kind(w), Some(Word::Pascal))
+        assert(Token::is_canonical_word(w, Word::Pascal))
+        assert(!Token::is_canonical_word(w, Word::Constant))
+        recur(i + 1)
+    }
+    let constants = ["PI", "IO", "A_1", "V1_0", "MAX_LEN", "A2B"]
+    recur 0..len(constants) as i {
+        let w = constants[i]
+        Testing::eq(Token::word_kind(w), Some(Word::Constant))
+        assert(Token::is_canonical_word(w, Word::Constant))
+        assert(!Token::is_canonical_word(w, Word::Pascal))
+        recur(i + 1)
+    }
+}
+
+meta(Testing::Test)
+fn bare_cr_is_rejected_with_e0105_and_bom_with_e0104() -> () {
+    let src = make_src(3, "pkg/cr.ril", "let a = 1\rlet b = 2\n")
+    let err = Testing::err(Lexer::lex(src))
+    Testing::eq(err.code, Code::E0105)
+
+    let bom_bytes = bytes"\xEF\xBB\xBFlet a = 1\n"
+    let bom_err = Testing::err(SpanMod::from_bytes(FileId::(9), "pkg/bom.ril", bom_bytes))
+    Testing::eq(bom_err.span.start, 0)
+    Testing::eq(bom_err.span.end, 3)
+}
+
+meta(Testing::Test)
+fn hybrid_atomic_splits_conflict_tokens_and_preserves_unambiguous_ops() -> () {
+    let src = make_src(4, "pkg/ops.ril", "<!<int, str>>==<!<int, str>> ^mut &^mut a??b a?.b\n")
+    let tokens = Testing::ok(Lexer::lex(src))
+    let mut kinds: []Kind = []
+    recur 0..len(tokens) as i {
+        let k = tokens[i].kind
+        if k != Kind::Newline && k != Kind::Eof {
+            Array::push(mut kinds, k)
+        }
+        recur(i + 1)
+    }
+    let expected: []Kind = [
+        Kind::Lt,
+        Kind::Bang,
+        Kind::Lt,
+        Kind::Primitive(Prim::Int),
+        Kind::Comma,
+        Kind::Primitive(Prim::Str),
+        Kind::Gt,
+        Kind::Gt,
+        Kind::EqEq,
+        Kind::Lt,
+        Kind::Bang,
+        Kind::Lt,
+        Kind::Primitive(Prim::Int),
+        Kind::Comma,
+        Kind::Primitive(Prim::Str),
+        Kind::Gt,
+        Kind::Gt,
+        Kind::Caret,
+        Kind::Keyword(Kw::Mut),
+        Kind::Amp,
+        Kind::Caret,
+        Kind::Keyword(Kw::Mut),
+        Kind::Ident(IdentKind::Value),
+        Kind::Question,
+        Kind::Question,
+        Kind::Ident(IdentKind::Value),
+        Kind::Ident(IdentKind::Value),
+        Kind::Question,
+        Kind::Dot,
+        Kind::Ident(IdentKind::Value),
+    ]
+    Testing::eq(ref kinds, expected)
+    Testing::eq(Token::sigil_modifier_at(tokens, src, 17), Some((SigilModifier::SharedMut, 2)))
+    Testing::eq(Token::sigil_modifier_at(tokens, src, 19), Some((SigilModifier::StateSharedMut, 3)))
+}
+
+meta(Testing::Test)
+fn char_literals_and_nested_interpolation_lex_cleanly() -> () {
+    let valid = make_src(
+        5,
+        "pkg/chars.ril",
+        #"let xs = ['a', '\'', '"', '\"', '\\', '\n', '\u{3bb}', 'λ']
+"#,
+    )
+    let tokens = Testing::ok(Lexer::lex(valid))
+    let mut chars: []str = []
+    recur 0..len(tokens) as i {
+        let t = tokens[i]
+        if t.kind == Kind::Char {
+            Array::push(mut chars, Token::token_text(valid, t))
+        }
+        recur(i + 1)
+    }
+    Testing::eq(
+        ref chars,
+        [
+            "'a'",
+            #"'\''"#,
+            #"'"'"#,
+            #"'\"'"#,
+            #"'\\'"#,
+            #"'\n'"#,
+            #"'\u{3bb}'"#,
+            "'λ'",
+        ],
+    )
+
+    let bad_cases: [](
+        str,
+        Code,
+    ) = [
+        ("let x = ''\n", Code::E0107),
+        ("let x = 'ab'\n", Code::E0107),
+        ("let x = 'a\n", Code::E0107),
+        ("let x = '\\q'\n", Code::E0108),
+        ("let x = '\\u{{D800}}'\n", Code::E0109),
+        ("let x = \"don\\'t\"\n", Code::E0108),
+        ("let x = '\u{0007}'\n", Code::E0105),
+    ]
+    recur 0..len(bad_cases) as i {
+        let (text, want) = bad_cases[i]
+        let file = make_src(20 + i, "pkg/bad.ril", text)
+        let out = Lexer::lex_with_recovery(file)
+        let found = recur 0..len(out.diagnostics) as j {
+            if out.diagnostics[j].code == want {
+                true
+            } else {
+                recur(j + 1)
+            }
+        } else {
+            false
+        }
+        assert(found)
+        recur(i + 1)
+    }
+
+    -- Nested interpolation with record literal `.{}`
+    let interp = make_src(
+        30,
+        "pkg/interp.ril",
+        #"let s = "a {f(.{ x: "b {y}" })} c"
+"#,
+    )
+    let _ = Testing::ok(Lexer::lex(interp))
+}
+
+meta(Testing::Test)
+fn directives_and_deterministic_prng_cst_reconstruct_are_lossless() -> () {
+    assert(Cst::is_lint_directive_comment("-- lint: allow(unused_binding)"))
+    assert(Cst::is_lint_directive_comment("--! lint: allow(missing_doc_comment)"))
+    assert(!Cst::is_lint_directive_comment("-- lint is a tool"))
+    assert(Cst::is_suite_file("\n  -- @suite syntax\n"))
+    assert(!Cst::is_suite_file("-- normal doc\nfn main() -> () {{}}\n"))
+
+    let pieces = [
+        " ",
+        "\t",
+        "\n",
+        "fn ",
+        "let ",
+        "mut ",
+        "^mut ",
+        "&^mut ",
+        "pkg ",
+        "sub ",
+        "type ",
+        "T1",
+        "V2",
+        "PI",
+        "0.1",
+        "0..=10",
+        "!<int, str>",
+        ">>==",
+        "a??b",
+        "a?.0.1",
+        "-- comment\n",
+        ##""hi {x}""##,
+        ##"#"raw"#"##,
+        #"bytes"\x41""#,
+        "._",
+    ]
+    let mask = 0xFFFF_FFFF_FFFF_FFFF
+    var state = 0xC570_1234_5678_9ABC
+    recur 0..80 as case_idx {
+        state = (state + 0x9E37_79B9_7F4A_7C15) & mask
+        let count = 5 + (state % 20)
+        let mut sb = String::builder()
+        recur 0..count as k {
+            state = (state + 0x9E37_79B9_7F4A_7C15) & mask
+            let z1 = ((state ^ (state >> 30)) * 0xBF58_476D_1CE4_E5B9) & mask
+            let z2 = ((z1 ^ (z1 >> 27)) * 0x94D0_49BB_1331_11EB) & mask
+            let z = (z2 ^ (z2 >> 31)) & mask
+            let idx = z % len(pieces)
+            String::push(mut sb, pieces[idx])
+            recur(k + 1)
+        }
+        let text = String::finish(ref sb)
+        let src = make_src(100 + case_idx, "pkg/prop.ril", text)
+        let cst = Cst::lex_cst(src)
+        Testing::str_eq(Cst::reconstruct(ref cst, src), src.text)
+        recur(case_idx + 1)
+    }
+}

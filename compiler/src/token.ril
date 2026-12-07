@@ -1,0 +1,636 @@
+-- Lexical token kinds, keywords, primitives, trivia, and identifier classifiers.
+
+use std/string
+use pkg/span::(SourceFile, Span)
+use pkg/span as SpanMod
+
+-- High-level lexical word category.
+pub type Word {
+    Value
+    Pascal
+    Constant
+    Wildcard
+    Keyword
+    Primitive
+}
+
+-- Identifier sub-kind attached to `Kind::Ident`.
+pub type IdentKind {
+    Value
+    Pascal
+    Constant
+    Wildcard
+}
+
+-- All 26 reserved keywords in Ril v0.1.0.
+pub type Kw {
+    As
+    Ctl
+    Defer
+    Eff
+    Else
+    Fn
+    If
+    In
+    Infer
+    Let
+    Match
+    Meta
+    Mut
+    New
+    Pkg
+    Pub
+    Recur
+    Ref
+    Return
+    Sub
+    TypeKw
+    Use
+    Var
+    Via
+    Where
+    With
+}
+
+-- Semantic role of a keyword.
+pub type KwSemanticRole {
+    Declaration
+    Modifier
+    Keyword
+}
+
+-- All 6 built-in primitive type keywords in Ril v0.1.0.
+pub type Prim {
+    Bool
+    Int
+    F64
+    Str
+    Bytes
+    Never
+}
+
+-- Hybrid-atomic token kind (60 variants, 1:1 with `lang-syntax`).
+pub type Kind {
+    Keyword(Kw)
+    Primitive(Prim)
+    Ident(IdentKind)
+    Bool
+    Int
+    Char
+    Float
+    StringStart
+    StringChunk
+    StringEnd
+    InterpolationStart
+    InterpolationEnd
+    RawString
+    Bytes
+    RawBytes
+    LeftParen
+    RightParen
+    LeftBracket
+    RightBracket
+    LeftBrace
+    RightBrace
+    DotLeftBrace
+    Comma
+    Colon
+    Semi
+    Lt
+    Gt
+    Bang
+    Question
+    Caret
+    Dot
+    Eq
+    Plus
+    Minus
+    Star
+    Slash
+    Percent
+    Tilde
+    Amp
+    Pipe
+    At
+    Backslash
+    ColonColon
+    Arrow
+    PipeGt
+    DotDot
+    DotDotEq
+    DotDotDot
+    EqEq
+    BangEq
+    AmpAmp
+    PipePipe
+    PlusEq
+    MinusEq
+    StarEq
+    SlashEq
+    PercentEq
+    AmpEq
+    PipeEq
+    CaretEq
+    Newline
+    Unknown
+    Eof
+}
+
+-- Contextual modifier introducing a `type` declaration (`linear type`).
+pub type ContextualTypeModifier {
+    Linear
+}
+
+-- Multi-token sigil-prefixed modifiers (`^mut`, `&^mut`, `&capture`, `&up`, `&return`, `@io`, `@fn`, `@&`).
+pub type SigilModifier {
+    SharedMut
+    StateSharedMut
+    StateCapture
+    StateUp
+    StateReturn
+    EffectIo
+    EffectFn
+    EffectAndState
+}
+
+-- A single semantic token with its byte span and tight-left adjacency flag.
+pub type Token = .{
+    kind: Kind,
+    span: Span,
+    tight_left: bool,
+}
+
+-- Trivia kind (whitespace or `--` line comment).
+pub type TriviaKind {
+    Whitespace
+    LineComment
+}
+
+-- A single non-semantic trivia item.
+pub type Trivia = .{
+    kind: TriviaKind,
+    span: Span,
+}
+
+-- Converts an `IdentKind` to its corresponding `Word` category.
+pub fn ident_as_word(ident: IdentKind) -> new Word {
+    match ident {
+        IdentKind::Value -> Word::Value
+        IdentKind::Pascal -> Word::Pascal
+        IdentKind::Constant -> Word::Constant
+        IdentKind::Wildcard -> Word::Wildcard
+    }
+}
+
+-- Parses a reserved keyword string.
+pub fn kw_parse(word: str) -> new ?Kw {
+    match word {
+        "as" -> Some(Kw::As)
+        "ctl" -> Some(Kw::Ctl)
+        "defer" -> Some(Kw::Defer)
+        "eff" -> Some(Kw::Eff)
+        "else" -> Some(Kw::Else)
+        "fn" -> Some(Kw::Fn)
+        "if" -> Some(Kw::If)
+        "in" -> Some(Kw::In)
+        "infer" -> Some(Kw::Infer)
+        "let" -> Some(Kw::Let)
+        "match" -> Some(Kw::Match)
+        "meta" -> Some(Kw::Meta)
+        "mut" -> Some(Kw::Mut)
+        "new" -> Some(Kw::New)
+        "pkg" -> Some(Kw::Pkg)
+        "pub" -> Some(Kw::Pub)
+        "recur" -> Some(Kw::Recur)
+        "ref" -> Some(Kw::Ref)
+        "return" -> Some(Kw::Return)
+        "sub" -> Some(Kw::Sub)
+        "type" -> Some(Kw::TypeKw)
+        "use" -> Some(Kw::Use)
+        "var" -> Some(Kw::Var)
+        "via" -> Some(Kw::Via)
+        "where" -> Some(Kw::Where)
+        "with" -> Some(Kw::With)
+        _ -> None
+    }
+}
+
+-- Returns the canonical spelling of a keyword.
+pub fn kw_as_str(kw: Kw) -> str {
+    match kw {
+        Kw::As -> "as"
+        Kw::Ctl -> "ctl"
+        Kw::Defer -> "defer"
+        Kw::Eff -> "eff"
+        Kw::Else -> "else"
+        Kw::Fn -> "fn"
+        Kw::If -> "if"
+        Kw::In -> "in"
+        Kw::Infer -> "infer"
+        Kw::Let -> "let"
+        Kw::Match -> "match"
+        Kw::Meta -> "meta"
+        Kw::Mut -> "mut"
+        Kw::New -> "new"
+        Kw::Pkg -> "pkg"
+        Kw::Pub -> "pub"
+        Kw::Recur -> "recur"
+        Kw::Ref -> "ref"
+        Kw::Return -> "return"
+        Kw::Sub -> "sub"
+        Kw::TypeKw -> "type"
+        Kw::Use -> "use"
+        Kw::Var -> "var"
+        Kw::Via -> "via"
+        Kw::Where -> "where"
+        Kw::With -> "with"
+    }
+}
+
+-- Returns the semantic role of a keyword.
+pub fn kw_semantic_role(kw: Kw) -> new KwSemanticRole {
+    match kw {
+        Kw::Let | Kw::Var | Kw::Fn | Kw::Ctl | Kw::TypeKw | Kw::Eff | Kw::Sub ->
+            KwSemanticRole::Declaration
+        Kw::Pub | Kw::Pkg | Kw::Meta | Kw::Mut | Kw::Ref | Kw::New | Kw::Via | Kw::Infer ->
+            KwSemanticRole::Modifier
+        _ -> KwSemanticRole::Keyword
+    }
+}
+
+-- Parses a primitive type keyword string.
+pub fn prim_parse(word: str) -> new ?Prim {
+    match word {
+        "bool" -> Some(Prim::Bool)
+        "int" -> Some(Prim::Int)
+        "f64" -> Some(Prim::F64)
+        "str" -> Some(Prim::Str)
+        "bytes" -> Some(Prim::Bytes)
+        "never" -> Some(Prim::Never)
+        _ -> None
+    }
+}
+
+-- Returns the canonical spelling of a primitive type keyword.
+pub fn prim_as_str(prim: Prim) -> str {
+    match prim {
+        Prim::Bool -> "bool"
+        Prim::Int -> "int"
+        Prim::F64 -> "f64"
+        Prim::Str -> "str"
+        Prim::Bytes -> "bytes"
+        Prim::Never -> "never"
+    }
+}
+
+fn is_ascii_lower(b: int) -> bool {
+    in(b, 'a'..='z')
+}
+
+fn is_ascii_upper(b: int) -> bool {
+    in(b, 'A'..='Z')
+}
+
+fn is_ascii_digit(b: int) -> bool {
+    in(b, '0'..='9')
+}
+
+fn is_ascii_ident_char(b: int) -> bool {
+    is_ascii_lower(b) || is_ascii_upper(b) || is_ascii_digit(b) || b == '_'
+}
+
+-- Classifies a lexical word into its `Word` category (or `None` for booleans / malformed words).
+pub fn word_kind(word: str) -> new ?Word {
+    if word == "true" || word == "false" {
+        return None
+    }
+    if kw_parse(word) != None {
+        return Some(Word::Keyword)
+    }
+    if prim_parse(word) != None {
+        return Some(Word::Primitive)
+    }
+    if word == "_" {
+        return Some(Word::Wildcard)
+    }
+    let raw = String::encode_utf8(word)
+    let n = len(raw)
+    if n == 0 {
+        return None
+    }
+    let all_ident = recur 0..n as i {
+        if !is_ascii_ident_char(raw[i]) {
+            false
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        true
+    }
+    if !all_ident {
+        return None
+    }
+    let first = raw[0]
+    if is_ascii_lower(first) || first == '_' {
+        return Some(Word::Value)
+    }
+    if !is_ascii_upper(first) {
+        return None
+    }
+    let (
+        has_lower,
+        has_underscore,
+        upper_count,
+    ) = recur 0..n as i, false as lo, false as us, 0 as uc {
+        let b = raw[i]
+        recur(
+            i + 1,
+            lo || is_ascii_lower(b),
+            us || b == '_',
+            if is_ascii_upper(b) { uc + 1 } else { uc },
+        )
+    } else {
+        (lo, us, uc)
+    }
+    if n == 1 || has_lower {
+        return Some(Word::Pascal)
+    }
+    if has_underscore || upper_count >= 2 {
+        Some(Word::Constant)
+    } else {
+        Some(Word::Pascal)
+    }
+}
+
+fn all_lower_or_digit_parts(raw: bytes, start |> Nat) -> bool {
+    let n = len(raw)
+    if start >= n || !is_ascii_lower(raw[start]) {
+        return false
+    }
+    recur start..n as i, true as need_char {
+        let b = raw[i]
+        match {
+            b == '_' -> {
+                if need_char { false } else { recur(i + 1, true) }
+            }
+            is_ascii_lower(b) || is_ascii_digit(b) -> recur(i + 1, false)
+            _ -> false
+        }
+    } else {
+        !need_char
+    }
+}
+
+fn is_canonical_constant(raw: bytes) -> bool {
+    let n = len(raw)
+    if n <= 1 || !is_ascii_upper(raw[0]) {
+        return false
+    }
+    let (ok, has_us, uppers) = recur 0..n as i, true as need_char, false as us, 0 as uc {
+        let b = raw[i]
+        match {
+            b == '_' -> {
+                if need_char {
+                    (false, us, uc)
+                } else {
+                    recur(i + 1, true, true, uc)
+                }
+            }
+            is_ascii_upper(b) -> recur(i + 1, false, us, uc + 1)
+            is_ascii_digit(b) -> recur(i: i + 1, need_char: false)
+            _ -> (false, us, uc)
+        }
+    } else {
+        (!need_char, us, uc)
+    }
+    ok && (has_us || uppers >= 2)
+}
+
+fn is_canonical_pascal(raw: bytes) -> bool {
+    let n = len(raw)
+    if n == 0 || !is_ascii_upper(raw[0]) {
+        return false
+    }
+    if n == 1 {
+        return true
+    }
+    recur 0..n as i, false as prev_upper, false as seen_lower, 0 as upper_count {
+        let b = raw[i]
+        match {
+            is_ascii_upper(b) -> {
+                if prev_upper {
+                    false
+                } else {
+                    recur(i + 1, true, seen_lower, upper_count + 1)
+                }
+            }
+            is_ascii_lower(b) ||
+                is_ascii_digit(
+                    b,
+                ) -> recur(i + 1, false, seen_lower || is_ascii_lower(b), upper_count)
+            _ -> false
+        }
+    } else {
+        seen_lower || upper_count == 1
+    }
+}
+
+-- Checks whether `word` follows Ril's canonical casing convention for `kind`.
+pub fn is_canonical_word(word: str, kind: Word) -> bool {
+    let raw = String::encode_utf8(word)
+    match kind {
+        Word::Value -> {
+            let start = if len(raw) > 0 && raw[0] == '_' { 1 } else { 0 }
+            all_lower_or_digit_parts(raw, start)
+        }
+        Word::Constant -> is_canonical_constant(raw)
+        Word::Pascal -> is_canonical_pascal(raw)
+        Word::Wildcard | Word::Keyword | Word::Primitive -> true
+    }
+}
+
+-- Returns the `Word` category of a token `kind`, if it is a word token.
+pub fn kind_word(kind: Kind) -> new ?Word {
+    match kind {
+        Kind::Keyword(_) -> Some(Word::Keyword)
+        Kind::Primitive(_) -> Some(Word::Primitive)
+        Kind::Ident(ident) -> Some(ident_as_word(ident))
+        _ -> None
+    }
+}
+
+-- Extracts the source slice for `tok`.
+pub fn token_text(via source: SourceFile, tok: Token) -> str {
+    SpanMod::slice_span(source, tok.span)
+}
+
+-- Classifies a contextual `linear` modifier introducing a `type` declaration at `idx`.
+pub fn contextual_type_modifier_at(
+    via tokens: []Token,
+    via source: SourceFile,
+    idx: int,
+) -> new ?ContextualTypeModifier {
+    let n = len(tokens)
+    if !in(idx, 0..n) || idx + 1 >= n {
+        return None
+    }
+    let tok = tokens[idx]
+    if tok.kind != Kind::Ident(IdentKind::Value) {
+        return None
+    }
+    if token_text(source, tok) == "linear" && tokens[idx + 1].kind == Kind::Keyword(Kw::TypeKw) {
+        Some(ContextualTypeModifier::Linear)
+    } else {
+        None
+    }
+}
+
+fn amp_sigil_modifier_at(
+    via tokens: []Token,
+    via source: SourceFile,
+    idx: int,
+) -> new ?(SigilModifier, int) {
+    let n = len(tokens)
+    if !in(idx, 0..n) || idx + 1 >= n {
+        return None
+    }
+    let next = tokens[idx + 1]
+    if !next.tight_left {
+        return None
+    }
+    match next.kind {
+        Kind::Caret -> {
+            if idx + 2 < n && tokens[idx + 2].tight_left &&
+                tokens[idx + 2].kind == Kind::Keyword(Kw::Mut) {
+                Some((SigilModifier::StateSharedMut, 3))
+            } else {
+                None
+            }
+        }
+        Kind::Keyword(Kw::Return) -> Some((SigilModifier::StateReturn, 2))
+        Kind::Ident(IdentKind::Value) -> match token_text(source, next) {
+            "capture" -> Some((SigilModifier::StateCapture, 2))
+            "up" -> Some((SigilModifier::StateUp, 2))
+            _ -> None
+        }
+        _ -> None
+    }
+}
+
+-- Classifies multi-token sigil-prefixed modifiers starting at `idx`, returning `(modifier, token_count)`.
+pub fn sigil_modifier_at(
+    via tokens: []Token,
+    via source: SourceFile,
+    idx: int,
+) -> new ?(SigilModifier, int) {
+    let n = len(tokens)
+    if !in(idx, 0..n) || idx + 1 >= n {
+        return None
+    }
+    let tok = tokens[idx]
+    let next = tokens[idx + 1]
+    if !next.tight_left {
+        return None
+    }
+    match tok.kind {
+        Kind::Caret -> {
+            if next.kind == Kind::Keyword(Kw::Mut) {
+                Some((SigilModifier::SharedMut, 2))
+            } else {
+                None
+            }
+        }
+        Kind::Amp -> amp_sigil_modifier_at(tokens, source, idx)
+        Kind::At -> match next.kind {
+            Kind::Keyword(Kw::Fn) -> Some((SigilModifier::EffectFn, 2))
+            Kind::Ident(IdentKind::Value) -> {
+                if token_text(source, next) == "io" {
+                    Some((SigilModifier::EffectIo, 2))
+                } else {
+                    None
+                }
+            }
+            Kind::Amp -> {
+                if amp_sigil_modifier_at(tokens, source, idx + 1) != None {
+                    None
+                } else {
+                    Some((SigilModifier::EffectAndState, 2))
+                }
+            }
+            _ -> None
+        }
+        _ -> None
+    }
+}
+
+-- Debug string representation of a `Kind` (matching Rust `Debug` names for differential checks).
+pub fn kind_name(kind: Kind) -> str {
+    match kind {
+        Kind::Keyword(kw) -> "Keyword({kw_as_str(kw)})"
+        Kind::Primitive(p) -> "Primitive({prim_as_str(p)})"
+        Kind::Ident(IdentKind::Value) -> "Ident(Value)"
+        Kind::Ident(IdentKind::Pascal) -> "Ident(Pascal)"
+        Kind::Ident(IdentKind::Constant) -> "Ident(Constant)"
+        Kind::Ident(IdentKind::Wildcard) -> "Ident(Wildcard)"
+        Kind::Bool -> "Bool"
+        Kind::Int -> "Int"
+        Kind::Char -> "Char"
+        Kind::Float -> "Float"
+        Kind::StringStart -> "StringStart"
+        Kind::StringChunk -> "StringChunk"
+        Kind::StringEnd -> "StringEnd"
+        Kind::InterpolationStart -> "InterpolationStart"
+        Kind::InterpolationEnd -> "InterpolationEnd"
+        Kind::RawString -> "RawString"
+        Kind::Bytes -> "Bytes"
+        Kind::RawBytes -> "RawBytes"
+        Kind::LeftParen -> "LParen"
+        Kind::RightParen -> "RParen"
+        Kind::LeftBracket -> "LBracket"
+        Kind::RightBracket -> "RBracket"
+        Kind::LeftBrace -> "LBrace"
+        Kind::RightBrace -> "RBrace"
+        Kind::DotLeftBrace -> "DotLBrace"
+        Kind::Comma -> "Comma"
+        Kind::Colon -> "Colon"
+        Kind::Semi -> "Semi"
+        Kind::Lt -> "Lt"
+        Kind::Gt -> "Gt"
+        Kind::Bang -> "Bang"
+        Kind::Question -> "Question"
+        Kind::Caret -> "Caret"
+        Kind::Dot -> "Dot"
+        Kind::Eq -> "Eq"
+        Kind::Plus -> "Plus"
+        Kind::Minus -> "Minus"
+        Kind::Star -> "Star"
+        Kind::Slash -> "Slash"
+        Kind::Percent -> "Percent"
+        Kind::Tilde -> "Tilde"
+        Kind::Amp -> "Amp"
+        Kind::Pipe -> "Pipe"
+        Kind::At -> "At"
+        Kind::Backslash -> "Backslash"
+        Kind::ColonColon -> "ColonColon"
+        Kind::Arrow -> "Arrow"
+        Kind::PipeGt -> "PipeGt"
+        Kind::DotDot -> "DotDot"
+        Kind::DotDotEq -> "DotDotEq"
+        Kind::DotDotDot -> "DotDotDot"
+        Kind::EqEq -> "EqEq"
+        Kind::BangEq -> "BangEq"
+        Kind::AmpAmp -> "AmpAmp"
+        Kind::PipePipe -> "PipePipe"
+        Kind::PlusEq -> "PlusEq"
+        Kind::MinusEq -> "MinusEq"
+        Kind::StarEq -> "StarEq"
+        Kind::SlashEq -> "SlashEq"
+        Kind::PercentEq -> "PercentEq"
+        Kind::AmpEq -> "AmpEq"
+        Kind::PipeEq -> "PipeEq"
+        Kind::CaretEq -> "CaretEq"
+        Kind::Newline -> "Newline"
+        Kind::Unknown -> "Unknown"
+        Kind::Eof -> "Eof"
+    }
+}

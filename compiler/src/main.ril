@@ -1,0 +1,171 @@
+-- Self-hosted Ril compiler CLI entrypoint (`lex`, `cst-check`, `check-corpus`).
+
+use std/array
+use std/env
+use std/fs
+use std/io
+use std/path
+use std/process
+use std/string
+use pkg/cst
+use pkg/diag
+use pkg/lexer
+use pkg/span as SpanMod
+use pkg/token
+
+fn collect_ril_files(root: str, mut out: []str) @Fs::Read -> new !<(), str> {
+    let mut stack: []str = [root]
+    -- lint: allow(may_diverge) -- finite directory tree traversal via explicit stack
+    recur {
+        let Some(dir) = Array::pop(mut stack) else {
+            return Ok(())
+        }
+        let entries = Fs::read_dir(dir)?
+        recur 0..len(entries) as i {
+            let e = entries[i]
+            let full = Path::join(dir, e.name)
+            match e.kind {
+                Fs::FileKind::Dir -> {
+                    if e.name != ".git" && e.name != "target" && e.name != "node_modules" {
+                        Array::push(mut stack, full)
+                    }
+                }
+                Fs::FileKind::File -> {
+                    if String::ends_with(e.name, ".ril") {
+                        Array::push(mut out, full)
+                    }
+                }
+                _ -> ()
+            }
+            recur(i + 1)
+        }
+        recur()
+    }
+}
+
+fn cmd_lex(file_path: str) @Fs::Read @Io::Ops -> int {
+    let Ok(raw) = Fs::read_bytes(file_path) else {
+        Io::eprintln("error: failed to read {file_path}")
+        return 2
+    }
+    let id = SpanMod::file_id_from_path(file_path)
+    let Ok(src) = SpanMod::from_bytes(id, file_path, raw) else {
+        Io::eprintln("error: invalid UTF-8 or BOM in {file_path}")
+        return 1
+    }
+    let out = Lexer::lex_with_recovery(src)
+    recur 0..len(out.tokens) as i {
+        let tok = out.tokens[i]
+        let kname = Token::kind_name(tok.kind)
+        let tl = if tok.tight_left { "1" } else { "0" }
+        Io::println("{kname}\t{tok.span.start}\t{tok.span.end}\t{tl}")
+        recur(i + 1)
+    }
+    recur 0..len(out.diagnostics) as i {
+        let d = out.diagnostics[i]
+        let code = Diag::code_str(d.code)
+        Io::eprintln("DIAG\t{code}\t{d.span.start}\t{d.span.end}\t{d.message}")
+        recur(i + 1)
+    }
+    if len(out.diagnostics) > 0 { 1 } else { 0 }
+}
+
+fn cmd_cst_check(paths: []str) @Fs::Read @Io::Ops -> int {
+    let mut files: []str = []
+    recur 0..len(paths) as i {
+        let p = paths[i]
+        match {
+            String::ends_with(p, ".ril") -> Array::push(mut files, p)
+            _ -> {
+                if let Err(msg) = collect_ril_files(p, mut files) {
+                    Io::eprintln("error: {msg}")
+                    return 2
+                }
+            }
+        }
+        recur(i + 1)
+    }
+    Array::sort(mut files)
+    var checked = 0
+    var failed = 0
+    recur 0..len(ref files) as i {
+        let f = files[i]
+        match Fs::read_bytes(f) {
+            Err(msg) -> {
+                Io::eprintln("READ_ERR {f}: {msg}")
+                failed += 1
+            }
+            Ok(raw) -> {
+                let id = SpanMod::file_id_from_path(f)
+                match SpanMod::from_bytes(id, f, raw) {
+                    Err(err) -> {
+                        Io::eprintln("ENC_ERR {f}: {err.message}")
+                        failed += 1
+                    }
+                    Ok(src) -> {
+                        let cst = Cst::lex_cst(src)
+                        let rebuilt = Cst::reconstruct(ref cst, src)
+                        match {
+                            len(cst.diagnostics) > 0 -> {
+                                let d = cst.diagnostics[0]
+                                Io::eprintln("LEX_ERR {f}: {Diag::code_str(d.code)} {d.message}")
+                                failed += 1
+                            }
+                            rebuilt != src.text -> {
+                                Io::eprintln("CST_MISMATCH {f}")
+                                failed += 1
+                            }
+                            _ -> {
+                                checked += 1
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        recur(i + 1)
+    }
+    Io::println("cst-check: {checked} ok, {failed} failed")
+    if failed > 0 { 1 } else { 0 }
+}
+
+fn run_cli(args: []str) @Fs::Read @Io::Ops -> int {
+    if len(args) < 2 {
+        Io::eprintln("usage: compiler <lex <file> | cst-check <paths...>>")
+        return 2
+    }
+    match args[1] {
+        "lex" -> {
+            if len(args) < 3 {
+                Io::eprintln("usage: compiler lex <file>")
+                return 2
+            }
+            cmd_lex(args[2])
+        }
+        "cst-check" -> {
+            let targets = if len(args) > 2 {
+                args[2..]
+            } else {
+                ["std", "examples", "tools", "compiler"]
+            }
+            cmd_cst_check(targets)
+        }
+        other -> {
+            Io::eprintln("unknown subcommand: {other}")
+            2
+        }
+    }
+}
+
+fn main() @io -> () {
+    let code = Io::with_host(\-> {
+        Fs::with_host(\-> {
+            Env::with_host(\-> {
+                run_cli(Env::args())
+            })
+        })
+    })
+    if code != 0 {
+        Process::exit(code)
+    }
+}

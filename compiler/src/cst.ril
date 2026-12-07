@@ -1,0 +1,138 @@
+-- Lossless concrete syntax token stream (`CstFile`) and comment-based tool directive helpers.
+
+use std/array
+use std/string
+use pkg/diag::(Diagnostic)
+use pkg/lexer
+use pkg/span::(SourceFile, Span)
+use pkg/span as SpanMod
+use pkg/token::(Kind, Token, Trivia)
+
+-- A single concrete element in source order: either a semantic `Token` or `Trivia`.
+pub type CstElement {
+    Tok(Token)
+    Triv(Trivia)
+}
+
+-- Lossless concrete syntax representation of a Ril source file.
+pub type CstFile = .{
+    elements: []CstElement,
+    diagnostics: []Diagnostic,
+}
+
+-- Returns the byte span of a concrete syntax element.
+pub fn element_span(elem: CstElement) -> Span {
+    match elem {
+        CstElement::Tok(t) -> t.span
+        CstElement::Triv(tr) -> tr.span
+    }
+}
+
+-- Extracts the source slice covered by `elem`.
+pub fn element_text(via source: SourceFile, elem: CstElement) -> str {
+    SpanMod::slice_span(source, element_span(elem))
+}
+
+-- Lexes `source` with full error recovery and merges semantic tokens with all trivia
+-- into a single byte-exact ordered stream.
+pub fn lex_cst(source: SourceFile) -> new CstFile {
+    let lexed = Lexer::lex_with_recovery(source)
+    let tokens = lexed.tokens
+    let trivia = lexed.trivia
+    let nt = len(tokens)
+    let ntr = len(trivia)
+    let mut elements: []CstElement = []
+    recur 0 as t_idx, 0 as tr_idx, 0 as cursor {
+        if t_idx < nt || tr_idx < ntr {
+            let take_trivia = match {
+                t_idx < nt &&
+                    tr_idx <
+                        ntr -> tokens[t_idx].kind == Kind::Eof ||
+                    trivia[tr_idx].span.start < tokens[t_idx].span.start
+                tr_idx < ntr -> true
+                _ -> false
+            }
+            match {
+                take_trivia && tr_idx < ntr -> {
+                    let triv = trivia[tr_idx]
+                    let next_cur = if in(triv.span.start, cursor..triv.span.end) {
+                        Array::push(mut elements, CstElement::Triv(triv))
+                        triv.span.end
+                    } else {
+                        cursor
+                    }
+                    recur(t_idx, tr_idx + 1, next_cur)
+                }
+                t_idx < nt -> {
+                    let tok = tokens[t_idx]
+                    let next_cur = match {
+                        tok.kind == Kind::Eof -> {
+                            Array::push(mut elements, CstElement::Tok(tok))
+                            cursor
+                        }
+                        in(tok.span.start, cursor..=tok.span.end) -> {
+                            Array::push(mut elements, CstElement::Tok(tok))
+                            tok.span.end
+                        }
+                        _ -> cursor
+                    }
+                    recur(t_idx + 1, tr_idx, next_cur)
+                }
+                _ -> ()
+            }
+        }
+    }
+    CstFile.{ elements, diagnostics: lexed.diagnostics }
+}
+
+-- Reconstructs the exact source text from the concrete syntax stream.
+pub fn reconstruct(via cst: CstFile, via source: SourceFile) -> str {
+    let mut sb = String::builder()
+    let total = len(source.data)
+    let end_cursor = recur 0..len(ref cst.elements) as i, 0 as cursor {
+        let sp = element_span(cst.elements[i])
+        if sp.start > cursor {
+            String::push(mut sb, SpanMod::slice(source, cursor, sp.start))
+        }
+        let next_cur = if sp.end > sp.start {
+            String::push(mut sb, SpanMod::slice(source, sp.start, sp.end))
+            sp.end
+        } else {
+            cursor
+        }
+        recur(i + 1, next_cur)
+    } else {
+        cursor
+    }
+    if end_cursor < total {
+        String::push(mut sb, SpanMod::slice(source, end_cursor, total))
+    }
+    String::finish(ref sb)
+}
+
+-- Returns `true` if `trimmed_line` is a lint directive comment (`-- lint:` or `--! lint:`).
+pub fn is_lint_directive_comment(trimmed_line: str) -> bool {
+    let rest = match String::strip_prefix(trimmed_line, "--!") {
+        Some(after) -> after
+        None -> match String::strip_prefix(trimmed_line, "--") {
+            Some(after) -> after
+            None -> return false
+        }
+    }
+    String::starts_with(String::trim_start(rest), "lint:")
+}
+
+-- Returns `true` if `text` is a conformance test suite file (`-- @suite` on first non-empty line).
+pub fn is_suite_file(text: str) -> bool {
+    let lines = String::lines(text)
+    recur 0..len(lines) as i {
+        let trimmed = String::trim(lines[i])
+        if trimmed != "" {
+            String::starts_with(trimmed, "-- @suite")
+        } else {
+            recur(i + 1)
+        }
+    } else {
+        false
+    }
+}
