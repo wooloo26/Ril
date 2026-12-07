@@ -44,12 +44,7 @@ pub fn swap<T>(mut xs: [via]T, i |> InBounds<xs>, j |> InBounds<xs>) -> ()
 pub fn insert<T>(mut xs: [via]T, index |> WithinLen<xs>, via item: T) -> () {
     let end_idx = Core::len(ref xs)
     push(mut xs, item)
-    recur end_idx as i
-    where
-        (Core::Len<xs> == end_idx + 1)
-        (index <= i)
-        (i <= end_idx)
-    {
+    recur end_idx as i {
         if i > index {
             swap(mut xs, i - 1, i)
             recur(i - 1)
@@ -79,11 +74,7 @@ pub fn last<T>(via xs: []T) &return(xs) -> new ?T {
 -- Returns a new array containing `count` copies of `value`.
 pub fn repeat<T>(value: T, count |> Nat) &return(value) -> new []T |> LenEq<count> {
     let mut out: []T = []
-    recur 0..count as i
-    where
-        (Core::Len<out> == i)
-        (i <= count)
-    {
+    recur 0..count as i {
         push(mut out, value)
         recur(i + 1)
     }
@@ -150,11 +141,7 @@ fn merge_order_run<
         return ()
     }
     let mut merged: []int = []
-    recur 0..(right - left) as step, left as i, mid as j
-    where
-        (i >= left)
-        (j >= mid)
-    {
+    recur 0..(right - left) as step, left as i, mid as j {
         let take_right = if i < mid && j < right {
             let ia = order[i]
             let ib = order[j]
@@ -257,11 +244,7 @@ where
             return ()
         }
         let mut merged: []int = []
-        recur 0..(right - left) as step, left as i, mid as j
-        where
-            (i >= left)
-            (j >= mid)
-        {
+        recur 0..(right - left) as step, left as i, mid as j {
             let take_right = if i < mid && i < Core::len(ref order) && j < right &&
                 j < Core::len(ref order) {
                 let ia = order[i]
@@ -379,11 +362,7 @@ pub fn extend<T>(mut dst: []T, via src: []T) -> () {
 -- Returns a new array formed by applying `f` to each element of `xs` in order.
 pub fn map<T, U>(xs: []T, via f: fn(T) @& -> U) -> new []U |> SameLen<xs> {
     let mut out: []U = []
-    recur 0..Core::len(xs) as i
-    where
-        (Core::Len<out> == i)
-        (i <= Core::Len<xs>)
-    {
+    recur 0..Core::len(xs) as i {
         push(mut out, f(xs[i]))
         recur(i + 1)
     }

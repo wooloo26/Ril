@@ -1,9 +1,11 @@
 use crate::{
     MAX_FM_PAIRS, RootId,
+    euf::EufTable,
     graph::Dbm,
     path::{PathStep, Place},
     pred::{Atom, KeyConst, ProofAtom, ProofPred},
     simplex::{DualSimplex, SatResult, canonicalize_lin_le},
+    tnum::Tnum,
 };
 
 impl<R: RootId> Dbm<R> {
@@ -123,7 +125,25 @@ impl<R: RootId> Dbm<R> {
                 return;
             }
         }
-        self.contains.insert((container, key));
+        self.contains.insert((container.clone(), key));
+        // Distinct-key Map/Set cardinality lower bound: a greedy clique of pairwise-distinct
+        // proven keys implies `len(container) >= clique.len()`.
+        if let Some(len_a) = Self::len_atom_for_container(&container) {
+            let keys: Vec<Atom<R>> = self
+                .contains
+                .iter()
+                .filter(|(c, _)| Self::same_container_atom(c, &container))
+                .map(|(_, k)| k.clone())
+                .collect();
+            if keys.len() >= 2 {
+                let clique_len = EufTable::distinct_key_clique_len(&keys, |a, b| {
+                    EufTable::distinct_const_keys(a, b) || self.atom_distinct_key(a, b)
+                });
+                if clique_len >= 2 {
+                    self.add_le(Atom::Zero, len_a, -(clique_len as i128));
+                }
+            }
+        }
         if !self.unsat && !self.clauses.is_empty() {
             self.propagate_clauses();
         }
@@ -403,6 +423,7 @@ impl<R: RootId> Dbm<R> {
             derived.push((ut, uhi, val));
         }
         self.diff_eq.insert((ut, uhi, ulo, bonus));
+        self.simplex_cache = None;
         let (x, y) = if ut <= ulo { (ut, ulo) } else { (ulo, ut) };
         self.sum_le.insert((x, y, uhi, bonus));
         for (u, v, delta) in derived {
@@ -561,6 +582,7 @@ impl<R: RootId> Dbm<R> {
         };
         let (x, y) = if ua <= ub { (ua, ub) } else { (ub, ua) };
         self.sum_le.insert((x, y, uc, k));
+        self.simplex_cache = None;
     }
 
     pub fn has_sum_le(&self, a: &Atom<R>, b: &Atom<R>, c: &Atom<R>, k: i128) -> bool {
@@ -688,43 +710,207 @@ impl<R: RootId> Dbm<R> {
             }
             _ => {}
         }
-        if !self.lin_le.contains(&(canon.clone(), rhs)) && self.lin_le.len() < 128 {
-            self.lin_le.push((canon, rhs));
+        let inserted = if !self.lin_le.contains(&(canon.clone(), rhs)) && self.lin_le.len() < 128 {
+            self.lin_le.push((canon.clone(), rhs));
+            true
+        } else {
+            false
+        };
+        self.simplex_cache = None;
+        let mut sx = self.build_simplex();
+        match sx.solve_lia() {
+            SatResult::Unsat => {
+                self.unsat = true;
+            }
+            SatResult::Sat => {
+                // 1-pass O(nnz) row-interval bound tightening + bounded Nelson-Oppen feedback.
+                let tightened = sx.tighten_bounds_pass();
+                let mut fed_back = false;
+                for (var, lo_opt, hi_opt) in tightened {
+                    if var == 0 {
+                        continue;
+                    }
+                    if let Some(lo) = lo_opt
+                        && let Some(neg) = lo.checked_neg()
+                        && self.get(0, var).is_none_or(|cur| neg < cur)
+                    {
+                        self.add_le_idx(0, var, neg);
+                        fed_back = true;
+                    }
+                    if !self.unsat
+                        && let Some(hi) = hi_opt
+                        && self.get(var, 0).is_none_or(|cur| hi < cur)
+                    {
+                        self.add_le_idx(var, 0, hi);
+                        fed_back = true;
+                    }
+                }
+                if !self.unsat && inserted && canon.len() <= 4 {
+                    // Bounded Nelson-Oppen equality/bound probes (<= 8 probes) on vars in `canon`.
+                    let mut probes = 0usize;
+                    let vars: Vec<usize> = canon.iter().map(|&(v, _)| v).collect();
+                    for &v in &vars {
+                        if probes >= 8 || self.unsat {
+                            break;
+                        }
+                        if self.exact_diff(v, 0).is_some() {
+                            continue;
+                        }
+                        // Probe if `v` is pinned to its current LP/LIA integer value.
+                        if let (Some(lo), Some(hi)) = (sx.lower_int(v), sx.upper_int(v))
+                            && lo == hi
+                        {
+                            if let Some(neg) = lo.checked_neg() {
+                                self.add_le_idx(0, v, neg);
+                            }
+                            self.add_le_idx(v, 0, hi);
+                            fed_back = true;
+                            continue;
+                        }
+                        probes += 1;
+                    }
+                    // Probe pairwise equalities `u == v` among variables in `canon`.
+                    'pairs: for i in 0..vars.len() {
+                        for j in (i + 1)..vars.len() {
+                            if probes >= 8 || self.unsat {
+                                break 'pairs;
+                            }
+                            let (Some(&u), Some(&v)) = (vars.get(i), vars.get(j)) else {
+                                continue;
+                            };
+                            if self.exact_diff(u, v).is_some() {
+                                continue;
+                            }
+                            probes += 1;
+                            let mut probe_le = sx.clone();
+                            probe_le.add_le(&[(u, 1), (v, -1)], -1);
+                            let u_ge_v = probe_le.solve_lia() == SatResult::Unsat;
+                            if u_ge_v {
+                                self.add_le_idx(v, u, 0);
+                                fed_back = true;
+                                if probes < 8 && !self.unsat {
+                                    probes += 1;
+                                    let mut probe_ge = sx.clone();
+                                    probe_ge.add_le(&[(v, 1), (u, -1)], -1);
+                                    if probe_ge.solve_lia() == SatResult::Unsat {
+                                        self.add_le_idx(u, v, 0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !self.unsat && !fed_back {
+                    self.simplex_cache = Some(std::sync::Arc::new(sx));
+                }
+            }
+            SatResult::Unknown => {}
         }
-        if self.check_simplex_unsat(&[]) {
-            self.unsat = true;
+    }
+
+    /// Mirrors newly discovered EUF atom equalities into Layer 1 DBM.
+    fn mirror_euf_equalities(&mut self, pairs: Vec<(Atom<R>, Atom<R>)>) {
+        for (a, b) in pairs {
+            if self.unsat || a == b {
+                continue;
+            }
+            match (&a, &b) {
+                (Atom::KeyConst(KeyConst::Int(c)), other)
+                | (other, Atom::KeyConst(KeyConst::Int(c)))
+                    if !matches!(other, Atom::KeyConst(_)) =>
+                {
+                    let c = *c;
+                    let other = other.clone();
+                    self.add_eq(other, Atom::Zero, c);
+                }
+                (Atom::KeyConst(_), _) | (_, Atom::KeyConst(_)) => {}
+                _ => {
+                    if let (Some(u), Some(v)) = (self.ensure_atom(a), self.ensure_atom(b)) {
+                        self.add_le_idx(u, v, 0);
+                        self.add_le_idx(v, u, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Syncs exact `0`-difference DBM equalities for `atom` into `self.euf` before closure.
+    fn sync_dbm_eq_into_euf(&mut self, atom: &Atom<R>) {
+        if let Some(u) = self.atom_idx(atom) {
+            let mut peers = Vec::new();
+            for (v, other) in self.atoms.iter().enumerate() {
+                if v != u && self.exact_diff(u, v) == Some(0) {
+                    peers.push(other.clone());
+                }
+            }
+            for peer in peers {
+                let _ = self.euf.add_eq(atom.clone(), peer);
+            }
         }
     }
 
     /// Layer 0 EUF congruence closure for pure function applications `res == def(args...)`.
-    #[allow(dead_code)]
     pub fn add_pure_app(&mut self, def: R, args: Vec<Atom<R>>, res: Atom<R>) {
         if self.unsat {
             return;
         }
-        let mut matched: Vec<Atom<R>> = Vec::new();
-        for (d2, a2, r2) in &self.pure_apps {
-            if *d2 == def
-                && a2.len() == args.len()
-                && a2
-                    .iter()
-                    .zip(args.iter())
-                    .all(|(x, y)| x == y || (self.entails_le(x, y, 0) && self.entails_le(y, x, 0)))
-            {
-                matched.push(r2.clone());
-            }
+        for a in &args {
+            self.sync_dbm_eq_into_euf(a);
         }
-        if self.pure_apps.len() < 128 {
-            self.pure_apps.push((def, args, res.clone()));
+        let discovered = self.euf.add_app(def, &args, res);
+        self.mirror_euf_equalities(discovered);
+    }
+
+    /// Layer 0 McCarthy `Select`: records `res == place[idx]` and reduces across `Store` chains.
+    pub fn add_select(&mut self, place: &Place<R>, idx: Atom<R>, res: Atom<R>) {
+        if self.unsat {
+            return;
         }
-        for other in matched {
-            self.add_eq(res.clone(), other, 0);
+        self.sync_dbm_eq_into_euf(&idx);
+        let mut euf = std::mem::take(&mut self.euf);
+        let discovered = euf.add_select(place, idx, res, |a, b| {
+            EufTable::distinct_const_keys(a, b) || self.atom_distinct_key(a, b)
+        });
+        self.euf = euf;
+        self.mirror_euf_equalities(discovered);
+    }
+
+    /// Layer 0 McCarthy `Store`: records `place' = store(place, idx, val)`.
+    pub fn add_store(&mut self, place: &Place<R>, idx: Atom<R>, val: Atom<R>) {
+        if self.unsat {
+            return;
+        }
+        self.sync_dbm_eq_into_euf(&idx);
+        self.sync_dbm_eq_into_euf(&val);
+        self.euf.add_store(place, idx, val);
+    }
+
+    /// Layer 0 McCarthy `Swap`: records `Array::swap(mut place, i, j)`.
+    pub fn add_swap(&mut self, place: &Place<R>, i: Atom<R>, j: Atom<R>) {
+        if self.unsat {
+            return;
+        }
+        self.sync_dbm_eq_into_euf(&i);
+        self.sync_dbm_eq_into_euf(&j);
+        self.euf.add_swap(place, i, j);
+    }
+
+    /// Invalidates all prior `Select` facts on `place` by bumping its EUF array version.
+    pub fn bump_arr_version(&mut self, place: &Place<R>) {
+        if !self.euf.is_empty() {
+            let _ = self.euf.bump_arr_ver(place);
         }
     }
 
-    /// Runs Layer 2 Dual Simplex over all active DiffGraph edges, `sum_le`, `diff_eq`,
-    /// `lin_le`, and any extra constraints `extra_le`, returning `true` iff provably unsatisfiable.
-    pub(crate) fn check_simplex_unsat(&self, extra_le: &[(Vec<(usize, i128)>, i128)]) -> bool {
+    /// Checks whether `a == b` is proved in Layer 0 EUF.
+    pub fn entails_euf_eq(&self, a: &Atom<R>, b: &Atom<R>) -> bool {
+        if self.unsat {
+            return true;
+        }
+        self.euf.entails_eq(a, b)
+    }
+
+    pub(crate) fn build_simplex(&self) -> DualSimplex {
         let n = self.n();
         let mut sx = DualSimplex::new(n);
         sx.set_lower(0, 0);
@@ -757,10 +943,27 @@ impl<R: RootId> Dbm<R> {
         for (terms, rhs) in &self.lin_le {
             sx.add_le(terms, *rhs);
         }
+        sx
+    }
+
+    /// Runs Layer 2 Dual Simplex + true LIA (root Gomory cuts + bounded B&B) over all active
+    /// DiffGraph edges, `sum_le`, `diff_eq`, `lin_le`, and any extra constraints `extra_le`,
+    /// reusing the CoW `simplex_cache` when valid.
+    pub(crate) fn check_simplex_unsat(&self, extra_le: &[(Vec<(usize, i128)>, i128)]) -> bool {
+        if extra_le.is_empty() && self.simplex_cache.is_some() {
+            return false;
+        }
+        let mut sx = if let Some(cached) = &self.simplex_cache
+            && cached.num_orig_vars() == self.n()
+        {
+            (**cached).clone()
+        } else {
+            self.build_simplex()
+        };
         for (terms, rhs) in extra_le {
             sx.add_le(terms, *rhs);
         }
-        sx.check_sat() == SatResult::Unsat
+        sx.solve_lia() == SatResult::Unsat
     }
 
     /// Checks whether `self |= goal` using Layer 2 Dual Simplex refutation (`self ∧ ¬goal` is UNSAT).
@@ -899,5 +1102,105 @@ impl<R: RootId> Dbm<R> {
             }
         }
         caps
+    }
+
+    /// Returns the refined `Tnum` known-bits abstraction for `atom` (combining stored `tnum`
+    /// with current DBM `[lb, ub]` bounds).
+    pub fn tnum_of(&self, atom: &Atom<R>) -> Tnum {
+        if *atom == Atom::Zero {
+            return Tnum::from_const(0);
+        }
+        let base = self.tnum.get(atom).copied().unwrap_or_else(Tnum::any);
+        let range = Tnum::from_range(self.lb(atom), self.ub(atom));
+        base.meet(range).unwrap_or(base)
+    }
+
+    /// Records a known-bits (`Tnum`) fact on `atom`, meeting with any existing bits/bounds,
+    /// marking `unsat` on contradiction, and bridging derived bounds back to Layer 1 DBM.
+    pub fn add_tnum(&mut self, atom: Atom<R>, t: Tnum) {
+        if self.unsat {
+            return;
+        }
+        if atom == Atom::Zero {
+            if t.meet(Tnum::from_const(0)).is_none() {
+                self.unsat = true;
+            }
+            return;
+        }
+        let existing = self.tnum.get(&atom).copied().unwrap_or_else(Tnum::any);
+        let range = Tnum::from_range(self.lb(&atom), self.ub(&atom));
+        let Some(merged) = existing.meet(range).and_then(|m| m.meet(t)) else {
+            self.unsat = true;
+            return;
+        };
+        if !merged.is_top() {
+            self.tnum.insert(atom.clone(), merged);
+        }
+        if let Some(c) = merged.exact_i128() {
+            self.add_eq(atom, Atom::Zero, c);
+            return;
+        }
+        if let Some(lb) = merged.lb_i128()
+            && let Some(neg) = lb.checked_neg()
+        {
+            self.add_le(Atom::Zero, atom.clone(), neg);
+        }
+        if let Some(ub) = merged.ub_i128() {
+            self.add_le(atom.clone(), Atom::Zero, ub);
+        }
+        if merged.is_nonzero() {
+            self.add_ne(atom.clone(), Atom::Zero, 0);
+        }
+        // Snap existing DBM `lb`/`ub` past endpoints excluded by known bits (e.g. `n >= 1` + even => `n >= 2`).
+        for _ in 0..4 {
+            if let Some(lo) = self.lb(&atom)
+                && merged.meet(Tnum::from_const(lo)).is_none()
+                && let Some(next_lo) = lo.checked_add(1)
+                && let Some(neg) = next_lo.checked_neg()
+            {
+                self.add_le(Atom::Zero, atom.clone(), neg);
+                if self.unsat {
+                    return;
+                }
+            } else {
+                break;
+            }
+        }
+        for _ in 0..4 {
+            if let Some(hi) = self.ub(&atom)
+                && merged.meet(Tnum::from_const(hi)).is_none()
+                && let Some(next_hi) = hi.checked_sub(1)
+            {
+                self.add_le(atom.clone(), Atom::Zero, next_hi);
+                if self.unsat {
+                    return;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// Checks whether a newly tightened DBM bound on vertex `idx` contradicts its stored `Tnum`.
+    /// Must stay strictly non-recursive (never re-enters `add_le_idx`) to prevent stack overflow
+    /// on wide bit-masked gaps over arbitrary-precision integers.
+    pub(crate) fn check_tnum_consistency_idx(&mut self, idx: usize) {
+        let Some(atom) = self.atoms.get(idx).cloned() else {
+            return;
+        };
+        let Some(&stored) = self.tnum.get(&atom) else {
+            return;
+        };
+        let range = Tnum::from_range(self.lb(&atom), self.ub(&atom));
+        match stored.meet(range) {
+            None => {
+                self.unsat = true;
+            }
+            Some(refined) => {
+                if refined != stored {
+                    self.tnum.insert(atom, refined);
+                }
+            }
+        }
     }
 }

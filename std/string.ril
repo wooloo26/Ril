@@ -5,6 +5,7 @@ use std/core::(
     AtLeast,
     Between,
     InBounds,
+    Len,
     Nat,
     NonEmpty,
     None,
@@ -12,7 +13,6 @@ use std/core::(
     SameLen,
     Some,
     ImpliesAtLeastLen,
-    WithinLen,
     len,
 )
 
@@ -317,10 +317,15 @@ pub fn ends_with(text: str, suffix: str) -> |> ImpliesAtLeastLen<text, suffix> {
     bytes_match_at(tb, len(tb) - len(sb), sb)
 }
 
+-- Static postcondition asserting `idx` is a valid scalar index where `needle` fits in `text`.
+pub type SliceFitAt = \idx: int, text: str, needle: str ->
+    0 <= idx && idx + Len<needle> <= Len<text>
+
 -- Returns the 0-based scalar index of the first occurrence of `needle` in `text`, or `None`.
-pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
+pub fn index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle> {
     let n = len(text)
-    if len(needle) > n {
+    let m = len(needle)
+    if m > n {
         return None
     }
     let tb = encode_utf8(text)
@@ -328,7 +333,7 @@ pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     match byte_index_of(tb, nb, 0) {
         Some(bpos) -> {
             let sidx = scalar_offset_for_byte(tb, bpos)
-            if in(sidx, 0..=n) {
+            if in(sidx, 0..=(n - m)) {
                 Some(sidx)
             } else {
                 None
@@ -339,9 +344,10 @@ pub fn index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
 }
 
 -- Returns the 0-based scalar index of the last occurrence of `needle` in `text`, or `None`.
-pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
+pub fn last_index_of(text: str, needle: str) -> new ?int |> SliceFitAt<text, needle> {
     let n = len(text)
-    if len(needle) > n {
+    let m = len(needle)
+    if m > n {
         return None
     }
     let tb = encode_utf8(text)
@@ -349,7 +355,7 @@ pub fn last_index_of(text: str, needle: str) -> new ?int |> WithinLen<text> {
     match byte_last_index_of(tb, nb) {
         Some(bpos) -> {
             let sidx = scalar_offset_for_byte(tb, bpos)
-            if in(sidx, 0..=n) {
+            if in(sidx, 0..=(n - m)) {
                 Some(sidx)
             } else {
                 None

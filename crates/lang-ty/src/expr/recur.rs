@@ -506,6 +506,27 @@ impl Checker<'_> {
                 loop_dbm.add_le(Atom::Zero, Atom::Val(Place::local(def_id)), 0);
             }
         }
+        let single_cursors: Vec<RecurRangeSlot> = slots
+            .iter()
+            .filter_map(|s| s.is_range.as_ref().filter(|r| r.single_cursor).cloned())
+            .collect();
+
+        // Post-fixpoint-verified bounded 2-3 step loop widening (falls back safely on non-inductive or budget hit).
+        if let Some(widened) = self.infer_widened_loop_dbm(
+            env,
+            &crate::narrowing::WidenLoopInput {
+                entry_base_dbm: &loop_env.flow.refinements.dbm,
+                init_constraints: &init_constraints,
+                range_init_constraints: &range_init_constraints,
+                slots: &slots,
+                single_cursors: &single_cursors,
+                all_state_defs: &all_state_defs,
+                body,
+            },
+        ) {
+            loop_dbm.meet_verified_from(&widened);
+        }
+
         let mut iter_len_ids: Vec<u32> = Vec::new();
         let mut tracked_containers: Vec<(DefinitionId, Atom)> = Vec::new();
         {
@@ -541,10 +562,6 @@ impl Checker<'_> {
             &spec.invariants,
         );
 
-        let single_cursors: Vec<RecurRangeSlot> = slots
-            .iter()
-            .filter_map(|s| s.is_range.as_ref().filter(|r| r.single_cursor).cloned())
-            .collect();
         let has_single_cursor = !single_cursors.is_empty();
         if let Some(exit_expr) = exit
             && !has_single_cursor

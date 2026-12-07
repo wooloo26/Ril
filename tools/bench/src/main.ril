@@ -137,13 +137,13 @@ fn summarize_samples(mut samples: []int) -> new (f64, f64, f64) {
     }
     let min_ms = ns_to_ms(samples[0])
     let mid = n / 2
-    let median_ms = match {
-        (n & 1) == 1 -> ns_to_ms(samples[mid])
-        mid > 0 -> (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
-        _ -> min_ms
+    let median_ms = if (n & 1) == 1 {
+        ns_to_ms(samples[mid])
+    } else {
+        (ns_to_ms(samples[mid - 1]) + ns_to_ms(samples[mid])) / 2.0
     }
     let p95_idx = ((n - 1) * 95) / 100
-    let p95_ms = ns_to_ms(samples?[p95_idx] ?? samples[n - 1])
+    let p95_ms = ns_to_ms(samples[p95_idx])
     (median_ms, min_ms, p95_ms)
 }
 

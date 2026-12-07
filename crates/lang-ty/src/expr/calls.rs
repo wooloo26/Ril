@@ -36,7 +36,9 @@ struct CallEffectSite<'a> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CallMutationKind {
-    ArrayPushOrInsert,
+    ArrayPush,
+    ArrayInsert,
+    ArraySwap,
     ArrayPopOrRemove,
     ArrayClear,
     MapInsert,
@@ -1444,10 +1446,12 @@ impl Checker<'_> {
         let Some(id) = def_id else {
             return CallMutationKind::General;
         };
-        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush)
-            || self.is_array_stdlib_callee(id, "insert")
-        {
-            CallMutationKind::ArrayPushOrInsert
+        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArrayPush) {
+            CallMutationKind::ArrayPush
+        } else if self.is_array_stdlib_callee(id, "insert") {
+            CallMutationKind::ArrayInsert
+        } else if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::ArraySwap) {
+            CallMutationKind::ArraySwap
         } else if matches!(
             self.hir.intrinsic(id),
             Some(lang_hir::Intrinsic::ArrayPop | lang_hir::Intrinsic::ArrayRemove)
@@ -1590,6 +1594,7 @@ impl Checker<'_> {
         {
             let first_arg = arg_by_formal.first().copied().flatten();
             let second_arg = arg_by_formal.get(1).copied().flatten();
+            let third_arg = arg_by_formal.get(2).copied().flatten();
             for argument in args {
                 let arg_ty = self
                     .types
@@ -1614,8 +1619,22 @@ impl Checker<'_> {
                 } else if argument.mode == Mode::Mut {
                     let is_first = first_arg == Some(argument.value);
                     match mutation_kind {
-                        CallMutationKind::ArrayPushOrInsert => {
-                            self.note_array_push(env, argument.value, span);
+                        CallMutationKind::ArrayPush => {
+                            self.note_array_push(
+                                env,
+                                argument.value,
+                                if is_first { second_arg } else { None },
+                                span,
+                            );
+                        }
+                        CallMutationKind::ArrayInsert => {
+                            self.note_array_push(env, argument.value, None, span);
+                        }
+                        CallMutationKind::ArraySwap if is_first => {
+                            self.note_array_swap(env, argument.value, second_arg, third_arg, span);
+                        }
+                        CallMutationKind::ArraySwap => {
+                            self.writes_place_preserving_len(env, argument.value, span);
                         }
                         CallMutationKind::ArrayPopOrRemove => {
                             self.note_array_pop(env, argument.value, span);

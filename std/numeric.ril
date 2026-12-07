@@ -1,6 +1,6 @@
 -- Standard Numeric module: numeric conversions, parsing, and proved integer helpers.
 
-use std/core::(AtLeast, AtMost, Between, Nat, NonZero, None, Ordering, Some, len)
+use std/core::(AtLeast, AtMost, Between, Finite, Implies, Nat, NonZero, None, Ordering, Some, len)
 use std/string
 
 -- Converts an arbitrary-precision `int` to IEEE-754 binary64 `f64` (saturating to `±inf` on overflow).
@@ -11,7 +11,7 @@ pub fn to_int_trunc(x: f64) -> new ?int
 
 -- Parses a finite base-10 / scientific `f64` literal without surrounding whitespace.
 -- Returns `None` for invalid syntax, whitespace, `NaN`, or `±inf`.
-pub fn parse_f64(text: str) -> new ?f64
+pub fn parse_f64(text: str) -> new ?f64 |> Finite
 
 -- Converts finite integer-valued `x` into `Some(int)`, returning `None` when `x` is
 -- non-finite or has a nonzero fractional part.
@@ -98,8 +98,12 @@ pub fn pow(base: int, exp |> Nat) -> int {
     }
 }
 
+-- Static postcondition characterizing the exact integer absolute value of `x`.
+pub type AbsOf = \res: int, x: int ->
+    res >= 0 && Implies<(x >= 0), res == x> && Implies<(x < 0), res == -x>
+
 -- Returns the non-negative absolute value of `x`.
-pub fn abs(x: int) -> |> Nat {
+pub fn abs(x: int) -> |> AbsOf<x> {
     if x < 0 {
         -x
     } else {
@@ -126,12 +130,7 @@ pub fn div_euclid(a: int, b |> NonZero) -> int {
 pub fn rem_euclid(a: int, b |> NonZero) -> |> Nat {
     let r = a % b
     if r < 0 {
-        let adjusted = r + abs(b)
-        if adjusted >= 0 {
-            adjusted
-        } else {
-            0
-        }
+        r + abs(b)
     } else {
         r
     }

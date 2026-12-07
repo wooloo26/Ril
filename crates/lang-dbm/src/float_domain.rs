@@ -4,6 +4,29 @@ use crate::{
     pred::{Atom, FloatConstraint, KeyConst, ProofAtom},
 };
 
+#[inline]
+fn canon_zero(v: f64) -> f64 {
+    if v == 0.0 { 0.0 } else { v }
+}
+
+#[inline]
+fn round_down(v: f64) -> f64 {
+    if v.is_finite() {
+        canon_zero(v.next_down())
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn round_up(v: f64) -> f64 {
+    if v.is_finite() {
+        canon_zero(v.next_up())
+    } else {
+        v
+    }
+}
+
 /// Isolated IEEE-754 `f64` classification and constant-interval abstract domain per atom.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FloatFacts {
@@ -17,6 +40,457 @@ pub struct FloatFacts {
 }
 
 impl FloatFacts {
+    pub fn nan() -> Self {
+        Self {
+            is_nan: true,
+            not_finite: true,
+            ..Self::default()
+        }
+    }
+
+    pub fn from_const(v: f64) -> Self {
+        if v.is_nan() {
+            return Self::nan();
+        }
+        let v = canon_zero(v);
+        Self {
+            non_nan: true,
+            finite: v.is_finite(),
+            non_zero: v != 0.0,
+            is_nan: false,
+            not_finite: !v.is_finite(),
+            lo: Some((v, true)),
+            hi: Some((v, true)),
+        }
+    }
+
+    /// Sound `int -> f64` interval conversion:
+    /// - Never `NaN`.
+    /// - `Finite` ONLY when BOTH `lo` and `hi` are bounded `Some(i128)` (since unbounded `BigInt` can overflow `f64::MAX`).
+    /// - Outward-rounded via `next_down`/`next_up` whenever `|n| > 2^53`.
+    pub fn from_int_range(lo: Option<i128>, hi: Option<i128>) -> Self {
+        const EXACT_INT_MAX: i128 = 1i128 << 53;
+        let to_lo = |n: i128| -> f64 {
+            let f = n as f64;
+            if n.unsigned_abs() <= EXACT_INT_MAX as u128 {
+                canon_zero(f)
+            } else {
+                round_down(f)
+            }
+        };
+        let to_hi = |n: i128| -> f64 {
+            let f = n as f64;
+            if n.unsigned_abs() <= EXACT_INT_MAX as u128 {
+                canon_zero(f)
+            } else {
+                round_up(f)
+            }
+        };
+        let flo = lo.map(|l| (to_lo(l), true));
+        let fhi = hi.map(|h| (to_hi(h), true));
+        let finite =
+            flo.is_some_and(|(l, _)| l.is_finite()) && fhi.is_some_and(|(h, _)| h.is_finite());
+        let non_zero = flo.is_some_and(|(l, _)| l > 0.0) || fhi.is_some_and(|(h, _)| h < 0.0);
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: false,
+            lo: flo,
+            hi: fhi,
+        }
+    }
+
+    #[inline]
+    pub fn is_finite_known(&self) -> bool {
+        self.finite
+            || (self.lo.is_some_and(|(l, _)| l.is_finite())
+                && self.hi.is_some_and(|(h, _)| h.is_finite()))
+    }
+
+    #[inline]
+    pub fn is_non_nan_known(&self) -> bool {
+        self.non_nan || self.is_finite_known()
+    }
+
+    pub fn neg(&self) -> Self {
+        Self {
+            non_nan: self.non_nan,
+            finite: self.finite,
+            non_zero: self.non_zero,
+            is_nan: self.is_nan,
+            not_finite: self.not_finite,
+            lo: self.hi.map(|(h, inc)| (canon_zero(-h), inc)),
+            hi: self.lo.map(|(l, inc)| (canon_zero(-l), inc)),
+        }
+    }
+
+    pub fn abs(&self) -> Self {
+        if self.is_nan {
+            return Self::nan();
+        }
+        if !self.is_non_nan_known() {
+            return Self::default();
+        }
+        let lo = match (self.lo, self.hi) {
+            (Some((l, li)), _) if l >= 0.0 => Some((canon_zero(l), li)),
+            (_, Some((h, hi))) if h <= 0.0 => Some((canon_zero(-h), hi)),
+            _ => Some((0.0, true)),
+        };
+        let hi = match (self.lo, self.hi) {
+            (Some((l, li)), Some((h, hi))) => {
+                let la = canon_zero(l.abs());
+                let ha = canon_zero(h.abs());
+                let inc = if la > ha {
+                    li
+                } else if ha > la {
+                    hi
+                } else {
+                    li || hi
+                };
+                Some((la.max(ha), inc))
+            }
+            _ => None,
+        };
+        let finite = self.is_finite_known()
+            || (lo.is_some_and(|(l, _)| l.is_finite()) && hi.is_some_and(|(h, _)| h.is_finite()));
+        let non_zero = self.non_zero || lo.is_some_and(|(l, inc)| l > 0.0 || (l == 0.0 && !inc));
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: self.not_finite,
+            lo,
+            hi,
+        }
+    }
+
+    pub fn add(&self, other: &Self) -> Self {
+        if self.is_nan || other.is_nan {
+            return Self::nan();
+        }
+        let both_finite = self.is_finite_known() && other.is_finite_known();
+        let both_nonneg = self.is_non_nan_known()
+            && other.is_non_nan_known()
+            && self.lo.is_some_and(|(l, _)| l >= 0.0)
+            && other.lo.is_some_and(|(l, _)| l >= 0.0);
+        let both_nonpos = self.is_non_nan_known()
+            && other.is_non_nan_known()
+            && self.hi.is_some_and(|(h, _)| h <= 0.0)
+            && other.hi.is_some_and(|(h, _)| h <= 0.0);
+        if !both_finite && !both_nonneg && !both_nonpos {
+            return Self::default();
+        }
+        let lo = match (self.lo, other.lo) {
+            (Some((la, _)), Some((lb, _))) => {
+                let s = la + lb;
+                if s.is_nan() {
+                    None
+                } else {
+                    Some((round_down(s), true))
+                }
+            }
+            _ => None,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some((ha, _)), Some((hb, _))) => {
+                let s = ha + hb;
+                if s.is_nan() {
+                    None
+                } else {
+                    Some((round_up(s), true))
+                }
+            }
+            _ => None,
+        };
+        // Explicit overflow guard: `Finite` only when BOTH resulting endpoints are finite.
+        let finite =
+            lo.is_some_and(|(l, _)| l.is_finite()) && hi.is_some_and(|(h, _)| h.is_finite());
+        let non_zero = lo.is_some_and(|(l, _)| l > 0.0) || hi.is_some_and(|(h, _)| h < 0.0);
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: false,
+            lo,
+            hi,
+        }
+    }
+
+    pub fn sub(&self, other: &Self) -> Self {
+        self.add(&other.neg())
+    }
+
+    pub fn mul(&self, other: &Self) -> Self {
+        if self.is_nan || other.is_nan {
+            return Self::nan();
+        }
+        if !self.is_finite_known() || !other.is_finite_known() {
+            return Self::default();
+        }
+        if let (Some((la, _)), Some((ha, _)), Some((lb, _)), Some((hb, _))) =
+            (self.lo, self.hi, other.lo, other.hi)
+            && la.is_finite()
+            && ha.is_finite()
+            && lb.is_finite()
+            && hb.is_finite()
+        {
+            let ps = [la * lb, la * hb, ha * lb, ha * hb];
+            if ps.iter().any(|v| v.is_nan()) {
+                return Self::default();
+            }
+            let min_p = ps.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_p = ps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lo_v = round_down(min_p);
+            let hi_v = round_up(max_p);
+            let finite = lo_v.is_finite() && hi_v.is_finite();
+            // Do NOT blindly propagate `non_zero` through `*`: tiny subnormals can underflow to 0.0.
+            let non_zero = lo_v > 0.0 || hi_v < 0.0;
+            return Self {
+                non_nan: true,
+                finite,
+                non_zero,
+                is_nan: false,
+                not_finite: false,
+                lo: Some((lo_v, true)),
+                hi: Some((hi_v, true)),
+            };
+        }
+        // Sign-only sound fallback for finite inputs.
+        let mut out = Self {
+            non_nan: true,
+            ..Self::default()
+        };
+        if (self.lo.is_some_and(|(l, _)| l >= 0.0) && other.lo.is_some_and(|(l, _)| l >= 0.0))
+            || (self.hi.is_some_and(|(h, _)| h <= 0.0) && other.hi.is_some_and(|(h, _)| h <= 0.0))
+        {
+            out.lo = Some((0.0, true));
+        } else if (self.lo.is_some_and(|(l, _)| l >= 0.0)
+            && other.hi.is_some_and(|(h, _)| h <= 0.0))
+            || (self.hi.is_some_and(|(h, _)| h <= 0.0) && other.lo.is_some_and(|(l, _)| l >= 0.0))
+        {
+            out.hi = Some((0.0, true));
+        }
+        out
+    }
+
+    pub fn div(&self, other: &Self) -> Self {
+        if self.is_nan || other.is_nan {
+            return Self::nan();
+        }
+        if !self.is_finite_known() || !other.is_finite_known() {
+            return Self::default();
+        }
+        // Strictly bounded away from zero on divisor avoids `0/0` NaN and `/0` infinity.
+        let div_pos = other
+            .lo
+            .is_some_and(|(l, inc)| l > 0.0 || (l == 0.0 && !inc));
+        let div_neg = other
+            .hi
+            .is_some_and(|(h, inc)| h < 0.0 || (h == 0.0 && !inc));
+        if !div_pos && !div_neg {
+            return Self::default();
+        }
+        if let (Some((la, _)), Some((ha, _)), Some((lb, _)), Some((hb, _))) =
+            (self.lo, self.hi, other.lo, other.hi)
+            && la.is_finite()
+            && ha.is_finite()
+            && lb.is_finite()
+            && hb.is_finite()
+            && ((lb > 0.0 && hb > 0.0) || (lb < 0.0 && hb < 0.0))
+        {
+            let qs = [la / lb, la / hb, ha / lb, ha / hb];
+            if qs.iter().any(|v| v.is_nan()) {
+                return Self::default();
+            }
+            let min_q = qs.iter().copied().fold(f64::INFINITY, f64::min);
+            let max_q = qs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let lo_v = round_down(min_q);
+            let hi_v = round_up(max_q);
+            let finite = lo_v.is_finite() && hi_v.is_finite();
+            let non_zero = lo_v > 0.0 || hi_v < 0.0;
+            return Self {
+                non_nan: true,
+                finite,
+                non_zero,
+                is_nan: false,
+                not_finite: false,
+                lo: Some((lo_v, true)),
+                hi: Some((hi_v, true)),
+            };
+        }
+        let mut out = Self {
+            non_nan: true,
+            ..Self::default()
+        };
+        if (self.lo.is_some_and(|(l, _)| l >= 0.0) && div_pos)
+            || (self.hi.is_some_and(|(h, _)| h <= 0.0) && div_neg)
+        {
+            out.lo = Some((0.0, true));
+        } else if (self.lo.is_some_and(|(l, _)| l >= 0.0) && div_neg)
+            || (self.hi.is_some_and(|(h, _)| h <= 0.0) && div_pos)
+        {
+            out.hi = Some((0.0, true));
+        }
+        out
+    }
+
+    pub fn sqrt(&self) -> Self {
+        if self.is_nan {
+            return Self::nan();
+        }
+        if !self.is_non_nan_known() || !self.lo.is_some_and(|(l, _)| l >= 0.0) {
+            return Self::default();
+        }
+        let lo = self.lo.map(|(l, li)| {
+            if l <= 0.0 {
+                (0.0, li)
+            } else {
+                (round_down(l.sqrt()).max(0.0), true)
+            }
+        });
+        let hi = self.hi.map(|(h, _)| (round_up(h.sqrt()), true));
+        let finite = self.is_finite_known() || hi.is_some_and(|(h, _)| h.is_finite());
+        let non_zero = self.non_zero || lo.is_some_and(|(l, inc)| l > 0.0 || (l == 0.0 && !inc));
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: false,
+            lo,
+            hi,
+        }
+    }
+
+    pub fn min(&self, other: &Self) -> Self {
+        if !self.is_non_nan_known() || !other.is_non_nan_known() {
+            return Self::default();
+        }
+        let lo = match (self.lo, other.lo) {
+            (Some((la, lia)), Some((lb, lib))) => {
+                if la < lb {
+                    Some((la, lia))
+                } else if lb < la {
+                    Some((lb, lib))
+                } else {
+                    Some((la, lia || lib))
+                }
+            }
+            _ => None,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some((ha, hia)), Some((hb, hib))) => {
+                if ha < hb {
+                    Some((ha, hia))
+                } else if hb < ha {
+                    Some((hb, hib))
+                } else {
+                    Some((ha, hia && hib))
+                }
+            }
+            (Some(h), None) | (None, Some(h)) => Some(h),
+            (None, None) => None,
+        };
+        let finite = (self.is_finite_known() && other.is_finite_known())
+            || (lo.is_some_and(|(l, _)| l.is_finite()) && hi.is_some_and(|(h, _)| h.is_finite()));
+        let non_zero = (self.non_zero && other.non_zero)
+            || lo.is_some_and(|(l, inc)| l > 0.0 || (l == 0.0 && !inc))
+            || hi.is_some_and(|(h, inc)| h < 0.0 || (h == 0.0 && !inc));
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: false,
+            lo,
+            hi,
+        }
+    }
+
+    pub fn max(&self, other: &Self) -> Self {
+        if !self.is_non_nan_known() || !other.is_non_nan_known() {
+            return Self::default();
+        }
+        let lo = match (self.lo, other.lo) {
+            (Some((la, lia)), Some((lb, lib))) => {
+                if la > lb {
+                    Some((la, lia))
+                } else if lb > la {
+                    Some((lb, lib))
+                } else {
+                    Some((la, lia && lib))
+                }
+            }
+            (Some(l), None) | (None, Some(l)) => Some(l),
+            (None, None) => None,
+        };
+        let hi = match (self.hi, other.hi) {
+            (Some((ha, hia)), Some((hb, hib))) => {
+                if ha > hb {
+                    Some((ha, hia))
+                } else if hb > ha {
+                    Some((hb, hib))
+                } else {
+                    Some((ha, hia || hib))
+                }
+            }
+            _ => None,
+        };
+        let finite = (self.is_finite_known() && other.is_finite_known())
+            || (lo.is_some_and(|(l, _)| l.is_finite()) && hi.is_some_and(|(h, _)| h.is_finite()));
+        let non_zero = (self.non_zero && other.non_zero)
+            || lo.is_some_and(|(l, inc)| l > 0.0 || (l == 0.0 && !inc))
+            || hi.is_some_and(|(h, inc)| h < 0.0 || (h == 0.0 && !inc));
+        Self {
+            non_nan: true,
+            finite,
+            non_zero,
+            is_nan: false,
+            not_finite: false,
+            lo,
+            hi,
+        }
+    }
+
+    pub fn clamp(&self, lo_f: &Self, hi_f: &Self) -> Self {
+        self.max(lo_f).min(hi_f)
+    }
+
+    pub fn meet(&mut self, other: &Self) {
+        self.non_nan |= other.non_nan;
+        self.finite |= other.finite;
+        if self.finite {
+            self.non_nan = true;
+        }
+        self.non_zero |= other.non_zero;
+        self.is_nan |= other.is_nan;
+        self.not_finite |= other.not_finite;
+        if let Some((v, inc)) = other.lo {
+            self.apply(
+                if inc {
+                    FloatConstraint::Ge
+                } else {
+                    FloatConstraint::Gt
+                },
+                Some(v),
+            );
+        }
+        if let Some((v, inc)) = other.hi {
+            self.apply(
+                if inc {
+                    FloatConstraint::Le
+                } else {
+                    FloatConstraint::Lt
+                },
+                Some(v),
+            );
+        }
+    }
+
     fn is_unsat(&self) -> bool {
         if self.is_nan && (self.non_nan || self.finite) {
             return true;
@@ -57,6 +531,7 @@ impl FloatFacts {
                     return;
                 };
                 if !v.is_nan() {
+                    let v = canon_zero(v);
                     self.non_nan = true;
                     if v > 0.0 {
                         self.non_zero = true;
@@ -74,6 +549,7 @@ impl FloatFacts {
                     return;
                 };
                 if !v.is_nan() {
+                    let v = canon_zero(v);
                     self.non_nan = true;
                     if v >= 0.0 {
                         self.non_zero = true;
@@ -90,6 +566,7 @@ impl FloatFacts {
                     return;
                 };
                 if !v.is_nan() {
+                    let v = canon_zero(v);
                     self.non_nan = true;
                     if v < 0.0 {
                         self.non_zero = true;
@@ -107,6 +584,7 @@ impl FloatFacts {
                     return;
                 };
                 if !v.is_nan() {
+                    let v = canon_zero(v);
                     self.non_nan = true;
                     if v <= 0.0 {
                         self.non_zero = true;
@@ -381,27 +859,138 @@ impl<R: RootId> Dbm<R> {
         if !self.float_rel.insert((lo.clone(), hi.clone(), strict)) {
             return;
         }
-        // Bounded 1-step transitive closure (`x <= lo <= hi` and `lo <= hi <= y`).
-        let mut derived = Vec::new();
-        for (a, b, s) in &self.float_rel {
-            if b == &lo && a != &hi {
-                derived.push((a.clone(), hi.clone(), *s || strict));
-            }
-            if a == &hi && b != &lo {
-                derived.push((lo.clone(), b.clone(), strict || *s));
-            }
-        }
-        for (a, b, s) in derived {
-            if self.float_rel.len() >= MAX_FLOAT_RELS || self.unsat {
+        // Full worklist transitive closure up to `MAX_FLOAT_RELS = 128`,
+        // propagating constant interval endpoints along every newly derived edge.
+        let mut worklist = vec![(lo, hi, strict)];
+        while let Some((cur_lo, cur_hi, cur_strict)) = worklist.pop() {
+            if self.unsat || self.float_rel.len() >= MAX_FLOAT_RELS {
                 break;
             }
-            if self.float_rel.contains(&(b.clone(), a.clone(), true))
-                || (s && self.float_rel.contains(&(b.clone(), a.clone(), false)))
-            {
-                self.unsat = true;
-                return;
+            let existing: Vec<(Atom<R>, Atom<R>, bool)> = self.float_rel.iter().cloned().collect();
+            let mut derived = Vec::new();
+            for (a, b, s) in existing {
+                if b == cur_lo && a != cur_hi {
+                    derived.push((a.clone(), cur_hi.clone(), s || cur_strict));
+                }
+                if a == cur_hi && b != cur_lo {
+                    derived.push((cur_lo.clone(), b.clone(), cur_strict || s));
+                }
             }
-            self.float_rel.insert((a, b, s));
+            for (a, b, s) in derived {
+                if self.unsat || self.float_rel.len() >= MAX_FLOAT_RELS {
+                    break;
+                }
+                if a == b {
+                    if s {
+                        self.unsat = true;
+                        return;
+                    }
+                    continue;
+                }
+                if self.float_rel.contains(&(b.clone(), a.clone(), true))
+                    || (s && self.float_rel.contains(&(b.clone(), a.clone(), false)))
+                {
+                    self.unsat = true;
+                    return;
+                }
+                if self.float_rel.insert((a.clone(), b.clone(), s)) {
+                    if let Some((l, l_inc)) = self.float_facts.get(&a).and_then(|f| f.lo) {
+                        let entry = self.float_facts.entry(b.clone()).or_default();
+                        entry.apply(
+                            if l_inc && !s {
+                                FloatConstraint::Ge
+                            } else {
+                                FloatConstraint::Gt
+                            },
+                            Some(l),
+                        );
+                        if entry.is_unsat() {
+                            self.unsat = true;
+                            return;
+                        }
+                    }
+                    if let Some((h, h_inc)) = self.float_facts.get(&b).and_then(|f| f.hi) {
+                        let entry = self.float_facts.entry(a.clone()).or_default();
+                        entry.apply(
+                            if h_inc && !s {
+                                FloatConstraint::Le
+                            } else {
+                                FloatConstraint::Lt
+                            },
+                            Some(h),
+                        );
+                        if entry.is_unsat() {
+                            self.unsat = true;
+                            return;
+                        }
+                    }
+                    worklist.push((a, b, s));
+                }
+            }
+        }
+    }
+
+    pub fn float_facts_of(&self, atom: &Atom<R>) -> FloatFacts {
+        if let Atom::KeyConst(KeyConst::F64(bits))
+        | Atom::Proof(ProofAtom::Const(KeyConst::F64(bits))) = atom
+        {
+            return FloatFacts::from_const(f64::from_bits(*bits));
+        }
+        self.float_facts.get(atom).cloned().unwrap_or_default()
+    }
+
+    pub fn add_float_facts(&mut self, atom: Atom<R>, facts: FloatFacts) {
+        if self.unsat || facts == FloatFacts::default() {
+            return;
+        }
+        let entry = self.float_facts.entry(atom.clone()).or_default();
+        entry.meet(&facts);
+        if entry.is_unsat() {
+            self.unsat = true;
+            return;
+        }
+        if !self.float_rel.is_empty() {
+            let cur_lo = self.float_facts.get(&atom).and_then(|f| f.lo);
+            let cur_hi = self.float_facts.get(&atom).and_then(|f| f.hi);
+            let rels: Vec<(Atom<R>, Atom<R>, bool)> = self.float_rel.iter().cloned().collect();
+            for (a, b, strict) in rels {
+                if a == atom
+                    && let Some((l, l_inc)) = cur_lo
+                {
+                    let target = self.float_facts.entry(b).or_default();
+                    target.apply(
+                        if l_inc && !strict {
+                            FloatConstraint::Ge
+                        } else {
+                            FloatConstraint::Gt
+                        },
+                        Some(l),
+                    );
+                    if target.is_unsat() {
+                        self.unsat = true;
+                        return;
+                    }
+                } else if b == atom
+                    && let Some((h, h_inc)) = cur_hi
+                {
+                    let target = self.float_facts.entry(a).or_default();
+                    target.apply(
+                        if h_inc && !strict {
+                            FloatConstraint::Le
+                        } else {
+                            FloatConstraint::Lt
+                        },
+                        Some(h),
+                    );
+                    if target.is_unsat() {
+                        self.unsat = true;
+                        return;
+                    }
+                }
+            }
+        }
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
         }
     }
 

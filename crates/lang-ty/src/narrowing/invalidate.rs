@@ -231,8 +231,63 @@ impl Checker<'_> {
         collector.visit_expr(self.ast(file), expr);
     }
 
-    pub(crate) fn note_array_push(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
+    pub(crate) fn note_array_push(
+        &mut self,
+        env: &mut Env,
+        expr: ExprId,
+        val_expr: Option<ExprId>,
+        cause_span: Span,
+    ) {
         // Exact monotonic +1 length update: preserves all `< len` / `<= len` bounds and advances `len(xs)` by +1!
+        // For `Array::push(mut xs, v)` (`val_expr.is_some()`), record McCarthy `Store(xs, old_len, v)` so
+        // elements at `< old_len` remain provably unchanged and `xs[old_len] == v`.
+        if let Some(coll) = self.resolve_place(env, expr)
+            && let Some(ve) = val_expr
+        {
+            self.invalidate_option_writes(env, expr, cause_span);
+            let (dctx, dbm) = env.split_dbm();
+            let val_atom = self
+                .resolve_place_in(dctx.file, ve)
+                .map(Atom::Val)
+                .or_else(|| {
+                    self.const_int_in_dbm(dctx, dbm, ve).map(|c| {
+                        if c == 0 {
+                            Atom::Zero
+                        } else {
+                            Atom::KeyConst(crate::dbm::KeyConst::Int(c))
+                        }
+                    })
+                });
+            let len_atom = Atom::Len(coll.clone());
+            let idx_atom = dbm.exact(&len_atom).map(|c| {
+                if c == 0 {
+                    Atom::Zero
+                } else {
+                    Atom::KeyConst(crate::dbm::KeyConst::Int(c))
+                }
+            });
+            dbm.forget_matching(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => {
+                    p.root == coll.root
+                        && p.path.len() > coll.path.len()
+                        && p.path.starts_with(&coll.path)
+                }
+                _ => false,
+            });
+            if let (Some(ia), Some(va)) = (idx_atom, val_atom) {
+                dbm.add_store(&coll, ia, va);
+            } else {
+                dbm.bump_arr_version(&coll);
+            }
+            self.invalidate_shared_aliases(env, &coll, false);
+            env.flow
+                .refinements
+                .dbm
+                .assign_via_temp(len_atom.clone(), |d, t| {
+                    d.add_eq(t.clone(), len_atom, 1);
+                });
+            return;
+        }
         self.writes_place_preserving_len(env, expr, cause_span);
         if let Some(coll) = self.resolve_place(env, expr) {
             self.invalidate_shared_aliases(env, &coll, false);
@@ -244,6 +299,46 @@ impl Checker<'_> {
                     d.add_eq(t.clone(), len_atom, 1);
                 });
         }
+    }
+
+    pub(crate) fn note_array_swap(
+        &mut self,
+        env: &mut Env,
+        coll_expr: ExprId,
+        i_expr: Option<ExprId>,
+        j_expr: Option<ExprId>,
+        cause_span: Span,
+    ) {
+        if let Some(coll) = self.resolve_place(env, coll_expr)
+            && let (Some(ie), Some(je)) = (i_expr, j_expr)
+        {
+            self.invalidate_option_writes(env, coll_expr, cause_span);
+            let (dctx, dbm) = env.split_dbm();
+            let i_atom = self
+                .resolve_place_in(dctx.file, ie)
+                .map(Atom::Val)
+                .or_else(|| self.key_expr_to_atom(dctx, dbm, ie));
+            let j_atom = self
+                .resolve_place_in(dctx.file, je)
+                .map(Atom::Val)
+                .or_else(|| self.key_expr_to_atom(dctx, dbm, je));
+            dbm.forget_matching(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => {
+                    p.root == coll.root
+                        && p.path.len() > coll.path.len()
+                        && p.path.starts_with(&coll.path)
+                }
+                _ => false,
+            });
+            if let (Some(ia), Some(ja)) = (i_atom, j_atom) {
+                dbm.add_swap(&coll, ia, ja);
+            } else {
+                dbm.bump_arr_version(&coll);
+            }
+            self.invalidate_shared_aliases(env, &coll, true);
+            return;
+        }
+        self.writes_place_preserving_len(env, coll_expr, cause_span);
     }
 
     pub(crate) fn note_array_pop(&mut self, env: &mut Env, expr: ExprId, cause_span: Span) {
@@ -653,6 +748,7 @@ impl Checker<'_> {
                     }
                     _ => false,
                 });
+                env.flow.refinements.dbm.bump_arr_version(&root);
             }
         } else {
             self.invalidate_live_proofs(env);

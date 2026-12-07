@@ -244,8 +244,9 @@ impl Checker<'_> {
         if let Some(elem) = norm.as_set(self.hir) {
             return self.ty_contains_f64_in(dctx.generics, elem);
         }
-        match norm {
+        match norm.erased_base() {
             Ty::Map(k, _) => self.ty_contains_f64_in(dctx.generics, &k),
+            Ty::Array(_) | Ty::Bytes | Ty::Str => false,
             _ => true,
         }
     }

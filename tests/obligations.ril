@@ -3395,3 +3395,103 @@ fn bad_loop(n |> Nat) -> int {
         }
     }
 }
+
+-- @case stage2_tnum_parity_and_p95_indexing compile-pass
+fn median_and_p95(xs: []int) -> int {
+    let n = len(xs)
+    if n == 0 {
+        return 0
+    }
+    let mid = n / 2
+    let med = if (n & 1) == 1 {
+        xs[mid]
+    } else {
+        xs[mid - 1] + xs[mid]
+    }
+    let p95 = ((n - 1) * 95) / 100
+    med + xs[p95]
+}
+
+-- @case stage2_exact_div_rem_shift_and_concat_len compile-pass
+use std/string
+
+fn shift_and_concat(a: str, b: str, x |> Between<0, 100>) -> |> Nat {
+    let c = String::concat(a, b)
+    let half = x >> 1
+    let dbl = half << 1
+    let rem = x % 4
+    let sum = if let Some(idx) = String::index_of(c, a) {
+        let slice = c[idx..(idx + len(a))]
+        len(slice)
+    } else {
+        0
+    }
+    if rem >= 0 && rem < 4 && dbl <= 100 {
+        sum + dbl
+    } else {
+        -- Unreachable!
+        -1
+    }
+}
+
+-- @case stage2_true_lia_parity_unsat compile-pass
+fn no_half_int(x |> Nat) -> |> Nat {
+    if x + x == 1 {
+        -- Unreachable over Z (true LIA refutes `2x == 1`)!
+        -1
+    } else {
+        x
+    }
+}
+
+-- @case stage2_f64_intervals_and_math_implies compile-pass
+use std/math
+use std/numeric
+
+fn bounded_f64(n |> Between<0, 100>) -> |> Finite {
+    let f = Numeric::to_f64(n)
+    let r = Math::sqrt(f)
+    Math::abs(r)
+}
+
+-- @case stage2_f64_overflow_not_finite_rejected compile-fail E0323
+fn overflow_sum() -> |> Finite {
+    let huge = 1.0e308
+    huge + huge
+    -- ^ E0323
+}
+
+-- @case stage2_euf_mccarthy_row_and_map_cardinality compile-pass
+fn row_and_map(mut xs: []int, i |> InBounds<xs>, j |> InBounds<xs>) -> |> Between<0, 42> {
+    if i != j {
+        xs[i] = 42
+        xs[j] = 7
+        if xs[i] != 42 {
+            -- Unreachable via McCarthy ROW!
+            -1
+        } else {
+            xs[i]
+        }
+    } else {
+        0
+    }
+}
+
+fn map_three_keys(mut m: [str: int]) -> |> AtLeast<3> {
+    m["a"] = 1
+    m["b"] = 2
+    m["c"] = 3
+    len(ref m)
+}
+
+-- @case stage2_loop_widening_same_len_without_where compile-pass
+use std/array
+
+fn copy_ints(xs: []int) -> new []int |> SameLen<xs> {
+    let mut out: []int = []
+    recur 0..len(xs) as i {
+        Array::push(mut out, xs[i])
+        recur(i + 1)
+    }
+    out
+}

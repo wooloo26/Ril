@@ -112,10 +112,10 @@ impl Checker<'_> {
                 rhs,
                 negated,
             } => ProofPred::FloatBound {
-                atom: self.resolve_proof_membership_atom(env, dbm, atom, arg_vals)?,
+                atom: self.resolve_cached_proof_atom(env, dbm, atom, arg_vals, cache)?,
                 constraint: *constraint,
                 rhs: match rhs {
-                    Some(r) => Some(self.resolve_proof_membership_atom(env, dbm, r, arg_vals)?),
+                    Some(r) => Some(self.resolve_cached_proof_atom(env, dbm, r, arg_vals, cache)?),
                     None => None,
                 },
                 negated: *negated,

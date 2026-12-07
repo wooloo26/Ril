@@ -1,0 +1,711 @@
+use std::collections::HashSet;
+
+use lang_hir::{DefinitionId, Intrinsic};
+use lang_syntax::syntax::{self, Expr, ExprId, Mode, Pattern, StmtKind};
+
+use crate::{
+    check::{Checker, Env, RecurRangeSlot, RecurSlot},
+    dbm::{Atom, Dbm, Place},
+    env::DbmCtx,
+};
+
+const MAX_WIDEN_NODES: usize = 256;
+
+pub(crate) struct WidenLoopInput<'a> {
+    pub(crate) entry_base_dbm: &'a Dbm,
+    pub(crate) init_constraints: &'a [(DefinitionId, ExprId)],
+    pub(crate) range_init_constraints:
+        &'a [(Option<DefinitionId>, Option<DefinitionId>, Atom, Atom)],
+    pub(crate) slots: &'a [RecurSlot],
+    pub(crate) single_cursors: &'a [RecurRangeSlot],
+    pub(crate) all_state_defs: &'a [DefinitionId],
+    pub(crate) body: ExprId,
+}
+
+struct WidenCtx<'a> {
+    dctx: DbmCtx<'a>,
+    slots: &'a [RecurSlot],
+    single_cursors: &'a [RecurRangeSlot],
+    all_state_defs: &'a [DefinitionId],
+}
+
+struct WidenStepState {
+    body_locals: Vec<DefinitionId>,
+    jumps: Option<Dbm>,
+    budget: usize,
+}
+
+impl Checker<'_> {
+    /// Post-fixpoint-verified bounded 2–3 step loop widening (`S1 = S0 ⊔ F(S0)`, `S2 = S1 ⊔ F(S1)`,
+    /// `W = S1 ∇ S2`) with mandatory `Dbm::subsumes(&W, &S0) && Dbm::subsumes(&W, &F(W))` check
+    /// (up to 2 shrinking retries). Returns `None` on budget exhaustion, unsupported constructs,
+    /// or non-inductive candidate, so callers safely fall back to `loop_fallback_dbm`.
+    pub(crate) fn infer_widened_loop_dbm(
+        &self,
+        env: &Env,
+        input: &WidenLoopInput<'_>,
+    ) -> Option<Dbm> {
+        let WidenLoopInput {
+            entry_base_dbm,
+            init_constraints,
+            range_init_constraints,
+            slots,
+            single_cursors,
+            all_state_defs,
+            body,
+        } = *input;
+        // Require every slot to be either a range slot or a simple binding so jump updates are exact.
+        if slots
+            .iter()
+            .any(|s| s.is_range.is_none() && s.simple_def.is_none())
+        {
+            return None;
+        }
+        // Build concrete entry DBM `S0`.
+        let mut s0 = entry_base_dbm.clone();
+        for &(def_id, init_expr) in init_constraints {
+            let p_atom = Atom::Val(Place::local(def_id));
+            if self.is_int_expr_in(env.ctx.file, init_expr) {
+                self.constrain_expr(env.dbm_ctx(), &mut s0, &p_atom, init_expr);
+            }
+        }
+        for (lo_def, hi_def, init_lo, init_hi) in range_init_constraints {
+            if let Some(ld) = lo_def {
+                let a = Atom::Val(Place::local(*ld));
+                s0.add_le(a.clone(), init_lo.clone(), 0);
+                s0.add_le(init_lo.clone(), a, 0);
+            }
+            if let Some(hd) = hi_def {
+                let a = Atom::Val(Place::local(*hd));
+                s0.add_le(a.clone(), init_hi.clone(), 0);
+                s0.add_le(init_hi.clone(), a, 0);
+            }
+        }
+        s0.forget_temps();
+        if s0.unsat {
+            return None;
+        }
+
+        let wctx = WidenCtx {
+            dctx: env.dbm_ctx(),
+            slots,
+            single_cursors,
+            all_state_defs,
+        };
+
+        let f0 = self.widen_abstract_step(&wctx, &s0, body)?;
+        if f0.unsat {
+            // No reachable `recur(...)` back-edge: `S0` itself is an exact post-fixpoint.
+            return Some(s0);
+        }
+        let s1 = Dbm::join(&s0, &f0);
+        let f1 = self.widen_abstract_step(&wctx, &s1, body)?;
+        let s2 = Dbm::join(&s1, &f1);
+        let mut cand = Dbm::widen(&s1, &s2);
+
+        // Mandatory post-fixpoint soundness verification with up to 2 shrinking retries.
+        for _ in 0..3 {
+            let fw = self.widen_abstract_step(&wctx, &cand, body)?;
+            if Dbm::subsumes(&cand, &s0) && Dbm::subsumes(&cand, &fw) {
+                return Some(cand);
+            }
+            let shrunk = Dbm::drop_unentailed(&cand, &s0);
+            cand = Dbm::drop_unentailed(&shrunk, &fw);
+        }
+        None
+    }
+
+    /// Lightweight pure-DBM abstract step `F(S)` over loop `body`, returning the join of all
+    /// reachable post-jump states at `recur(...)` sites (or `unsat` if no back-edge is reachable).
+    fn widen_abstract_step(&self, wctx: &WidenCtx<'_>, state: &Dbm, body: ExprId) -> Option<Dbm> {
+        let mut cur = state.clone();
+        for rs in wctx.single_cursors {
+            if let Some(ld) = rs.lo_def {
+                let bound = if rs.inclusive { 0 } else { -1 };
+                cur.add_le(Atom::Val(Place::local(ld)), rs.init_hi.clone(), bound);
+            }
+        }
+        if cur.unsat {
+            return Some(Dbm::unsat_state());
+        }
+        let mut st = WidenStepState {
+            body_locals: Vec::new(),
+            jumps: None,
+            budget: MAX_WIDEN_NODES,
+        };
+        self.widen_step_expr(wctx, &mut cur, body, &mut st)?;
+        Some(st.jumps.unwrap_or_else(Dbm::unsat_state))
+    }
+
+    fn widen_step_expr(
+        &self,
+        wctx: &WidenCtx<'_>,
+        cur: &mut Dbm,
+        expr: ExprId,
+        st: &mut WidenStepState,
+    ) -> Option<()> {
+        if cur.unsat {
+            return Some(());
+        }
+        if st.budget == 0 {
+            return None;
+        }
+        st.budget -= 1;
+        let ast = self.ast(wctx.dctx.file);
+        match &ast.expr(expr).value {
+            Expr::Block { statements, .. } => {
+                let saved_locals = st.body_locals.len();
+                for &stmt_id in statements {
+                    if cur.unsat {
+                        break;
+                    }
+                    match &ast.stmt(stmt_id).value.kind {
+                        StmtKind::Binding(binding) => {
+                            if binding.fallback.is_some() {
+                                return None;
+                            }
+                            if let Some(rhs) = binding.value {
+                                self.widen_step_expr(wctx, cur, rhs, st)?;
+                                if cur.unsat {
+                                    break;
+                                }
+                                if let Pattern::Binding(_, name) =
+                                    &ast.pattern(binding.pattern).value
+                                    && let Some(id) = self.resolve(name.span)
+                                {
+                                    st.body_locals.push(id);
+                                    let target = Place::local(id);
+                                    if self.is_int_expr_in(wctx.dctx.file, rhs) {
+                                        let a = Atom::Val(target);
+                                        let t = cur.fresh_temp();
+                                        self.constrain_expr(wctx.dctx, cur, &t, rhs);
+                                        cur.add_eq(a, t.clone(), 0);
+                                        cur.project_out(|x| *x == t);
+                                    } else if matches!(
+                                        &ast.expr(rhs).value,
+                                        Expr::Array(_) | Expr::Map(_) | Expr::Literal(_)
+                                    ) {
+                                        let len_a = Atom::Len(target);
+                                        self.constrain_len_expr(wctx.dctx, cur, &len_a, rhs);
+                                        cur.forget_temps();
+                                    }
+                                } else {
+                                    let mut pat_ids = HashSet::new();
+                                    self.collect_pattern_def_ids(
+                                        wctx.dctx.file,
+                                        binding.pattern,
+                                        &mut pat_ids,
+                                    );
+                                    st.body_locals.extend(pat_ids);
+                                }
+                            }
+                        }
+                        StmtKind::Expr(e) => {
+                            self.widen_step_expr(wctx, cur, *e, st)?;
+                        }
+                        _ => {
+                            return None;
+                        }
+                    }
+                }
+                if st.body_locals.len() > saved_locals {
+                    let dropped: HashSet<DefinitionId> =
+                        st.body_locals.drain(saved_locals..).collect();
+                    cur.project_out(|a| match a {
+                        Atom::Val(p) | Atom::Len(p) => dropped.contains(&p.root),
+                        _ => false,
+                    });
+                }
+                Some(())
+            }
+            Expr::If {
+                condition, yes, no, ..
+            } => {
+                if let Some(cond) = condition.as_single_expr() {
+                    self.widen_step_expr(wctx, cur, cond, st)?;
+                    if cur.unsat {
+                        return Some(());
+                    }
+                    let mut then_dbm = cur.clone();
+                    self.relate_proofs_in_dbm(wctx.dctx, &mut then_dbm, cond, true);
+                    self.widen_step_expr(wctx, &mut then_dbm, *yes, st)?;
+
+                    let mut else_dbm = cur.clone();
+                    self.relate_proofs_in_dbm(wctx.dctx, &mut else_dbm, cond, false);
+                    if let Some(no_expr) = no {
+                        self.widen_step_expr(wctx, &mut else_dbm, *no_expr, st)?;
+                    }
+                    *cur = Dbm::join(&then_dbm, &else_dbm);
+                } else {
+                    for item in &condition.items {
+                        match item {
+                            syntax::ConditionItem::Expr(e)
+                            | syntax::ConditionItem::Let { value: e, .. } => {
+                                self.widen_step_expr(wctx, cur, *e, st)?;
+                            }
+                        }
+                    }
+                    let mut then_dbm = cur.clone();
+                    self.widen_step_expr(wctx, &mut then_dbm, *yes, st)?;
+                    let mut else_dbm = cur.clone();
+                    if let Some(no_expr) = no {
+                        self.widen_step_expr(wctx, &mut else_dbm, *no_expr, st)?;
+                    }
+                    *cur = Dbm::join(&then_dbm, &else_dbm);
+                }
+                Some(())
+            }
+            Expr::GuardMatch { arms, .. } => {
+                let mut rem = cur.clone();
+                let mut joined: Option<Dbm> = None;
+                for arm in arms {
+                    if rem.unsat {
+                        break;
+                    }
+                    let mut arm_dbm = rem.clone();
+                    match arm {
+                        syntax::GuardArm::Wildcard(arm_body) => {
+                            self.widen_step_expr(wctx, &mut arm_dbm, *arm_body, st)?;
+                            rem.unsat = true;
+                        }
+                        syntax::GuardArm::Cond {
+                            condition,
+                            body: arm_body,
+                        } => {
+                            if let Some(cond) = condition.as_single_expr() {
+                                self.widen_step_expr(wctx, &mut arm_dbm, cond, st)?;
+                                self.relate_proofs_in_dbm(wctx.dctx, &mut arm_dbm, cond, true);
+                                self.relate_proofs_in_dbm(wctx.dctx, &mut rem, cond, false);
+                            } else {
+                                for item in &condition.items {
+                                    match item {
+                                        syntax::ConditionItem::Expr(e)
+                                        | syntax::ConditionItem::Let { value: e, .. } => {
+                                            self.widen_step_expr(wctx, &mut arm_dbm, *e, st)?;
+                                        }
+                                    }
+                                }
+                            }
+                            self.widen_step_expr(wctx, &mut arm_dbm, *arm_body, st)?;
+                        }
+                    }
+                    joined = Some(match joined {
+                        None => arm_dbm,
+                        Some(acc) => Dbm::join(&acc, &arm_dbm),
+                    });
+                }
+                *cur = joined.unwrap_or_else(Dbm::unsat_state);
+                Some(())
+            }
+            Expr::Match { value, arms, .. } => {
+                self.widen_step_expr(wctx, cur, *value, st)?;
+                if cur.unsat {
+                    return Some(());
+                }
+                let mut joined: Option<Dbm> = None;
+                for arm in arms {
+                    let mut arm_dbm = cur.clone();
+                    if let Some(guard) = &arm.guard
+                        && let Some(cond) = guard.as_single_expr()
+                    {
+                        self.widen_step_expr(wctx, &mut arm_dbm, cond, st)?;
+                        self.relate_proofs_in_dbm(wctx.dctx, &mut arm_dbm, cond, true);
+                    }
+                    self.widen_step_expr(wctx, &mut arm_dbm, arm.body, st)?;
+                    joined = Some(match joined {
+                        None => arm_dbm,
+                        Some(acc) => Dbm::join(&acc, &arm_dbm),
+                    });
+                }
+                *cur = joined.unwrap_or_else(Dbm::unsat_state);
+                Some(())
+            }
+            Expr::Binary { op, left, right } => {
+                if matches!(
+                    op.value.as_str(),
+                    "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "<<=" | ">>=" | "&=" | "|=" | "^="
+                ) {
+                    self.widen_step_expr(wctx, cur, *right, st)?;
+                    if !cur.unsat {
+                        self.step_assign_in_dbm(wctx.dctx, cur, &op.value, *left, *right);
+                    }
+                } else if matches!(op.value.as_str(), "&&" | "||") {
+                    self.widen_step_expr(wctx, cur, *left, st)?;
+                    let mut rhs_dbm = cur.clone();
+                    self.relate_proofs_in_dbm(wctx.dctx, &mut rhs_dbm, *left, op.value == "&&");
+                    self.widen_step_expr(wctx, &mut rhs_dbm, *right, st)?;
+                    *cur = Dbm::join(cur, &rhs_dbm);
+                } else {
+                    self.widen_step_expr(wctx, cur, *left, st)?;
+                    self.widen_step_expr(wctx, cur, *right, st)?;
+                }
+                Some(())
+            }
+            Expr::Unary { value, .. } | Expr::Member { base: value, .. } | Expr::Raw(value) => {
+                self.widen_step_expr(wctx, cur, *value, st)
+            }
+            Expr::Index { base, index, .. } => {
+                self.widen_step_expr(wctx, cur, *base, st)?;
+                self.widen_step_expr(wctx, cur, *index, st)
+            }
+            Expr::Tuple(items) | Expr::Array(items) => {
+                for &item in items {
+                    self.widen_step_expr(wctx, cur, item, st)?;
+                }
+                Some(())
+            }
+            Expr::Record { fields, .. } => {
+                for f in fields {
+                    if let Some(v) = f.value {
+                        self.widen_step_expr(wctx, cur, v, st)?;
+                    }
+                }
+                Some(())
+            }
+            Expr::Wrap { args, .. } => {
+                for a in args {
+                    self.widen_step_expr(wctx, cur, a.value, st)?;
+                }
+                Some(())
+            }
+            Expr::Call { callee, args } => {
+                let arg_pairs: Vec<(Mode, ExprId)> =
+                    args.iter().map(|a| (a.mode, a.value)).collect();
+                self.widen_step_call(wctx, cur, *callee, &arg_pairs, st)
+            }
+            Expr::Pipeline {
+                value,
+                mode,
+                target,
+                ..
+            } => match &ast.expr(*target).value {
+                Expr::Call { callee, args } => {
+                    let mut arg_pairs = Vec::with_capacity(1 + args.len());
+                    arg_pairs.push((*mode, *value));
+                    arg_pairs.extend(args.iter().map(|a| (a.mode, a.value)));
+                    self.widen_step_call(wctx, cur, *callee, &arg_pairs, st)
+                }
+                _ => self.widen_step_call(wctx, cur, *target, &[(*mode, *value)], st),
+            },
+            Expr::RecurJump { args } => self.widen_step_recur_jump(wctx, cur, args, st),
+            Expr::Transfer { value, .. } => {
+                if let Some(v) = value {
+                    self.widen_step_expr(wctx, cur, *v, st)?;
+                }
+                cur.unsat = true;
+                Some(())
+            }
+            Expr::RecurLoop {
+                inits,
+                body: inner,
+                exit,
+                ..
+            } => {
+                for init in inits {
+                    self.widen_step_expr(wctx, cur, init.value, st)?;
+                }
+                let mut mv = HashSet::new();
+                let mut rc = HashSet::new();
+                let mut ho = false;
+                self.collect_loop_mutations_in(wctx.dctx.file, *inner, &mut mv, &mut rc, &mut ho);
+                if let Some(ex) = exit {
+                    self.collect_loop_mutations_in(wctx.dctx.file, *ex, &mut mv, &mut rc, &mut ho);
+                }
+                self.widen_invalidate_roots(cur, &mv, &rc, ho);
+                Some(())
+            }
+            Expr::With { .. } => None,
+            _ => Some(()),
+        }
+    }
+
+    fn widen_step_call(
+        &self,
+        wctx: &WidenCtx<'_>,
+        cur: &mut Dbm,
+        callee: ExprId,
+        args: &[(Mode, ExprId)],
+        st: &mut WidenStepState,
+    ) -> Option<()> {
+        // Step callee and all argument subexpressions first (in evaluation order).
+        self.widen_step_expr(wctx, cur, callee, st)?;
+        for &(_, arg_e) in args {
+            self.widen_step_expr(wctx, cur, arg_e, st)?;
+        }
+        if cur.unsat {
+            return Some(());
+        }
+        let ast = self.ast(wctx.dctx.file);
+        let callee_id = match &ast.expr(callee).value {
+            Expr::Path(path) => self.resolve(path.span),
+            _ => None,
+        };
+        if let Some(id) = callee_id {
+            if self.hir.intrinsic(id) == Some(Intrinsic::ArrayPush)
+                || self.is_array_stdlib_callee(id, "insert")
+            {
+                if let Some(&(Mode::Mut, coll_e)) = args.first()
+                    && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
+                {
+                    let len_a = Atom::Len(coll.clone());
+                    cur.forget_matching(|a| match a {
+                        Atom::Val(p) | Atom::Len(p) => {
+                            p.root == coll.root
+                                && p.path.len() > coll.path.len()
+                                && p.path.starts_with(&coll.path)
+                        }
+                        _ => false,
+                    });
+                    cur.assign_via_temp(len_a.clone(), |d, t| {
+                        d.add_eq(t.clone(), len_a, 1);
+                    });
+                    if self.locals.shared_live.contains(&coll.root) {
+                        self.widen_invalidate_non_confined_live(cur);
+                    }
+                    return Some(());
+                }
+            } else if matches!(
+                self.hir.intrinsic(id),
+                Some(Intrinsic::ArrayPop | Intrinsic::ArrayRemove)
+            ) || self.is_array_stdlib_callee(id, "pop_front")
+            {
+                if let Some(&(Mode::Mut, coll_e)) = args.first()
+                    && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
+                {
+                    let len_a = Atom::Len(coll.clone());
+                    let ge1 = cur.lb(&len_a).is_some_and(|l| l >= 1);
+                    cur.forget_matching(|a| match a {
+                        Atom::Val(p) | Atom::Len(p) => {
+                            p.root == coll.root
+                                && p.path.len() > coll.path.len()
+                                && p.path.starts_with(&coll.path)
+                        }
+                        _ => false,
+                    });
+                    cur.assign_via_temp(len_a.clone(), |d, t| {
+                        d.add_le(Atom::Zero, t.clone(), 0);
+                        if ge1 {
+                            d.add_eq(t.clone(), len_a, -1);
+                        } else {
+                            d.add_le(t.clone(), len_a, 0);
+                        }
+                    });
+                    if self.locals.shared_live.contains(&coll.root) {
+                        self.widen_invalidate_non_confined_live(cur);
+                    }
+                    return Some(());
+                }
+            } else if self.is_array_clear_callee(id)
+                || self.is_map_clear_callee(id)
+                || self.is_set_stdlib_callee(id, "clear")
+            {
+                if let Some(&(Mode::Mut, coll_e)) = args.first()
+                    && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
+                {
+                    cur.forget_matching(|a| match a {
+                        Atom::Val(p) | Atom::Len(p) => p.extends(&coll),
+                        _ => false,
+                    });
+                    cur.add_eq(Atom::Len(coll.clone()), Atom::Zero, 0);
+                    if self.locals.shared_live.contains(&coll.root) {
+                        self.widen_invalidate_non_confined_live(cur);
+                    }
+                    return Some(());
+                }
+            } else if self.is_length_preserving_callee(id)
+                && let Some(&(Mode::Mut, coll_e)) = args.first()
+                && let Some(coll) = self.resolve_place_in(wctx.dctx.file, coll_e)
+            {
+                cur.forget_matching(|a| match a {
+                    Atom::Val(p) => p.extends(&coll),
+                    Atom::Len(p) => {
+                        p.root == coll.root
+                            && p.path.len() > coll.path.len()
+                            && p.path.starts_with(&coll.path)
+                    }
+                    _ => false,
+                });
+                if self.locals.shared_live.contains(&coll.root) {
+                    self.widen_invalidate_non_confined_live(cur);
+                }
+                return Some(());
+            }
+        }
+        // General call: invalidate mutated args and, if open/shared, all non-confined live atoms.
+        let mut mv = HashSet::new();
+        let mut rc = HashSet::new();
+        let mut ho = false;
+        self.collect_call_mutations_in(
+            wctx.dctx.file,
+            callee,
+            args.iter().copied(),
+            &mut mv,
+            &mut rc,
+            &mut ho,
+        );
+        self.widen_invalidate_roots(cur, &mv, &rc, ho);
+        Some(())
+    }
+
+    fn widen_invalidate_non_confined_live(&self, cur: &mut Dbm) {
+        cur.forget_matching(|a| match a {
+            Atom::Val(p) | Atom::Len(p) => {
+                self.locals.live.contains(&p.root)
+                    && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
+            }
+            _ => false,
+        });
+    }
+
+    fn widen_invalidate_roots(
+        &self,
+        cur: &mut Dbm,
+        mutated_vars: &HashSet<DefinitionId>,
+        resized_colls: &HashSet<DefinitionId>,
+        has_open: bool,
+    ) {
+        if has_open {
+            self.widen_invalidate_non_confined_live(cur);
+        }
+        if !mutated_vars.is_empty() || !resized_colls.is_empty() {
+            cur.forget_matching(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => {
+                    mutated_vars.contains(&p.root) || resized_colls.contains(&p.root)
+                }
+                _ => false,
+            });
+        }
+    }
+
+    fn widen_step_recur_jump(
+        &self,
+        wctx: &WidenCtx<'_>,
+        cur: &mut Dbm,
+        args: &[syntax::RecurArg],
+        st: &mut WidenStepState,
+    ) -> Option<()> {
+        let has_named = args.iter().any(|a| a.name.is_some());
+        let has_pos = args.iter().any(|a| a.name.is_none());
+        if has_named && has_pos {
+            return None;
+        }
+        if !has_named && args.len() != wctx.slots.len() {
+            return None;
+        }
+        let ast = self.ast(wctx.dctx.file);
+        // Step side-effects in argument expressions before snapshotting updates.
+        for arg in args {
+            if let Expr::Range {
+                start: Some(s),
+                end: Some(e),
+                ..
+            } = ast.expr(arg.value).value
+            {
+                self.widen_step_expr(wctx, cur, s, st)?;
+                self.widen_step_expr(wctx, cur, e, st)?;
+            } else {
+                self.widen_step_expr(wctx, cur, arg.value, st)?;
+            }
+        }
+        if cur.unsat {
+            return Some(());
+        }
+
+        // Compute parallel updates into fresh temps before mutating slot atoms.
+        let mut updates: Vec<(DefinitionId, Atom)> = Vec::new();
+        let mut updated_defs: HashSet<DefinitionId> = HashSet::new();
+        let mut post = cur.clone();
+
+        if has_named {
+            for arg in args {
+                let name = arg.name.as_ref()?.value.as_str();
+                let mut matched_def = None;
+                for slot in wctx.slots {
+                    if let Some(rs) = &slot.is_range {
+                        if rs.lo_name.as_deref() == Some(name) {
+                            matched_def = rs.lo_def;
+                            break;
+                        }
+                        if rs.hi_name.as_deref() == Some(name) {
+                            matched_def = rs.hi_def;
+                            break;
+                        }
+                    } else if slot.simple_name.as_deref() == Some(name) {
+                        matched_def = slot.simple_def;
+                        break;
+                    }
+                }
+                let def_id = matched_def?;
+                let tmp = post.fresh_temp();
+                if self.is_int_expr_in(wctx.dctx.file, arg.value) {
+                    self.constrain_expr(wctx.dctx, &mut post, &tmp, arg.value);
+                }
+                updates.push((def_id, tmp));
+                updated_defs.insert(def_id);
+            }
+        } else {
+            for (slot, arg) in wctx.slots.iter().zip(args.iter()) {
+                if let Some(rs) = &slot.is_range {
+                    if rs.single_cursor {
+                        let def_id = rs.lo_def?;
+                        let tmp = post.fresh_temp();
+                        self.constrain_expr(wctx.dctx, &mut post, &tmp, arg.value);
+                        updates.push((def_id, tmp));
+                        updated_defs.insert(def_id);
+                    } else if let Expr::Range {
+                        start: Some(s),
+                        end: Some(e),
+                        ..
+                    } = ast.expr(arg.value).value
+                    {
+                        if let Some(ld) = rs.lo_def {
+                            let tmp = post.fresh_temp();
+                            self.constrain_expr(wctx.dctx, &mut post, &tmp, s);
+                            updates.push((ld, tmp));
+                            updated_defs.insert(ld);
+                        }
+                        if let Some(hd) = rs.hi_def {
+                            let tmp = post.fresh_temp();
+                            self.constrain_expr(wctx.dctx, &mut post, &tmp, e);
+                            updates.push((hd, tmp));
+                            updated_defs.insert(hd);
+                        }
+                    } else {
+                        return None;
+                    }
+                } else {
+                    let def_id = slot.simple_def?;
+                    let tmp = post.fresh_temp();
+                    if self.is_int_expr_in(wctx.dctx.file, arg.value) {
+                        self.constrain_expr(wctx.dctx, &mut post, &tmp, arg.value);
+                    }
+                    updates.push((def_id, tmp));
+                    updated_defs.insert(def_id);
+                }
+            }
+        }
+
+        // Forget loop-body locals (which go out of scope at jump) and old updated slot values.
+        let body_set: HashSet<DefinitionId> = st.body_locals.iter().copied().collect();
+        post.project_out(|a| match a {
+            Atom::Val(p) | Atom::Len(p) => {
+                (body_set.contains(&p.root) && !wctx.all_state_defs.contains(&p.root))
+                    || updated_defs.contains(&p.root)
+            }
+            _ => false,
+        });
+        for (def_id, tmp) in updates {
+            let slot_atom = Atom::Val(Place::local(def_id));
+            post.add_eq(slot_atom, tmp, 0);
+        }
+        post.forget_temps();
+
+        st.jumps = Some(match st.jumps.take() {
+            None => post,
+            Some(acc) => Dbm::join(&acc, &post),
+        });
+        // `recur(...)` transfers control back to the header, so fall-through is unreachable.
+        cur.unsat = true;
+        Some(())
+    }
+}

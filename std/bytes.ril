@@ -132,8 +132,12 @@ pub fn strip_suffix(data: bytes, suffix: bytes) -> new ?bytes {
     Some(data[..n - m])
 }
 
+-- Static postcondition asserting `idx` is a valid starting index where `needle` fits in `data`.
+pub type SliceFitAt = \idx: int, data: bytes, needle: bytes ->
+    0 <= idx && idx + Len<needle> <= Len<data>
+
 -- Returns the 0-based byte index of the first occurrence of `needle` in `data`, or `None`.
-pub fn index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> {
+pub fn index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle> {
     let n = len(data)
     let m = len(needle)
     if m > n {
@@ -151,7 +155,7 @@ pub fn index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> {
 }
 
 -- Returns the 0-based byte index of the last occurrence of `needle` in `data`, or `None`.
-pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> WithinLen<data> {
+pub fn last_index_of(data: bytes, needle: bytes) -> new ?int |> SliceFitAt<data, needle> {
     let n = len(data)
     let m = len(needle)
     if m > n {

@@ -1,14 +1,17 @@
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet},
+    sync::Arc,
 };
 
 use crate::{
     MAX_CLAUSE_WIDTH, MAX_CLAUSES, MAX_DBM_ATOMS, RootId,
+    euf::EufTable,
     float_domain::FloatFacts,
     path::PathStep,
     pred::{Atom, FloatConstraint, ProofAtom, ProofPred},
-    simplex::canonicalize_lin_le,
+    simplex::{DualSimplex, canonicalize_lin_le},
+    tnum::Tnum,
 };
 
 /// Sparse Potential-Maintained Difference Graph over `{Zero} ∪ active integer/length atoms`,
@@ -42,8 +45,10 @@ pub struct Dbm<R> {
     pub(crate) tag_ne: HashSet<(Atom<R>, String)>,
     /// Layer 2 general linear integer inequalities: `Σ coeff_i * atoms[idx_i] <= rhs`.
     pub(crate) lin_le: Vec<(Vec<(usize, i128)>, i128)>,
-    /// Layer 0 EUF pure function applications: `(def_id, args, result_atom)`.
-    pub(crate) pure_apps: Vec<(R, Vec<Atom<R>>, Atom<R>)>,
+    /// Lazy Copy-on-Write cached Layer 2 `DualSimplex` tableau (`Dbm::clone` stays O(1)).
+    pub(crate) simplex_cache: Option<Arc<DualSimplex>>,
+    /// Layer 0 dedicated EUF congruence-closure + versioned McCarthy `Select`/`Store` table.
+    pub(crate) euf: EufTable<R>,
     /// Layer 3 targeted 2D stride / rectangle product bounds `(a, b, rhs)` with `a <= b`: `a * b <= rhs`.
     pub(crate) mul_le: HashSet<(usize, usize, usize)>,
     /// Recorded product equalities `target == a * b` for 2D stride indexing (`row = y * stride; row + x`).
@@ -52,6 +57,8 @@ pub struct Dbm<R> {
     pub(crate) float_facts: HashMap<Atom<R>, FloatFacts>,
     /// Relational IEEE-754 `f64` orderings `(lo, hi, strict)` meaning `lo < hi` or `lo <= hi` (both NonNaN).
     pub(crate) float_rel: HashSet<(Atom<R>, Atom<R>, bool)>,
+    /// Infinite-prefix signed known-bits (`Tnum`) abstractions per integer atom.
+    pub(crate) tnum: HashMap<Atom<R>, Tnum>,
     /// Bounded disjunctive clauses retained for unit propagation and depth-1 case splitting.
     pub(crate) clauses: Vec<Vec<ProofPred<Atom<R>>>>,
     pub unsat: bool,
@@ -83,11 +90,13 @@ impl<R: RootId> Dbm<R> {
             tag_eq: HashMap::new(),
             tag_ne: HashSet::new(),
             lin_le: Vec::new(),
-            pure_apps: Vec::new(),
+            simplex_cache: None,
+            euf: EufTable::new(),
             mul_le: HashSet::new(),
             prod_eq: HashMap::new(),
             float_facts: HashMap::new(),
             float_rel: HashSet::new(),
+            tnum: HashMap::new(),
             clauses: Vec::new(),
             unsat: false,
             next_temp: 0,
@@ -416,7 +425,16 @@ impl<R: RootId> Dbm<R> {
             self.pot = next_pot;
         }
         self.upsert_edge(u, v, c);
+        self.simplex_cache = None;
         self.propagate_disequalities();
+        if !self.unsat && !self.tnum.is_empty() {
+            if u != 0 {
+                self.check_tnum_consistency_idx(u);
+            }
+            if !self.unsat && v != 0 {
+                self.check_tnum_consistency_idx(v);
+            }
+        }
     }
 
     fn canonical_ne(u: usize, v: usize, k: i128) -> Option<(usize, usize, i128)> {
@@ -528,15 +546,60 @@ impl<R: RootId> Dbm<R> {
             return;
         }
         let touch = self.clauses_mention_any(&lhs, &rhs);
-        let Some(u) = self.ensure_atom(lhs) else {
+        let lhs_tnum = if offset == 0 {
+            self.tnum.get(&lhs).copied()
+        } else {
+            None
+        };
+        let rhs_tnum = if offset == 0 {
+            self.tnum.get(&rhs).copied()
+        } else {
+            None
+        };
+        let Some(u) = self.ensure_atom(lhs.clone()) else {
             return;
         };
-        let Some(v) = self.ensure_atom(rhs) else {
+        let Some(v) = self.ensure_atom(rhs.clone()) else {
             return;
         };
         self.add_le_idx(u, v, offset);
         if let Some(neg) = offset.checked_neg() {
             self.add_le_idx(v, u, neg);
+        }
+        if !self.unsat && offset == 0 {
+            match (lhs_tnum, rhs_tnum) {
+                (Some(tl), Some(tr)) => {
+                    if let Some(m) = tl.meet(tr) {
+                        if lhs != Atom::Zero && !m.is_top() {
+                            self.tnum.insert(lhs.clone(), m);
+                        }
+                        if rhs != Atom::Zero && !m.is_top() {
+                            self.tnum.insert(rhs.clone(), m);
+                        }
+                    } else {
+                        self.unsat = true;
+                    }
+                }
+                (Some(tl), None) if rhs != Atom::Zero => {
+                    self.add_tnum(rhs.clone(), tl);
+                }
+                (None, Some(tr)) if lhs != Atom::Zero => {
+                    self.add_tnum(lhs.clone(), tr);
+                }
+                _ => {}
+            }
+            if !self.unsat && !self.euf.is_empty() {
+                let discovered = self.euf.add_eq(lhs, rhs);
+                for (ea, eb) in discovered {
+                    if self.unsat {
+                        break;
+                    }
+                    if let (Some(eu), Some(ev)) = (self.ensure_atom(ea), self.ensure_atom(eb)) {
+                        self.add_le_idx(eu, ev, 0);
+                        self.add_le_idx(ev, eu, 0);
+                    }
+                }
+            }
         }
         if touch && !self.unsat {
             self.propagate_clauses();
@@ -681,9 +744,6 @@ impl<R: RootId> Dbm<R> {
                         *self = joined;
                         if (2..=MAX_CLAUSE_WIDTH).contains(&surviving.len())
                             && self.clauses.len() < MAX_CLAUSES
-                            && !surviving
-                                .iter()
-                                .any(|p| p.any_atom(&mut |a| matches!(a, Atom::Temp(_))))
                             && !self.clauses.contains(&surviving)
                         {
                             self.clauses.push(surviving);
@@ -790,6 +850,42 @@ impl<R: RootId> Dbm<R> {
             });
             if all_entail {
                 return true;
+            }
+        }
+        // Depth-1 sign split (`u <= -1` vs `u >= 1`) for `u != 0` in `non_equal`
+        // when `u` appears in active clauses (e.g., `NonZero` unlocking sign-guarded `%` / `AbsOf`).
+        if !self.non_equal.is_empty() {
+            let mut sign_tried = 0usize;
+            for &(a, b, k) in &self.non_equal {
+                if sign_tried >= 4 {
+                    break;
+                }
+                let nz_idx = if k == 0 && a == 0 {
+                    b
+                } else if k == 0 && b == 0 {
+                    a
+                } else {
+                    continue;
+                };
+                let Some(atom) = self.atoms.get(nz_idx) else {
+                    continue;
+                };
+                if !self.clauses_mention_any(atom, &Atom::Zero) {
+                    continue;
+                }
+                sign_tried += 1;
+                let neg_pred = ProofPred::diff_le(Some(atom.clone()), None, -1);
+                let pos_pred = ProofPred::diff_le(None, Some(atom.clone()), -1);
+                let mut b_neg = self.clone();
+                b_neg.assume(&neg_pred);
+                if !b_neg.entails_direct(pred) {
+                    continue;
+                }
+                let mut b_pos = self.clone();
+                b_pos.assume(&pos_pred);
+                if b_pos.entails_direct(pred) {
+                    return true;
+                }
             }
         }
         false
@@ -1414,14 +1510,7 @@ impl<R: RootId> Dbm<R> {
                 }
             }
         }
-        for (def, args, res) in &a.pure_apps {
-            if b.pure_apps
-                .iter()
-                .any(|(d2, a2, r2)| d2 == def && a2 == args && r2 == res)
-            {
-                out.pure_apps.push((*def, args.clone(), res.clone()));
-            }
-        }
+        out.euf = EufTable::join(&a.euf, &b.euf);
         for (src, other) in [(a, b), (b, a)] {
             for &(su, sv, sw) in &src.mul_le {
                 if let (Some(at_u), Some(at_v), Some(at_w)) =
@@ -1444,6 +1533,17 @@ impl<R: RootId> Dbm<R> {
                 if joined != FloatFacts::default() {
                     out.float_facts.insert(at.clone(), joined);
                 }
+            }
+        }
+        for at in a.tnum.keys().chain(b.tnum.keys()) {
+            if out.tnum.contains_key(at) {
+                continue;
+            }
+            let ta = a.tnum_of(at);
+            let tb = b.tnum_of(at);
+            let joined = ta.join(tb);
+            if !joined.is_top() {
+                out.tnum.insert(at.clone(), joined);
             }
         }
         for (src, other) in [(a, b), (b, a)] {
@@ -1475,6 +1575,451 @@ impl<R: RootId> Dbm<R> {
         out
     }
 
+    /// Returns a canonical bottom (`unsat = true`) DBM state.
+    pub fn unsat_state() -> Self {
+        let mut d = Self::new();
+        d.unsat = true;
+        d
+    }
+
+    /// Checks whether `sub ⊑ sup` (i.e. `sub` entails every constraint recorded in `sup`).
+    /// Used as the mandatory post-fixpoint soundness check (`W ⊒ S0 && W ⊒ F(W)`) after loop widening.
+    pub fn subsumes(sup: &Dbm<R>, sub: &Dbm<R>) -> bool {
+        if sub.unsat {
+            return true;
+        }
+        if sup.unsat {
+            return false;
+        }
+        for (u, edges) in sup.out_edges.iter().enumerate() {
+            let Some(at_u) = sup.atoms.get(u) else {
+                continue;
+            };
+            for &(v, c) in edges {
+                let Some(at_v) = sup.atoms.get(v) else {
+                    continue;
+                };
+                if !sub.entails_le(at_u, at_v, c) {
+                    return false;
+                }
+            }
+        }
+        for &(u, v, k) in &sup.non_equal {
+            let (Some(at_u), Some(at_v)) = (sup.atoms.get(u), sup.atoms.get(v)) else {
+                continue;
+            };
+            if !sub.entails_ne(at_u, at_v, k) {
+                return false;
+            }
+        }
+        for &(a, b, c, k) in &sup.sum_le {
+            let (Some(aa), Some(ab), Some(ac)) =
+                (sup.atoms.get(a), sup.atoms.get(b), sup.atoms.get(c))
+            else {
+                continue;
+            };
+            if !sub.has_sum_le(aa, ab, ac, k) {
+                return false;
+            }
+        }
+        for &(t, hi, lo, bonus) in &sup.diff_eq {
+            let (Some(at_t), Some(at_hi), Some(at_lo)) =
+                (sup.atoms.get(t), sup.atoms.get(hi), sup.atoms.get(lo))
+            else {
+                continue;
+            };
+            if !sub.entails_diff_eq(at_t, at_hi, at_lo, bonus) {
+                return false;
+            }
+        }
+        for (terms, rhs) in &sup.lin_le {
+            let mut atom_terms = Vec::with_capacity(terms.len());
+            for &(v, c) in terms {
+                if let Some(at) = sup.atoms.get(v) {
+                    atom_terms.push((at.clone(), c));
+                }
+            }
+            if let Some(pred) = ProofPred::try_lin_le(atom_terms, *rhs)
+                && !sub.entails(&pred)
+            {
+                return false;
+            }
+        }
+        for (c, k) in &sup.contains {
+            if !sub.entails_contains(c, k) {
+                return false;
+            }
+        }
+        for (c, k) in &sup.not_contains {
+            if !sub.entails_not_contains(c, k) {
+                return false;
+            }
+        }
+        for (at, &val) in &sup.bool_facts {
+            if !sub.entails_bool_atom(at, val) {
+                return false;
+            }
+        }
+        for (at, tag) in &sup.tag_eq {
+            if !sub.entails_is_tag(at, tag) {
+                return false;
+            }
+        }
+        for (at, tag) in &sup.tag_ne {
+            if !sub.entails_not_tag(at, tag) {
+                return false;
+            }
+        }
+        for &(a, b, r) in &sup.mul_le {
+            let (Some(aa), Some(ab), Some(ar)) =
+                (sup.atoms.get(a), sup.atoms.get(b), sup.atoms.get(r))
+            else {
+                continue;
+            };
+            if !sub.entails_mul_le(aa, ab, ar) {
+                return false;
+            }
+        }
+        for (k, v) in &sup.prod_eq {
+            if sub.prod_eq.get(k) != Some(v) {
+                return false;
+            }
+        }
+        for (at, f) in &sup.float_facts {
+            let sf = sub.float_facts_of(at);
+            if f.non_nan && !sf.is_non_nan_known() {
+                return false;
+            }
+            if f.finite && !sf.is_finite_known() {
+                return false;
+            }
+            if f.non_zero && !sf.non_zero {
+                return false;
+            }
+            if let Some((l, inc)) = f.lo {
+                let c = if inc {
+                    FloatConstraint::Ge
+                } else {
+                    FloatConstraint::Gt
+                };
+                if !sub.entails_float_bound(
+                    at,
+                    c,
+                    Some(&Atom::KeyConst(crate::KeyConst::F64(l.to_bits()))),
+                    false,
+                ) {
+                    return false;
+                }
+            }
+            if let Some((h, inc)) = f.hi {
+                let c = if inc {
+                    FloatConstraint::Le
+                } else {
+                    FloatConstraint::Lt
+                };
+                if !sub.entails_float_bound(
+                    at,
+                    c,
+                    Some(&Atom::KeyConst(crate::KeyConst::F64(h.to_bits()))),
+                    false,
+                ) {
+                    return false;
+                }
+            }
+        }
+        for (lo, hi, strict) in &sup.float_rel {
+            let c = if *strict {
+                FloatConstraint::Lt
+            } else {
+                FloatConstraint::Le
+            };
+            if !sub.entails_float_bound(lo, c, Some(hi), false) {
+                return false;
+            }
+        }
+        for (at, &t) in &sup.tnum {
+            if !t.subsumes(&sub.tnum_of(at)) {
+                return false;
+            }
+        }
+        for clause in &sup.clauses {
+            if !sub.clauses.contains(clause) && !clause.iter().any(|d| sub.entails_direct(d)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Standard Cousot–Cousot DBM widening (`prev ∇ next`, where `prev ⊑ next`):
+    /// retains only bounds and relations that stabilized (`d_next <= d_prev`) and widens drifting
+    /// bounds to `+∞`. Callers MUST verify `Dbm::subsumes(&w, &s0) && Dbm::subsumes(&w, &f(w))`.
+    pub fn widen(prev: &Dbm<R>, next: &Dbm<R>) -> Dbm<R> {
+        if prev.unsat {
+            return next.clone();
+        }
+        if next.unsat {
+            return prev.clone();
+        }
+        let mut out = Dbm::new();
+        out.next_temp = prev.next_temp.max(next.next_temp);
+        let mut common: Vec<(Atom<R>, usize, usize)> = vec![(Atom::Zero, 0, 0)];
+        for (pi, atom) in prev.atoms.iter().enumerate().skip(1) {
+            if matches!(atom, Atom::Temp(_)) {
+                continue;
+            }
+            if let Some(&ni) = next.index.get(atom) {
+                common.push((atom.clone(), pi, ni));
+            }
+        }
+        let n = common.len();
+        out.atoms = common.iter().map(|(at, _, _)| at.clone()).collect();
+        out.index = out
+            .atoms
+            .iter()
+            .enumerate()
+            .map(|(i, at)| (at.clone(), i))
+            .collect();
+        out.out_edges = vec![Vec::new(); n];
+        out.in_edges = vec![Vec::new(); n];
+        out.pot = common
+            .iter()
+            .map(|&(_, pi, _)| prev.pot.get(pi).copied().unwrap_or(0))
+            .collect();
+
+        // Keep only stabilized shortest-path bounds (`d_next <= d_prev`).
+        let mut kept: Vec<Vec<Option<i128>>> = vec![vec![None; n]; n];
+        for (i, &(_, pi, ni)) in common.iter().enumerate() {
+            let dp = prev.all_dists_from(pi);
+            let dn = next.all_dists_from(ni);
+            if let Some(row) = kept.get_mut(i) {
+                for (j, &(_, pj, nj)) in common.iter().enumerate() {
+                    if i == j {
+                        if let Some(cell) = row.get_mut(j) {
+                            *cell = Some(0);
+                        }
+                    } else if let (Some(xp), Some(xn)) =
+                        (dp.get(pj).copied().flatten(), dn.get(nj).copied().flatten())
+                        && xn <= xp
+                        && let Some(cell) = row.get_mut(j)
+                    {
+                        *cell = Some(xp);
+                    }
+                }
+            }
+        }
+        // Collapse 0-cycles and add non-redundant edges (preserving valid potentials from `prev`).
+        let mut rep: Vec<usize> = (0..n).collect();
+        for i in 0..n {
+            for j in 0..i {
+                if let (Some(ij), Some(ji)) = (
+                    kept.get(i).and_then(|r| r.get(j)).copied().flatten(),
+                    kept.get(j).and_then(|r| r.get(i)).copied().flatten(),
+                ) && ij.checked_add(ji) == Some(0)
+                {
+                    if let Some(slot) = rep.get_mut(i) {
+                        *slot = j;
+                    }
+                    break;
+                }
+            }
+        }
+        for i in 0..n {
+            let r = rep.get(i).copied().unwrap_or(i);
+            if r != i {
+                if let Some(ir) = kept.get(i).and_then(|row| row.get(r)).copied().flatten() {
+                    out.upsert_edge(i, r, ir);
+                }
+                if let Some(ri) = kept.get(r).and_then(|row| row.get(i)).copied().flatten() {
+                    out.upsert_edge(r, i, ri);
+                }
+            }
+        }
+        let reps: Vec<usize> = (0..n).filter(|&i| rep.get(i).copied() == Some(i)).collect();
+        for &i in &reps {
+            for &j in &reps {
+                if i == j {
+                    continue;
+                }
+                let Some(w) = kept.get(i).and_then(|r| r.get(j)).copied().flatten() else {
+                    continue;
+                };
+                let mut redundant = false;
+                for &k in &reps {
+                    if k == i || k == j {
+                        continue;
+                    }
+                    if let (Some(ik), Some(kj)) = (
+                        kept.get(i).and_then(|r| r.get(k)).copied().flatten(),
+                        kept.get(k).and_then(|r| r.get(j)).copied().flatten(),
+                    ) && ik.checked_add(kj).is_some_and(|sum| sum <= w)
+                    {
+                        redundant = true;
+                        break;
+                    }
+                }
+                if !redundant {
+                    out.upsert_edge(i, j, w);
+                }
+            }
+        }
+        for &(pu, pv, k) in &prev.non_equal {
+            if let (Some(at_u), Some(at_v)) = (prev.atoms.get(pu), prev.atoms.get(pv))
+                && let (Some(&ou), Some(&ov)) = (out.index.get(at_u), out.index.get(at_v))
+                && next.entails_ne(at_u, at_v, k)
+                && !out.entails_ne(at_u, at_v, k)
+                && let Some(c) = Self::canonical_ne(ou, ov, k)
+            {
+                out.non_equal.insert(c);
+            }
+        }
+        for &(pa, pb, pc, k) in &prev.sum_le {
+            if let (Some(aa), Some(ab), Some(ac)) =
+                (prev.atoms.get(pa), prev.atoms.get(pb), prev.atoms.get(pc))
+                && let (Some(&oa), Some(&ob), Some(&oc)) =
+                    (out.index.get(aa), out.index.get(ab), out.index.get(ac))
+                && next.has_sum_le(aa, ab, ac, k)
+            {
+                let (x, y) = if oa <= ob { (oa, ob) } else { (ob, oa) };
+                out.sum_le.insert((x, y, oc, k));
+            }
+        }
+        for &(pt, phi, plo, bonus) in &prev.diff_eq {
+            if let (Some(at_t), Some(at_hi), Some(at_lo)) =
+                (prev.atoms.get(pt), prev.atoms.get(phi), prev.atoms.get(plo))
+                && let (Some(&ot), Some(&ohi), Some(&olo)) = (
+                    out.index.get(at_t),
+                    out.index.get(at_hi),
+                    out.index.get(at_lo),
+                )
+                && next.entails_diff_eq(at_t, at_hi, at_lo, bonus)
+            {
+                out.diff_eq.insert((ot, ohi, olo, bonus));
+            }
+        }
+        for (c, k) in &prev.contains {
+            if next.entails_contains(c, k) {
+                out.contains.insert((c.clone(), k.clone()));
+            }
+        }
+        for (c, k) in &prev.not_contains {
+            if next.entails_not_contains(c, k) {
+                out.not_contains.insert((c.clone(), k.clone()));
+            }
+        }
+        for (at, &val) in &prev.bool_facts {
+            if next.entails_bool_atom(at, val) {
+                out.bool_facts.insert(at.clone(), val);
+            }
+        }
+        for (at, tag) in &prev.tag_eq {
+            if next.entails_is_tag(at, tag) {
+                out.tag_eq.insert(at.clone(), tag.clone());
+            }
+        }
+        for (at, tag) in &prev.tag_ne {
+            if next.entails_not_tag(at, tag) {
+                out.tag_ne.insert((at.clone(), tag.clone()));
+            }
+        }
+        for &(pa, pb, pr) in &prev.mul_le {
+            if let (Some(aa), Some(ab), Some(ar)) =
+                (prev.atoms.get(pa), prev.atoms.get(pb), prev.atoms.get(pr))
+                && let (Some(&oa), Some(&ob), Some(&or)) =
+                    (out.index.get(aa), out.index.get(ab), out.index.get(ar))
+                && next.entails_mul_le(aa, ab, ar)
+            {
+                let (x, y) = if oa <= ob { (oa, ob) } else { (ob, oa) };
+                out.mul_le.insert((x, y, or));
+            }
+        }
+        for (k, v) in &prev.prod_eq {
+            if next.prod_eq.get(k) == Some(v) {
+                out.prod_eq.insert(k.clone(), v.clone());
+            }
+        }
+        for (at, fp) in &prev.float_facts {
+            if let Some(fnx) = next.float_facts.get(at)
+                && fp == fnx
+                && *fp != FloatFacts::default()
+            {
+                out.float_facts.insert(at.clone(), fp.clone());
+            }
+        }
+        for (lo, hi, strict) in &prev.float_rel {
+            let c = if *strict {
+                FloatConstraint::Lt
+            } else {
+                FloatConstraint::Le
+            };
+            if next.entails_float_bound(lo, c, Some(hi), false) {
+                out.float_rel.insert((lo.clone(), hi.clone(), *strict));
+            }
+        }
+        for (at, &tp) in &prev.tnum {
+            if next.tnum.get(at) == Some(&tp) && !tp.is_top() {
+                out.tnum.insert(at.clone(), tp);
+            }
+        }
+        out
+    }
+
+    /// Drops from `candidate` every constraint not entailed by `step_out` (shrinking retry step).
+    pub fn drop_unentailed(candidate: &Dbm<R>, step_out: &Dbm<R>) -> Dbm<R> {
+        if step_out.unsat {
+            return candidate.clone();
+        }
+        Self::widen(candidate, &Self::join(candidate, step_out))
+    }
+
+    /// Conjoins verified facts from `other` (e.g. a post-fixpoint-checked widened loop invariant)
+    /// into `self`. Since both `self` and `other` over-approximate the same reachable states,
+    /// their meet is strictly stronger while remaining sound.
+    pub fn meet_verified_from(&mut self, other: &Dbm<R>) {
+        if self.unsat || other.unsat {
+            return;
+        }
+        for (u, edges) in other.out_edges.iter().enumerate() {
+            let Some(at_u) = other.atoms.get(u) else {
+                continue;
+            };
+            for &(v, c) in edges {
+                let Some(at_v) = other.atoms.get(v) else {
+                    continue;
+                };
+                self.add_le(at_u.clone(), at_v.clone(), c);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for &(u, v, k) in &other.non_equal {
+            if let (Some(at_u), Some(at_v)) = (other.atoms.get(u), other.atoms.get(v)) {
+                self.add_ne(at_u.clone(), at_v.clone(), k);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for &(a, b, c, k) in &other.sum_le {
+            if let (Some(aa), Some(ab), Some(ac)) =
+                (other.atoms.get(a), other.atoms.get(b), other.atoms.get(c))
+            {
+                self.add_sum_le(aa.clone(), ab.clone(), ac.clone(), k);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+        for (at, &t) in &other.tnum {
+            if !t.is_top() {
+                self.add_tnum(at.clone(), t);
+                if self.unsat {
+                    return;
+                }
+            }
+        }
+    }
+
     /// Existential projection: forgets all constraints on `atom` while preserving all
     /// transitive relations among remaining atoms via sparse Fourier-Motzkin elimination.
     pub fn forget(&mut self, atom: &Atom<R>) {
@@ -1489,13 +2034,14 @@ impl<R: RootId> Dbm<R> {
         self.bool_facts.remove(atom);
         self.tag_eq.remove(atom);
         self.tag_ne.retain(|(t, _)| t != atom);
-        self.pure_apps
-            .retain(|(_, args, res)| res != atom && !args.iter().any(|a| a == atom));
+        self.euf
+            .forget_matching(|a| a == atom || Self::same_container_atom(a, atom));
         self.prod_eq
             .retain(|k, (a, b)| k != atom && a != atom && b != atom);
         self.float_facts.remove(atom);
         self.float_rel
             .retain(|(lo, hi, _)| lo != atom && hi != atom);
+        self.tnum.remove(atom);
         self.clauses.retain(|cl| {
             !cl.iter()
                 .any(|p| p.any_atom(&mut |a| a == atom || Self::same_container_atom(a, atom)))
@@ -1511,6 +2057,7 @@ impl<R: RootId> Dbm<R> {
             .retain(|&(t, hi, lo, _)| t != idx && hi != idx && lo != idx);
         self.lin_le
             .retain(|(terms, _)| !terms.iter().any(|&(v, _)| v == idx));
+        self.simplex_cache = None;
         self.mul_le
             .retain(|&(a, b, r)| a != idx && b != idx && r != idx);
         if matches!(atom, Atom::Len(_)) {
@@ -1531,12 +2078,12 @@ impl<R: RootId> Dbm<R> {
         self.bool_facts.retain(|a, _| !pred(a));
         self.tag_eq.retain(|a, _| !pred(a));
         self.tag_ne.retain(|(a, _)| !pred(a));
-        self.pure_apps
-            .retain(|(_, args, res)| !pred(res) && !args.iter().any(&mut pred));
+        self.euf.forget_matching(&mut pred);
         self.prod_eq
             .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
         self.float_facts.retain(|a, _| !pred(a));
         self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
+        self.tnum.retain(|a, _| !pred(a));
         self.clauses
             .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
         let mut remove_indices = Vec::new();
@@ -1679,6 +2226,7 @@ impl<R: RootId> Dbm<R> {
         self.sum_le = new_sum_le;
         self.diff_eq = new_diff_eq;
         self.lin_le = new_lin_le;
+        self.simplex_cache = None;
         self.mul_le = new_mul_le;
     }
 
@@ -1690,6 +2238,26 @@ impl<R: RootId> Dbm<R> {
 
     pub fn forget_temps(&mut self) {
         self.project_out(|a| matches!(a, Atom::Temp(_)));
+    }
+
+    /// Replaces occurrences of `from` with `to` inside stored clauses (used when moving a constrained temp into a place).
+    pub fn substitute_clauses_atom(&mut self, from: &Atom<R>, to: &Atom<R>) {
+        if self.clauses.is_empty() || from == to {
+            return;
+        }
+        for clause in &mut self.clauses {
+            for pred in clause.iter_mut() {
+                if let Some(mapped) = pred.map_atoms(&mut |a| {
+                    if a == from {
+                        Some(to.clone())
+                    } else {
+                        Some(a.clone())
+                    }
+                }) {
+                    *pred = mapped;
+                }
+            }
+        }
     }
 
     pub fn forget_matching<F>(&mut self, mut pred: F)
@@ -1704,12 +2272,12 @@ impl<R: RootId> Dbm<R> {
         self.bool_facts.retain(|a, _| !pred(a));
         self.tag_eq.retain(|a, _| !pred(a));
         self.tag_ne.retain(|(a, _)| !pred(a));
-        self.pure_apps
-            .retain(|(_, args, res)| !pred(res) && !args.iter().any(&mut pred));
+        self.euf.forget_matching(&mut pred);
         self.prod_eq
             .retain(|k, (a, b)| !pred(k) && !pred(a) && !pred(b));
         self.float_facts.retain(|a, _| !pred(a));
         self.float_rel.retain(|(a, b, _)| !pred(a) && !pred(b));
+        self.tnum.retain(|a, _| !pred(a));
         self.clauses
             .retain(|c| !c.iter().any(|p| p.any_atom(&mut pred)));
         let targets: Vec<Atom<R>> = self

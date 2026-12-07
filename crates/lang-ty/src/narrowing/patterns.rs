@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 use crate::{
     Ty, Value,
     check::{Checker, Env},
-    dbm::{Atom, Dbm, FloatConstraint, KeyConst, PathStep, Place},
+    dbm::{Atom, Dbm, KeyConst, PathStep, Place},
     env::DbmCtx,
     narrowing::relate::RangeBounds,
     proofs::LinExpr,
@@ -866,44 +866,33 @@ impl Checker<'_> {
             if let Some((f1, f2)) = dbm.find_prod_eq(&t) {
                 dbm.add_prod_eq(val_atom.clone(), f1, f2);
             }
+            dbm.substitute_clauses_atom(&t, &val_atom);
             dbm.add_eq(val_atom, t.clone(), 0);
             dbm.project_out(|a| *a == t);
         } else {
-            // 5. Isolated `f64` literal / copy seeding.
+            // 5. Isolated `f64` interval/classification & sum-tag seeding.
             let val_atom = Atom::Val(target.clone());
             let (dctx, dbm) = env.split_dbm();
+            let is_f64 = self
+                .types
+                .get(&self.ast(dctx.file).expr(expr).span)
+                .is_some_and(|t| self.normalize(t).erased_base() == Ty::F64);
             if let Some(src_place) = self.resolve_place_in(dctx.file, expr) {
                 dbm.copy_float_facts(&val_atom, &Atom::Val(src_place.clone()));
                 dbm.copy_tag_facts(&val_atom, &Atom::Val(src_place));
             } else if let Some(tag) = self.expr_sum_tag(dctx.file, expr) {
                 dbm.add_is_tag(val_atom, tag);
+            } else if is_f64 {
+                let facts = self.eval_f64_facts(dctx, dbm, expr);
+                dbm.add_float_facts(val_atom, facts);
+                dbm.forget_temps();
             } else if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
                 self.key_expr_to_atom(dctx, dbm, expr)
             {
-                let v = f64::from_bits(bits);
-                let c_atom = Atom::KeyConst(KeyConst::F64(bits));
-                if v.is_finite() {
-                    dbm.add_float_bound(val_atom.clone(), FloatConstraint::Finite, None, false);
-                } else if !v.is_nan() {
-                    dbm.add_float_bound(val_atom.clone(), FloatConstraint::NonNaN, None, false);
-                }
-                if !v.is_nan() {
-                    if v != 0.0 {
-                        dbm.add_float_bound(
-                            val_atom.clone(),
-                            FloatConstraint::NonZero,
-                            None,
-                            false,
-                        );
-                    }
-                    dbm.add_float_bound(
-                        val_atom.clone(),
-                        FloatConstraint::Ge,
-                        Some(&c_atom),
-                        false,
-                    );
-                    dbm.add_float_bound(val_atom, FloatConstraint::Le, Some(&c_atom), false);
-                }
+                dbm.add_float_facts(
+                    val_atom,
+                    lang_dbm::FloatFacts::from_const(f64::from_bits(bits)),
+                );
             }
         }
     }
@@ -926,9 +915,10 @@ impl Checker<'_> {
         };
         if maybe_len_target {
             let (dctx, dbm) = env.split_dbm();
-            let direct_slice = matches!(&ast.expr(expr).value, Expr::Index { safe: false, .. });
-            if direct_slice {
-                // Constrain `Atom::Len(prefix)` directly so 3-variable `diff_eq` survives temp projection!
+            let direct_len = matches!(&ast.expr(expr).value, Expr::Index { safe: false, .. })
+                || matches!(&ast.expr(expr).value, Expr::Binary { op, .. } if op.value == "+");
+            if direct_len {
+                // Constrain `Atom::Len(prefix)` directly so 3-variable `diff_eq` / `lin_le` survives temp projection!
                 let target_len = Atom::Len(prefix.clone());
                 self.constrain_len_expr(dctx, dbm, &target_len, expr);
                 dbm.forget_temps();
@@ -1388,6 +1378,21 @@ impl Checker<'_> {
                     .as_ref()
                     .is_some_and(|k| dbm.entails_not_contains(&container, k));
                 let seed_key = !self.container_key_contains_f64_in(dctx, base);
+                let val_atom = if seed_key {
+                    self.resolve_place_in(dctx.file, right)
+                        .map(Atom::Val)
+                        .or_else(|| {
+                            self.const_int_in_dbm(dctx, dbm, right).map(|c| {
+                                if c == 0 {
+                                    Atom::Zero
+                                } else {
+                                    Atom::KeyConst(KeyConst::Int(c))
+                                }
+                            })
+                        })
+                } else {
+                    None
+                };
                 // Forget sub-places `m.*` (value at old key may change).
                 dbm.forget_matching(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => {
@@ -1397,6 +1402,11 @@ impl Checker<'_> {
                     }
                     _ => false,
                 });
+                if seed_key && let (Some(k_atom), Some(v_atom)) = (key_atom.clone(), val_atom) {
+                    dbm.add_store(&map_place, k_atom, v_atom);
+                } else {
+                    dbm.bump_arr_version(&map_place);
+                }
                 let len_atom = Atom::Len(map_place);
                 if !already_in {
                     dbm.assign_via_temp(len_atom.clone(), |d, t| {
@@ -1423,7 +1433,7 @@ impl Checker<'_> {
             let target = Atom::Val(place.clone());
             match op {
                 "=" => {
-                    dbm.assign_via_temp(target, |d, t| {
+                    dbm.assign_via_temp(target.clone(), |d, t| {
                         self.constrain_expr(dctx, d, t, right);
                     });
                     // Invalidate sub-places `place.*` and `Len(place.*)` (preserving parent `xs` if `place` is `xs.0`!).
@@ -1432,6 +1442,17 @@ impl Checker<'_> {
                         Atom::Len(p) => p.extends(&place),
                         _ => false,
                     });
+                    if let Expr::Index {
+                        base,
+                        index,
+                        safe: false,
+                    } = &self.ast(dctx.file).expr(left).value
+                        && let Some(base_place) = self.resolve_place_in(dctx.file, *base)
+                        && !self.container_key_contains_f64_in(dctx, *base)
+                        && let Some(idx_atom) = self.key_expr_to_atom(dctx, dbm, *index)
+                    {
+                        dbm.add_store(&base_place, idx_atom, target);
+                    }
                 }
                 "+=" | "-=" => {
                     let sign_add = op == "+=";
@@ -1473,7 +1494,40 @@ impl Checker<'_> {
                 }
             }
         } else if is_elem {
-            // Dynamic indexed write `xs[i] = v`: preserves `Len(xs)`, forgets any sub-places `xs.*`.
+            // Dynamic indexed write `xs[i] = v`: preserves `Len(xs)`, forgets any sub-places `xs.*`,
+            // and records McCarthy `Store(xs, i, v)` when assigning directly to an element.
+            let direct_store = if op == "="
+                && let Expr::Index {
+                    base,
+                    index,
+                    safe: false,
+                } = &self.ast(dctx.file).expr(left).value
+                && let Some(base_place) = self.resolve_place_in(dctx.file, *base)
+                && !self.container_key_contains_f64_in(dctx, *base)
+            {
+                let idx_atom = self
+                    .resolve_place_in(dctx.file, *index)
+                    .map(Atom::Val)
+                    .or_else(|| self.key_expr_to_atom(dctx, dbm, *index));
+                let val_atom = self
+                    .resolve_place_in(dctx.file, right)
+                    .map(Atom::Val)
+                    .or_else(|| {
+                        self.const_int_in_dbm(dctx, dbm, right).map(|c| {
+                            if c == 0 {
+                                Atom::Zero
+                            } else {
+                                Atom::KeyConst(KeyConst::Int(c))
+                            }
+                        })
+                    });
+                match (idx_atom, val_atom) {
+                    (Some(i), Some(v)) => Some((base_place, i, v)),
+                    _ => None,
+                }
+            } else {
+                None
+            };
             if let Some(root) = self.indexed_root_place_in(dctx.file, left) {
                 dbm.forget_matching(|a| match a {
                     Atom::Val(p) | Atom::Len(p) => {
@@ -1483,6 +1537,11 @@ impl Checker<'_> {
                     }
                     _ => false,
                 });
+                if let Some((base_place, i, v)) = direct_store {
+                    dbm.add_store(&base_place, i, v);
+                } else {
+                    dbm.bump_arr_version(&root);
+                }
             }
         } else {
             dbm.forget_matching(|a| match a {

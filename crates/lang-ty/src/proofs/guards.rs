@@ -706,6 +706,18 @@ impl Checker<'_> {
                     if let Some(a) = key_atom {
                         return Some(CallerArgRef::Atom(a));
                     }
+                    let expr_span = self.ast(env.ctx.file).expr(caller_expr).span;
+                    let is_len_bearing = self.types.get(&expr_span).is_some_and(|t| {
+                        let base = self.normalize(t).erased_base();
+                        matches!(base, Ty::Str | Ty::Bytes | Ty::Array(_) | Ty::Map(..))
+                            || base.as_set(self.hir).is_some()
+                    });
+                    if is_len_bearing {
+                        let (dctx, dbm) = env.split_dbm();
+                        let snap = dbm.fresh_call_snap();
+                        self.constrain_len_expr(dctx, dbm, &snap, caller_expr);
+                        return Some(CallerArgRef::LenAtom(snap));
+                    }
                 } else if let Some(val) = self.static_constant_value(id) {
                     return match val {
                         Value::Int(n) => Some(CallerArgRef::Const(n.to_i128()?)),

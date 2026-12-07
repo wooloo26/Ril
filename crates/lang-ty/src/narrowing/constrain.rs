@@ -28,11 +28,22 @@ impl Checker<'_> {
             dbm.add_eq(target.clone(), Atom::Zero, c);
             return;
         }
+        // 1b. Strict IEEE-754 `f64` interval transfer functions for `f64`-typed expressions.
+        if self
+            .types
+            .get(&self.ast(dctx.file).expr(expr).span)
+            .is_some_and(|t| self.normalize(t).erased_base() == Ty::F64)
+        {
+            let facts = self.eval_f64_facts(dctx, dbm, expr);
+            dbm.add_float_facts(target.clone(), facts);
+        }
         // 2. Direct Place.
         if let Some(place) = self.resolve_place_in(dctx.file, expr) {
             dbm.add_eq(target.clone(), Atom::Val(place), 0);
             if let Expr::Index {
-                base, safe: false, ..
+                base,
+                index,
+                safe: false,
             } = &self.ast(dctx.file).expr(expr).value
             {
                 let base_ty = self
@@ -46,6 +57,14 @@ impl Checker<'_> {
                 if base_ty.is_some_and(|t| self.normalize(&t) == Ty::Bytes) {
                     dbm.add_le(Atom::Zero, target.clone(), 0);
                     dbm.add_le(target.clone(), Atom::Zero, 255);
+                }
+                if let Some(base_place) = self.resolve_place_in(dctx.file, *base)
+                    && !self.container_key_contains_f64_in(dctx, *base)
+                {
+                    let idx_atom = self
+                        .key_expr_to_atom(dctx, dbm, *index)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *index));
+                    dbm.add_select(&base_place, idx_atom, target.clone());
                 }
             }
             if let Some(expr_ty) = self
@@ -130,6 +149,44 @@ impl Checker<'_> {
                 }
             }
             Expr::Unary { op, value } if op.value == "-" => {
+                let is_f64 = self
+                    .types
+                    .get(&ast.expr(expr).span)
+                    .is_some_and(|t| self.normalize(t).erased_base() == Ty::F64);
+                if is_f64 {
+                    if let Some(vp) = self.resolve_place_in(dctx.file, *value) {
+                        let va = Atom::Val(vp);
+                        dbm.assume(&crate::dbm::ProofPred::or(vec![
+                            crate::dbm::ProofPred::FloatBound {
+                                atom: va.clone(),
+                                constraint: crate::dbm::FloatConstraint::Finite,
+                                rhs: None,
+                                negated: true,
+                            },
+                            crate::dbm::ProofPred::FloatBound {
+                                atom: target.clone(),
+                                constraint: crate::dbm::FloatConstraint::Finite,
+                                rhs: None,
+                                negated: false,
+                            },
+                        ]));
+                        dbm.assume(&crate::dbm::ProofPred::or(vec![
+                            crate::dbm::ProofPred::FloatBound {
+                                atom: va,
+                                constraint: crate::dbm::FloatConstraint::NonNaN,
+                                rhs: None,
+                                negated: true,
+                            },
+                            crate::dbm::ProofPred::FloatBound {
+                                atom: target.clone(),
+                                constraint: crate::dbm::FloatConstraint::NonNaN,
+                                rhs: None,
+                                negated: false,
+                            },
+                        ]));
+                    }
+                    return;
+                }
                 let a = self.expr_to_atom(dctx, dbm, *value);
                 if let Some(lo) = dbm.lb(&a)
                     && let Some(neg_lo) = lo.checked_neg()
@@ -145,6 +202,16 @@ impl Checker<'_> {
                 if dbm.is_nonzero(&a) {
                     dbm.add_ne(target.clone(), Atom::Zero, 0);
                 }
+                dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), 1)], 0);
+                dbm.add_lin_le(&[(target.clone(), -1), (a, -1)], 0);
+            }
+            Expr::Unary { op, value } if op.value == "~" => {
+                let a = self.expr_to_atom(dctx, dbm, *value);
+                let t = dbm.tnum_of(&a).bitnot();
+                dbm.add_tnum(target.clone(), t);
+                // Exact two's-complement identity: `~a == -a - 1` <=> `target + a == -1`.
+                dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), 1)], -1);
+                dbm.add_lin_le(&[(target.clone(), -1), (a, -1)], 1);
             }
             Expr::Binary { op, left, right } => match op.value.as_str() {
                 "+" => {
@@ -205,6 +272,14 @@ impl Checker<'_> {
                         // Record exact Layer 2 linear relation `target == a + b`.
                         dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), -1), (b.clone(), -1)], 0);
                         dbm.add_lin_le(&[(target.clone(), -1), (a.clone(), 1), (b.clone(), 1)], 0);
+                        let ta = dbm.tnum_of(&a);
+                        let tb = dbm.tnum_of(&b);
+                        if !ta.is_top() || !tb.is_top() {
+                            let tsum = ta.add(tb);
+                            if !tsum.is_top() {
+                                dbm.add_tnum(target.clone(), tsum);
+                            }
+                        }
                         // Targeted 2D stride lemma: `y * stride + x < cap` when `0 <= y < h`, `0 <= x < stride`, `h * stride <= cap`.
                         let try_stride = |dbm: &mut Dbm, prod: &Atom, off: &Atom| {
                             if let Some((f1, f2)) = dbm.find_prod_eq(prod)
@@ -354,9 +429,82 @@ impl Checker<'_> {
                             dbm.add_le(Atom::Zero, target.clone(), -1);
                         }
                     }
+                    // Exact constant-divisor truncating division toward zero in LIA.
+                    if let Some(d) = dbm.exact(&b)
+                        && d != 0
+                        && let Some(abs_d) = d.checked_abs()
+                        && abs_d <= (1i128 << 120)
+                    {
+                        let dm1 = abs_d - 1;
+                        if d == 1 {
+                            dbm.add_eq(target.clone(), a, 0);
+                        } else if d == -1 {
+                            dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), 1)], 0);
+                            dbm.add_lin_le(&[(target.clone(), -1), (a, -1)], 0);
+                        } else {
+                            let a_nonneg = dbm.is_nonneg(&a);
+                            let a_nonpos = dbm.ub(&a).is_some_and(|u| u <= 0);
+                            if a_nonneg {
+                                if d > 0 {
+                                    dbm.add_le(Atom::Zero, target.clone(), 0);
+                                    if (abs_d as u128).is_power_of_two() {
+                                        let shift = (abs_d as u128).trailing_zeros();
+                                        let t = dbm.tnum_of(&a).shr(shift);
+                                        dbm.add_tnum(target.clone(), t);
+                                    }
+                                } else {
+                                    dbm.add_le(target.clone(), Atom::Zero, 0);
+                                }
+                                // `d * target <= a <= d * target + (|d| - 1)`
+                                dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], 0);
+                                if let Some(neg_d) = d.checked_neg() {
+                                    dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], dm1);
+                                }
+                            } else if a_nonpos {
+                                if d > 0 {
+                                    dbm.add_le(target.clone(), Atom::Zero, 0);
+                                } else {
+                                    dbm.add_le(Atom::Zero, target.clone(), 0);
+                                }
+                                // `d * target - (|d| - 1) <= a <= d * target`
+                                dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], dm1);
+                                if let Some(neg_d) = d.checked_neg() {
+                                    dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], 0);
+                                }
+                            } else {
+                                // Unknown sign 3-way envelope: `d * target - (|d| - 1) <= a <= d * target + (|d| - 1)`
+                                dbm.add_lin_le(&[(target.clone(), d), (a.clone(), -1)], dm1);
+                                if let Some(neg_d) = d.checked_neg() {
+                                    dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), neg_d)], dm1);
+                                }
+                            }
+                            if let Some(la) = dbm.lb(&a) {
+                                if d > 0 {
+                                    if let Some(q_lo) = la.checked_div(d)
+                                        && let Some(neg) = q_lo.checked_neg()
+                                    {
+                                        dbm.add_le(Atom::Zero, target.clone(), neg);
+                                    }
+                                } else if let Some(q_hi) = la.checked_div(d) {
+                                    dbm.add_le(target.clone(), Atom::Zero, q_hi);
+                                }
+                            }
+                            if let Some(ua) = dbm.ub(&a) {
+                                if d > 0 {
+                                    if let Some(q_hi) = ua.checked_div(d) {
+                                        dbm.add_le(target.clone(), Atom::Zero, q_hi);
+                                    }
+                                } else if let Some(q_lo) = ua.checked_div(d)
+                                    && let Some(neg) = q_lo.checked_neg()
+                                {
+                                    dbm.add_le(Atom::Zero, target.clone(), neg);
+                                }
+                            }
+                        }
+                    }
                 }
                 "%" => {
-                    // Non-negative Modulo Lemma: `a >= 0 && b > 0 => 0 <= a % b < b && a % b <= a`.
+                    // Truncating remainder `a % b` (sign matches `a`, `|a % b| < |b|`).
                     let a = self
                         .resolve_place_in(dctx.file, *left)
                         .map(Atom::Val)
@@ -365,15 +513,86 @@ impl Checker<'_> {
                         .resolve_place_in(dctx.file, *right)
                         .map(Atom::Val)
                         .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *right));
-                    if dbm.is_nonneg(&a) && dbm.is_pos(&b) {
-                        dbm.add_le(Atom::Zero, target.clone(), 0);
-                        dbm.add_le(target.clone(), b, -1);
-                        dbm.add_le(target.clone(), a, 0);
+                    if dbm.is_pos(&b) {
+                        dbm.add_le(target.clone(), b.clone(), -1);
+                        dbm.add_lin_le(&[(target.clone(), -1), (b.clone(), -1)], -1);
+                        if dbm.is_nonneg(&a) {
+                            dbm.add_le(Atom::Zero, target.clone(), 0);
+                            dbm.add_le(target.clone(), a.clone(), 0);
+                        } else if dbm.ub(&a).is_some_and(|u| u <= 0) {
+                            dbm.add_le(target.clone(), Atom::Zero, 0);
+                            dbm.add_le(a.clone(), target.clone(), 0);
+                        }
+                    } else if dbm.ub(&b).is_some_and(|u| u <= -1) {
+                        dbm.add_lin_le(&[(target.clone(), 1), (b.clone(), 1)], -1);
+                        dbm.add_le(b.clone(), target.clone(), -1);
+                        if dbm.is_nonneg(&a) {
+                            dbm.add_le(Atom::Zero, target.clone(), 0);
+                            dbm.add_le(target.clone(), a.clone(), 0);
+                        } else if dbm.ub(&a).is_some_and(|u| u <= 0) {
+                            dbm.add_le(target.clone(), Atom::Zero, 0);
+                            dbm.add_le(a.clone(), target.clone(), 0);
+                        }
+                    } else if dbm.is_nonzero(&b) {
+                        if dbm.is_nonneg(&a) {
+                            dbm.add_le(Atom::Zero, target.clone(), 0);
+                            dbm.add_le(target.clone(), a.clone(), 0);
+                        } else if dbm.ub(&a).is_some_and(|u| u <= 0) {
+                            dbm.add_le(target.clone(), Atom::Zero, 0);
+                            dbm.add_le(a.clone(), target.clone(), 0);
+                        }
+                        // Sign-agnostic clauses: `b >= 1 => target + b >= 1 && target <= b - 1`,
+                        // and `b <= -1 => target - b >= 1 && target + b <= -1`.
+                        let b_neg = crate::dbm::ProofPred::diff_le(Some(b.clone()), None, -1);
+                        let b_pos = crate::dbm::ProofPred::diff_le(None, Some(b.clone()), -1);
+                        if let Some(pos_lo) = crate::dbm::ProofPred::try_lin_le(
+                            vec![(target.clone(), -1), (b.clone(), -1)],
+                            -1,
+                        ) {
+                            dbm.assume(&crate::dbm::ProofPred::or(vec![b_neg.clone(), pos_lo]));
+                        }
+                        dbm.assume(&crate::dbm::ProofPred::or(vec![
+                            b_neg,
+                            crate::dbm::ProofPred::diff_le(
+                                Some(target.clone()),
+                                Some(b.clone()),
+                                -1,
+                            ),
+                        ]));
+                        dbm.assume(&crate::dbm::ProofPred::or(vec![
+                            b_pos.clone(),
+                            crate::dbm::ProofPred::diff_le(
+                                Some(b.clone()),
+                                Some(target.clone()),
+                                -1,
+                            ),
+                        ]));
+                        if let Some(neg_hi) = crate::dbm::ProofPred::try_lin_le(
+                            vec![(target.clone(), 1), (b.clone(), 1)],
+                            -1,
+                        ) {
+                            dbm.assume(&crate::dbm::ProofPred::or(vec![b_pos, neg_hi]));
+                        }
+                    }
+                    if let Some(d) = dbm.exact(&b)
+                        && d != 0
+                        && let Some(abs_d) = d.checked_abs()
+                    {
+                        if abs_d == 1 {
+                            dbm.add_eq(target.clone(), Atom::Zero, 0);
+                        } else if dbm.is_nonneg(&a) {
+                            let pm1 = abs_d - 1;
+                            if dbm.entails_le(&a, &Atom::Zero, pm1) {
+                                dbm.add_eq(target.clone(), a.clone(), 0);
+                            }
+                            if (abs_d as u128).is_power_of_two() {
+                                let t = dbm.tnum_of(&a).bitand(lang_dbm::Tnum::from_const(pm1));
+                                dbm.add_tnum(target.clone(), t);
+                            }
+                        }
                     }
                 }
                 "&" => {
-                    // Two's-complement BigInt bitwise AND: if either operand is >= 0,
-                    // its infinite sign-bit prefix is 0, so `0 <= (a & b) <= nonneg_operand`.
                     let a = self
                         .resolve_place_in(dctx.file, *left)
                         .map(Atom::Val)
@@ -388,10 +607,16 @@ impl Checker<'_> {
                     }
                     if dbm.is_nonneg(&a) {
                         dbm.add_le(Atom::Zero, target.clone(), 0);
-                        dbm.add_le(target.clone(), a, 0);
+                        dbm.add_le(target.clone(), a.clone(), 0);
+                    }
+                    let ta = dbm.tnum_of(&a);
+                    let tb = dbm.tnum_of(&b);
+                    let tres = ta.bitand(tb);
+                    if !tres.is_top() {
+                        dbm.add_tnum(target.clone(), tres);
                     }
                 }
-                "|" | "^" => {
+                "|" => {
                     let a = self
                         .resolve_place_in(dctx.file, *left)
                         .map(Atom::Val)
@@ -403,9 +628,71 @@ impl Checker<'_> {
                     if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
                         dbm.add_le(Atom::Zero, target.clone(), 0);
                     }
+                    let tres = dbm.tnum_of(&a).bitor(dbm.tnum_of(&b));
+                    if !tres.is_top() {
+                        dbm.add_tnum(target.clone(), tres);
+                    }
+                }
+                "^" => {
+                    let a = self
+                        .resolve_place_in(dctx.file, *left)
+                        .map(Atom::Val)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *left));
+                    let b = self
+                        .resolve_place_in(dctx.file, *right)
+                        .map(Atom::Val)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *right));
+                    if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
+                        dbm.add_le(Atom::Zero, target.clone(), 0);
+                    }
+                    let tres = dbm.tnum_of(&a).bitxor(dbm.tnum_of(&b));
+                    if !tres.is_top() {
+                        dbm.add_tnum(target.clone(), tres);
+                    }
+                }
+                "<<" => {
+                    let a = self
+                        .resolve_place_in(dctx.file, *left)
+                        .map(Atom::Val)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *left));
+                    let b = self
+                        .resolve_place_in(dctx.file, *right)
+                        .map(Atom::Val)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *right));
+                    if dbm.is_nonneg(&a) && dbm.is_nonneg(&b) {
+                        dbm.add_le(Atom::Zero, target.clone(), 0);
+                        dbm.add_le(a.clone(), target.clone(), 0);
+                    }
+                    if let Some(s) = dbm.exact(&b)
+                        && (0..=120).contains(&s)
+                    {
+                        let p = 1i128 << (s as u32);
+                        dbm.add_lin_le(&[(target.clone(), 1), (a.clone(), -p)], 0);
+                        dbm.add_lin_le(&[(target.clone(), -1), (a.clone(), p)], 0);
+                        let tres = dbm.tnum_of(&a).shl(s as u32);
+                        if !tres.is_top() {
+                            dbm.add_tnum(target.clone(), tres);
+                        }
+                        if let Some(la) = dbm.lb(&a)
+                            && let Some(lo) = la.checked_mul(p)
+                            && let Some(neg) = lo.checked_neg()
+                        {
+                            dbm.add_le(Atom::Zero, target.clone(), neg);
+                        }
+                        if let Some(ua) = dbm.ub(&a)
+                            && let Some(hi) = ua.checked_mul(p)
+                        {
+                            dbm.add_le(target.clone(), Atom::Zero, hi);
+                        }
+                    } else if dbm.tnum_of(&a).known_pow2 && dbm.is_nonneg(&b) {
+                        // `2^k << s` with `s >= 0` is still a power of two (`>= 1`).
+                        let mut pow2 = lang_dbm::Tnum::nonneg();
+                        pow2.known_pow2 = true;
+                        dbm.add_tnum(target.clone(), pow2);
+                    }
                 }
                 ">>" => {
-                    // Arithmetic right shift on non-negative `a` with `b >= 0`: `0 <= (a >> b) <= a`.
+                    // Unconditional arithmetic floor right shift: `2^s * q <= a <= 2^s * q + 2^s - 1`.
                     let a = self
                         .resolve_place_in(dctx.file, *left)
                         .map(Atom::Val)
@@ -428,11 +715,37 @@ impl Checker<'_> {
                             dbm.add_le(target.clone(), Atom::Zero, shifted);
                         }
                     }
+                    if let Some(s) = dbm.exact(&b)
+                        && (0..=120).contains(&s)
+                    {
+                        let p = 1i128 << (s as u32);
+                        let pm1 = p - 1;
+                        if s == 0 {
+                            dbm.add_eq(target.clone(), a, 0);
+                        } else {
+                            dbm.add_lin_le(&[(target.clone(), p), (a.clone(), -1)], 0);
+                            dbm.add_lin_le(&[(a.clone(), 1), (target.clone(), -p)], pm1);
+                            let tres = dbm.tnum_of(&a).shr(s as u32);
+                            if !tres.is_top() {
+                                dbm.add_tnum(target.clone(), tres);
+                            }
+                            if let Some(la) = dbm.lb(&a)
+                                && let Some(neg) = la.div_euclid(p).checked_neg()
+                            {
+                                dbm.add_le(Atom::Zero, target.clone(), neg);
+                            }
+                            if let Some(ua) = dbm.ub(&a) {
+                                dbm.add_le(target.clone(), Atom::Zero, ua.div_euclid(p));
+                            }
+                        }
+                    }
                 }
                 _ => {}
             },
             Expr::Index {
-                base, safe: false, ..
+                base,
+                index,
+                safe: false,
             } => {
                 if self
                     .types
@@ -442,6 +755,32 @@ impl Checker<'_> {
                     dbm.add_le(Atom::Zero, target.clone(), 0);
                     dbm.add_le(target.clone(), Atom::Zero, 255);
                 }
+                if let Some(base_place) = self.resolve_place_in(dctx.file, *base)
+                    && !self.container_key_contains_f64_in(dctx, *base)
+                {
+                    let idx_atom = self
+                        .key_expr_to_atom(dctx, dbm, *index)
+                        .unwrap_or_else(|| self.expr_to_atom(dctx, dbm, *index));
+                    dbm.add_select(&base_place, idx_atom, target.clone());
+                }
+            }
+            Expr::If {
+                condition,
+                yes,
+                no: Some(no),
+                ..
+            } => {
+                let mut then_dbm = dbm.clone();
+                if let Some(cond) = condition.as_single_expr() {
+                    self.relate_proofs_in_dbm(dctx, &mut then_dbm, cond, true);
+                }
+                self.constrain_expr(dctx, &mut then_dbm, target, *yes);
+                let mut else_dbm = dbm.clone();
+                if let Some(cond) = condition.as_single_expr() {
+                    self.relate_proofs_in_dbm(dctx, &mut else_dbm, cond, false);
+                }
+                self.constrain_expr(dctx, &mut else_dbm, target, *no);
+                *dbm = Dbm::join(&then_dbm, &else_dbm);
             }
             Expr::Block { statements, .. } => {
                 if let Some(&last) = statements.last()
@@ -783,6 +1122,100 @@ impl Checker<'_> {
         }
     }
 
+    pub(crate) fn eval_f64_facts(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        expr: ExprId,
+    ) -> lang_dbm::FloatFacts {
+        use lang_dbm::FloatFacts;
+        if let Some(v) = self.eval_const_f64_bound(dctx.file, expr) {
+            return FloatFacts::from_const(v);
+        }
+        if let Some(place) = self.resolve_place_in(dctx.file, expr) {
+            return dbm.float_facts_of(&Atom::Val(place));
+        }
+        let ast = self.ast(dctx.file);
+        match &ast.expr(expr).value {
+            Expr::Unary { op, value } if op.value == "-" => {
+                self.eval_f64_facts(dctx, dbm, *value).neg()
+            }
+            Expr::Binary { op, left, right } => {
+                let fa = self.eval_f64_facts(dctx, dbm, *left);
+                let fb = self.eval_f64_facts(dctx, dbm, *right);
+                match op.value.as_str() {
+                    "+" => fa.add(&fb),
+                    "-" => fa.sub(&fb),
+                    "*" => fa.mul(&fb),
+                    "/" => fa.div(&fb),
+                    _ => FloatFacts::default(),
+                }
+            }
+            Expr::Call { callee, args } => {
+                if let Expr::Path(path) = &ast.expr(*callee).value
+                    && let Some(id) = self.resolve(path.span)
+                {
+                    let def = self.hir.definition(id);
+                    if self.hir.is_stdlib_file(def.name.span.file) {
+                        let module = self.hir.primitive_module(id);
+                        match (module, def.name.value.as_str()) {
+                            (Some("Numeric"), "to_f64") => {
+                                if let [arg] = args.as_slice() {
+                                    let a = self.expr_to_atom(dctx, dbm, arg.value);
+                                    return FloatFacts::from_int_range(dbm.lb(&a), dbm.ub(&a));
+                                }
+                            }
+                            (Some("Math"), "abs") => {
+                                if let [arg] = args.as_slice() {
+                                    return self.eval_f64_facts(dctx, dbm, arg.value).abs();
+                                }
+                            }
+                            (Some("Math"), "sqrt") => {
+                                if let [arg] = args.as_slice() {
+                                    return self.eval_f64_facts(dctx, dbm, arg.value).sqrt();
+                                }
+                            }
+                            (Some("Math"), "min") => {
+                                if let [a, b] = args.as_slice() {
+                                    let fa = self.eval_f64_facts(dctx, dbm, a.value);
+                                    let fb = self.eval_f64_facts(dctx, dbm, b.value);
+                                    return fa.min(&fb);
+                                }
+                            }
+                            (Some("Math"), "max") => {
+                                if let [a, b] = args.as_slice() {
+                                    let fa = self.eval_f64_facts(dctx, dbm, a.value);
+                                    let fb = self.eval_f64_facts(dctx, dbm, b.value);
+                                    return fa.max(&fb);
+                                }
+                            }
+                            (Some("Math"), "clamp") => {
+                                if let [x, lo, hi] = args.as_slice() {
+                                    let fx = self.eval_f64_facts(dctx, dbm, x.value);
+                                    let flo = self.eval_f64_facts(dctx, dbm, lo.value);
+                                    let fhi = self.eval_f64_facts(dctx, dbm, hi.value);
+                                    return fx.clamp(&flo, &fhi);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                FloatFacts::default()
+            }
+            Expr::Block { statements, .. } => {
+                if let Some(&last) = statements.last()
+                    && let StmtKind::Expr(tail) = ast.stmt(last).value.kind
+                {
+                    self.eval_f64_facts(dctx, dbm, tail)
+                } else {
+                    FloatFacts::default()
+                }
+            }
+            _ => FloatFacts::default(),
+        }
+    }
+
     pub(crate) fn constrain_len_expr(
         &self,
         dctx: DbmCtx<'_>,
@@ -940,6 +1373,61 @@ impl Checker<'_> {
                         false,
                     );
                 }
+            }
+            Expr::Binary { op, left, right } if op.value == "+" => {
+                // `str + str` and `bytes + bytes` concatenation length: `len(a + b) == len(a) + len(b)`.
+                let expr_ty = self.types.get(&ast.expr(expr).span);
+                let is_concat = expr_ty.is_some_and(|t| {
+                    matches!(self.normalize(t).erased_base(), Ty::Str | Ty::Bytes)
+                });
+                if is_concat {
+                    let la = dbm.fresh_temp();
+                    let lb = dbm.fresh_temp();
+                    self.constrain_len_expr(dctx, dbm, &la, *left);
+                    self.constrain_len_expr(dctx, dbm, &lb, *right);
+                    if let Some(cb) = dbm.exact(&lb) {
+                        dbm.add_eq(target.clone(), la, cb);
+                    } else if let Some(ca) = dbm.exact(&la) {
+                        dbm.add_eq(target.clone(), lb, ca);
+                    } else {
+                        dbm.add_le(la.clone(), target.clone(), 0);
+                        dbm.add_le(lb.clone(), target.clone(), 0);
+                        if let (Some(lla), Some(llb)) = (dbm.lb(&la), dbm.lb(&lb))
+                            && let Some(sum) = lla.checked_add(llb)
+                            && let Some(neg) = sum.checked_neg()
+                        {
+                            dbm.add_le(Atom::Zero, target.clone(), neg);
+                        }
+                        if let (Some(ula), Some(ulb)) = (dbm.ub(&la), dbm.ub(&lb))
+                            && let Some(sum) = ula.checked_add(ulb)
+                        {
+                            dbm.add_le(target.clone(), Atom::Zero, sum);
+                        }
+                        dbm.add_lin_le(
+                            &[(target.clone(), 1), (la.clone(), -1), (lb.clone(), -1)],
+                            0,
+                        );
+                        dbm.add_lin_le(&[(target.clone(), -1), (la, 1), (lb, 1)], 0);
+                    }
+                }
+            }
+            Expr::If {
+                condition,
+                yes,
+                no: Some(no),
+                ..
+            } => {
+                let mut then_dbm = dbm.clone();
+                if let Some(cond) = condition.as_single_expr() {
+                    self.relate_proofs_in_dbm(dctx, &mut then_dbm, cond, true);
+                }
+                self.constrain_len_expr(dctx, &mut then_dbm, target, *yes);
+                let mut else_dbm = dbm.clone();
+                if let Some(cond) = condition.as_single_expr() {
+                    self.relate_proofs_in_dbm(dctx, &mut else_dbm, cond, false);
+                }
+                self.constrain_len_expr(dctx, &mut else_dbm, target, *no);
+                *dbm = Dbm::join(&then_dbm, &else_dbm);
             }
             Expr::Block { statements, .. } => {
                 if let Some(&last) = statements.last()

@@ -7,6 +7,7 @@
 //! - Layer 2: Lazy Dual Simplex for general Linear Integer Arithmetic (LIA)
 //! - Layer 3: Targeted 2D stride / rectangle product bounds & isolated IEEE-754 `f64` domain
 
+pub mod euf;
 pub mod float_domain;
 pub mod graph;
 pub mod linexpr;
@@ -15,6 +16,7 @@ pub mod path;
 pub mod pred;
 pub mod simplex;
 pub mod theories;
+pub mod tnum;
 
 pub const MAX_DBM_ATOMS: usize = 2048;
 pub(crate) const MAX_FM_PAIRS: usize = 256;
@@ -26,12 +28,14 @@ pub(crate) const MAX_FLOAT_RELS: usize = 128;
 pub trait RootId: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug {}
 impl<T: Copy + Eq + std::hash::Hash + Ord + std::fmt::Debug> RootId for T {}
 
+pub use euf::{EufId, EufTable, EufTerm};
 pub use float_domain::FloatFacts;
 pub use graph::{Dbm, preds_entail};
 pub use linexpr::LinExpr;
 pub use path::{PathStep, Place, ProofPlace};
 pub use pred::{Atom, FloatConstraint, KeyConst, ProofAtom, ProofPred};
 pub use simplex::{DualSimplex, SatResult, canonicalize_lin_le};
+pub use tnum::{TailBits, Tnum};
 
 #[cfg(test)]
 mod tests {
@@ -246,5 +250,146 @@ mod tests {
         cleared.forget(&x);
         assert!(!cleared.entails_is_tag(&x, "Some"));
         assert!(!cleared.entails_not_tag(&x, "None"));
+    }
+
+    #[test]
+    fn tnum_signed_infinite_prefix_and_dbm_boundary_snap() {
+        // Infinite-prefix negative bit ops: `~0 == -1`, `-1 & 7 == 7`.
+        let neg1 = Tnum::from_const(0).bitnot();
+        assert_eq!(neg1.exact_i128(), Some(-1));
+        assert_eq!(neg1.bitand(Tnum::from_const(7)).exact_i128(), Some(7));
+
+        // Even bitmask + `n >= 1` snaps DBM lower bound to `n >= 2`.
+        let mut dbm: Dbm<u32> = Dbm::new();
+        let n = Atom::Val(Place::local(1));
+        dbm.add_le(Atom::Zero, n.clone(), -1); // n >= 1
+        dbm.add_tnum(
+            n.clone(),
+            Tnum {
+                val: 0,
+                mask: !1u128,
+                tail: TailBits::Any,
+                known_pow2: false,
+            },
+        );
+        assert_eq!(dbm.lb(&n), Some(2));
+        assert!(!dbm.unsat);
+    }
+
+    #[test]
+    fn true_lia_gomory_and_branch_and_bound_refutes_parity_gap() {
+        // `2x == 1` is LP-satisfiable (`x = 0.5`) but LIA-UNSAT over Z.
+        let mut dbm: Dbm<u32> = Dbm::new();
+        let x = Atom::Val(Place::local(1));
+        dbm.add_lin_le(&[(x.clone(), 2)], 1);
+        dbm.add_lin_le(&[(x, -2)], -1);
+        assert!(dbm.unsat);
+
+        // `2x + 2y == 3` is LP-satisfiable but LIA-UNSAT over Z.
+        let mut dbm2: Dbm<u32> = Dbm::new();
+        let a = Atom::Val(Place::local(2));
+        let b = Atom::Val(Place::local(3));
+        dbm2.add_lin_le(&[(a.clone(), 2), (b.clone(), 2)], 3);
+        dbm2.add_lin_le(&[(a, -2), (b, -2)], -3);
+        assert!(dbm2.unsat);
+
+        // Single-variable negative-coefficient `c * v <= rhs` bounds (`-v <= 7 => v >= -7`, `-2v <= -5 => v >= 3`).
+        let mut sx = DualSimplex::new(3);
+        sx.add_le(&[(1, 1)], -7);
+        sx.add_le(&[(1, -1)], 7); // v == -7 must be SAT!
+        sx.add_le(&[(2, -2)], -5); // -2*v2 <= -5 => v2 >= 3
+        assert_eq!(sx.check_sat(), SatResult::Sat);
+        assert_eq!(sx.lower_int(1), Some(-7));
+        assert_eq!(sx.upper_int(1), Some(-7));
+        assert_eq!(sx.lower_int(2), Some(3));
+    }
+
+    #[test]
+    fn ieee754_overflow_underflow_int_to_f64_and_transitive_rel() {
+        // Overflow guard: `1e308 + 1e308` overflows to `+inf`, MUST NOT claim `Finite`.
+        let huge = FloatFacts::from_const(1e308);
+        let sum = huge.add(&huge);
+        assert!(!sum.is_finite_known());
+
+        // Underflow guard: `1e-300 * 1e-300` underflows to `0.0`, MUST NOT claim `NonZero`.
+        let tiny = FloatFacts::from_const(1e-300);
+        let prod = tiny.mul(&tiny);
+        assert!(!prod.non_zero);
+
+        // `int -> f64` only proves `Finite` when BOTH bounds are finite `i128`s.
+        assert!(!FloatFacts::from_int_range(Some(0), None).is_finite_known());
+        let bounded = FloatFacts::from_int_range(Some(-10), Some(10));
+        assert!(bounded.is_finite_known());
+        assert!(bounded.lo.is_some_and(|(l, _)| l <= -10.0));
+        assert!(bounded.hi.is_some_and(|(h, _)| h >= 10.0));
+
+        // Transitive `float_rel`: `a <= b && b < c => a < c`.
+        let mut dbm: Dbm<u32> = Dbm::new();
+        let a = Atom::Val(Place::local(1));
+        let b = Atom::Val(Place::local(2));
+        let c = Atom::Val(Place::local(3));
+        dbm.add_float_bound(a.clone(), FloatConstraint::Le, Some(&b), false);
+        dbm.add_float_bound(b, FloatConstraint::Lt, Some(&c), false);
+        assert!(dbm.entails_float_bound(&a, FloatConstraint::Lt, Some(&c), false));
+    }
+
+    #[test]
+    fn euf_mccarthy_row_swap_and_map_cardinality_clique() {
+        let mut dbm: Dbm<u32> = Dbm::new();
+        let arr = Place::local(1);
+        let i = Atom::Val(Place::local(2));
+        let j = Atom::Val(Place::local(3));
+        let v = Atom::Val(Place::local(4));
+        let r1 = Atom::Val(Place::local(5));
+        let r2 = Atom::Val(Place::local(6));
+        dbm.add_ne(i.clone(), j.clone(), 0); // i != j
+        dbm.add_store(&arr, i.clone(), v.clone()); // arr' = store(arr, i, v)
+        dbm.add_store(&arr, j.clone(), Atom::KeyConst(KeyConst::Int(99))); // arr'' = store(arr', j, 99)
+        dbm.add_select(&arr, i.clone(), r1.clone()); // r1 == arr''[i] == v
+        dbm.add_select(&arr, j.clone(), r2.clone()); // r2 == arr''[j] == 99
+        assert!(dbm.entails_le(&r1, &v, 0) && dbm.entails_le(&v, &r1, 0));
+        assert_eq!(dbm.exact(&r2), Some(99));
+
+        // Distinct-key Map cardinality clique: 3 distinct string keys => `len(m) >= 3`.
+        let m = Place::local(10);
+        dbm.add_contains(
+            Atom::Val(m.clone()),
+            Atom::KeyConst(KeyConst::Str("a".to_owned())),
+        );
+        dbm.add_contains(
+            Atom::Val(m.clone()),
+            Atom::KeyConst(KeyConst::Str("b".to_owned())),
+        );
+        dbm.add_contains(
+            Atom::Val(m.clone()),
+            Atom::KeyConst(KeyConst::Str("c".to_owned())),
+        );
+        assert!(dbm.lb(&Atom::Len(m)).is_some_and(|l| l >= 3));
+    }
+
+    #[test]
+    fn dbm_widen_and_subsumes_preserves_stabilized_loop_invariant() {
+        let i = Atom::Val(Place::local(1));
+        let n = Atom::Val(Place::local(2));
+        let out_len = Atom::Len(Place::local(3));
+        let mut s1: Dbm<u32> = Dbm::new();
+        s1.add_le(Atom::Zero, i.clone(), 0);
+        s1.add_le(i.clone(), Atom::Zero, 1); // drifting: 1 -> 2
+        s1.add_le(i.clone(), n.clone(), 0); // stable: i <= n
+        s1.add_eq(out_len.clone(), i.clone(), 0); // stable: len(out) == i
+
+        let mut s2: Dbm<u32> = Dbm::new();
+        s2.add_le(Atom::Zero, i.clone(), 0);
+        s2.add_le(i.clone(), Atom::Zero, 2); // drifted!
+        s2.add_le(i.clone(), n.clone(), 0);
+        s2.add_eq(out_len.clone(), i.clone(), 0);
+
+        let w = Dbm::widen(&s1, &s2);
+        assert!(w.entails_le(&Atom::Zero, &i, 0));
+        assert_eq!(w.ub(&i), None); // drifting upper bound widened to +∞
+        assert!(w.entails_le(&i, &n, 0));
+        assert!(w.entails_le(&out_len, &i, 0) && w.entails_le(&i, &out_len, 0));
+        assert!(Dbm::subsumes(&w, &s1));
+        assert!(Dbm::subsumes(&w, &s2));
     }
 }

@@ -3,6 +3,9 @@ mod invalidate;
 mod patterns;
 mod queries;
 mod relate;
+mod widen;
+
+pub(crate) use widen::WidenLoopInput;
 
 use std::collections::{HashMap, HashSet};
 

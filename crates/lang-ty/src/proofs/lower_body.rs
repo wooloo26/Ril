@@ -284,6 +284,26 @@ impl Checker<'_> {
                         place.is_entry = true;
                         return Ok(Some(TfLocal::Place(place)));
                     }
+                    if let Some(seg) = sub_path.segments.last()
+                        && !seg.arguments.is_empty()
+                    {
+                        let mut sub_args = Vec::with_capacity(seg.arguments.len());
+                        for sub_arg in &seg.arguments {
+                            if let Some(val) = self.lower_tf_generic_arg(
+                                file,
+                                sub_arg,
+                                locals,
+                                type_bindings,
+                                stack,
+                            )? {
+                                sub_args.push(val);
+                            }
+                        }
+                        if let Ok(pred) = self.lower_type_fn_with_tf_args(sub_id, &sub_args, stack)
+                        {
+                            return Ok(Some(TfLocal::Pred(pred)));
+                        }
+                    }
                 }
                 Ok(None)
             }

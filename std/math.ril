@@ -1,6 +1,30 @@
 -- Standard Math module: pure dual-phase `f64` constants, IEEE-754 primitives, and helpers.
 
-use std/core::(IffFinite, IffNaN, Ordering)
+use std/core::(Finite, IffFinite, IffNaN, Implies, NonNaN, Ordering)
+
+-- Static postcondition asserting `res` is finite whenever `x` is finite.
+pub type FinitePreserving = \res: f64, x: f64 -> Implies<Finite<x>, Finite<res>>
+
+-- Static postcondition for `sqrt`: finite non-negative input yields finite non-negative result.
+pub type SqrtPost = \res: f64, x: f64 ->
+    Implies<(Finite<x> && x >= 0.0), (Finite<res> && res >= 0.0)>
+
+-- Static postcondition for bounded trig functions (`sin`, `cos`) on finite inputs.
+pub type UnitTrigPost = \res: f64, x: f64 -> Implies<Finite<x>, (-1.0 <= res && res <= 1.0)>
+
+-- Static postcondition for `exp`: non-NaN input yields non-NaN non-negative result.
+pub type ExpPost = \res: f64, x: f64 -> Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)>
+
+-- Static postcondition for `abs`: preserves finiteness and yields non-negative result for non-NaN input.
+pub type AbsPost = \res: f64, x: f64 ->
+    Implies<NonNaN<x>, (NonNaN<res> && res >= 0.0)> && Implies<Finite<x>, Finite<res>>
+
+-- Static postcondition for `min` and `max`: finite inputs yield finite result.
+pub type MinMaxPost = \res: f64, a: f64, b: f64 -> Implies<(Finite<a> && Finite<b>), Finite<res>>
+
+-- Static postcondition for `clamp`: non-NaN inputs with `lo <= hi` yield `lo <= res <= hi`.
+pub type ClampPost = \res: f64, x: f64, lo: f64, hi: f64 ->
+    Implies<(NonNaN<x> && NonNaN<lo> && NonNaN<hi> && lo <= hi), (lo <= res && res <= hi)>
 
 -- Ratio of a circle's circumference to its diameter (π).
 pub meta let PI: f64 = 3.141592653589793
@@ -9,34 +33,34 @@ pub meta let PI: f64 = 3.141592653589793
 pub meta let EULER: f64 = 2.718281828459045
 
 -- Returns the largest integer value less than or equal to `x`.
-pub fn floor(x: f64) -> f64
+pub fn floor(x: f64) -> |> FinitePreserving<x>
 
 -- Returns the smallest integer value greater than or equal to `x`.
-pub fn ceil(x: f64) -> f64
+pub fn ceil(x: f64) -> |> FinitePreserving<x>
 
 -- Returns the nearest integer value to `x` (ties rounded away from zero).
-pub fn round(x: f64) -> f64
+pub fn round(x: f64) -> |> FinitePreserving<x>
 
 -- Returns the integer part of `x`, truncating toward zero.
-pub fn trunc(x: f64) -> f64
+pub fn trunc(x: f64) -> |> FinitePreserving<x>
 
 -- Returns the square root of `x` (`NaN` for negative finite `x`).
-pub fn sqrt(x: f64) -> f64
+pub fn sqrt(x: f64) -> |> SqrtPost<x>
 
 -- Raises `base` to the floating-point power `exponent`.
 pub fn pow(base: f64, exponent: f64) -> f64
 
 -- Returns `e^x`.
-pub fn exp(x: f64) -> f64
+pub fn exp(x: f64) -> |> ExpPost<x>
 
 -- Returns the natural logarithm of `x`.
 pub fn ln(x: f64) -> f64
 
 -- Returns the sine of `x` (radians).
-pub fn sin(x: f64) -> f64
+pub fn sin(x: f64) -> |> UnitTrigPost<x>
 
 -- Returns the cosine of `x` (radians).
-pub fn cos(x: f64) -> f64
+pub fn cos(x: f64) -> |> UnitTrigPost<x>
 
 -- Returns the tangent of `x` (radians).
 pub fn tan(x: f64) -> f64
@@ -69,7 +93,7 @@ pub fn cmp(a: f64, b: f64) -> new Ordering {
 }
 
 -- Returns the absolute value of `x`.
-pub fn abs(x: f64) -> f64 {
+pub fn abs(x: f64) -> |> AbsPost<x> {
     if x < 0.0 {
         -x
     } else {
@@ -78,7 +102,7 @@ pub fn abs(x: f64) -> f64 {
 }
 
 -- Returns the smaller of `a` and `b`.
-pub fn min(a: f64, b: f64) -> f64 {
+pub fn min(a: f64, b: f64) -> |> MinMaxPost<a, b> {
     if a < b {
         a
     } else {
@@ -87,7 +111,7 @@ pub fn min(a: f64, b: f64) -> f64 {
 }
 
 -- Returns the larger of `a` and `b`.
-pub fn max(a: f64, b: f64) -> f64 {
+pub fn max(a: f64, b: f64) -> |> MinMaxPost<a, b> {
     if a > b {
         a
     } else {
@@ -96,7 +120,7 @@ pub fn max(a: f64, b: f64) -> f64 {
 }
 
 -- Restricts `x` to the inclusive range `[lo, hi]`.
-pub fn clamp(x: f64, lo: f64, hi: f64) -> f64 {
+pub fn clamp(x: f64, lo: f64, hi: f64) -> |> ClampPost<x, lo, hi> {
     match {
         x < lo -> lo
         x > hi -> hi

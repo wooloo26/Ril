@@ -562,6 +562,23 @@ impl Checker<'_> {
                 ) && let Some(pred) = LinExpr::compare(effective, l, r)
                 {
                     dbm.assume(&pred);
+                } else {
+                    let la = self.expr_to_atom(dctx, dbm, *left);
+                    let ra = self.expr_to_atom(dctx, dbm, *right);
+                    if let Some(pred) = LinExpr::compare(
+                        effective,
+                        LinExpr::Pos {
+                            atom: la,
+                            offset: 0,
+                        },
+                        LinExpr::Pos {
+                            atom: ra,
+                            offset: 0,
+                        },
+                    ) {
+                        dbm.assume(&pred);
+                    }
+                    dbm.forget_temps();
                 }
                 // Targeted 2D stride / rectangle product bound `a * b <= rhs` / `rhs >= a * b`.
                 if matches!(effective, "<=" | ">=") {
@@ -582,6 +599,10 @@ impl Checker<'_> {
                         let rhs_at = self.expr_to_atom(dctx, dbm, rhs_side);
                         dbm.add_mul_le(a_at, b_at, rhs_at);
                     }
+                }
+                // Known-bits narrowing for `(x & mask) == c` / `(x & 1) != c` (e.g. `(n & 1) == 1`).
+                if matches!(effective, "==" | "!=") {
+                    self.relate_bitmask_cmp(dctx, dbm, effective, *left, *right);
                 }
                 // Always also check non-difference `a + b <= c` comparisons so `sum_le` is recorded
                 // even when one operand happens to equal `0` on the first loop iteration!
@@ -664,7 +685,9 @@ impl Checker<'_> {
             dbm.add_float_bound(Atom::Val(lp), FloatConstraint::NonNaN, None, !holds);
             return;
         }
-        // Only narrow when `truth == true` (false branch of IEEE-754 `<`/`<=`/`>`/`>=` could be NaN!).
+        // On `truth == false`, IEEE-754 `<`/`<=`/`>`/`>=` can be false either because
+        // one operand is NaN OR because the flipped ordering holds:
+        // emit the 100%-sound clause `(!NonNaN(a) || !NonNaN(b) || flipped_cmp(a, b))`.
         if !truth {
             if op == "==" {
                 // `!(x == 0.0)` when `x` is already known `NonNaN` proves `NonZero`.
@@ -680,6 +703,52 @@ impl Checker<'_> {
                     )
                 {
                     dbm.add_float_bound(Atom::Val(lp), FloatConstraint::NonZero, None, false);
+                }
+            } else if let Some(flipped) = match op {
+                "<" => Some(FloatConstraint::Ge),
+                "<=" => Some(FloatConstraint::Gt),
+                ">" => Some(FloatConstraint::Le),
+                ">=" => Some(FloatConstraint::Lt),
+                _ => None,
+            } {
+                let to_float_atom = |e: ExprId, dbm: &mut Dbm| -> Option<Atom> {
+                    if let Some(p) = self.resolve_place_in(dctx.file, e) {
+                        return Some(Atom::Val(p));
+                    }
+                    if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
+                        self.key_expr_to_atom(dctx, dbm, e)
+                        && !f64::from_bits(bits).is_nan()
+                    {
+                        return Some(Atom::KeyConst(KeyConst::F64(bits)));
+                    }
+                    None
+                };
+                if let (Some(la), Some(ra)) = (to_float_atom(left, dbm), to_float_atom(right, dbm))
+                {
+                    let mut disj = Vec::with_capacity(3);
+                    if matches!(la, Atom::Val(_)) {
+                        disj.push(crate::dbm::ProofPred::FloatBound {
+                            atom: la.clone(),
+                            constraint: FloatConstraint::NonNaN,
+                            rhs: None,
+                            negated: true,
+                        });
+                    }
+                    if matches!(ra, Atom::Val(_)) {
+                        disj.push(crate::dbm::ProofPred::FloatBound {
+                            atom: ra.clone(),
+                            constraint: FloatConstraint::NonNaN,
+                            rhs: None,
+                            negated: true,
+                        });
+                    }
+                    disj.push(crate::dbm::ProofPred::FloatBound {
+                        atom: la,
+                        constraint: flipped,
+                        rhs: Some(ra),
+                        negated: false,
+                    });
+                    dbm.assume(&crate::dbm::ProofPred::or(disj));
                 }
             }
             return;
@@ -878,6 +947,89 @@ impl Checker<'_> {
             {
                 self.relate_non_diff_comparison(dctx, dbm, flipped, right, left);
             }
+        }
+    }
+
+    pub(super) fn relate_bitmask_cmp(
+        &self,
+        dctx: DbmCtx<'_>,
+        dbm: &mut Dbm,
+        op: &str,
+        left: ExprId,
+        right: ExprId,
+    ) {
+        let ast = self.ast(dctx.file);
+        let extract = |expr: ExprId, const_expr: ExprId| -> Option<(Atom, u128, i128)> {
+            let c = self.const_int_in_dbm(dctx, dbm, const_expr)?;
+            let Expr::Binary {
+                op: bop,
+                left: ba,
+                right: bb,
+            } = &ast.expr(expr).value
+            else {
+                return None;
+            };
+            match bop.value.as_str() {
+                "&" => {
+                    if let Some(m) = self.const_int_in_dbm(dctx, dbm, *bb)
+                        && m >= 0
+                        && let Some(p) = self.resolve_place_in(dctx.file, *ba)
+                    {
+                        return Some((Atom::Val(p), m as u128, c));
+                    }
+                    if let Some(m) = self.const_int_in_dbm(dctx, dbm, *ba)
+                        && m >= 0
+                        && let Some(p) = self.resolve_place_in(dctx.file, *bb)
+                    {
+                        return Some((Atom::Val(p), m as u128, c));
+                    }
+                    None
+                }
+                "%" => {
+                    if let Some(d) = self.const_int_in_dbm(dctx, dbm, *bb)
+                        && d > 0
+                        && (d as u128).is_power_of_two()
+                        && let Some(p) = self.resolve_place_in(dctx.file, *ba)
+                    {
+                        let x_atom = Atom::Val(p);
+                        if dbm.is_nonneg(&x_atom) {
+                            return Some((x_atom, (d as u128) - 1, c));
+                        }
+                    }
+                    None
+                }
+                _ => None,
+            }
+        };
+        let Some((x_atom, m, c)) = extract(left, right).or_else(|| extract(right, left)) else {
+            return;
+        };
+        if op == "==" {
+            if c < 0 {
+                dbm.unsat = true;
+                return;
+            }
+            let cv = c as u128;
+            if (cv & !m) != 0 {
+                dbm.unsat = true;
+                return;
+            }
+            let t = lang_dbm::Tnum {
+                val: cv,
+                mask: !m,
+                tail: lang_dbm::TailBits::Any,
+                known_pow2: false,
+            };
+            dbm.add_tnum(x_atom, t);
+        } else if op == "!=" && m == 1 && (c == 0 || c == 1) {
+            let flipped = if c == 0 { 1u128 } else { 0u128 };
+            let t = lang_dbm::Tnum {
+                val: flipped,
+                mask: !1u128,
+                tail: lang_dbm::TailBits::Any,
+                known_pow2: false,
+            };
+            dbm.add_tnum(x_atom, t);
         }
     }
 

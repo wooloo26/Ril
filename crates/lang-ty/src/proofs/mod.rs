@@ -371,6 +371,7 @@ enum CallerArgRef {
     Const(i128),
     KeyConst(KeyConst),
     Atom(Atom),
+    LenAtom(Atom),
 }
 
 fn instantiate_return_proof_pred(
@@ -399,9 +400,9 @@ fn instantiate_return_proof_pred(
                         Some(ReturnAtom::Caller(Atom::Val(p)))
                     }
                     CallerArgRef::Const(c) if pp.path.is_empty() => {
-                        let t = dbm.fresh_temp();
-                        dbm.add_eq(t.clone(), Atom::Zero, *c);
-                        Some(ReturnAtom::Caller(t))
+                        let snap = dbm.fresh_call_snap();
+                        dbm.add_eq(snap.clone(), Atom::Zero, *c);
+                        Some(ReturnAtom::Caller(snap))
                     }
                     CallerArgRef::KeyConst(kc) if pp.path.is_empty() => {
                         Some(ReturnAtom::Caller(Atom::KeyConst(kc.clone())))
@@ -419,6 +420,25 @@ fn instantiate_return_proof_pred(
                         let mut p = base.clone();
                         p.path.extend(pp.path.iter().cloned());
                         Some(ReturnAtom::Caller(Atom::Len(p)))
+                    }
+                    CallerArgRef::KeyConst(KeyConst::Str(s))
+                    | CallerArgRef::Atom(Atom::KeyConst(KeyConst::Str(s)))
+                        if pp.path.is_empty() =>
+                    {
+                        let snap = dbm.fresh_call_snap();
+                        dbm.add_eq(snap.clone(), Atom::Zero, s.chars().count() as i128);
+                        Some(ReturnAtom::Caller(snap))
+                    }
+                    CallerArgRef::KeyConst(KeyConst::Bytes(b))
+                    | CallerArgRef::Atom(Atom::KeyConst(KeyConst::Bytes(b)))
+                        if pp.path.is_empty() =>
+                    {
+                        let snap = dbm.fresh_call_snap();
+                        dbm.add_eq(snap.clone(), Atom::Zero, b.len() as i128);
+                        Some(ReturnAtom::Caller(snap))
+                    }
+                    CallerArgRef::LenAtom(a) if pp.path.is_empty() => {
+                        Some(ReturnAtom::Caller(a.clone()))
                     }
                     _ => None,
                 }

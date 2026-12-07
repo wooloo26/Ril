@@ -75,6 +75,10 @@ impl Checker<'_> {
             msg_prefix,
             failure_code,
         } = report;
+        // Dead/unreachable branch (`scratch.unsat`) vacuously satisfies any static proof obligation.
+        if scratch.unsat {
+            return true;
+        }
         // Mode A: If all arguments resolve to compile-time constants, evaluate via static evaluator!
         if let Some(const_values) = self.try_const_proof_args(env, scratch, arg_vals) {
             return self.eval_type_fn_const(env, tf_id, const_values, report);
