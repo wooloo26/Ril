@@ -6,54 +6,100 @@ Ril is a statically typed, expression-oriented, garbage-collected programming la
 
 ## A Quick Taste
 
+### 1. Access Modes, Provenance Tracking & Algebraic Effects
+
 ```ril
 use std/io
 
--- Static refinement invariant and record alias
-type Port(1..=65535)
-type Server = .{ host: str, port: Port, var hits: int }
+type Cell = .{ var count: int }
 
--- Algebraic effect: direct operation dispatched dynamically along the call stack
 eff Clock {
     fn now_ms() -> int
 }
 
--- Auto-implicit 0-quantity index 'n' proves 'b[i]' in-bounds with zero runtime checks
-fn dot(a: [n]int, b: [n]int) -> int {
-    recur 0..len(a) as i, 0 as acc {
-        recur(i + 1, acc + a[i] * b[i])
-    } else {
-        acc
-    }
+-- Mode-polymorphic forwarding: 'via' / 'infer' preserves plain, ref, mut, ^mut, or new provenance
+fn relay<T>(via item: T) -> infer T {
+    let via x = item
+    x
 }
 
--- Explicit call-scoped 'mut' write authority; no lifetimes or borrow checker
-fn record_hit(mut s: Server) @Clock -> str {
-    s.hits += 1
-    "{Clock::now_ms()} {s.host}:{s.port::_} (#{s.hits})"
+-- Explicit provenance: returning a new list containing a shared writer spells '&^mut &return(^mut c)'
+fn track(^mut c: Cell) &^mut &return(^mut c) -> new [^mut; 1]Cell {
+    [^mut c]
+}
+
+fn stamp(ref c: Cell) @Clock -> str {
+    "{Clock::now_ms()} count={c.count}"
 }
 
 fn main() @io -> () {
     with Io::with_host
     with Clock::now_ms = \-> 1700
 
-    let mut srv = Server.{ host: "ril.dev", port: Port::(8080), hits: 0 }
-    let line = record_hit(mut srv)
+    let mut cell = Cell.{ count: 1 }
+    let mut tracked = track(^mut cell) -- Unshared 'new' sized list retaining '^mut cell'
+    tracked[0].count += 1 -- Proved in-bounds by '[^mut; 1]Cell'; updates 'cell.count' to 2
 
-    -- Deeply immutable snapshot + path-targeted functional update via 'derive'
-    let snap = clone(ref srv)
-    let prod = snap |> derive \mut d -> { d.port = Port::(443) }
+    -- Deeply immutable snapshot + functional update via 'derive'
+    let snap = clone(ref cell)
+    let updated = snap |> derive \mut d -> { d.count = 10 }
 
-    defer Io::println("done: dot={dot([1, 2, 3], [4, 5, 6])}")
-    Io::println("{line} -> {prod.host}:{prod.port::_}")
+    -- Exiting-scope 'new' promotion flows straight through 'relay'
+    let mut next = relay({
+        let mut staged = Cell.{ count: updated.count }
+        staged.count += 5
+        staged
+    })
+    next.count += 1 -- 'relay' preserved unbound 'new' authority into 'let mut next'
+
+    defer Io::println("snap={snap.count} live={cell.count}")
+    Io::println(stamp(ref next))
 }
 ```
 
 Output:
 
 ```text
-1700 ril.dev:8080 (#1) -> ril.dev:443
-done: dot=32
+1700 count=16
+snap=2 live=2
+```
+
+### 2. Type Functions & Zero-Cost Proofs
+
+```ril
+use std/io
+
+-- Erased type function: computes dimensions with ordinary 'let', refines a private 'where type Raw'
+type Matrix = \rows |> Positive, cols |> Positive -> {
+    let total = rows * cols
+    <Raw |> (\m -> m.rows == rows && m.cols == cols && Len<m.data> == total)>
+where
+    type Raw(.{ rows: int, cols: int, data: []int })
+}
+
+-- Implicit 0-quantity indices 'r' and 'c' are deduced from 'Matrix<r, c>'; index proved in-bounds
+fn get(m: Matrix<r, c>, row |> 0..r, col |> 0..c) -> int {
+    m.data[row * m.cols + col]
+}
+
+-- Structural type function over quoted type values '<T>'
+type UnwrapOpt = \T -> match <T> {
+    <?let Inner> -> <Inner>
+    _ -> <T>
+}
+
+fn main() @io -> () {
+    with Io::with_host
+    let mat: Matrix<2, 3> = Matrix::(.{ rows: 2, cols: 3, data: [10, 20, 30, 40, 50, 60] })
+    let val: ?int |> UnwrapOpt = get(mat, 1, 2)
+    Io::println("mat[1,2]={val}")
+}
+```
+
+Output:
+
+```text
+mat[1,2]=60
 ```
 
 ## Core Design Highlights
