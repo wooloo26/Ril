@@ -29,8 +29,8 @@ pub use display::Display;
 pub(crate) use display::mode_name;
 pub use model::{
     Adt, AdtKind, BoolSingletonPred, BoundExpr, Callable, EffectRow, FloatBound, GenericValue,
-    Member, MemberMode, Parameter, ProofAstArg, Ty, TypeRefinement, ValueUnionMember,
-    nested_type_argument,
+    ImportedTypeMeta, Member, MemberMode, Parameter, ProofAstArg, SharedObjectKind, Ty,
+    TypeRefinement, ValueUnionMember, nested_type_argument,
 };
 pub use pattern::text_slice_fragment;
 pub use program::{
@@ -41,7 +41,15 @@ pub use staging::MappedIterationOverlay;
 pub use value::{LiteralError, Value, arithmetic, literal, render, render_preview, render_shape};
 
 pub fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, Vec<Diagnostic>> {
-    check::check(hir, budget)
+    check::check_with_imports(hir, budget, ImportedTables::default())
+}
+
+pub fn check_with_imports(
+    hir: Program,
+    budget: Option<u64>,
+    imported: ImportedTables,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    check::check_with_imports(hir, budget, imported)
 }
 
 pub fn check_full_stdlib(
@@ -54,5 +62,13 @@ pub fn check_full_stdlib(
 /// Partial typecheck for IDE/LSP use: returns the best-effort `TypedProgram`
 /// alongside any type diagnostics.
 pub fn check_partial(hir: Program, budget: Option<u64>) -> (TypedProgram, Vec<Diagnostic>) {
-    check::check_partial(hir, budget)
+    check::check_partial_with_imports(hir, budget, ImportedTables::default())
+}
+
+pub fn check_partial_with_imports(
+    hir: Program,
+    budget: Option<u64>,
+    imported: ImportedTables,
+) -> (TypedProgram, Vec<Diagnostic>) {
+    check::check_partial_with_imports(hir, budget, imported)
 }

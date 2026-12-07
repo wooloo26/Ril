@@ -244,14 +244,14 @@ impl Program {
                         }
                         None => None,
                     };
-                    if matches!(decl.definition, TypeDefinition::Opaque)
-                        && decl.kind == lang_syntax::syntax::TypeKind::Opaque
+                    if matches!(decl.definition, TypeDefinition::Sealed)
                         && contract.is_none()
+                        && self.file(file).kind != FileKind::Interface
                     {
                         errors.push(Diagnostic::error(
                             Code::E0902,
                             decl.name.span,
-                            "opaque type requires a representation",
+                            "bodyless sealed type requires a representation",
                         ));
                     }
                     if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _))

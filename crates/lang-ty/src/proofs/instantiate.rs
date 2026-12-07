@@ -12,7 +12,7 @@ use super::ProofArgVal;
 
 impl Checker<'_> {
     pub(crate) fn instantiate_proof_pred(
-        &self,
+        &mut self,
         env: &Env,
         dbm: &mut Dbm,
         pred: &ProofPred<ProofAtom>,
@@ -23,7 +23,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn instantiate_proof_pred_rec(
-        &self,
+        &mut self,
         env: &Env,
         dbm: &mut Dbm,
         pred: &ProofPred<ProofAtom>,
@@ -75,6 +75,15 @@ impl Checker<'_> {
             } => ProofPred::Contains {
                 container: self.resolve_proof_membership_atom(env, dbm, container, arg_vals)?,
                 key: self.resolve_proof_membership_atom(env, dbm, key, arg_vals)?,
+                negated: *negated,
+            },
+            ProofPred::IsTag {
+                target,
+                tag,
+                negated,
+            } => ProofPred::IsTag {
+                target: self.resolve_proof_membership_atom(env, dbm, target, arg_vals)?,
+                tag: tag.clone(),
                 negated: *negated,
             },
             ProofPred::Bool { atom, negated } => {
@@ -154,7 +163,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn resolve_proof_bool_pred(
-        &self,
+        &mut self,
         env: &Env,
         dbm: &mut Dbm,
         pa: &ProofAtom,
@@ -188,7 +197,7 @@ impl Checker<'_> {
                     }
                     ProofArgVal::Expr(e) => {
                         if pp.path.is_empty() {
-                            return self.lower_expr_to_pred(env.dbm_ctx(), dbm, *e);
+                            return self.lower_expr_to_pred(env, dbm, *e);
                         }
                         if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
                             return Some(ProofPred::Bool {
@@ -197,7 +206,7 @@ impl Checker<'_> {
                             });
                         }
                         let projected = self.project_expr_path(env, *e, &pp.path)?;
-                        self.lower_expr_to_pred(env.dbm_ctx(), dbm, projected)
+                        self.lower_expr_to_pred(env, dbm, projected)
                     }
                     ProofArgVal::TupleExprs(items) => {
                         let (PathStep::Tuple(idx), rest) = pp.path.split_first()? else {
@@ -205,7 +214,7 @@ impl Checker<'_> {
                         };
                         let item = *items.get(*idx)?;
                         if rest.is_empty() {
-                            return self.lower_expr_to_pred(env.dbm_ctx(), dbm, item);
+                            return self.lower_expr_to_pred(env, dbm, item);
                         }
                         if let Some(p) = self.project_expr_to_place(env, item, rest) {
                             return Some(ProofPred::Bool {
@@ -214,7 +223,7 @@ impl Checker<'_> {
                             });
                         }
                         let projected = self.project_expr_path(env, item, rest)?;
-                        self.lower_expr_to_pred(env.dbm_ctx(), dbm, projected)
+                        self.lower_expr_to_pred(env, dbm, projected)
                     }
                     _ => None,
                 }
@@ -268,6 +277,13 @@ impl Checker<'_> {
                         }
                         if let Some(p) = self.project_expr_to_place(env, *e, &pp.path) {
                             return Some(Atom::Val(p));
+                        }
+                        if pp.path.is_empty()
+                            && let Some(tag) = self.expr_sum_tag(env.ctx.file, *e)
+                        {
+                            let t = dbm.fresh_temp();
+                            dbm.add_is_tag(t.clone(), tag);
+                            return Some(t);
                         }
                         let projected = self.project_expr_path(env, *e, &pp.path)?;
                         self.key_expr_to_atom(env.dbm_ctx(), dbm, projected)

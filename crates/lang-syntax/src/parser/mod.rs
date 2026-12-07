@@ -140,6 +140,7 @@ pub fn parse(file: &SourceFile, tokens: &[Token], kind: FileKind) -> Result<Ast>
         kind,
         depth: 0,
         recover: false,
+        allow_record_field_vis: false,
         diagnostics: Vec::new(),
     };
     parser.ast.items = parser.sequence(
@@ -164,6 +165,7 @@ pub fn parse_with_recovery(file: &SourceFile, tokens: &[Token], kind: FileKind) 
         kind,
         depth: 0,
         recover: true,
+        allow_record_field_vis: false,
         diagnostics: Vec::new(),
     };
     let context = if kind == FileKind::Snippet {
@@ -271,6 +273,7 @@ struct Parser<'a> {
     kind: FileKind,
     depth: usize,
     recover: bool,
+    allow_record_field_vis: bool,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -1022,12 +1025,25 @@ mod tests {
             FileKind::Module,
         );
 
-        // `with\n{ ... }`, `opaque(\npkg\n) type`, `T1`/`V2` PascalCase, `a??b`, `<!<int, str>>==<!<int, str>>`.
+        // `with\n{ ... }`, `type Token(pkg int)`, `T1`/`V2` PascalCase, `a??b`, `<!<int, str>>==<!<int, str>>`.
         must_parse(
             "fn f() -> int { with\n{ E::op = \\-> 1\n E::op() } }\n",
             FileKind::Module,
         );
-        must_parse("opaque(\npkg\n) type Token(int)\n", FileKind::Module);
+        must_parse("type Token(pkg int)\n", FileKind::Module);
+        must_parse("type Derived<T>(sub)\n", FileKind::Module);
+        must_parse("type Secret sub { A; B(int) }\n", FileKind::Module);
+        must_parse(
+            "type Marker\nsub Helpers { fn f() -> int { 1 } }\n",
+            FileKind::Module,
+        );
+        must_parse(
+            "type Cursor(.{ data: bytes, sub var pos: int = 0 })\n",
+            FileKind::Module,
+        );
+        must_fail_parse("type Bad(sub .{ sub x: int })\n", FileKind::Module);
+        must_fail_parse("type Bad = .{ sub x: int }\n", FileKind::Module);
+        must_fail_parse("type Bad(pkg)\n", FileKind::Module);
         must_parse("type V2<T1> = T1\n", FileKind::Module);
         must_parse("fn f(a: ?int, b: int) -> int { a??b }\n", FileKind::Module);
         must_parse(

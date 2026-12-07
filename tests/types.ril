@@ -50,9 +50,9 @@ fn invalid() -> Left { Right::(1) }
 -- ^ E0305
 
 -- @case opaque_converts_inside_scope compile-pass
-opaque type Weight(int)
-fn wrap(n: int) -> Weight { n }
-fn unwrap(w: Weight) -> int { w }
+type Weight(sub int)
+fn wrap(n: int) -> Weight { Weight::(n) }
+fn unwrap(w: Weight) -> int { w::_ }
 
 -- @case opaque_member_outside_scope compile-fail E0308 unit=bin
 -- @file pkg/main.ril
@@ -62,7 +62,7 @@ fn read(item: Vault::Token) -> int { item.code }
 -- @forbid E0301, E0336
 fn main() -> () {}
 -- @file pkg/vault.ril
-pub opaque type Token(.{ code: int })
+pub type Token(sub .{ code: int })
 
 -- @case cyclic_transparent_aliases compile-fail E0313
 type First = Second

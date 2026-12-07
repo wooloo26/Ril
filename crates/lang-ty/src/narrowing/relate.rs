@@ -310,18 +310,32 @@ impl Checker<'_> {
                 }
             }
             Expr::Path(_) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, test)
-                    && intr == Intrinsic::KeyIn
-                    && let [k_arg, c_arg] = val_args.as_slice()
-                    && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
-                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
-                {
-                    if truth {
-                        dbm.add_contains(Atom::Val(c_place), k_atom);
-                    } else {
-                        dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, test) {
+                    if intr == Intrinsic::KeyIn
+                        && let [k_arg, c_arg] = val_args.as_slice()
+                        && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
+                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
+                    {
+                        if truth {
+                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        } else {
+                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                        }
+                        return;
                     }
-                    return;
+                    if intr == Intrinsic::IsTag
+                        && let [x_arg, tag_arg] = val_args.as_slice()
+                        && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
+                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                            self.key_expr_to_atom(dctx, dbm, *tag_arg)
+                    {
+                        if truth {
+                            dbm.add_is_tag(Atom::Val(x_place), tag);
+                        } else {
+                            dbm.add_not_tag(Atom::Val(x_place), tag);
+                        }
+                        return;
+                    }
                 }
                 let span = ast.expr(test).span;
                 let is_bool = self
@@ -413,15 +427,29 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &ast.expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                    && let [k_arg, c_arg] = args.as_slice()
-                    && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
-                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
                 {
-                    if truth {
-                        dbm.add_contains(Atom::Val(c_place), k_atom);
-                    } else {
-                        dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
+                        && let [k_arg, c_arg] = args.as_slice()
+                        && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
+                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
+                    {
+                        if truth {
+                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        } else {
+                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                        }
+                    }
+                    if self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                        && let [x_arg, tag_arg] = args.as_slice()
+                        && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
+                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                            self.key_expr_to_atom(dctx, dbm, tag_arg.value)
+                    {
+                        if truth {
+                            dbm.add_is_tag(Atom::Val(x_place), tag);
+                        } else {
+                            dbm.add_not_tag(Atom::Val(x_place), tag);
+                        }
                     }
                 }
             }
@@ -437,17 +465,57 @@ impl Checker<'_> {
                     } else {
                         None
                     };
-                    if let Some(cmp_expr) = compared
-                        && let Some((base, index)) = self.is_map_safe_index_in(dctx.file, cmp_expr)
-                        && let Some(c_place) = self.resolve_place_in(dctx.file, base)
-                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index)
-                    {
+                    if let Some(cmp_expr) = compared {
                         let non_none =
                             matches!((op.value.as_str(), truth), ("==", false) | ("!=", true));
-                        if non_none {
-                            dbm.add_contains(Atom::Val(c_place), k_atom);
+                        if let Some((base, index)) = self.is_map_safe_index_in(dctx.file, cmp_expr)
+                            && let Some(c_place) = self.resolve_place_in(dctx.file, base)
+                            && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, index)
+                        {
+                            if non_none {
+                                dbm.add_contains(Atom::Val(c_place), k_atom);
+                            } else {
+                                dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                            }
+                            return;
+                        }
+                        if let Some(p) = self.resolve_place_in(dctx.file, cmp_expr) {
+                            if non_none {
+                                dbm.add_not_tag(Atom::Val(p.clone()), "None".to_owned());
+                                dbm.add_is_tag(Atom::Val(p), "Some".to_owned());
+                            } else {
+                                dbm.add_is_tag(Atom::Val(p), "None".to_owned());
+                            }
+                            return;
+                        }
+                    }
+                    // Handle `x == UnitVariant` / `x != UnitVariant` for arbitrary sum types.
+                    let unit_variant_cmp = |v_expr: ExprId, other_expr: ExprId| {
+                        let Expr::Path(vpath) = &ast.expr(v_expr).value else {
+                            return None;
+                        };
+                        let vid = self.resolve(vpath.span)?;
+                        let lang_hir::DefinitionKind::Variant(sum_id) =
+                            self.hir.definition(vid).kind
+                        else {
+                            return None;
+                        };
+                        let tag = self.hir.definition(vid).name.value.clone();
+                        let p = self.resolve_place_in(dctx.file, other_expr)?;
+                        Some((p, sum_id, tag))
+                    };
+                    if let Some((p, sum_id, tag)) =
+                        unit_variant_cmp(*left, *right).or_else(|| unit_variant_cmp(*right, *left))
+                    {
+                        let is_eq =
+                            matches!((op.value.as_str(), truth), ("==", true) | ("!=", false));
+                        if is_eq {
+                            dbm.add_is_tag(Atom::Val(p), tag);
                         } else {
-                            dbm.add_not_contains(Atom::Val(c_place), k_atom);
+                            dbm.add_not_tag(Atom::Val(p.clone()), tag.clone());
+                            if let Some(other) = self.other_tag_of_two_variant_sum(sum_id, &tag) {
+                                dbm.add_is_tag(Atom::Val(p), other);
+                            }
                         }
                         return;
                     }

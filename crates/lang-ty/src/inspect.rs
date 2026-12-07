@@ -19,7 +19,7 @@ impl TypedProgram {
     ) -> Option<Value> {
         let ty = self.types.get(&argument)?.specialize(types);
         let env = Env::new(call.file, *self.inspection_scopes.get(&call)?);
-        let plan = Plan::build(&mut Checker::new(&self.hir, None), &env, &ty);
+        let plan = Plan::build(&mut Checker::for_static_evaluation(self), &env, &ty);
         plan.needs_plan().then(|| plan.encode())
     }
 }
@@ -206,13 +206,11 @@ impl Builder<'_, '_> {
                     .name
                     .value
                     .clone();
+                if !self.checker.is_fully_accessible_in(adt, self.env.ctx.scope) {
+                    return Node::Redacted(format!("<{name}>"));
+                }
                 match adt.kind {
-                    AdtKind::Opaque | AdtKind::OpaqueSum
-                        if !adt.is_transparent_in(self.checker.hir, self.env.ctx.scope) =>
-                    {
-                        Node::Redacted(format!("<{name}>"))
-                    }
-                    AdtKind::Sum | AdtKind::OpaqueSum => Node::Tags(
+                    AdtKind::Sum => Node::Tags(
                         self.checker
                             .sum_variants(adt)
                             .into_iter()
@@ -224,15 +222,13 @@ impl Builder<'_, '_> {
                             })
                             .collect(),
                     ),
-                    AdtKind::Nominal | AdtKind::Opaque => {
-                        match self.checker.representation(self.env, adt) {
-                            Some(rep) => {
-                                let index = self.visit(&rep, depth);
-                                self.nodes.get(index).cloned().unwrap_or_default()
-                            }
-                            None => Node::Raw,
+                    AdtKind::Nominal => match self.checker.representation(self.env, adt) {
+                        Some(rep) => {
+                            let index = self.visit(&rep, depth);
+                            self.nodes.get(index).cloned().unwrap_or_default()
                         }
-                    }
+                        None => Node::Raw,
+                    },
                 }
             }
             _ => Node::Raw,

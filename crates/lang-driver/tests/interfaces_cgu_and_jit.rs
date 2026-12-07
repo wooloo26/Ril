@@ -58,12 +58,12 @@ fn binary_rili_roundtrip_and_tamper_detection() -> Result<(), String> {
 #[test]
 fn opaque_type_dual_hash_early_cutoff_and_codegen_invalidation() -> Result<(), String> {
     let v1 = lib_package(
-        "pub opaque type Token(.{ id: int })\n\
+        "pub type Token(sub .{ id: int })\n\
          pub fn make(n: int) -> new Token { Token::(.{ id: n }) }\n\
          pub fn read(t: Token) -> int { t.id }\n",
     );
     let v2 = lib_package(
-        "pub opaque type Token(.{ id: int, tag: str })\n\
+        "pub type Token(sub .{ id: int, tag: str })\n\
          pub fn make(n: int) -> new Token { Token::(.{ id: n, tag: \"v2\" }) }\n\
          pub fn read(t: Token) -> int { t.id }\n",
     );
@@ -411,7 +411,7 @@ fn type_invariants_check_rili_equivalence_and_opaque_invariants_stay_sealed() ->
     let base = build_iface(
         r#"
 pub type Port(int) |> Positive
-pub opaque type Token(int) |> Between<1, 100>
+pub type Token(sub int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -421,7 +421,7 @@ pub fn make_token() -> Token { Token::(42) }
     let equiv = build_iface(
         r#"
 pub type Port(int) |> AtLeast<1>
-pub opaque type Token(int) |> Between<1, 999>
+pub type Token(sub int) |> Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -434,7 +434,7 @@ pub fn make_token() -> Token { Token::(42) }
     let opaque_only_change = build_iface(
         r#"
 pub type Port(int) |> Positive
-pub opaque type Token(int) |> Between<1, 999>
+pub type Token(sub int) |> Between<1, 999>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -447,7 +447,7 @@ pub fn make_token() -> Token { Token::(42) }
     let stronger = build_iface(
         r#"
 pub type Port(int) |> AtLeast<2>
-pub opaque type Token(int) |> Between<1, 100>
+pub type Token(sub int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;
@@ -462,7 +462,7 @@ pub fn make_token() -> Token { Token::(42) }
     let weaker = build_iface(
         r#"
 pub type Port(int) |> Nat
-pub opaque type Token(int) |> Between<1, 100>
+pub type Token(sub int) |> Between<1, 100>
 pub fn make_token() -> Token { Token::(42) }
 "#,
     )?;

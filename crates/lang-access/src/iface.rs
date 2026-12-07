@@ -9,12 +9,12 @@ use lang_syntax::{
     lexer,
     parser::{self, FileKind},
     syntax::{
-        Ast, GenericArg, GenericParam, StmtId, StmtKind, Type, TypeDefinition, TypeId, TypeKind,
-        Variant, Visibility,
+        Ast, GenericArg, GenericParam, Mode, RepVisibility, StmtId, StmtKind, Type, TypeDefinition,
+        TypeId, Variant, Visibility,
     },
 };
 use lang_ty::{
-    Ty, TypedProgram,
+    ImportedTypeMeta, SharedObjectKind, Ty, TypedProgram,
     proofs::{ExportProof, export_proofs_entail},
 };
 use serde::{Deserialize, Serialize};
@@ -115,6 +115,8 @@ pub struct Declaration {
     pub must_consume_params: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invariants: Vec<ExportProof>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_meta: Option<ImportedTypeMeta>,
     #[serde(skip)]
     span: Span,
 }
@@ -225,7 +227,7 @@ impl Interface {
                 }
                 let stmt = def.stmt?;
                 let ast = &program.hir.file(def.name.span.file).ast;
-                let (shape, params, must_consume, must_consume_params, invariants) =
+                let (shape, params, must_consume, must_consume_params, invariants, type_meta) =
                     match (&ast.stmt(stmt).value.kind, def.kind) {
                         (StmtKind::Type(decl), DefinitionKind::Type | DefinitionKind::Sum(_)) => {
                             let param_ids: Vec<_> = decl
@@ -244,13 +246,7 @@ impl Interface {
                                     })
                                 })
                                 .collect();
-                            let adt_kind = if decl.kind == TypeKind::Opaque {
-                                if matches!(decl.definition, TypeDefinition::Sum(_)) {
-                                    lang_ty::AdtKind::OpaqueSum
-                                } else {
-                                    lang_ty::AdtKind::Opaque
-                                }
-                            } else if matches!(decl.definition, TypeDefinition::Sum(_)) {
+                            let adt_kind = if matches!(decl.definition, TypeDefinition::Sum(_)) {
                                 lang_ty::AdtKind::Sum
                             } else {
                                 lang_ty::AdtKind::Nominal
@@ -258,7 +254,7 @@ impl Interface {
                             let self_adt = lang_ty::Adt {
                                 definition: id,
                                 kind: adt_kind,
-                                pkg_opaque: decl.pkg_opaque,
+                                rep_vis: decl.rep_vis,
                                 is_linear: decl.is_linear,
                                 defining_scope: def.scope,
                                 visibility: def.visibility,
@@ -266,7 +262,14 @@ impl Interface {
                             };
                             let self_ty = lang_ty::Ty::Adt(std::sync::Arc::new(self_adt.clone()));
                             let is_must_consume = program.is_must_consume(&self_ty);
-                            let mc_params: Vec<usize> = if decl.kind == TypeKind::Opaque {
+                            let has_sealed_fields = program
+                                .adts
+                                .field_visibilities
+                                .get(&id)
+                                .is_some_and(|m| !m.is_empty());
+                            let is_sealed_payload = decl.rep_vis.is_sealed();
+                            let is_sealed_any = is_sealed_payload || has_sealed_fields;
+                            let mc_params: Vec<usize> = if is_sealed_any {
                                 param_ids
                                     .iter()
                                     .enumerate()
@@ -280,27 +283,44 @@ impl Interface {
                             } else {
                                 Vec::new()
                             };
-                            let body = if decl.kind == TypeKind::Opaque {
-                                let base = match &decl.definition {
-                                    TypeDefinition::Sum(_) => "sealed sum".into(),
-                                    TypeDefinition::Data(_) => {
-                                        let unwrapped = program.unwrap_wrapper(&lang_ty::Ty::Adt(
-                                            std::sync::Arc::new(self_adt),
-                                        ));
-                                        if unwrapped.is_primitive_value() {
-                                            "sealed value".into()
-                                        } else if let lang_ty::Ty::Param(pid) = unwrapped
-                                            && let Some(idx) =
-                                                param_ids.iter().position(|p| *p == Some(pid))
-                                        {
-                                            format!("sealed param({idx})")
-                                        } else {
-                                            "sealed shared".into()
-                                        }
+                            let shared_kind = match &decl.definition {
+                                TypeDefinition::Sum(_) => Some(SharedObjectKind::Shared),
+                                TypeDefinition::Data(_) => {
+                                    let unwrapped = program.unwrap_wrapper(&self_ty);
+                                    if unwrapped.is_primitive_value() {
+                                        Some(SharedObjectKind::Value)
+                                    } else if let lang_ty::Ty::Param(pid) = unwrapped
+                                        && let Some(idx) =
+                                            param_ids.iter().position(|p| *p == Some(pid))
+                                    {
+                                        Some(SharedObjectKind::Param(idx))
+                                    } else {
+                                        Some(SharedObjectKind::Shared)
                                     }
-                                    TypeDefinition::Opaque => "sealed".into(),
-                                    TypeDefinition::Function(..)
-                                    | TypeDefinition::BuiltinFunction(..) => "sealed".into(),
+                                }
+                                TypeDefinition::Unit => Some(SharedObjectKind::Value),
+                                TypeDefinition::Sealed
+                                | TypeDefinition::Function(..)
+                                | TypeDefinition::BuiltinFunction(..) => None,
+                            };
+                            let meta = is_sealed_any.then(|| ImportedTypeMeta {
+                                shared_object: shared_kind,
+                                has_sealed_fields,
+                                key_eligible: compute_key_eligible(program, &self_ty),
+                                equatable: compute_equatable(program, &self_ty),
+                                clonable: compute_clonable(program, &self_ty),
+                                meta_exportable: compute_meta_exportable(program, &self_ty),
+                                has_live_members: compute_has_live_members(program, &self_ty),
+                            });
+                            let body = if is_sealed_payload {
+                                let base = match (&decl.definition, shared_kind) {
+                                    (TypeDefinition::Sum(_), _) => "sealed sum".into(),
+                                    (_, Some(SharedObjectKind::Value)) => "sealed value".into(),
+                                    (_, Some(SharedObjectKind::Param(idx))) => {
+                                        format!("sealed param({idx})")
+                                    }
+                                    (_, Some(SharedObjectKind::Shared)) => "sealed shared".into(),
+                                    _ => "sealed".into(),
                                 };
                                 if is_must_consume {
                                     format!("{base} must_consume")
@@ -309,8 +329,31 @@ impl Interface {
                                 }
                             } else {
                                 match &decl.definition {
+                                    TypeDefinition::Data(ty) if has_sealed_fields => {
+                                        let peeled = lang_hir::Program::peel_refined_ty(ast, *ty);
+                                        if let Type::Record { fields, .. } = &ast.ty(peeled).value {
+                                            let mut pub_fields: Vec<_> = fields
+                                                .iter()
+                                                .filter(|f| {
+                                                    f.visibility == RepVisibility::Transparent
+                                                })
+                                                .map(|f| {
+                                                    format!(
+                                                        "{}: {}",
+                                                        f.name.value,
+                                                        type_shape(program, ast, f.ty)
+                                                    )
+                                                })
+                                                .collect();
+                                            pub_fields.sort();
+                                            format!(".{{ {}, ..sealed }}", pub_fields.join(", "))
+                                        } else {
+                                            type_shape(program, ast, *ty)
+                                        }
+                                    }
                                     TypeDefinition::Data(ty) => type_shape(program, ast, *ty),
-                                    TypeDefinition::Opaque => "unit".into(),
+                                    TypeDefinition::Unit => "unit".into(),
+                                    TypeDefinition::Sealed => "sealed".into(),
                                     TypeDefinition::Function(_, body) => format!(
                                         "type function {}",
                                         fingerprint(program, ast.expr(*body).span)
@@ -355,7 +398,7 @@ impl Interface {
                                 TypeDefinition::Function(params, _) => params.as_slice(),
                                 _ => decl.generics.as_slice(),
                             };
-                            let invariants = if decl.kind == TypeKind::Opaque {
+                            let invariants = if is_sealed_any {
                                 Vec::new()
                             } else {
                                 program
@@ -371,6 +414,7 @@ impl Interface {
                                 is_must_consume,
                                 mc_params,
                                 invariants,
+                                meta,
                             )
                         }
                         (
@@ -404,6 +448,7 @@ impl Interface {
                                 false,
                                 Vec::new(),
                                 Vec::new(),
+                                None,
                             )
                         }
                         (StmtKind::Binding(binding), DefinitionKind::Constant) => {
@@ -416,7 +461,7 @@ impl Interface {
                             {
                                 shape = format!("meta {shape} = {}", lang_ty::render_shape(value));
                             }
-                            (shape, &[][..], false, Vec::new(), Vec::new())
+                            (shape, &[][..], false, Vec::new(), Vec::new(), None)
                         }
                         (StmtKind::Resource(decl), DefinitionKind::Constant) => {
                             let ty = program.bindings.get(&id)?;
@@ -426,7 +471,7 @@ impl Interface {
                                 shape =
                                     format!("resource {shape} = {}", lang_ty::render_shape(value));
                             }
-                            (shape, &[][..], false, Vec::new(), Vec::new())
+                            (shape, &[][..], false, Vec::new(), Vec::new(), None)
                         }
                         _ => return None,
                     };
@@ -439,12 +484,13 @@ impl Interface {
                         must_consume,
                         must_consume_params,
                         invariants,
+                        type_meta,
                         span: def.name.span,
                     },
                 ))
             })
             .collect();
-        let mut opaque_layouts = BTreeMap::new();
+        let mut sealed_layouts = BTreeMap::new();
         for (id, def) in program.hir.definitions() {
             if def.visibility == Visibility::Private
                 || program.hir.is_stdlib_file(def.name.span.file)
@@ -456,16 +502,17 @@ impl Interface {
             };
             let ast = &program.hir.file(def.name.span.file).ast;
             if let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
-                && decl.kind == TypeKind::Opaque
+                && (decl.rep_vis.is_sealed() || program.adts.field_visibilities.contains_key(&id))
             {
                 let layout = match &decl.definition {
                     TypeDefinition::Data(ty) => type_shape(program, ast, *ty),
-                    TypeDefinition::Opaque => "foreign".into(),
+                    TypeDefinition::Unit => "unit".into(),
+                    TypeDefinition::Sealed => "foreign".into(),
                     TypeDefinition::Function(_, body) => fingerprint(program, ast.expr(*body).span),
                     TypeDefinition::BuiltinFunction(_, ret) => type_shape(program, ast, *ret),
                     TypeDefinition::Sum(variants) => format!("sum:{}", variants.len()),
                 };
-                opaque_layouts.insert(program.hir.export_name(id), layout);
+                sealed_layouts.insert(program.hir.export_name(id), layout);
             }
         }
         let mut blobs = BTreeMap::new();
@@ -498,7 +545,7 @@ impl Interface {
         };
         result.abi_hash = result.compute_hash();
         result.eval_hash = result.compute_eval_hash();
-        result.codegen_abi_hash = result.compute_codegen_hash(&opaque_layouts);
+        result.codegen_abi_hash = result.compute_codegen_hash(&sealed_layouts);
         result
     }
 
@@ -702,6 +749,7 @@ fn declaration_source(
     blobs: &mut BTreeMap<String, Vec<u8>>,
 ) -> String {
     fn omit_bodies(
+        file_text: &str,
         ast: &Ast,
         hir: &Program,
         items: &[StmtId],
@@ -712,7 +760,7 @@ fn declaration_source(
             let stmt = ast.stmt(item);
             match &stmt.value.kind {
                 StmtKind::Function(function) if !function.is_meta => {
-                    omit_bodies(ast, hir, &function.helpers, replacements, blobs);
+                    omit_bodies(file_text, ast, hir, &function.helpers, replacements, blobs);
                     if let Some(body) = function.body {
                         let repl = if function.helpers.is_empty() {
                             String::new()
@@ -733,13 +781,96 @@ fn declaration_source(
                         replacements.push((decl.path_span, format!("\"blob:{digest}\"")));
                     }
                 }
-                StmtKind::Sub { items, .. } => omit_bodies(ast, hir, items, replacements, blobs),
+                StmtKind::Type(decl) if decl.rep_vis.is_sealed() => match decl.definition {
+                    TypeDefinition::Data(ty) => {
+                        let ty_span = ast.ty(ty).span;
+                        let prefix = file_text.get(..ty_span.start).unwrap_or_default();
+                        let open_paren = prefix.rfind('(').unwrap_or(ty_span.start);
+                        replacements.push((
+                            Span {
+                                file: stmt.span.file,
+                                start: open_paren,
+                                end: stmt.span.end,
+                            },
+                            "(sub)".to_owned(),
+                        ));
+                    }
+                    TypeDefinition::Sum(_) => {
+                        let after_name = decl
+                            .generics
+                            .last()
+                            .map_or(decl.name.span.end, |g| g.name.span.end);
+                        let tail = file_text.get(after_name..stmt.span.end).unwrap_or_default();
+                        if let Some(rel) = tail.find("sub").or_else(|| tail.find("pkg")) {
+                            replacements.push((
+                                Span {
+                                    file: stmt.span.file,
+                                    start: after_name + rel,
+                                    end: stmt.span.end,
+                                },
+                                "sub {}".to_owned(),
+                            ));
+                        }
+                    }
+                    _ => {}
+                },
+                StmtKind::Type(decl) => {
+                    if let TypeDefinition::Data(ty) = decl.definition {
+                        let peeled = lang_hir::Program::peel_refined_ty(ast, ty);
+                        if let Type::Record { fields, .. } = &ast.ty(peeled).value
+                            && fields.iter().any(|f| f.visibility.is_sealed())
+                        {
+                            let ty_span = ast.ty(ty).span;
+                            let prefix = file_text.get(..ty_span.start).unwrap_or_default();
+                            let open_paren = prefix.rfind('(').unwrap_or(ty_span.start);
+                            let visible_fields: Vec<String> = fields
+                                .iter()
+                                .filter(|f| !f.visibility.is_sealed())
+                                .map(|f| {
+                                    let f_ty_span = ast.ty(f.ty).span;
+                                    let start = f
+                                        .storage
+                                        .keyword_span
+                                        .or(f.storage.mode_span)
+                                        .map_or(f.name.span.start, |s| s.start);
+                                    file_text
+                                        .get(start..f_ty_span.end)
+                                        .unwrap_or_default()
+                                        .to_owned()
+                                })
+                                .collect();
+                            let body = if visible_fields.is_empty() {
+                                "(.{})".to_owned()
+                            } else {
+                                format!("(.{{ {} }})", visible_fields.join(", "))
+                            };
+                            replacements.push((
+                                Span {
+                                    file: stmt.span.file,
+                                    start: open_paren,
+                                    end: stmt.span.end,
+                                },
+                                body,
+                            ));
+                        }
+                    }
+                }
+                StmtKind::Sub { items, .. } => {
+                    omit_bodies(file_text, ast, hir, items, replacements, blobs);
+                }
                 _ => {}
             }
         }
     }
     let mut replacements = Vec::new();
-    omit_bodies(&file.ast, hir, &file.ast.items, &mut replacements, blobs);
+    omit_bodies(
+        file.source_text(),
+        &file.ast,
+        hir,
+        &file.ast.items,
+        &mut replacements,
+        blobs,
+    );
     let mut source = file.source_text().to_owned();
     replacements.sort_unstable_by_key(|(span, _)| *span);
     for (span, repl) in replacements.into_iter().rev() {
@@ -762,7 +893,7 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
                         replacements.push((ast.expr(body).span, ""));
                     }
                 }
-                StmtKind::Type(decl) if decl.kind == TypeKind::Opaque => {
+                StmtKind::Type(decl) if decl.rep_vis.is_sealed() => {
                     if let TypeDefinition::Data(ty) = decl.definition {
                         let ty_span = ast.ty(ty).span;
                         let stmt_span = ast.stmt(item).span;
@@ -780,7 +911,7 @@ fn seal_opaque_representations(path: &str, text: &str) -> String {
                                 start: open_paren,
                                 end: stmt_span.end,
                             },
-                            "(sealed)",
+                            "(sub)",
                         ));
                     }
                 }
@@ -933,7 +1064,7 @@ fn collect_eval_items(
             StmtKind::Function(f) if f.is_meta
         ) || matches!(
             &stmt.value.kind,
-            StmtKind::Type(d) if d.kind != TypeKind::Opaque
+            StmtKind::Type(d) if !d.rep_vis.is_sealed()
         ) || matches!(&stmt.value.kind, StmtKind::Resource(_))
             || matches!(&stmt.value.kind, StmtKind::Binding(b) if b.is_meta);
         if !is_static_entry {
@@ -992,4 +1123,198 @@ fn collect_eval_items(
         );
     }
     items
+}
+
+fn compute_key_eligible(program: &TypedProgram, ty: &Ty) -> bool {
+    fn walk(
+        program: &TypedProgram,
+        ty: &Ty,
+        seen: &mut std::collections::HashSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        let immutable = |m: &lang_ty::Member| m.mode == lang_ty::MemberMode::PLAIN;
+        match ty {
+            Ty::Refined(base, _) => walk(program, base, seen),
+            Ty::F64 | Ty::Callable(_) | Ty::Draft(_) | Ty::TypeValue(_) => false,
+            Ty::Array(m) => immutable(m) && walk(program, &m.ty, seen),
+            Ty::Map(k, v) => immutable(v) && walk(program, k, seen) && walk(program, &v.ty, seen),
+            Ty::Record(fields, open) => {
+                !open
+                    && fields
+                        .values()
+                        .all(|m| immutable(m) && walk(program, &m.ty, seen))
+            }
+            Ty::Tuple(items) => items
+                .iter()
+                .all(|m| immutable(m) && walk(program, &m.ty, seen)),
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let res = if adt.is_linear {
+                    false
+                } else if adt.kind == lang_ty::AdtKind::Sum {
+                    program
+                        .sum_variant_payloads_instantiated(adt)
+                        .is_none_or(|ps| ps.iter().all(|p| walk(program, p, seen)))
+                } else {
+                    program
+                        .nominal_layout(adt)
+                        .is_none_or(|rep| walk(program, &rep, seen))
+                };
+                seen.remove(&adt.definition);
+                res
+            }
+            _ => true,
+        }
+    }
+    walk(program, ty, &mut std::collections::HashSet::new())
+}
+
+fn compute_equatable(program: &TypedProgram, ty: &Ty) -> bool {
+    fn walk(
+        program: &TypedProgram,
+        ty: &Ty,
+        seen: &mut std::collections::HashSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        match ty {
+            Ty::Refined(base, _) => walk(program, base, seen),
+            Ty::Callable(_) | Ty::Draft(_) | Ty::TypeValue(_) => false,
+            Ty::Array(m) => walk(program, &m.ty, seen),
+            Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
+            Ty::Record(fields, _) => fields.values().all(|m| walk(program, &m.ty, seen)),
+            Ty::Tuple(items) => items.iter().all(|m| walk(program, &m.ty, seen)),
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let res = if adt.is_linear {
+                    false
+                } else if adt.kind == lang_ty::AdtKind::Sum {
+                    program
+                        .sum_variant_payloads_instantiated(adt)
+                        .is_none_or(|ps| ps.iter().all(|p| walk(program, p, seen)))
+                } else {
+                    program
+                        .nominal_layout(adt)
+                        .is_none_or(|rep| walk(program, &rep, seen))
+                };
+                seen.remove(&adt.definition);
+                res
+            }
+            _ => true,
+        }
+    }
+    walk(program, ty, &mut std::collections::HashSet::new())
+}
+
+fn compute_clonable(program: &TypedProgram, ty: &Ty) -> bool {
+    fn walk(
+        program: &TypedProgram,
+        ty: &Ty,
+        seen: &mut std::collections::HashSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        match ty {
+            Ty::Refined(base, _) => walk(program, base, seen),
+            Ty::Draft(_) | Ty::TypeValue(_) => false,
+            Ty::Callable(c) if c.is_ctl => false,
+            Ty::Array(m) => walk(program, &m.ty, seen),
+            Ty::Map(k, v) => walk(program, k, seen) && walk(program, &v.ty, seen),
+            Ty::Record(fields, open) => {
+                !open && fields.values().all(|m| walk(program, &m.ty, seen))
+            }
+            Ty::Tuple(items) => items.iter().all(|m| walk(program, &m.ty, seen)),
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let res = if adt.is_linear {
+                    false
+                } else if adt.kind == lang_ty::AdtKind::Sum {
+                    program
+                        .sum_variant_payloads_instantiated(adt)
+                        .is_none_or(|ps| ps.iter().all(|p| walk(program, p, seen)))
+                } else {
+                    program
+                        .nominal_layout(adt)
+                        .is_none_or(|rep| walk(program, &rep, seen))
+                };
+                seen.remove(&adt.definition);
+                res
+            }
+            _ => true,
+        }
+    }
+    walk(program, ty, &mut std::collections::HashSet::new())
+}
+
+fn compute_meta_exportable(program: &TypedProgram, ty: &Ty) -> bool {
+    fn walk(
+        program: &TypedProgram,
+        ty: &Ty,
+        seen: &mut std::collections::HashSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        match ty {
+            Ty::Refined(base, _) => walk(program, base, seen),
+            Ty::Callable(_) | Ty::Draft(_) | Ty::TypeValue(_) => false,
+            Ty::Array(m) => {
+                !matches!(m.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+                    && walk(program, &m.ty, seen)
+            }
+            Ty::Map(k, v) => {
+                !matches!(v.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+                    && walk(program, k, seen)
+                    && walk(program, &v.ty, seen)
+            }
+            Ty::Record(fields, _) => fields.values().all(|m| {
+                !matches!(m.mode.mode, Mode::Mut | Mode::Shared | Mode::Ref)
+                    && walk(program, &m.ty, seen)
+            }),
+            Ty::Tuple(items) => items.iter().all(|m| walk(program, &m.ty, seen)),
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let res = if adt.is_linear {
+                    false
+                } else if adt.kind == lang_ty::AdtKind::Sum {
+                    program
+                        .sum_variant_payloads_instantiated(adt)
+                        .is_none_or(|ps| ps.iter().all(|p| walk(program, p, seen)))
+                } else {
+                    program
+                        .nominal_layout(adt)
+                        .is_none_or(|rep| walk(program, &rep, seen))
+                };
+                seen.remove(&adt.definition);
+                res
+            }
+            _ => true,
+        }
+    }
+    walk(program, ty, &mut std::collections::HashSet::new())
+}
+
+fn compute_has_live_members(program: &TypedProgram, ty: &Ty) -> bool {
+    fn walk(
+        program: &TypedProgram,
+        ty: &Ty,
+        seen: &mut std::collections::HashSet<lang_hir::DefinitionId>,
+    ) -> bool {
+        match ty {
+            Ty::Refined(base, _) => walk(program, base, seen),
+            Ty::Draft(_) => true,
+            Ty::Array(m) | Ty::Map(_, m) => {
+                m.mode.variable || m.mode.mode != Mode::Plain || walk(program, &m.ty, seen)
+            }
+            Ty::Record(fields, _) => fields.values().any(|m| {
+                m.mode.variable || m.mode.mode != Mode::Plain || walk(program, &m.ty, seen)
+            }),
+            Ty::Tuple(items) => items.iter().any(|m| {
+                m.mode.variable || m.mode.mode != Mode::Plain || walk(program, &m.ty, seen)
+            }),
+            Ty::Adt(adt) if seen.insert(adt.definition) => {
+                let res = if adt.kind == lang_ty::AdtKind::Sum {
+                    program
+                        .sum_variant_payloads_instantiated(adt)
+                        .is_some_and(|ps| ps.iter().any(|p| walk(program, p, seen)))
+                } else {
+                    program
+                        .nominal_layout(adt)
+                        .is_some_and(|rep| walk(program, &rep, seen))
+                };
+                seen.remove(&adt.definition);
+                res
+            }
+            _ => false,
+        }
+    }
+    walk(program, ty, &mut std::collections::HashSet::new())
 }

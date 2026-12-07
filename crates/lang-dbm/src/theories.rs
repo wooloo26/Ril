@@ -276,6 +276,76 @@ impl<R: RootId> Dbm<R> {
         self.bool_facts.get(atom) == Some(&val)
     }
 
+    pub fn add_is_tag(&mut self, target: Atom<R>, tag: String) {
+        if self.unsat {
+            return;
+        }
+        if let Some(existing) = self.tag_eq.get(&target) {
+            if existing != &tag {
+                self.unsat = true;
+            }
+            return;
+        }
+        if self.tag_ne.contains(&(target.clone(), tag.clone())) {
+            self.unsat = true;
+            return;
+        }
+        self.tag_eq.insert(target, tag);
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
+    }
+
+    pub fn add_not_tag(&mut self, target: Atom<R>, tag: String) {
+        if self.unsat {
+            return;
+        }
+        if self.tag_eq.get(&target).is_some_and(|t| t == &tag) {
+            self.unsat = true;
+            return;
+        }
+        self.tag_ne.insert((target, tag));
+        if !self.unsat && !self.clauses.is_empty() {
+            self.propagate_clauses();
+        }
+    }
+
+    pub fn entails_is_tag(&self, target: &Atom<R>, tag: &str) -> bool {
+        if self.unsat {
+            return true;
+        }
+        self.tag_eq.get(target).is_some_and(|t| t == tag)
+    }
+
+    pub fn entails_not_tag(&self, target: &Atom<R>, tag: &str) -> bool {
+        if self.unsat {
+            return true;
+        }
+        self.tag_eq.get(target).is_some_and(|t| t != tag)
+            || self
+                .tag_ne
+                .iter()
+                .any(|(t, name)| t == target && name == tag)
+    }
+
+    pub fn copy_tag_facts(&mut self, dst: &Atom<R>, src: &Atom<R>) {
+        if self.unsat || dst == src {
+            return;
+        }
+        if let Some(tag) = self.tag_eq.get(src).cloned() {
+            self.add_is_tag(dst.clone(), tag);
+        }
+        let negs: Vec<String> = self
+            .tag_ne
+            .iter()
+            .filter(|(t, _)| t == src)
+            .map(|(_, tag)| tag.clone())
+            .collect();
+        for tag in negs {
+            self.add_not_tag(dst.clone(), tag);
+        }
+    }
+
     pub(crate) fn exact_diff(&self, u: usize, v: usize) -> Option<i128> {
         if u == v {
             return Some(0);
@@ -611,6 +681,10 @@ impl<R: RootId> Dbm<R> {
             [(u, -1), (v, 1)] => {
                 self.add_le_idx(*v, *u, rhs);
                 return;
+            }
+            [(a, 1), (b, 1), (c, -1)] | [(a, 1), (c, -1), (b, 1)] | [(c, -1), (a, 1), (b, 1)] => {
+                let (x, y) = if a <= b { (*a, *b) } else { (*b, *a) };
+                self.sum_le.insert((x, y, *c, rhs));
             }
             _ => {}
         }

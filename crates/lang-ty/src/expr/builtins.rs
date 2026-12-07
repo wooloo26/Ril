@@ -52,10 +52,20 @@ impl Checker<'_> {
             );
             return;
         }
+        if self.is_shared_object_ty(env, &ty) == Some(false) {
+            self.error(
+                Code::E0536,
+                span,
+                "derive requires a shared-object snapshot",
+            );
+            return;
+        }
         let mut active: Vec<Arc<Adt>> = Vec::new();
         while let Ty::Adt(adt) = &ty {
             if self.has_type_invariants(adt.definition) {
-                let can_recheck = inline_closure && self.representation(env, adt).is_some();
+                let can_recheck = inline_closure
+                    && self.is_fully_accessible_in(adt, env.ctx.scope)
+                    && self.representation(env, adt).is_some();
                 if !can_recheck {
                     self.error(
                         Code::E0536,
@@ -65,7 +75,7 @@ impl Checker<'_> {
                     return;
                 }
             }
-            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+            if adt.kind != AdtKind::Nominal {
                 break;
             }
             if active
@@ -142,14 +152,33 @@ impl Checker<'_> {
                 }
                 proof.active.push(Arc::clone(&adt));
                 let invalid = match adt.kind {
-                    AdtKind::Sum | AdtKind::OpaqueSum => self
-                        .sum_variants(&adt)
-                        .values()
-                        .flatten()
-                        .any(|ty| self.nonclonable(env, ty, false, proof)),
-                    _ => self
-                        .representation(env, &adt)
-                        .is_some_and(|ty| self.nonclonable(env, &ty, root, proof)),
+                    AdtKind::Sum => {
+                        let variants = self.sum_variants(&adt);
+                        if variants.is_empty()
+                            && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+                        {
+                            !meta.clonable
+                        } else {
+                            variants
+                                .values()
+                                .flatten()
+                                .any(|ty| self.nonclonable(env, ty, false, proof))
+                        }
+                    }
+                    AdtKind::Nominal => {
+                        if let Some(ty) = self.representation(env, &adt) {
+                            self.nonclonable(env, &ty, root, proof)
+                        } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                            let root_bad = root
+                                && matches!(
+                                    meta.shared_object,
+                                    Some(crate::SharedObjectKind::Value)
+                                );
+                            root_bad || !meta.clonable
+                        } else {
+                            false
+                        }
+                    }
                 };
                 proof.active.pop();
                 invalid
@@ -459,14 +488,12 @@ impl Checker<'_> {
         let norm = self.normalize(&val_ty).erased_base();
         let concrete_cases = match &norm {
             Ty::Adt(adt) => {
-                if adt.kind == AdtKind::OpaqueSum
-                    && !adt.is_transparent_in(self.hir, env.effective_scope())
-                {
-                    self.error(Code::E0308, span, "opaque sum representation is sealed");
+                if adt.kind != AdtKind::Sum {
+                    self.error(Code::E0301, span, "Meta::dispatch requires a sum type");
                     return Ty::Unknown;
                 }
-                if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
-                    self.error(Code::E0301, span, "Meta::dispatch requires a sum type");
+                if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+                    self.error(Code::E0308, span, "type representation is sealed");
                     return Ty::Unknown;
                 }
                 Some(self.sum_variants(adt))
@@ -567,6 +594,7 @@ impl Checker<'_> {
                 if local.fn_ctx.inferred_return.is_some() {
                     self.implicit_exits.push(Default::default());
                 }
+                local.fn_ctx_mut().current_fn = None;
                 local.fn_ctx_mut().return_scope = Some(body_span);
                 local.frame.recur_frame = None;
                 local.flags.checking_fn_tail = false;
@@ -619,6 +647,7 @@ impl Checker<'_> {
             if local.fn_ctx.inferred_return.is_some() {
                 self.implicit_exits.push(Default::default());
             }
+            local.fn_ctx_mut().current_fn = None;
             local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
             local.frame.recur_frame = None;
             local.flags.checking_fn_tail = false;

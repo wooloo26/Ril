@@ -603,7 +603,7 @@ fn cli_inspect_behavioral_facts_and_on_disk_rili_packages() {
     fs::write(prov.join("ril.toml"), "[package]\nname = \"provider\"\n").unwrap();
     fs::write(
         prov.join("src/token.ril"),
-        "pub opaque(pkg) type Token(.{ id: int })\npub fn make(id: int) -> new Token { Token::(.{ id }) }\n",
+        "pub type Token(pkg .{ id: int })\npub fn make(id: int) -> new Token { Token::(.{ id }) }\n",
     )
     .unwrap();
     fs::write(

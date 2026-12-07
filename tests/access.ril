@@ -3298,7 +3298,7 @@ fn bad() -> int {
 }
 
 -- @case opaque_result_wrapper_enforces_e0720_in_defining_scope compile-fail E0720
-opaque type Resp(!<int, str>)
+type Resp(sub !<int, str>)
 fn fetch() -> new Resp { Resp::(Ok(1)) }
 fn bad() -> () {
     let r = fetch()
@@ -3308,7 +3308,7 @@ fn bad() -> () {
 
 -- @case opaque_result_wrapper_does_not_force_e0720_outside_defining_scope compile-pass
 -- @file pkg/secret.ril
-pub opaque type Resp(!<int, str>)
+pub type Resp(sub !<int, str>)
 pub fn fetch() -> new Resp { Resp::(Ok(1)) }
 -- @file pkg/main.ril
 use pkg/secret
@@ -3520,17 +3520,17 @@ fn ok() -> int {
 linear type Alias = int
 -- ^ E0120
 
--- @case linear_opaque_reversed_order_rejected compile-fail E0120
-linear opaque type Bad(int)
--- ^ E0120
+-- @case field_visibility_reversed_order_rejected compile-fail E0120
+type Bad(.{ var sub x: int })
+--              ^ E0120
 
 -- @case opaque_wrapping_ctl_without_linear_rejected compile-fail E0625
-opaque type Bad(.{ k: ctl() -> () })
+type Bad(sub .{ k: ctl() -> () })
 -- ^ E0625
 
 -- @case linear_scoped_access_file_and_typestate_pool compile-pass
 sub Fs {
-    pub opaque linear type File(.{ path: str, var written: int })
+    pub linear type File(sub .{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
@@ -3547,7 +3547,7 @@ sub Fs {
 sub Net {
     pub type Disconnected
     pub type Connected
-    pub opaque linear type Conn<S>(.{ id: int, var sent: int })
+    pub linear type Conn<S>(sub .{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> {
         Conn::(.{ id: conn_id, sent: 0 })
     }
@@ -3631,7 +3631,7 @@ fn bad() -> () {
 }
 
 -- @case linear_value_backed_double_consume_rejected compile-fail E0549
-opaque linear type Fd(int)
+linear type Fd(sub int)
 fn close_fd(f: Fd) -> int { f::_ }
 fn bad() -> int {
     let f = Fd::(7)
@@ -3642,7 +3642,7 @@ fn bad() -> int {
 }
 
 -- @case linear_use_after_consume_rejected compile-fail E0549
-opaque linear type Fd(int)
+linear type Fd(sub int)
 fn raw_fd(ref f: Fd) -> int { f::_ }
 fn close_fd(f: Fd) -> int { f::_ }
 fn bad() -> int {
@@ -3664,7 +3664,7 @@ fn bad() -> Ticket {
 
 -- @case linear_non_consuming_defer_does_not_arm_across_ctl compile-fail E0625
 eff Yield { ctl pause() -> () }
-opaque linear type Fd(int)
+linear type Fd(sub int)
 fn peek(ref f: Fd) -> int { f::_ }
 fn close_fd(f: Fd) -> int { f::_ }
 fn bad() @Yield -> int {
@@ -3684,7 +3684,7 @@ fn bad(ref t: Ticket) -> int {
 }
 
 -- @case linear_consume_through_mut_param_rejected compile-fail E0528
-opaque linear type File(.{ var n: int })
+linear type File(sub .{ var n: int })
 fn close(f: File) -> int { f::_.n }
 fn bad(mut f: File) -> int {
 -- ^ E0528
@@ -3744,14 +3744,14 @@ type Bag = [mut]Ticket
 -- ^ E0356
 
 -- @case linear_clone_rejected compile-fail E0301
-opaque linear type Boxed(.{ n: int })
+linear type Boxed(sub .{ n: int })
 fn bad(ref b: Boxed) -> Boxed {
     clone(ref b)
     -- ^ E0301
 }
 
 -- @case linear_derive_rejected compile-fail E0536
-opaque linear type Boxed(.{ n: int })
+linear type Boxed(sub .{ n: int })
 fn bad(b: Boxed) -> Boxed {
     derive(b) \mut d -> { () }
     -- ^ E0536

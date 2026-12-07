@@ -682,7 +682,7 @@ pub eff Meter { fn read() -> int; fn reset() -> () }
 pub fn read_meter() @Meter -> int { Meter::read() }
 pub eff Extended { ..Meter; fn record() -> () }
 pub fn read_extended() @Extended -> int { Meter::read() }
-pub opaque type Handle(.{ id: int })
+pub type Handle(sub .{ id: int })
 pub fn open() -> new Handle { Handle::(.{ id: 1 }) }
 pub fn close(_handle: Handle) @Meter -> () { let _ = Meter::read() }
 pub fn apply(via action: fn(via Cell) @& -> infer Cell, via cell: Cell) -> infer Cell { action(cell) }

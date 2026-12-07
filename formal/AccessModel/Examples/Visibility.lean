@@ -5,7 +5,7 @@ namespace AccessModel.Examples.VisibilityExamples
 open VisibilityModel
 
 def pubSumColor : SumDef := ⟨.pubExport, .transparent, [0, 1]⟩
-def opaqueScopeSecret : SumDef := ⟨.pubExport, .opaqueScope, [0, 1]⟩
+def subScopeSecret : SumDef := ⟨.pubExport, .subScope, [0, 1]⟩
 
 def publicRoot : DeclarationVisibility := ⟨true, [], .pubExport⟩
 def packageRoot : DeclarationVisibility := ⟨true, [], .pubPkg⟩
@@ -14,12 +14,14 @@ def underPackageSub : DeclarationVisibility := ⟨true, [.pubExport, .pubPkg], .
 def examples : List (String × Bool) :=
   [("visibility: pub(pkg) visible across defining package", visibleFrom .pubPkg .samePkg),
    ("visibility: pub(pkg) hidden from external packages", !visibleFrom .pubPkg .externalPkg),
-   ("visibility: pub opaque type visible across package and externally while representation stays file-scoped",
+   ("visibility: pub sub-sealed type visible across package and externally while representation stays file-scoped",
       visibleFrom .pubExport .samePkg &&
       visibleFrom .pubExport .externalPkg &&
-      representationTransparent .pubExport .opaqueScope .sameScope &&
-      !representationTransparent .pubExport .opaqueScope .samePkg &&
-      !representationTransparent .pubExport .opaqueScope .externalPkg),
+      representationTransparent .pubExport .subScope .sameScope &&
+      !representationTransparent .pubExport .subScope .samePkg &&
+      !representationTransparent .pubExport .subScope .externalPkg &&
+      representationTransparent .pubExport .pkgScope .samePkg &&
+      !representationTransparent .pubExport .pkgScope .externalPkg),
    ("visibility: pub signature or use cleanup clause referencing pub(pkg) item rejected (E0910)",
       !signatureWellFormed publicRoot [publicRoot, packageRoot]),
    ("visibility: pub signature referencing pub item accepted",
@@ -45,10 +47,10 @@ def examples : List (String × Bool) :=
       !exhaustiveMatch pubSumColor .externalPkg [0, 1] true &&
       exhaustiveMatch pubSumColor .externalPkg [0] true &&
       !exhaustiveMatch pubSumColor .externalPkg [0] false),
-   ("sum: pub opaque sum permits matching within its defining scope (E0308)",
-      exhaustiveMatch opaqueScopeSecret .sameScope [0, 1] false &&
-      !exhaustiveMatch opaqueScopeSecret .samePkg [0, 1] false &&
-      !exhaustiveMatch opaqueScopeSecret .externalPkg [0] true),
+   ("sum: pub sub-sealed sum permits matching within its defining scope (E0308)",
+      exhaustiveMatch subScopeSecret .sameScope [0, 1] false &&
+      !exhaustiveMatch subScopeSecret .samePkg [0, 1] false &&
+      !exhaustiveMatch subScopeSecret .externalPkg [0] true),
    ("anchor: pkg/... sees pub(pkg) while std/... and external deps do not",
       visibleFrom .pubPkg (importContext .pkg) &&
       !visibleFrom .pubPkg (importContext .std) &&

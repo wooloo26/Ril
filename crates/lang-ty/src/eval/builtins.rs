@@ -129,6 +129,9 @@ impl Checker<'_> {
             (KeyIn, [key, Value::Map(entries)]) => Ok(Value::Bool(
                 entries.iter().any(|(stored, _)| ieee_equal(stored, key)),
             )),
+            (IsTag, [Value::Tag(actual, _), Value::Str(expected)]) => {
+                Ok(Value::Bool(actual == expected))
+            }
             (Len | ProofLen, [Value::Array(items)]) => Ok(integer(items.len())),
             (Len | ProofLen, [Value::Map(items)]) => Ok(integer(items.len())),
             (Len | ProofLen, [Value::Str(str)]) => Ok(integer(str.chars().count())),
@@ -151,36 +154,39 @@ impl Checker<'_> {
             (TypeName, [Value::Type(ty)]) => Ok(Value::Str(ty.display(self.hir).to_string())),
             (Fields, [Value::Type(ty)]) => self.eval_fields(env, ty, span),
             (ReflectTupleLen, [Value::Type(ty)]) => self.eval_tuple_len(env, ty, span),
-            (ReflectIsOpaque, [Value::Type(ty)]) => {
-                let target = self.normalize(ty);
-                match &target {
+            (ReflectTypeKind, [Value::Type(ty)]) => {
+                let target = self.normalize(ty).erased_base();
+                let tag = match &target {
                     Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                        Err(Signal::Dependent(span))
+                        return Err(Signal::Dependent(span));
                     }
-                    Ty::Adt(adt) => Ok(Value::Bool(matches!(
-                        adt.kind,
-                        AdtKind::Opaque | AdtKind::OpaqueSum
-                    ))),
-                    _ => Ok(Value::Bool(false)),
-                }
+                    Ty::Bool | Ty::Int | Ty::F64 | Ty::Str | Ty::Bytes | Ty::Literal(_) => {
+                        "Primitive"
+                    }
+                    Ty::Unit => "Unit",
+                    Ty::Never => "Never",
+                    Ty::Record(..) => "Record",
+                    Ty::Tuple(_) => "Tuple",
+                    Ty::Array(_) => "Array",
+                    Ty::Map(..) => "Map",
+                    Ty::Callable(c) if c.is_ctl => "Ctl",
+                    Ty::Callable(_) => "Fn",
+                    Ty::Draft(_) => "Derived",
+                    Ty::Adt(adt) => match adt.kind {
+                        AdtKind::Nominal => "Nominal",
+                        AdtKind::Sum => "Sum",
+                    },
+                    Ty::TypeValue(_) | Ty::TypeFn { .. } | Ty::Domain(_) | Ty::Refined(..) => {
+                        "Meta"
+                    }
+                };
+                Ok(Value::Tag(tag.into(), Vec::new()))
             }
-            (ReflectIsOpaqueSharedObject, [Value::Type(ty)]) => {
+            (ReflectIsSharedObject, [Value::Type(ty)]) => {
                 let target = self.normalize(ty);
-                match &target {
-                    Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => {
-                        Err(Signal::Dependent(span))
-                    }
-                    Ty::Adt(adt) if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum) => {
-                        match self.is_shared_object_ty(env, &target) {
-                            Some(v) => Ok(Value::Bool(v)),
-                            None => Err(Signal::Dependent(span)),
-                        }
-                    }
-                    _ => Err(Signal::Error(
-                        Code::E0301,
-                        span,
-                        "is_opaque_shared_object requires an opaque type",
-                    )),
+                match self.is_shared_object_ty(env, &target) {
+                    Some(v) => Ok(Value::Bool(v)),
+                    None => Err(Signal::Dependent(span)),
                 }
             }
             (ReflectIsLinear, [Value::Type(ty)]) => {
@@ -197,20 +203,18 @@ impl Checker<'_> {
                     Err(Signal::Dependent(span))
                 }
                 Ty::Adt(adt) => {
-                    if adt.kind == AdtKind::OpaqueSum
-                        && !adt.is_transparent_in(self.hir, env.effective_scope())
-                    {
-                        return Err(Signal::Error(
-                            Code::E0308,
-                            span,
-                            "opaque representation is sealed",
-                        ));
-                    }
-                    if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                    if adt.kind != AdtKind::Sum {
                         return Err(Signal::Error(
                             Code::E0301,
                             span,
                             "sum_tags requires a sum type",
+                        ));
+                    }
+                    if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                        return Err(Signal::Error(
+                            Code::E0308,
+                            span,
+                            "type representation is sealed",
                         ));
                     }
                     Ok(Value::Array(
@@ -231,20 +235,18 @@ impl Checker<'_> {
                     Err(Signal::Dependent(span))
                 }
                 Ty::Adt(adt) => {
-                    if adt.kind == AdtKind::OpaqueSum
-                        && !adt.is_transparent_in(self.hir, env.effective_scope())
-                    {
-                        return Err(Signal::Error(
-                            Code::E0308,
-                            span,
-                            "opaque representation is sealed",
-                        ));
-                    }
-                    if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                    if adt.kind != AdtKind::Sum {
                         return Err(Signal::Error(
                             Code::E0301,
                             span,
                             "sum_cases requires a sum type",
+                        ));
+                    }
+                    if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
+                        return Err(Signal::Error(
+                            Code::E0308,
+                            span,
+                            "type representation is sealed",
                         ));
                     }
                     Ok(Value::Array(
@@ -357,13 +359,11 @@ impl Checker<'_> {
         let Some(key) = key else {
             return Ok(Some((local, node.value.attrs.clone())));
         };
-        if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-            && !adt.is_transparent_in(self.hir, env.effective_scope())
-        {
+        if !self.is_fully_accessible_in(adt, env.effective_scope()) {
             return Err(Signal::Error(
                 Code::E0308,
                 span,
-                "opaque representation is sealed",
+                "type representation is sealed",
             ));
         }
         if let StmtKind::Type(declaration) = &node.value.kind {
@@ -433,16 +433,14 @@ impl Checker<'_> {
         let original = self.normalize(ty);
         let mut cur = original.clone();
         while let Ty::Adt(adt) = &cur {
-            if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                && !adt.is_transparent_in(self.hir, env.effective_scope())
-            {
+            if !self.is_fully_accessible_in(adt, env.effective_scope()) {
                 return Err(Signal::Error(
                     Code::E0308,
                     span,
-                    "opaque representation is sealed",
+                    "type representation is sealed",
                 ));
             }
-            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+            if adt.kind != AdtKind::Nominal {
                 break;
             }
             if self.hir.unit_constructor(adt.definition) {
@@ -546,13 +544,11 @@ impl Checker<'_> {
                 "default_value requires an accessible nominal record type",
             ));
         };
-        if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-            && !adt.is_transparent_in(self.hir, env.effective_scope())
-        {
+        if !self.is_fully_accessible_in(adt, env.effective_scope()) {
             return Err(Signal::Error(
                 Code::E0308,
                 span,
-                "opaque representation is sealed",
+                "type representation is sealed",
             ));
         }
         let def = self.hir.definition(adt.definition);

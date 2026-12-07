@@ -88,7 +88,7 @@ pub fn leak() -> new Hidden { Hidden.{ value: 1 } }
 
 -- @case opaque_hides_representation compile-pass unit=lib
 type Hidden = .{ value: int }
-pub opaque type Wrapper(Hidden)
+pub type Wrapper(sub Hidden)
 
 -- @case helper_capture_before_initialization compile-fail E0207 unit=lib
 fn count() -> int {

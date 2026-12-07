@@ -376,8 +376,9 @@ fn match_production_header(line: str) -> new ?(str, str, int) {
     let name = Bytes::take_while_utf8(mut c, is_ident_cont)
     Bytes::skip_while(mut c, \b -> b == ' ' || b == '\t')
     if Bytes::eat(mut c, bytes"::=") {
-        let rest = Bytes::slice_utf8(c.data, c.pos, len(c.data))
-        return Some((name, rest, c.pos + 1))
+        let p = Bytes::pos(ref c)
+        let rest = Bytes::slice_utf8(c.data, p, len(c.data))
+        return Some((name, rest, p + 1))
     }
     None
 }

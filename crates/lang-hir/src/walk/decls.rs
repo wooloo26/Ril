@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use lang_source::diag::Code;
 use lang_syntax::syntax::{
-    Expr, Function, GenericParam, Name, Obligations, Parameter, Path, Signature, StmtId, StmtKind,
-    Storage, TypeDefinition, TypeKind, Variant, Visibility,
+    Expr, Function, GenericParam, Name, Obligations, Parameter, Path, RepVisibility, Signature,
+    StmtId, StmtKind, Storage, Type, TypeDefinition, Variant, Visibility,
 };
 
 use super::{Frame, SignatureBarrier, Walk};
@@ -27,25 +27,57 @@ impl Walk<'_> {
                 self.generics(&decl.generics);
                 match &decl.definition {
                     TypeDefinition::Data(ty) => {
-                        if decl.kind == TypeKind::Opaque {
-                            self.exposure = if decl.pkg_opaque {
-                                self.exposure.min(Visibility::Package)
-                            } else {
-                                Visibility::Private
-                            };
+                        match decl.rep_vis {
+                            RepVisibility::Transparent => {}
+                            RepVisibility::Package => {
+                                self.exposure = self.exposure.min(Visibility::Package);
+                            }
+                            RepVisibility::Sub => {
+                                self.exposure = Visibility::Private;
+                            }
                         }
                         self.ty(*ty);
-                        for guard in &decl.guards {
-                            self.path(guard);
+                        let record_fields = match &self.ast.ty(*ty).value {
+                            Type::Record { fields, .. } => Some(fields.as_slice()),
+                            Type::Refined(Some(base), _) => match &self.ast.ty(*base).value {
+                                Type::Record { fields, .. } => Some(fields.as_slice()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(fields) = record_fields
+                            && !decl.guards.is_empty()
+                        {
+                            self.frames.push(Frame {
+                                synthetic_labels: true,
+                                ..Frame::default()
+                            });
+                            for field in fields {
+                                let id =
+                                    self.declare(&field.name, DefinitionKind::Local, None, false);
+                                if let Some(frame) = self.frames.last_mut() {
+                                    frame.bound.insert(field.name.value.clone(), id);
+                                }
+                            }
+                            for guard in &decl.guards {
+                                self.path(guard);
+                            }
+                            self.frames.pop();
+                        } else {
+                            for guard in &decl.guards {
+                                self.path(guard);
+                            }
                         }
                     }
                     TypeDefinition::Sum(variants) => {
-                        if decl.kind == TypeKind::Opaque {
-                            self.exposure = if decl.pkg_opaque {
-                                self.exposure.min(Visibility::Package)
-                            } else {
-                                Visibility::Private
-                            };
+                        match decl.rep_vis {
+                            RepVisibility::Transparent => {}
+                            RepVisibility::Package => {
+                                self.exposure = self.exposure.min(Visibility::Package);
+                            }
+                            RepVisibility::Sub => {
+                                self.exposure = Visibility::Private;
+                            }
                         }
                         for variant in variants {
                             match variant {
@@ -69,7 +101,7 @@ impl Walk<'_> {
                         self.generics(params);
                         self.ty(*ret);
                     }
-                    TypeDefinition::Opaque => {}
+                    TypeDefinition::Unit | TypeDefinition::Sealed => {}
                 }
                 self.frames.pop();
             }

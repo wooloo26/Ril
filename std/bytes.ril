@@ -1,7 +1,18 @@
 -- Standard Bytes module: minimal byte primitives plus self-hosted Ril helpers.
 
 use std/array
-use std/core::(ImpliesAtLeastLen, Len, Nat, None, Ordering, SameLen, Some, WithinLen, len)
+use std/core::(
+    Implies,
+    ImpliesAtLeastLen,
+    Len,
+    Nat,
+    None,
+    Ordering,
+    SameLen,
+    Some,
+    WithinLen,
+    len,
+)
 use std/string
 
 -- Builds `bytes` from an array of byte integers, returning `None` if any element is outside `0..=255`.
@@ -52,15 +63,23 @@ pub fn concat_all(via parts: []bytes) -> bytes {
     from_array(ref out) ?? bytes""
 }
 
--- Reports whether `needle` matches `data` starting at byte offset `pos`.
-pub fn matches_at(data: bytes, pos: int, needle: bytes) -> bool {
+-- Static postcondition on a `bool` result asserting `needle` fits in `data` starting at `offset`.
+pub type ImpliesSliceFit = \ok: bool, data: bytes, offset: int, needle: bytes ->
+    Implies<ok, (0 <= offset && offset + Len<needle> <= Len<data>)>
+
+-- Reports whether `needle` matches `data` starting at byte offset `offset`.
+pub fn matches_at(
+    data: bytes,
+    offset: int,
+    needle: bytes,
+) -> |> ImpliesSliceFit<data, offset, needle> {
     let n = len(data)
     let m = len(needle)
-    if pos < 0 || pos + m > n {
+    if offset < 0 || offset + m > n {
         return false
     }
     recur 0..m as k {
-        if data[pos + k] != needle[k] {
+        if data[offset + k] != needle[k] {
             false
         } else {
             recur(k + 1)
@@ -219,8 +238,9 @@ pub fn from_hex(hex: str) -> new ?bytes {
     from_array(ref out)
 }
 
--- Mutable byte-stream cursor (`SharedObject`) for zero-boilerplate UTF-8 and binary parsing.
-pub type Cursor(.{ data: bytes, var pos: int = 0 })
+-- Mutable byte-stream cursor (`SharedObject`) with a `sub`-sealed mutable offset
+-- invariant (`0 <= pos <= Len<data>`) enforced at construction and every mutation.
+pub type Cursor(.{ data: bytes, sub var pos: int = 0 } |> (0 <= pos && pos <= Len<data>))
 
 -- Creates a new `Bytes::Cursor` positioned at byte offset `0` of `data`.
 pub fn cursor(data: bytes) -> new Cursor {
@@ -232,6 +252,16 @@ pub fn cursor_str(text: str) -> new Cursor {
     Cursor::(.{ data: String::encode_utf8(text) })
 }
 
+-- Returns the current byte offset of `c` (`0 <= pos <= Len<c.data>`).
+pub fn pos(via c: Cursor) -> |> WithinLen<c.data> {
+    c.pos
+}
+
+-- Sets the byte offset of `c` to `offset` (`0 <= offset <= Len<c.data>`).
+pub fn set_pos(mut c: Cursor, offset |> WithinLen<c.data>) -> () {
+    c.pos = offset
+}
+
 -- Reports whether `c` has reached or passed the end of its underlying byte buffer.
 pub fn is_eof(via c: Cursor) -> bool {
     c.pos >= len(c.data)
@@ -239,20 +269,15 @@ pub fn is_eof(via c: Cursor) -> bool {
 
 -- Returns the number of unread bytes remaining in `c` (`>= 0`).
 pub fn remaining(via c: Cursor) -> |> Nat {
-    let rem = len(c.data) - c.pos
-    if rem > 0 {
-        rem
-    } else {
-        0
-    }
+    len(c.data) - c.pos
 }
 
 -- Peeks the byte at `c.pos` without advancing, returning `None` at EOF.
 pub fn peek(via c: Cursor) -> new ?int {
     let data = c.data
-    let pos = c.pos
-    if in(pos, 0..len(data)) {
-        Some(data[pos])
+    let cur = c.pos
+    if cur < len(data) {
+        Some(data[cur])
     } else {
         None
     }
@@ -287,10 +312,10 @@ pub fn slice_bytes_from(via c: Cursor, start: int) -> bytes {
 -- Consumes and returns the byte at `c.pos`, advancing `c.pos` by 1 if not at EOF.
 pub fn next(mut c: Cursor) -> new ?int {
     let data = c.data
-    let pos = c.pos
-    if in(pos, 0..len(data)) {
-        c.pos = pos + 1
-        Some(data[pos])
+    let cur = c.pos
+    if cur < len(data) {
+        c.pos = cur + 1
+        Some(data[cur])
     } else {
         None
     }
@@ -300,20 +325,19 @@ pub fn next(mut c: Cursor) -> new ?int {
 pub fn advance(mut c: Cursor, count |> Nat = 1) -> () {
     let limit = len(c.data)
     let next_pos = c.pos + count
-    c.pos =
-        if next_pos <= limit {
-            next_pos
-        } else {
-            limit
-        }
+    if next_pos <= limit {
+        c.pos = next_pos
+    } else {
+        c.pos = limit
+    }
 }
 
 -- Consumes `expected` and returns `true` iff `c.pos` currently holds `expected`.
 pub fn eat_byte(mut c: Cursor, expected: int) -> bool {
     let data = c.data
-    let pos = c.pos
-    if in(pos, 0..len(data)) && data[pos] == expected {
-        c.pos = pos + 1
+    let cur = c.pos
+    if cur < len(data) && data[cur] == expected {
+        c.pos = cur + 1
         true
     } else {
         false
@@ -334,14 +358,16 @@ pub fn eat(mut c: Cursor, prefix: bytes) -> bool {
 pub fn skip_while(mut c: Cursor, via pred: fn(int) @& -> bool) -> () {
     let data = c.data
     let n = len(data)
-    let end = recur c.pos as pos {
-        if in(pos, 0..n) && pred(data[pos]) {
-            recur(pos + 1)
-        } else {
-            pos
+    recur c.pos as cur
+    where
+        (0 <= cur && cur <= n)
+    {
+        if cur < n && pred(data[cur]) {
+            recur(cur + 1)
         }
+        c.pos = cur
+        ()
     }
-    c.pos = end
 }
 
 -- Advances `c.pos` past all consecutive bytes satisfying `pred` and decodes the consumed UTF-8 slice.
@@ -355,14 +381,16 @@ pub fn take_while_utf8(mut c: Cursor, via pred: fn(int) @& -> bool) -> str {
 pub fn skip_until_byte(mut c: Cursor, target: int) -> () {
     let data = c.data
     let n = len(data)
-    let end = recur c.pos as pos {
-        if in(pos, 0..n) && data[pos] != target {
-            recur(pos + 1)
-        } else {
-            pos
+    recur c.pos as cur
+    where
+        (0 <= cur && cur <= n)
+    {
+        if cur < n && data[cur] != target {
+            recur(cur + 1)
         }
+        c.pos = cur
+        ()
     }
-    c.pos = end
 }
 
 -- Advances `c.pos` until `target` or EOF and decodes the consumed UTF-8 slice.

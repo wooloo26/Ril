@@ -3,14 +3,14 @@ use std::collections::{HashMap, HashSet};
 use lang_hir::{DefinitionId, Intrinsic};
 use lang_source::{
     diag::{Code, Diagnostic},
-    span::Span,
+    span::{FileId, Span},
 };
 use lang_syntax::syntax::{self, Expr, ExprId, StmtKind};
 
 use crate::{
     ProofAstArg, Ty,
     check::{Checker, Env},
-    dbm::{Place, ProofPlace, ProofPred},
+    dbm::{Atom, Place, ProofPlace, ProofPred},
 };
 
 use super::{
@@ -138,7 +138,7 @@ impl Checker<'_> {
                     } else {
                         let mut cp_scratch = exit_env.flow.refinements.dbm.clone();
                         if let Some(inst_ret) =
-                            self.lower_expr_to_pred(exit_env.dbm_ctx(), &mut cp_scratch, ret_expr)
+                            self.lower_expr_to_pred(&exit_env, &mut cp_scratch, ret_expr)
                             && let Some(inst_true) = self.instantiate_proof_pred(
                                 &exit_env,
                                 &mut cp_scratch,
@@ -182,7 +182,7 @@ impl Checker<'_> {
                     } else {
                         let mut cp_scratch = exit_env.flow.refinements.dbm.clone();
                         if let Some(inst_ret) =
-                            self.lower_expr_to_pred(exit_env.dbm_ctx(), &mut cp_scratch, ret_expr)
+                            self.lower_expr_to_pred(&exit_env, &mut cp_scratch, ret_expr)
                             && let Some(inst_false) = self.instantiate_proof_pred(
                                 &exit_env,
                                 &mut cp_scratch,
@@ -600,6 +600,304 @@ impl Checker<'_> {
                 self.proofs.proved_ops.insert(call_span);
             }
         }
+        self.record_fn_sct_call(env, callee_id, def_file, arg_by_formal, call_span);
+    }
+
+    pub(crate) fn finalize_fn_sct(&mut self) {
+        let proved = crate::sct::solve_fn_sct(
+            &self.proof_scratch.fn_sct_edges,
+            &self.proof_scratch.fn_has_rank,
+            &self.proof_scratch.fn_rank_invalid,
+        );
+        self.proofs.proved_terminating_fns.extend(proved);
+    }
+
+    fn fn_sct_params_for(&mut self, fn_id: DefinitionId) -> Vec<crate::sct::FnSctParam> {
+        if let Some(cached) = self.proof_scratch.fn_sct_params.get(&fn_id) {
+            return cached.clone();
+        }
+        let def = self.hir.definition(fn_id);
+        let Some(stmt) = def.stmt else {
+            return Vec::new();
+        };
+        let def_file = def.name.span.file;
+        let scope = def.scope;
+        let StmtKind::Function(fun) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Vec::new();
+        };
+        let ast_params: Vec<syntax::Parameter> = fun
+            .signature
+            .params
+            .iter()
+            .filter(|p| !p.is_meta)
+            .cloned()
+            .collect();
+        let Some(call_sig) = self.callables.get(&fn_id).cloned() else {
+            return Vec::new();
+        };
+        let tenv = Env::new(def_file, scope);
+        let mut out = Vec::with_capacity(ast_params.len());
+        for (ast_p, sig_p) in ast_params.iter().zip(call_sig.parameters.iter()) {
+            let Some(name) = &ast_p.name else { continue };
+            let Some(pdef) = self.resolve(name.span) else {
+                continue;
+            };
+            let norm = self.normalize(&sig_p.ty);
+            let base = norm.erased_base();
+            let is_int = base == Ty::Int;
+            let is_len = matches!(base, Ty::Array(_) | Ty::Str | Ty::Bytes | Ty::Map(..))
+                || base.as_set(self.hir).is_some();
+            let acyclic_structural =
+                ast_p.mode == syntax::Mode::Plain && self.is_inductively_acyclic(&tenv, &norm);
+            out.push(crate::sct::FnSctParam {
+                def: pdef,
+                is_int,
+                is_len,
+                acyclic_structural,
+            });
+        }
+        self.proof_scratch.fn_sct_params.insert(fn_id, out.clone());
+        out
+    }
+
+    fn fn_rank_measures_for(&self, fn_id: DefinitionId) -> Vec<(Vec<ExprId>, Span)> {
+        let def = self.hir.definition(fn_id);
+        let Some(stmt) = def.stmt else {
+            return Vec::new();
+        };
+        let def_file = def.name.span.file;
+        let StmtKind::Function(fun) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Vec::new();
+        };
+        self.where_proofs_rank_measures(&fun.signature.where_proofs)
+    }
+
+    fn record_fn_sct_call(
+        &mut self,
+        env: &Env,
+        callee_id: DefinitionId,
+        def_file: FileId,
+        arg_by_formal: &[Option<ExprId>],
+        call_span: Span,
+    ) {
+        use crate::sct::{FnSctEdge, RectSctMatrix, SctRel};
+
+        let Some(caller_id) = env.fn_ctx.current_fn else {
+            return;
+        };
+        if env.flags.shadow || env.flow.refinements.dbm.unsat {
+            return;
+        }
+        if self.hir.definition(callee_id).kind != lang_hir::DefinitionKind::Function {
+            return;
+        }
+        let caller_params = self.fn_sct_params_for(caller_id);
+        let callee_params = self.fn_sct_params_for(callee_id);
+
+        // Map `arg_by_formal` (which aligns with all `fun.signature.params`, including meta params)
+        // to non-meta parameter indices.
+        let callee_non_meta_args: Vec<Option<ExprId>> = {
+            let def = self.hir.definition(callee_id);
+            if let Some(stmt) = def.stmt
+                && let StmtKind::Function(fun) = &self.ast(def_file).stmt(stmt).value.kind
+            {
+                fun.signature
+                    .params
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| !p.is_meta)
+                    .map(|(idx, _)| arg_by_formal.get(idx).copied().flatten())
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+
+        let mut mat = RectSctMatrix::new(caller_params.len(), callee_params.len());
+        let mut arg_dbm = env.flow.refinements.dbm.clone();
+        for (dst_idx, dst_p) in callee_params.iter().enumerate() {
+            let Some(Some(arg_expr)) = callee_non_meta_args.get(dst_idx) else {
+                continue;
+            };
+            if dst_p.is_int {
+                let next_atom = self.expr_to_atom(env.dbm_ctx(), &mut arg_dbm, *arg_expr);
+                for (src_idx, src_p) in caller_params.iter().enumerate() {
+                    if src_p.is_int {
+                        let src_atom = Atom::Val(Place::local(src_p.def));
+                        if arg_dbm.entails_le(&Atom::Zero, &src_atom, 0) {
+                            if arg_dbm.entails_le(&next_atom, &src_atom, -1) {
+                                mat.set(src_idx, dst_idx, SctRel::Lt);
+                            } else if arg_dbm.entails_le(&next_atom, &src_atom, 0) {
+                                mat.set(src_idx, dst_idx, SctRel::Le);
+                            }
+                        }
+                    }
+                }
+            }
+            if dst_p.is_len {
+                let next_len = if let Some(p) = self.resolve_place(env, *arg_expr) {
+                    Atom::Len(p)
+                } else {
+                    let t = arg_dbm.fresh_temp();
+                    self.constrain_len_expr(env.dbm_ctx(), &mut arg_dbm, &t, *arg_expr);
+                    t
+                };
+                for (src_idx, src_p) in caller_params.iter().enumerate() {
+                    if src_p.is_len {
+                        let src_len = Atom::Len(Place::local(src_p.def));
+                        if arg_dbm.entails_le(&next_len, &src_len, -1) {
+                            mat.set(src_idx, dst_idx, SctRel::Lt);
+                        } else if arg_dbm.entails_le(&next_len, &src_len, 0) {
+                            mat.set(src_idx, dst_idx, SctRel::Le);
+                        }
+                    }
+                }
+            }
+            if dst_p.acyclic_structural {
+                let direct_ref = match &self.ast(env.ctx.file).expr(*arg_expr).value {
+                    Expr::Path(p) => self.resolve(p.span),
+                    _ => None,
+                };
+                for (src_idx, src_p) in caller_params.iter().enumerate() {
+                    if src_p.acyclic_structural {
+                        if self.is_structural_subterm_of(env, *arg_expr, src_p.def) {
+                            mat.set(src_idx, dst_idx, SctRel::Lt);
+                        } else if direct_ref == Some(src_p.def) {
+                            mat.set(src_idx, dst_idx, SctRel::Le);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut rank_rel = SctRel::None;
+        let caller_ranks = self.fn_rank_measures_for(caller_id);
+        let callee_ranks = self.fn_rank_measures_for(callee_id);
+        if let (Some((caller_ms, caller_rspan)), Some((callee_ms, _))) =
+            (caller_ranks.first(), callee_ranks.first())
+            && caller_ms.len() == callee_ms.len()
+        {
+            let mut rank_dbm = env.flow.refinements.dbm.clone();
+            let cur_temps: Vec<Atom> = caller_ms
+                .iter()
+                .map(|&m_expr| {
+                    let a = self.expr_to_atom(env.dbm_ctx(), &mut rank_dbm, m_expr);
+                    let tmp = rank_dbm.fresh_temp();
+                    rank_dbm.add_le(tmp.clone(), a.clone(), 0);
+                    rank_dbm.add_le(a, tmp.clone(), 0);
+                    tmp
+                })
+                .collect();
+            let mut val_temps = Vec::new();
+            let mut len_temps = Vec::new();
+            let mut callee_defs = HashSet::new();
+            for (dst_idx, dst_p) in callee_params.iter().enumerate() {
+                callee_defs.insert(dst_p.def);
+                let Some(Some(arg_expr)) = callee_non_meta_args.get(dst_idx) else {
+                    continue;
+                };
+                if dst_p.is_int {
+                    let a = self.expr_to_atom(env.dbm_ctx(), &mut rank_dbm, *arg_expr);
+                    let tmp = rank_dbm.fresh_temp();
+                    rank_dbm.add_le(tmp.clone(), a.clone(), 0);
+                    rank_dbm.add_le(a, tmp.clone(), 0);
+                    val_temps.push((dst_p.def, tmp));
+                }
+                if dst_p.is_len {
+                    let a = if let Some(p) = self.resolve_place(env, *arg_expr) {
+                        Atom::Len(p)
+                    } else {
+                        let t = rank_dbm.fresh_temp();
+                        self.constrain_len_expr(env.dbm_ctx(), &mut rank_dbm, &t, *arg_expr);
+                        t
+                    };
+                    let tmp = rank_dbm.fresh_temp();
+                    rank_dbm.add_le(tmp.clone(), a.clone(), 0);
+                    rank_dbm.add_le(a, tmp.clone(), 0);
+                    len_temps.push((dst_p.def, tmp));
+                }
+            }
+            rank_dbm.project_out(|a| match a {
+                Atom::Val(p) | Atom::Len(p) => callee_defs.contains(&p.root),
+                _ => false,
+            });
+            for (def_id, tmp) in val_temps {
+                let p = Atom::Val(Place::local(def_id));
+                rank_dbm.add_le(p.clone(), tmp.clone(), 0);
+                rank_dbm.add_le(tmp, p, 0);
+            }
+            for (def_id, tmp) in len_temps {
+                let p = Atom::Len(Place::local(def_id));
+                rank_dbm.add_le(p.clone(), tmp.clone(), 0);
+                rank_dbm.add_le(tmp, p, 0);
+            }
+            let callee_env = Env::new(def_file, self.hir.definition(callee_id).scope);
+            let next_atoms: Vec<Atom> = callee_ms
+                .iter()
+                .map(|&m_expr| self.expr_to_atom(callee_env.dbm_ctx(), &mut rank_dbm, m_expr))
+                .collect();
+            let all_nonneg = next_atoms
+                .iter()
+                .all(|a| rank_dbm.entails_le(&Atom::Zero, a, 0));
+            let mut lex_lt = false;
+            if all_nonneg {
+                for k in 0..next_atoms.len() {
+                    let prefix_le = (0..k).all(|j| match (next_atoms.get(j), cur_temps.get(j)) {
+                        (Some(na), Some(ca)) => rank_dbm.entails_le(na, ca, 0),
+                        _ => false,
+                    });
+                    if prefix_le
+                        && let (Some(na), Some(ca)) = (next_atoms.get(k), cur_temps.get(k))
+                        && rank_dbm.entails_le(na, ca, -1)
+                    {
+                        lex_lt = true;
+                        break;
+                    }
+                }
+            }
+            let lex_le = all_nonneg
+                && next_atoms
+                    .iter()
+                    .zip(cur_temps.iter())
+                    .all(|(na, ca)| rank_dbm.entails_le(na, ca, 0));
+            rank_rel = if lex_lt {
+                SctRel::Lt
+            } else if lex_le {
+                SctRel::Le
+            } else {
+                SctRel::None
+            };
+            if caller_id == callee_id && rank_rel != SctRel::Lt {
+                self.proof_scratch.fn_rank_invalid.insert(caller_id);
+                let mut diag = Diagnostic::error(
+                    Code::E0323,
+                    call_span,
+                    "recursive call does not strictly decrease non-negative Rank termination measure",
+                );
+                if !self.hir.is_stdlib_file(caller_rspan.file) {
+                    diag = diag.with_label(*caller_rspan, "required by this Rank clause");
+                }
+                self.diagnostics.push(diag);
+            } else if caller_id != callee_id && rank_rel == SctRel::None {
+                self.proof_scratch.fn_rank_invalid.insert(caller_id);
+                let mut diag = Diagnostic::error(
+                    Code::E0323,
+                    call_span,
+                    "mutually recursive call does not preserve non-negative Rank termination measure",
+                );
+                if !self.hir.is_stdlib_file(caller_rspan.file) {
+                    diag = diag.with_label(*caller_rspan, "required by this Rank clause");
+                }
+                self.diagnostics.push(diag);
+            }
+        }
+
+        self.proof_scratch.fn_sct_edges.push(FnSctEdge {
+            caller: caller_id,
+            callee: callee_id,
+            mat,
+            rank_rel,
+        });
     }
 
     pub(crate) fn seed_call_return_proofs(

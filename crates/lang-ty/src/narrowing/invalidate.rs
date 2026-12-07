@@ -17,7 +17,7 @@ impl Checker<'_> {
     // Write, Call & Live Invalidation + Branch Merge
     // -------------------------------------------------------------------------
 
-    pub(crate) fn invalidate_loop_mutations(&self, env: &mut Env, body: ExprId) {
+    pub(crate) fn invalidate_loop_mutations(&mut self, env: &mut Env, body: ExprId) {
         env.flow.refinements.dbm = self.loop_fallback_dbm(env, &env.flow.refinements.dbm, body);
     }
 
@@ -584,6 +584,30 @@ impl Checker<'_> {
         }
     }
 
+    pub(super) fn immutable_value_record_fields(&mut self, env: &Env, ty: &Ty) -> HashSet<String> {
+        let mut out = HashSet::new();
+        let norm = self.normalize(ty).erased_base();
+        let fields = match norm {
+            Ty::Record(fields, _) => Some(fields),
+            Ty::Adt(adt) if adt.kind == crate::AdtKind::Nominal => self
+                .representation(env, &adt)
+                .map(|r| self.normalize(&r).erased_base())
+                .and_then(|r| match r {
+                    Ty::Record(fields, _) => Some(fields),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        if let Some(fields) = fields {
+            for (name, member) in fields {
+                if !member.mode.variable && self.is_value_ty(env, &member.ty) {
+                    out.insert(name);
+                }
+            }
+        }
+        out
+    }
+
     pub(super) fn writes_place_inner(
         &mut self,
         env: &mut Env,
@@ -594,12 +618,28 @@ impl Checker<'_> {
         self.invalidate_option_writes(env, expr, cause_span);
         let is_element_write = self.is_indexed_subplace(env, expr);
         if let Some(place) = self.resolve_place(env, expr) {
+            let expr_span = self.ast(env.ctx.file).expr(expr).span;
+            let preserved_fields = self
+                .types
+                .get(&expr_span)
+                .cloned()
+                .map(|ty| self.immutable_value_record_fields(env, &ty))
+                .unwrap_or_default();
+            let is_preserved_field = |p: &Place| -> bool {
+                !preserved_fields.is_empty()
+                    && p.root == place.root
+                    && p.path.len() == place.path.len() + 1
+                    && p.path.starts_with(&place.path)
+                    && matches!(p.path.last(), Some(crate::dbm::PathStep::Field(name)) if preserved_fields.contains(name))
+            };
             // Soundness fix: ALWAYS invalidate `Len(place.*)` when `!preserve_len`, even when
             // `place` is an indexed sub-collection `xs.0` (since `p.extends(&place)` preserves
             // parent `xs`'s length while wiping `xs.0` and `xs.0.*`!).
+            // Immutable value-typed record fields (`!var` & value type, e.g. `Cursor.data: bytes`)
+            // cannot change through in-place `mut` mutation of the enclosing record.
             env.flow.refinements.dbm.forget_matching(|a| match a {
-                Atom::Val(p) => p.extends(&place),
-                Atom::Len(p) => !preserve_len && p.extends(&place),
+                Atom::Val(p) => p.extends(&place) && !is_preserved_field(p),
+                Atom::Len(p) => !preserve_len && p.extends(&place) && !is_preserved_field(p),
                 _ => false,
             });
             self.invalidate_shared_aliases(env, &place, preserve_len);
@@ -712,11 +752,19 @@ impl Checker<'_> {
             }
         }
         let dbm = Dbm::join(&a.dbm, &b.dbm);
+        let mut unpacked = HashSet::new();
+        if !a.dbm.unsat {
+            unpacked.extend(a.unpacked.iter().copied());
+        }
+        if !b.dbm.unsat {
+            unpacked.extend(b.unpacked.iter().copied());
+        }
         Refinements {
             options,
             dbm,
             call_proofs: HashMap::new(),
             pop_pre_lens: HashMap::new(),
+            unpacked,
         }
     }
 }

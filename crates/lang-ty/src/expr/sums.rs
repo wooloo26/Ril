@@ -25,13 +25,13 @@ impl<'a> Checker<'a> {
         target: &Adt,
         active: &mut HashSet<DefinitionId>,
     ) -> bool {
-        if !matches!(target.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+        if target.kind != AdtKind::Sum {
             return false;
         }
         if actual.definition == target.definition {
             return actual.arguments == target.arguments;
         }
-        if (target.kind == AdtKind::OpaqueSum && !target.is_transparent_in(self.hir, env.ctx.scope))
+        if !target.is_payload_accessible_in(self.hir, env.ctx.scope)
             || !active.insert(target.definition)
         {
             return false;
@@ -105,13 +105,13 @@ impl<'a> Checker<'a> {
                 syntax::Variant::Spread(ty) => {
                     let span = self.ast(local.ctx.file).ty(*ty).span;
                     match self.type_expr(&mut local, *ty) {
-                        Ty::Adt(subset) if subset.kind == AdtKind::Sum => {
+                        Ty::Adt(subset) if subset.kind == AdtKind::Sum && !subset.is_sealed() => {
                             for (name, payload) in self.sum_variant_shapes(&subset, active, span) {
                                 self.merge_sum_variant(&mut all, name, payload, span);
                             }
                         }
-                        Ty::Adt(subset) if subset.kind == AdtKind::OpaqueSum => {
-                            self.error(Code::E0308, span, "an opaque sum cannot be spread");
+                        Ty::Adt(subset) if subset.kind == AdtKind::Sum && subset.is_sealed() => {
+                            self.error(Code::E0308, span, "a sealed sum cannot be spread");
                         }
                         Ty::Unknown | Ty::Param(_) => {}
                         _ => self.error(Code::E0306, span, "spread target must be a sum type"),

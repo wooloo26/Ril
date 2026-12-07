@@ -245,7 +245,7 @@ fn collect_lexical_tokens(
                 // Contextual `opaque` / `linear` modifiers before `type` (e.g. `opaque(pkg) linear type`).
                 if matches!(
                     contextual_type_modifier_at(tokens, text, i),
-                    Some(ContextualTypeModifier::Opaque | ContextualTypeModifier::Linear)
+                    Some(ContextualTypeModifier::Linear)
                 ) {
                     insert_token(tokens_by_start, text, tok.span, TT_MODIFIER, 0);
                 }
@@ -779,7 +779,7 @@ mod tests {
             "-- ```ril\n",
             "-- let example = 42\n",
             "-- ```\n",
-            "pub opaque linear type Box(int)\n",
+            "pub linear type Box(sub int)\n",
             "pub fn f(mut x: int, ^mut y: int) @io &^mut -> str {\n",
             "    let s = #\"line1\n",
             "line2\"#\n",
@@ -815,12 +815,7 @@ mod tests {
                 .any(|t| t.0 == 2 && t.5.contains("let example")),
             "doc fence body must not be overridden by comment semantic token: {decoded:?}"
         );
-        // 3. Contextual `opaque` and `linear` before `type` are modifiers; `type` is keyword.
-        assert!(
-            decoded
-                .iter()
-                .any(|t| t.3 == TT_MODIFIER && t.5 == "opaque")
-        );
+        // 3. Contextual `linear` before `type` is a modifier; `type` is keyword.
         assert!(
             decoded
                 .iter()
@@ -909,10 +904,10 @@ mod tests {
     }
 
     #[test]
-    fn shared_lexer_helpers_highlight_opaque_pkg_linear_and_at_amp_shared_mut() {
+    fn shared_lexer_helpers_highlight_linear_and_at_amp_shared_mut() {
         let text = concat!(
-            "opaque(pkg) linear type Handle(int)\n",
-            "linear opaque type Bad(int)\n",
+            "pub linear type Handle(pkg int)\n",
+            "let linear = 1\n",
             "type Cb = fn() @&^mut -> ()\n",
         );
         let src = SourceFile::from_bytes(FileId(99), PathBuf::from("pkg/mod.ril"), text.as_bytes())
@@ -922,14 +917,9 @@ mod tests {
         assert!(
             decoded
                 .iter()
-                .any(|t| t.0 == 0 && t.3 == TT_MODIFIER && t.5 == "opaque")
-        );
-        assert!(
-            decoded
-                .iter()
                 .any(|t| t.0 == 0 && t.3 == TT_MODIFIER && t.5 == "linear")
         );
-        // Invalid `linear opaque type` must not highlight `linear` as a valid modifier.
+        // Ordinary identifier `let linear = 1` must not highlight `linear` as a modifier.
         assert!(
             !decoded
                 .iter()

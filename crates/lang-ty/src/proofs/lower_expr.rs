@@ -142,17 +142,30 @@ impl Checker<'_> {
                             ProofPred::False
                         });
                     }
-                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr)
-                        && intr == Intrinsic::KeyIn
-                        && let [k_arg, c_arg] = val_args.as_slice()
-                        && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
-                        && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
-                    {
-                        return Ok(ProofPred::Contains {
-                            container: ProofAtom::Val(c_place),
-                            key: k_atom,
-                            negated: false,
-                        });
+                    if let Some((_, intr, val_args)) = self.erased_type_fn_call(file, expr) {
+                        if intr == Intrinsic::KeyIn
+                            && let [k_arg, c_arg] = val_args.as_slice()
+                            && let Some(c_place) = self.lower_tf_place(file, *c_arg, locals)
+                            && let Some(k_atom) = self.lower_tf_key_atom(file, *k_arg, locals)
+                        {
+                            return Ok(ProofPred::Contains {
+                                container: ProofAtom::Val(c_place),
+                                key: k_atom,
+                                negated: false,
+                            });
+                        }
+                        if intr == Intrinsic::IsTag
+                            && let [x_arg, tag_arg] = val_args.as_slice()
+                            && let Some(x_place) = self.lower_tf_place(file, *x_arg, locals)
+                            && let Some(ProofAtom::Const(KeyConst::Str(tag))) =
+                                self.lower_tf_key_atom(file, *tag_arg, locals)
+                        {
+                            return Ok(ProofPred::IsTag {
+                                target: ProofAtom::Val(x_place),
+                                tag,
+                                negated: false,
+                            });
+                        }
                     }
                     if self.hir.definition(id).kind == lang_hir::DefinitionKind::Type
                         && let Some(stmt) = self.hir.definition(id).stmt
@@ -487,16 +500,30 @@ impl Checker<'_> {
                 }
                 if let Expr::Path(path) = &self.ast(file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                    && let [k_arg, c_arg] = args.as_slice()
-                    && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
-                    && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
                 {
-                    return Ok(ProofPred::Contains {
-                        container: ProofAtom::Val(c_place),
-                        key: k_atom,
-                        negated: false,
-                    });
+                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
+                        && let [k_arg, c_arg] = args.as_slice()
+                        && let Some(c_place) = self.lower_tf_place(file, c_arg.value, locals)
+                        && let Some(k_atom) = self.lower_tf_key_atom(file, k_arg.value, locals)
+                    {
+                        return Ok(ProofPred::Contains {
+                            container: ProofAtom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
+                    }
+                    if self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                        && let [x_arg, tag_arg] = args.as_slice()
+                        && let Some(x_place) = self.lower_tf_place(file, x_arg.value, locals)
+                        && let Some(ProofAtom::Const(KeyConst::Str(tag))) =
+                            self.lower_tf_key_atom(file, tag_arg.value, locals)
+                    {
+                        return Ok(ProofPred::IsTag {
+                            target: ProofAtom::Val(x_place),
+                            tag,
+                            negated: false,
+                        });
+                    }
                 }
                 Err(LowerError {
                     span,
@@ -561,7 +588,7 @@ impl Checker<'_> {
         let intr = self.hir.intrinsic(id)?;
         if !matches!(
             intr,
-            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::KeyIn
+            Intrinsic::ProofLen | Intrinsic::Pre | Intrinsic::KeyIn | Intrinsic::IsTag
         ) {
             return None;
         }

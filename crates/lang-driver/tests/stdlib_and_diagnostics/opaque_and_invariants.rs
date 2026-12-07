@@ -13,15 +13,15 @@ fn opaque_pkg_transparency_sealing_invariants_and_formatter() -> Result<(), Stri
         PathBuf::from("pkg/types.ril"),
         br#"
 pkg type InternalTag = str
-pub opaque(pkg) type Token(.{ id: int, tag: InternalTag })
-pub opaque(pkg) type Port(int) |> Between<1, 65535>
-pub opaque(pkg) type Mode {
+pub type Token(pkg .{ id: int, tag: InternalTag })
+pub type Port(pkg int) |> Between<1, 65535>
+pub type Mode pkg {
     Fast
     Slow(int)
 }
-pub opaque(pkg) linear type Handle(int)
+pub linear type Handle(pkg int)
 pub sub StrictSub {
-    pub opaque type Sealed(int)
+    pub type Sealed(sub int)
 }
 "#
         .to_vec(),
@@ -36,7 +36,7 @@ pub fn make_token(id: int) -> new Token {
 }
 
 pub fn read_token(t: Token) -> int {
-    let raw: .{ id: int, tag: str } = t
+    let raw: .{ id: int, tag: str } = t::_
     assert(raw.id == t::_.id && t.tag == "ok")
     t.id
 }
@@ -63,14 +63,12 @@ pub fn roundtrip_handle(n: int) -> int {
 }
 
 pub meta fn checks() -> bool {
-    (Meta::is_opaque(<Token>)
-        && !Meta::is_hidden(<Token>)
+    (Meta::type_kind(<Token>) == Meta::TypeKind::Nominal
         && Meta::field_keys(<Token>) == ["id", "tag"]
-        && Meta::is_opaque(<Mode>)
-        && !Meta::is_hidden(<Mode>)
+        && Meta::type_kind(<Mode>) == Meta::TypeKind::Sum
         && Meta::sum_tags(<Mode>) == ["Fast", "Slow"]
-        && Meta::is_opaque(<StrictSub::Sealed>)
-        && Meta::is_hidden(<StrictSub::Sealed>))
+        && Meta::type_kind(<StrictSub::Sealed>) == Meta::TypeKind::Nominal
+        && !Meta::is_shared_object(<StrictSub::Sealed>))
 }
 "#
         .to_vec(),
@@ -106,7 +104,7 @@ fn main() -> () {
     let mut bad_inv = VirtualPackage::new(Unit::Bin);
     bad_inv.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub opaque(pkg) type Port(int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type Port(pkg int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_inv.insert(
         bad_inv.entry.clone(),
@@ -126,7 +124,7 @@ fn main() -> () {
     let mut bad_coerce = VirtualPackage::new(Unit::Bin);
     bad_coerce.insert(
         PathBuf::from("pkg/types.ril"),
-        b"pub opaque(pkg) type Port(int) |> Between<1, 65535>\n".to_vec(),
+        b"pub type Port(pkg int) |> Between<1, 65535>\n".to_vec(),
     );
     bad_coerce.insert(
         bad_coerce.entry.clone(),
@@ -145,18 +143,24 @@ fn main() -> () {
 
     // 3. Cross-package sealing: external package cannot unwrap, construct, match, or reflect opaque(pkg).
     let dep_src = br#"
-pub opaque(pkg) type Token(.{ id: int })
-pub opaque(pkg) type Mode {
+pub type Token(pkg .{ id: int })
+pub type Mode pkg {
     Fast
     Slow(int)
 }
+pub type Cursor(.{ data: bytes, sub var pos: int = 0 })
 pub fn make_token(id: int) -> new Token { Token::(.{ id }) }
+pub fn make_cursor(data: bytes) -> new Cursor { Cursor::(.{ data }) }
 "#;
     for bad_main in [
         "use dep/types\nfn main() -> () { let t = Types::make_token(1); let _ = t::_ }\n",
         "use dep/types::Token\nfn main() -> () { let _ = Token::(.{ id: 1 }) }\n",
         "use dep/types::Mode\nfn main() -> () { let _ = Mode::Fast }\n",
         "use dep/types::Token\nmeta let KEYS = Meta::field_keys(<Token>)\nfn main() -> () {}\n",
+        "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c.pos }\n",
+        "use dep/types\nfn main() -> () { let c = Types::make_cursor(bytes\"hi\"); let _ = c::_ }\n",
+        "use dep/types::Cursor\nfn main() -> () { let _ = Cursor::(.{ data: bytes\"hi\" }) }\n",
+        "use dep/types::Cursor\nmeta let KEYS = Meta::field_keys(<Cursor>)\nfn main() -> () {}\n",
     ] {
         let mut cross = VirtualPackage::new(Unit::Bin);
         cross.insert(PathBuf::from("dep/types.ril"), dep_src.to_vec());
@@ -173,20 +177,26 @@ pub fn make_token(id: int) -> new Token { Token::(.{ id }) }
         );
     }
 
-    // Cross-package Meta::is_opaque is true and Meta::is_hidden is true.
+    // Cross-package Meta::type_kind / is_shared_object are scope-invariant,
+    // and Tier 1 field access (`c.data`, `Cursor.data`, `Cursor::(.{ data, .. })`) passes.
     let mut cross_meta = VirtualPackage::new(Unit::Bin);
     cross_meta.insert(PathBuf::from("dep/types.ril"), dep_src.to_vec());
     cross_meta.insert(
         cross_meta.entry.clone(),
         br#"
-use dep/types::(Token, Mode)
+use dep/types
+use dep/types::(Token, Mode, Cursor)
 fn main() -> () {
-    assert(meta Meta::is_opaque(<Token>))
-    assert(meta Meta::is_hidden(<Token>))
-    assert(meta Meta::is_opaque(<Mode>))
-    assert(meta Meta::is_hidden(<Mode>))
-    assert(meta Meta::is_opaque(<Set<int>>))
-    assert(meta Meta::is_hidden(<Set<int>>))
+    assert(meta Meta::type_kind(<Token>) == Meta::TypeKind::Nominal)
+    assert(meta Meta::is_shared_object(<Token>))
+    assert(meta Meta::type_kind(<Mode>) == Meta::TypeKind::Sum)
+    assert(meta Meta::is_shared_object(<Mode>))
+    assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Nominal)
+    assert(meta Meta::is_shared_object(<Set<int>>))
+    let c = Types::make_cursor(bytes"hi")
+    let d: Cursor.data = c.data
+    let Cursor::(.{ data, .. }) = c
+    assert(len(d) == 2 && len(data) == 2)
 }
 "#
         .to_vec(),
@@ -194,16 +204,17 @@ fn main() -> () {
     let checked = Driver.check(&cross_meta, Stage::Access);
     assert!(
         checked.result.diagnostics.is_empty(),
-        "expected cross-package Meta::is_opaque/is_hidden to pass, got {:?}",
+        "expected cross-package Meta::type_kind and Tier 1 field access to pass, got {:?}",
         checked.result.diagnostics
     );
 
-    // 4. E0910 Interface Consistency: opaque(pkg) cannot wrap file-private types.
+    // 4. E0910 Interface Consistency: pkg-sealed cannot wrap file-private types,
+    //    while sub-sealed field CAN hold a file-private type.
     let mut bad_leak = VirtualPackage::new(Unit::Lib);
     bad_leak.entry = PathBuf::from("pkg/types.ril");
     bad_leak.insert(
         bad_leak.entry.clone(),
-        b"type FilePrivate = .{ x: int }\npub opaque(pkg) type Leaked(FilePrivate)\n".to_vec(),
+        b"type FilePrivate = .{ x: int }\npub type Leaked(pkg FilePrivate)\n".to_vec(),
     );
     let checked = Driver.check(&bad_leak, Stage::Hir);
     assert!(
@@ -212,16 +223,29 @@ fn main() -> () {
             .diagnostics
             .iter()
             .any(|d| d.code == Some(Code::E0910)),
-        "expected E0910 when opaque(pkg) wraps file-private type, got {:?}",
+        "expected E0910 when pkg-sealed wraps file-private type, got {:?}",
+        checked.result.diagnostics
+    );
+
+    let mut sub_field_ok = VirtualPackage::new(Unit::Lib);
+    sub_field_ok.entry = PathBuf::from("pkg/types.ril");
+    sub_field_ok.insert(
+        sub_field_ok.entry.clone(),
+        b"type FilePrivate = .{ x: int }\npub type Wrapper(.{ id: int, sub hidden: FilePrivate })\n".to_vec(),
+    );
+    let checked = Driver.check(&sub_field_ok, Stage::Type);
+    assert!(
+        checked.result.diagnostics.is_empty(),
+        "expected sub-sealed field referencing file-private type to pass, got {:?}",
         checked.result.diagnostics
     );
 
     // 5. Syntax diagnostics (E0120) and formatter round-trip.
     for bad_syntax in [
-        "pub opaque(foo) type Bad(int)\n",
-        "pub opaque (pkg) type Bad(int)\n",
-        "pub opaque(pkg) type Bodyless\n",
-        "pub linear opaque(pkg) type Reversed(int)\n",
+        "pub type Bad(pkg)\n",
+        "pub type Bad(sub .{ sub x: int })\n",
+        "pub type Bad = .{ sub x: int }\n",
+        "pub type Bad(.{ var sub x: int })\n",
     ] {
         let mut p = VirtualPackage::new(Unit::Lib);
         p.entry = PathBuf::from("pkg/bad.ril");
@@ -238,7 +262,7 @@ fn main() -> () {
         );
     }
 
-    let fmt_src = "pub opaque(pkg) type Set<T>([T: ()])\npub opaque(pkg) linear type Handle(int)\n";
+    let fmt_src = "pub type Set<T>(pkg [T: ()])\npub linear type Handle(pkg int)\npub type Cursor(.{ data: bytes, sub var pos: int = 0 })\n";
     let source = SourceFile::from_bytes(
         FileId(0),
         PathBuf::from("pkg/types.ril"),

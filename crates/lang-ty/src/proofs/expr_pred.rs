@@ -16,29 +16,30 @@ use super::{LinExpr, ReturnAtom, ReturnPredExt};
 
 impl Checker<'_> {
     pub(super) fn lower_expr_to_pred(
-        &self,
-        dctx: DbmCtx<'_>,
+        &mut self,
+        env: &Env,
         dbm: &mut Dbm,
         expr: ExprId,
     ) -> Option<ProofPred<Atom>> {
-        let ast = self.ast(dctx.file);
-        match &ast.expr(expr).value {
+        let dctx = env.dbm_ctx();
+        let node_val = self.ast(dctx.file).expr(expr).value.clone();
+        match &node_val {
             Expr::Literal(lit) => match crate::literal(lit).ok()? {
                 Value::Bool(true) => Some(ProofPred::True),
                 Value::Bool(false) => Some(ProofPred::False),
                 _ => None,
             },
             Expr::Unary { op, value } if op.value == "!" => {
-                Some(self.lower_expr_to_pred(dctx, dbm, *value)?.negate())
+                Some(self.lower_expr_to_pred(env, dbm, *value)?.negate())
             }
             Expr::Binary { op, left, right } => match op.value.as_str() {
                 "&&" => Some(ProofPred::and(vec![
-                    self.lower_expr_to_pred(dctx, dbm, *left)?,
-                    self.lower_expr_to_pred(dctx, dbm, *right)?,
+                    self.lower_expr_to_pred(env, dbm, *left)?,
+                    self.lower_expr_to_pred(env, dbm, *right)?,
                 ])),
                 "||" => Some(ProofPred::or(vec![
-                    self.lower_expr_to_pred(dctx, dbm, *left)?,
-                    self.lower_expr_to_pred(dctx, dbm, *right)?,
+                    self.lower_expr_to_pred(env, dbm, *left)?,
+                    self.lower_expr_to_pred(env, dbm, *right)?,
                 ])),
                 "==" | "!=" | "<" | "<=" | ">" | ">=" => {
                     if let (Some(l), Some(r)) = (
@@ -54,6 +55,7 @@ impl Checker<'_> {
                                 Some(Atom::KeyConst(KeyConst::F64(bits))) if f64::from_bits(bits) == 0.0
                             )
                         };
+                        let ast = self.ast(dctx.file);
                         let self_sub_place = |e: ExprId| -> Option<Place> {
                             if let Expr::Binary {
                                 op: sub_op,
@@ -105,8 +107,8 @@ impl Checker<'_> {
                     }
                     if matches!(op.value.as_str(), "==" | "!=")
                         && let (Some(l), Some(r)) = (
-                            self.lower_expr_to_pred(dctx, dbm, *left),
-                            self.lower_expr_to_pred(dctx, dbm, *right),
+                            self.lower_expr_to_pred(env, dbm, *left),
+                            self.lower_expr_to_pred(env, dbm, *right),
                         )
                     {
                         return Some(if op.value == "==" {
@@ -205,33 +207,71 @@ impl Checker<'_> {
                         }
                     }
                 }
-                if let Expr::Path(path) = &ast.expr(*callee).value
+                if let Expr::Path(path) = &self.ast(dctx.file).expr(*callee).value
                     && let Some(id) = self.resolve(path.span)
-                    && self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
-                    && let [k_arg, c_arg] = args.as_slice()
-                    && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
-                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
                 {
-                    return Some(ProofPred::Contains {
-                        container: Atom::Val(c_place),
-                        key: k_atom,
-                        negated: false,
-                    });
+                    if self.hir.intrinsic(id) == Some(Intrinsic::KeyIn)
+                        && let [k_arg, c_arg] = args.as_slice()
+                        && let Some(c_place) = self.resolve_place_in(dctx.file, c_arg.value)
+                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, k_arg.value)
+                    {
+                        return Some(ProofPred::Contains {
+                            container: Atom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
+                    }
+                    if self.hir.intrinsic(id) == Some(Intrinsic::IsTag)
+                        && let [x_arg, tag_arg] = args.as_slice()
+                        && let Some(x_place) = self.resolve_place_in(dctx.file, x_arg.value)
+                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                            self.key_expr_to_atom(dctx, dbm, tag_arg.value)
+                    {
+                        return Some(ProofPred::IsTag {
+                            target: Atom::Val(x_place),
+                            tag,
+                            negated: false,
+                        });
+                    }
                 }
                 None
             }
             Expr::Path(path) => {
-                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr)
-                    && intr == Intrinsic::KeyIn
-                    && let [k_arg, c_arg] = val_args.as_slice()
-                    && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
-                    && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
+                if let Some((_, intr, val_args)) = self.erased_type_fn_call(dctx.file, expr) {
+                    if intr == Intrinsic::KeyIn
+                        && let [k_arg, c_arg] = val_args.as_slice()
+                        && let Some(c_place) = self.resolve_place_in(dctx.file, *c_arg)
+                        && let Some(k_atom) = self.key_expr_to_atom(dctx, dbm, *k_arg)
+                    {
+                        return Some(ProofPred::Contains {
+                            container: Atom::Val(c_place),
+                            key: k_atom,
+                            negated: false,
+                        });
+                    }
+                    if intr == Intrinsic::IsTag
+                        && let [x_arg, tag_arg] = val_args.as_slice()
+                        && let Some(x_place) = self.resolve_place_in(dctx.file, *x_arg)
+                        && let Some(Atom::KeyConst(KeyConst::Str(tag))) =
+                            self.key_expr_to_atom(dctx, dbm, *tag_arg)
+                    {
+                        return Some(ProofPred::IsTag {
+                            target: Atom::Val(x_place),
+                            tag,
+                            negated: false,
+                        });
+                    }
+                }
+                if let Some((tf_id, args)) = self.extract_where_proof(path)
+                    && self.hir.intrinsic(tf_id) != Some(Intrinsic::Rank)
                 {
-                    return Some(ProofPred::Contains {
-                        container: Atom::Val(c_place),
-                        key: k_atom,
-                        negated: false,
-                    });
+                    let arg_vals: Vec<super::ProofArgVal> =
+                        args.into_iter().map(super::ast_arg_to_proof_val).collect();
+                    if let Ok(Some(pred)) =
+                        self.lower_and_instantiate_proof(env, dbm, tf_id, &arg_vals)
+                    {
+                        return Some(pred);
+                    }
                 }
                 if let Some(id) = self.resolve(path.span)
                     && let Some(Value::Bool(b)) = self.static_constant_value(id)

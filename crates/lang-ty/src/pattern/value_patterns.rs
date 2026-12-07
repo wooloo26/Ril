@@ -209,8 +209,8 @@ impl Checker<'_> {
                     let subset_match = if let Some(tags) = self.subset_tags.get(&node.span) {
                         Some(tags.contains(tag))
                     } else if let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path) {
-                        if subset.kind == AdtKind::OpaqueSum
-                            && !subset.is_transparent_in(self.hir, env.ctx.scope)
+                        if subset.kind == AdtKind::Sum
+                            && !subset.is_payload_accessible_in(self.hir, env.ctx.scope)
                         {
                             Some(false)
                         } else {
@@ -251,8 +251,7 @@ impl Checker<'_> {
                 let matched = if let Some(tags) = self.subset_tags.get(&node.span) {
                     tags.contains(tag)
                 } else if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
-                    (subset.kind != AdtKind::OpaqueSum
-                        || subset.is_transparent_in(self.hir, env.ctx.scope))
+                    subset.is_payload_accessible_in(self.hir, env.ctx.scope)
                         && self.sum_variants(&subset).contains_key(tag)
                 } else {
                     false

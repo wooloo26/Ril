@@ -1106,7 +1106,7 @@ fn main() -> () {
 
 -- @case contextual_opaque_constructor_instantiates_generic_type run-pass backend=both
 type Open
-opaque type Resource<Flag>(.{ value: int })
+type Resource<Flag>(sub .{ value: int })
 fn make() -> new Resource<Open> { Resource::(.{ value: 42 }) }
 fn main() -> () { assert(make().value == 42) }
 
@@ -1186,9 +1186,9 @@ fn main() -> () {
 
 -- @case inspection_obeys_opaque_boundaries_in_nested_values run-pass backend=both
 -- @file pkg/secret.ril
-pub opaque type Token(int)
-pub opaque type Packet { Hidden(int) }
-pub fn token(value: int) -> Token { value }
+pub type Token(sub int)
+pub type Packet sub { Hidden(int) }
+pub fn token(value: int) -> Token { Token::(value) }
 pub fn packet() -> new Packet { Packet::Hidden(72) }
 pub fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
@@ -1383,7 +1383,7 @@ type UserId(int)
 type Point(int, int)
 type User(.{ id: int, name: str = "anon" })
 type AliasRec = .{ tag: str, count: int }
-opaque type Token(.{ code: int })
+type Token(sub .{ code: int })
 fn drop_token(ref _t: Token) -> () {}
 fn main() -> () {
     let u1 = User::(.{ id: 1 })
@@ -1440,10 +1440,10 @@ fn main() -> () {
 type UserId(int)
 type Point(int, int)
 type Bag([]int)
-opaque type Weight(int)
+type Weight(sub int)
 type Shape { Circle(int); Square(int) }
 fn next_id(id: UserId) -> UserId { UserId::(id::_ + 1) }
-fn weight_a() -> Weight { 1 }
+fn weight_a() -> Weight { Weight::(1) }
 fn weight_b() -> Weight { Weight::(1) }
 fn main() -> () {
     let id = next_id(UserId::(41))
@@ -1453,7 +1453,7 @@ fn main() -> () {
     let a = weight_a()
     let b = weight_b()
     let Weight::(wn) = a
-    assert(a == b && b + 1 == 2 && a::_ == 1 && wn == 1)
+    assert(a == b && b::_ + 1 == 2 && a::_ == 1 && wn == 1)
 
     let p = Point::(1, 2)
     assert(p::_ == (1, 2))
@@ -1481,7 +1481,7 @@ fn main() -> () {
 
 -- @case linear_types_scoped_access_and_map_drain_runtime run-pass backend=both
 sub Resources {
-    pub opaque linear type File(.{ path: str, var written: int })
+    pub linear type File(sub .{ path: str, var written: int })
     pub fn open(p: str) -> new !<File, str> {
         Ok(File::(.{ path: p, written: 0 }))
     }
@@ -1494,7 +1494,7 @@ sub Resources {
         written
     }
 
-    pub opaque linear type Fd(int)
+    pub linear type Fd(sub int)
     pub fn make_fd(n: int) -> Fd { Fd::(n) }
     pub fn raw_fd(ref f: Fd) -> int { f::_ }
     pub fn touch_fd(mut f: Fd) -> int { f::_ + 1 }
@@ -1504,7 +1504,7 @@ sub Resources {
 sub Net {
     pub type Disconnected
     pub type Connected
-    pub opaque linear type Conn<S>(.{ id: int, var sent: int })
+    pub linear type Conn<S>(sub .{ id: int, var sent: int })
     pub fn create(conn_id: int) -> Conn<Disconnected> { Conn::(.{ id: conn_id, sent: 0 }) }
     pub fn connect(c: Conn<Disconnected>) -> Conn<Connected> {
         let Conn::(.{ id: conn_id, sent }) = c

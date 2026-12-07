@@ -463,12 +463,8 @@ impl Kind {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ContextualTypeModifier {
-    /// `opaque type`, `opaque(pkg) type`, `opaque linear type`, `opaque(pkg) linear type`.
-    Opaque,
-    /// `linear type` (including the `linear` token inside `opaque [ (pkg) ] linear type`).
+    /// `linear type`.
     Linear,
-    /// Invalid order `linear opaque [ (pkg) ] type`, recognized for parser error diagnostics.
-    InvalidLinearOpaque,
 }
 
 fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str> {
@@ -476,30 +472,7 @@ fn tok_slice<'a>(tokens: &[Token], text: &'a str, idx: usize) -> Option<&'a str>
     text.get(tok.span.start..tok.span.end)
 }
 
-fn skip_opaque_scope(tokens: &[Token], idx: usize) -> usize {
-    if tokens.get(idx).is_some_and(|t| t.kind == Kind::LParen) {
-        let mut cursor = idx + 1;
-        while tokens.get(cursor).is_some_and(|t| t.kind == Kind::Newline) {
-            cursor += 1;
-        }
-        // Expect one scope token (e.g. `pkg`, or an invalid scope token for diagnostic reporting).
-        if tokens
-            .get(cursor)
-            .is_some_and(|t| !matches!(t.kind, Kind::RParen | Kind::Eof))
-        {
-            cursor += 1;
-        }
-        while tokens.get(cursor).is_some_and(|t| t.kind == Kind::Newline) {
-            cursor += 1;
-        }
-        if tokens.get(cursor).is_some_and(|t| t.kind == Kind::RParen) {
-            return cursor + 1;
-        }
-    }
-    idx
-}
-
-/// Classifies contextual `opaque` / `linear` modifiers introducing a `type` declaration.
+/// Classifies contextual `linear` modifier introducing a `type` declaration.
 /// Shared by the parser and LSP semantic tokens so contextual modifier recognition never drifts.
 pub fn contextual_type_modifier_at(
     tokens: &[Token],
@@ -510,51 +483,14 @@ pub fn contextual_type_modifier_at(
     if tok.kind != Kind::Ident(IdentKind::Value) {
         return None;
     }
-    match tok_slice(tokens, text, idx)? {
-        "opaque" => {
-            let after = skip_opaque_scope(tokens, idx + 1);
-            if tokens
-                .get(after)
-                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
-            {
-                return Some(ContextualTypeModifier::Opaque);
-            }
-            if tokens
-                .get(after)
-                .is_some_and(|t| t.kind == Kind::Ident(IdentKind::Value))
-                && tok_slice(tokens, text, after) == Some("linear")
-                && tokens
-                    .get(after + 1)
-                    .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
-            {
-                return Some(ContextualTypeModifier::Opaque);
-            }
-            None
-        }
-        "linear" => {
-            if tokens
-                .get(idx + 1)
-                .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
-            {
-                return Some(ContextualTypeModifier::Linear);
-            }
-            if tokens
-                .get(idx + 1)
-                .is_some_and(|t| t.kind == Kind::Ident(IdentKind::Value))
-                && tok_slice(tokens, text, idx + 1) == Some("opaque")
-            {
-                let after = skip_opaque_scope(tokens, idx + 2);
-                if tokens
-                    .get(after)
-                    .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
-                {
-                    return Some(ContextualTypeModifier::InvalidLinearOpaque);
-                }
-            }
-            None
-        }
-        _ => None,
+    if tok_slice(tokens, text, idx) == Some("linear")
+        && tokens
+            .get(idx + 1)
+            .is_some_and(|t| t.kind == Kind::Keyword(Kw::Type))
+    {
+        return Some(ContextualTypeModifier::Linear);
     }
+    None
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

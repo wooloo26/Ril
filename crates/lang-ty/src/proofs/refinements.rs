@@ -373,11 +373,7 @@ impl Checker<'_> {
                                 crate::BoolSingletonPred::Expr(expr_id) => {
                                     let mut eval_env = env.clone();
                                     eval_env.ctx.file = *file;
-                                    self.lower_expr_to_pred(
-                                        eval_env.dbm_ctx(),
-                                        &mut scratch,
-                                        *expr_id,
-                                    )
+                                    self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
                                 }
                                 crate::BoolSingletonPred::Named { tf_id, value_args } => {
                                     let mut arg_vals = Vec::with_capacity(value_args.len());

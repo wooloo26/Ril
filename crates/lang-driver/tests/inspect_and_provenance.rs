@@ -97,7 +97,7 @@ fn safe_defer(mut buf: []int, idx: int) -> int {
 }
 
 fn recursive_boom(n: int) -> int {
-    if n <= 0 { 0 } else { 1 + recursive_boom(n - 1) }
+    if n <= 0 { 0 } else { 1 + recursive_boom(n + 1) }
 }
 
 fn main() -> () {
@@ -725,4 +725,86 @@ fn main() -> () {
             "{diverging} MUST retain may_diverge for soundness: {sym}"
         );
     }
+}
+
+#[test]
+fn function_level_sct_and_rank_termination() {
+    let src = r#"
+type Tree {
+    Leaf(int)
+    Node(Tree, Tree)
+}
+
+fn countdown(n: int) -> int {
+    if n <= 0 { 0 } else { 1 + countdown(n - 1) }
+}
+
+fn tree_sum(t: Tree) -> int {
+    match t {
+        Tree::Leaf(v) -> v
+        Tree::Node(l, r) -> tree_sum(l) + tree_sum(r)
+    }
+}
+
+fn ack(m |> Nat, n |> Nat) -> |> Nat
+where
+    Rank<m, n>
+{
+    match {
+        m == 0 -> n + 1
+        n == 0 -> ack(m - 1, 1)
+        _ -> ack(m - 1, ack(m, n - 1))
+    }
+}
+
+fn is_even(n |> Nat) -> bool {
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+fn is_odd(n |> Nat) -> bool {
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+fn collatz(n |> Nat) -> int {
+    match {
+        n <= 1 -> 0
+        n % 2 == 0 -> 1 + collatz(n / 2)
+        _ -> 1 + collatz(3 * n + 1)
+    }
+}
+
+fn main() -> () {
+    let _ = countdown(3)
+    let _ = tree_sum(Tree::Node(Tree::Leaf(1), Tree::Leaf(2)))
+    let _ = ack(1, 1)
+    let _ = is_even(4)
+    let _ = collatz(3)
+}
+"#;
+    let out = inspect_src(src, Unit::Bin, &InspectQuery::default());
+    assert_eq!(out["ok"], true, "unexpected diagnostics: {out}");
+    let syms = out["symbols"].as_array().expect("symbols");
+    let find = |name: &str| {
+        syms.iter()
+            .find(|s| s["sym"] == name)
+            .expect("missing inspected symbol")
+    };
+
+    for terminating in ["countdown", "tree_sum", "ack", "is_even", "is_odd"] {
+        let sym = find(terminating);
+        assert!(
+            sym.get("may_diverge").is_none(),
+            "{terminating} must be proved terminating by function-level SCT/Rank: {sym}"
+        );
+        assert_eq!(
+            sym["may_abort"][0]["cause"], "stack_overflow",
+            "{terminating} still uses call stack and must keep may_abort stack_overflow: {sym}"
+        );
+    }
+
+    let col = find("collatz");
+    assert_eq!(
+        col["may_diverge"][0]["cause"], "recursion",
+        "collatz must retain may_diverge: {col}"
+    );
 }

@@ -498,13 +498,6 @@ impl<'src, 'a> Printer<'src, 'a> {
 
     fn print_type_decl(&mut self, vis: DocId, decl: &TypeDecl, stmt_span: Span) -> DocId {
         let mut parts = vec![vis];
-        if decl.kind == TypeKind::Opaque {
-            if decl.pkg_opaque {
-                parts.push(self.arena.text("opaque(pkg) "));
-            } else {
-                parts.push(self.arena.text("opaque "));
-            }
-        }
         if decl.is_linear {
             parts.push(self.arena.text("linear "));
         }
@@ -519,7 +512,10 @@ impl<'src, 'a> Printer<'src, 'a> {
         }
 
         match &decl.definition {
-            TypeDefinition::Opaque => {}
+            TypeDefinition::Unit => {}
+            TypeDefinition::Sealed => {
+                parts.push(self.arena.text("(sub)"));
+            }
             TypeDefinition::BuiltinFunction(params, ret_id) => {
                 if !params.is_empty() {
                     parts.push(self.print_generic_params(
@@ -542,16 +538,26 @@ impl<'src, 'a> Printer<'src, 'a> {
                         .last()
                         .map_or(decl.name.span.end, |g| g.name.span.end);
                     let ty_node = self.ast.ty(*ty_id);
+                    let rep_prefix = decl.rep_vis.as_str().map(|s| format!("{s} "));
                     if let Type::Tuple(elems) = &ty_node.value
                         && self.tokens.nominal_tuple_is_unwrapped(payload_start)
                     {
                         let elems = elems.clone();
                         let items: Vec<(Span, DocId)> = elems
                             .iter()
-                            .map(|(st, tid)| {
+                            .enumerate()
+                            .map(|(idx, (st, tid))| {
                                 let s = self.print_storage(st, true);
                                 let t = self.print_type(*tid);
-                                (self.ast.ty(*tid).span, self.arena.concat(&[s, t]))
+                                let doc = if idx == 0
+                                    && let Some(prefix) = &rep_prefix
+                                {
+                                    let p = self.arena.owned(prefix.clone());
+                                    self.arena.concat(&[p, s, t])
+                                } else {
+                                    self.arena.concat(&[s, t])
+                                };
+                                (self.ast.ty(*tid).span, doc)
                             })
                             .collect();
                         parts.push(self.print_delimited_list(
@@ -566,7 +572,12 @@ impl<'src, 'a> Printer<'src, 'a> {
                         let ty_doc = self.print_type(*ty_id);
                         let p = self.arena.text("(");
                         let q = self.arena.text(")");
-                        parts.push(self.arena.concat(&[p, ty_doc, q]));
+                        if let Some(prefix) = rep_prefix {
+                            let rp = self.arena.owned(prefix);
+                            parts.push(self.arena.concat(&[p, rp, ty_doc, q]));
+                        } else {
+                            parts.push(self.arena.concat(&[p, ty_doc, q]));
+                        }
                     }
                 }
             }
@@ -609,6 +620,10 @@ impl<'src, 'a> Printer<'src, 'a> {
                 }
             }
             TypeDefinition::Sum(variants) => {
+                if let Some(vis_str) = decl.rep_vis.as_str() {
+                    parts.push(self.arena.text(" "));
+                    parts.push(self.arena.text(vis_str));
+                }
                 let open_pos =
                     self.tokens
                         .find_bracket_span(decl.name.span.end, stmt_span.end, "{");

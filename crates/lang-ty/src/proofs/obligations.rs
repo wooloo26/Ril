@@ -306,8 +306,45 @@ impl Checker<'_> {
             }
             return true;
         }
+        if let TypeDefinition::Data(ty_id) = &decl.definition
+            && decl.kind == syntax::TypeKind::Alias
+            && matches!(self.ast(def_file).ty(*ty_id).value, Type::Refined(..))
+        {
+            let mut scratch = env.flow.refinements.dbm.clone();
+            let arg_vals: Vec<ProofArgVal> = const_values
+                .iter()
+                .filter_map(|v| match v {
+                    Value::Int(n) => n.to_i128().map(ProofArgVal::Const),
+                    Value::F64(bits) => Some(ProofArgVal::KeyConst(KeyConst::F64(*bits))),
+                    Value::Str(s) => Some(ProofArgVal::KeyConst(KeyConst::Str(s.clone()))),
+                    Value::Bool(b) => Some(ProofArgVal::KeyConst(KeyConst::Bool(*b))),
+                    Value::Bytes(b) => Some(ProofArgVal::KeyConst(KeyConst::Bytes(b.clone()))),
+                    Value::Unit => Some(ProofArgVal::KeyConst(KeyConst::Unit)),
+                    _ => None,
+                })
+                .collect();
+            if arg_vals.len() == const_values.len()
+                && let Ok(Some(goal)) =
+                    self.lower_and_instantiate_proof(env, &mut scratch, tf_id, &arg_vals)
+                && !scratch.entails(&goal)
+            {
+                let tf_name = self.hir.definition(tf_id).name.value.clone();
+                let mut diag = Diagnostic::error(
+                    failure_code,
+                    report_span,
+                    format!("{msg_prefix} '{tf_name}'"),
+                );
+                if !self.hir.is_stdlib_file(guard_span.file) {
+                    diag = diag.with_label(guard_span, "required by this static proof");
+                }
+                self.diagnostics.push(diag);
+                return false;
+            }
+            return true;
+        }
         if matches!(decl.definition, TypeDefinition::BuiltinFunction(_, _)) {
-            let Some(intrinsic @ Intrinsic::KeyIn) = self.hir.intrinsic(tf_id) else {
+            let Some(intrinsic @ (Intrinsic::KeyIn | Intrinsic::IsTag)) = self.hir.intrinsic(tf_id)
+            else {
                 return true;
             };
             return match self.eval_primitive(env, intrinsic, const_values, report_span) {

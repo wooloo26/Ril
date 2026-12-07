@@ -116,7 +116,8 @@ impl Checker<'_> {
             if !wp.is_exit {
                 match &wp.pred {
                     syntax::RefinementPred::Named(path)
-                        if self.hir.resolve_static_proof_guard(path).is_some() =>
+                        if self.hir.resolve_static_proof_guard(path).is_some()
+                            && !self.is_rank_where_pred(&wp.pred) =>
                     {
                         param_proofs.push(self.export_where_proof(file, path, &param_locals));
                     }
@@ -180,7 +181,8 @@ impl Checker<'_> {
             if wp.is_exit {
                 match &wp.pred {
                     syntax::RefinementPred::Named(path)
-                        if self.hir.resolve_static_proof_guard(path).is_some() =>
+                        if self.hir.resolve_static_proof_guard(path).is_some()
+                            && !self.is_rank_where_pred(&wp.pred) =>
                     {
                         return_proofs.push(self.export_where_proof(file, path, &return_locals));
                     }
@@ -267,17 +269,94 @@ impl Checker<'_> {
         subject: ProofArgVal,
         report_span: Span,
     ) {
-        if let ProofArgVal::Expr(expr_id) = subject
+        self.verify_type_invariants_with_msg(
+            env,
+            adt,
+            subject,
+            report_span,
+            "constructor payload does not satisfy type invariant",
+        );
+    }
+
+    pub(crate) fn verify_type_invariants_with_msg(
+        &mut self,
+        env: &mut Env,
+        adt: &crate::Adt,
+        subject: ProofArgVal,
+        report_span: Span,
+        msg_prefix: &str,
+    ) {
+        let mut all_ok = true;
+        let record_expr_guards = self.lower_nominal_record_expr_guards(adt);
+        if !record_expr_guards.is_empty() {
+            let mut scratch = env.flow.refinements.dbm.clone();
+            let check_subject = match &subject {
+                ProofArgVal::Expr(rec_expr) => {
+                    let temp_root = adt.definition;
+                    let temp_place = Place {
+                        root: temp_root,
+                        path: vec![PathStep::Field("#ctor".to_owned())],
+                    };
+                    self.seed_record_ctor_fields_for_invariant(
+                        env,
+                        &mut scratch,
+                        adt,
+                        *rec_expr,
+                        &temp_place,
+                    );
+                    ProofArgVal::Place(temp_place)
+                }
+                other => other.clone(),
+            };
+            for (pred, guard_span) in &record_expr_guards {
+                if let Some(goal) = self.instantiate_proof_pred(
+                    env,
+                    &mut scratch,
+                    pred,
+                    std::slice::from_ref(&check_subject),
+                ) && !scratch.entails(&goal)
+                {
+                    all_ok = false;
+                    let mut diag =
+                        Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
+                    if !self.hir.is_stdlib_file(guard_span.file) {
+                        diag = diag.with_label(*guard_span, "required by this type invariant");
+                    }
+                    self.attach_proof_failure_notes(&mut diag, &scratch, &goal);
+                    self.diagnostics.push(diag);
+                }
+            }
+        } else if let ProofArgVal::Expr(expr_id) = subject
             && let Some(rep) = self.representation(env, adt)
             && matches!(self.normalize(&rep), Ty::Refined(..) | Ty::Literal(_))
         {
-            self.verify_ty_refinements(
-                env,
-                expr_id,
-                &rep,
-                report_span,
-                "constructor payload does not satisfy type invariant",
-            );
+            self.verify_ty_refinements(env, expr_id, &rep, report_span, msg_prefix);
+        } else if let ProofArgVal::Place(ref place) = subject
+            && let Some(rep) = self.representation(env, adt)
+            && let Ty::Refined(_, refs) = self.normalize(&rep)
+        {
+            for r in refs {
+                if let crate::TypeRefinement::NamedGuard { tf_id, span, .. } = r {
+                    let mut scratch = env.flow.refinements.dbm.clone();
+                    let mut inner_place = place.clone();
+                    inner_place.path.push(PathStep::Inner);
+                    let ok = self.verify_proof_obligation_with_scratch_code(
+                        env,
+                        &mut scratch,
+                        tf_id,
+                        &[ProofArgVal::Place(inner_place)],
+                        super::ProofReport {
+                            report_span,
+                            guard_span: span,
+                            msg_prefix,
+                            failure_code: Code::E0323,
+                        },
+                    );
+                    if !ok {
+                        all_ok = false;
+                    }
+                }
+            }
         }
         let def = self.hir.definition(adt.definition);
         let Some(stmt) = def.stmt else { return };
@@ -286,11 +365,13 @@ impl Checker<'_> {
             return;
         };
         if decl.guards.is_empty() {
+            if all_ok {
+                self.proofs.proved_ops.insert(report_span);
+            }
             return;
         }
         let guards = decl.guards.clone();
         let empty_formals = HashMap::new();
-        let mut all_ok = true;
         for guard in guards {
             let Some((tf_id, extra)) = self.extract_static_proof_guard(&guard) else {
                 continue;
@@ -318,10 +399,7 @@ impl Checker<'_> {
                 let diag = Diagnostic::error(
                     Code::E0323,
                     report_span,
-                    format!(
-                        "constructor payload does not satisfy type invariant '{}'",
-                        self.hir.definition(tf_id).name.value
-                    ),
+                    format!("{msg_prefix} '{}'", self.hir.definition(tf_id).name.value),
                 )
                 .with_label(guard_span, "required by this type invariant");
                 self.diagnostics.push(diag);
@@ -335,7 +413,7 @@ impl Checker<'_> {
                 super::ProofReport {
                     report_span,
                     guard_span,
-                    msg_prefix: "constructor payload does not satisfy type invariant",
+                    msg_prefix,
                     failure_code: Code::E0323,
                 },
             );
@@ -345,6 +423,260 @@ impl Checker<'_> {
         }
         if all_ok {
             self.proofs.proved_ops.insert(report_span);
+        }
+    }
+
+    pub(crate) fn lower_nominal_record_expr_guards(
+        &mut self,
+        adt: &crate::Adt,
+    ) -> Vec<(ProofPred<ProofAtom>, Span)> {
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else {
+            return Vec::new();
+        };
+        let def_file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return Vec::new();
+        };
+        let syntax::TypeDefinition::Data(ty_id) = &decl.definition else {
+            return Vec::new();
+        };
+        let Type::Refined(Some(base_ty_id), preds) = &self.ast(def_file).ty(*ty_id).value else {
+            return Vec::new();
+        };
+        let Type::Record { fields, .. } = &self.ast(def_file).ty(*base_ty_id).value else {
+            return Vec::new();
+        };
+        let field_info: Vec<(Span, String)> = fields
+            .iter()
+            .map(|f| (f.name.span, f.name.value.clone()))
+            .collect();
+        let expr_preds: Vec<(ExprId, Span)> = preds
+            .iter()
+            .filter_map(|p| match p {
+                syntax::RefinementPred::Expr(e) => Some((*e, self.ast(def_file).expr(*e).span)),
+                _ => None,
+            })
+            .collect();
+        if expr_preds.is_empty() {
+            return Vec::new();
+        }
+        let mut field_locals: HashMap<DefinitionId, TfLocal> = HashMap::new();
+        for (fspan, fname) in field_info {
+            if let Some(fid) = self.resolve(fspan) {
+                let place = ProofPlace {
+                    param_idx: 0,
+                    path: vec![PathStep::Field(fname)],
+                    is_entry: false,
+                };
+                field_locals.insert(fid, TfLocal::Place(place));
+            }
+        }
+        let mut out = Vec::new();
+        let mut stack = HashSet::new();
+        for (e, span) in expr_preds {
+            if let Ok(pred) = self.lower_tf_bool(def_file, e, &field_locals, &mut stack) {
+                out.push((pred, span));
+            }
+        }
+        out
+    }
+
+    fn seed_record_ctor_fields_for_invariant(
+        &self,
+        env: &Env,
+        dbm: &mut Dbm,
+        adt: &crate::Adt,
+        rec_expr: ExprId,
+        prefix: &Place,
+    ) {
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else { return };
+        let def_file = def.name.span.file;
+        let StmtKind::Type(decl) = &self.ast(def_file).stmt(stmt).value.kind else {
+            return;
+        };
+        let syntax::TypeDefinition::Data(ty_id) = &decl.definition else {
+            return;
+        };
+        let base_ty_id = match &self.ast(def_file).ty(*ty_id).value {
+            Type::Refined(Some(b), _) => *b,
+            _ => *ty_id,
+        };
+        let Type::Record { fields, .. } = &self.ast(def_file).ty(base_ty_id).value else {
+            return;
+        };
+        let explicit_fields: HashMap<&str, (Span, Option<ExprId>)> =
+            match &self.ast(env.ctx.file).expr(rec_expr).value {
+                Expr::Record {
+                    fields: entries, ..
+                } => entries
+                    .iter()
+                    .map(|entry| (entry.name.value.as_str(), (entry.name.span, entry.value)))
+                    .collect(),
+                _ => HashMap::new(),
+            };
+        let src_place = self.resolve_place(env, rec_expr);
+        for field in fields {
+            let mut fplace = prefix.clone();
+            fplace.path.push(PathStep::Field(field.name.value.clone()));
+            if let Some(&(fspan, val_opt)) = explicit_fields.get(field.name.value.as_str()) {
+                if let Some(val_expr) = val_opt {
+                    let dctx = env.dbm_ctx();
+                    if self.is_int_expr_in(dctx.file, val_expr) {
+                        let t = dbm.fresh_temp();
+                        self.constrain_expr(dctx, dbm, &t, val_expr);
+                        dbm.add_eq(Atom::Val(fplace.clone()), t.clone(), 0);
+                        dbm.project_out(|a| *a == t);
+                    } else {
+                        let t = dbm.fresh_temp();
+                        self.constrain_len_expr(dctx, dbm, &t, val_expr);
+                        dbm.add_eq(Atom::Len(fplace.clone()), t.clone(), 0);
+                        dbm.project_out(|a| *a == t);
+                    }
+                } else if let Some(local_id) = self.resolve(fspan) {
+                    let src = Place::local(local_id);
+                    dbm.copy_atom_eq(Atom::Val(fplace.clone()), Atom::Val(src.clone()));
+                    dbm.copy_atom_eq(Atom::Len(fplace), Atom::Len(src));
+                }
+            } else if let Some(def_expr) = field.default {
+                let def_env = Env::new(def_file, def.scope);
+                let dctx = def_env.dbm_ctx();
+                if self.is_int_expr_in(dctx.file, def_expr) {
+                    let t = dbm.fresh_temp();
+                    self.constrain_expr(dctx, dbm, &t, def_expr);
+                    dbm.add_eq(Atom::Val(fplace.clone()), t.clone(), 0);
+                    dbm.project_out(|a| *a == t);
+                } else {
+                    let t = dbm.fresh_temp();
+                    self.constrain_len_expr(dctx, dbm, &t, def_expr);
+                    dbm.add_eq(Atom::Len(fplace.clone()), t.clone(), 0);
+                    dbm.project_out(|a| *a == t);
+                }
+            } else if let Some(ref sp) = src_place {
+                let mut src_f = sp.clone();
+                src_f.path.push(PathStep::Field(field.name.value.clone()));
+                dbm.copy_atom_eq(Atom::Val(fplace.clone()), Atom::Val(src_f.clone()));
+                dbm.copy_atom_eq(Atom::Len(fplace), Atom::Len(src_f));
+            }
+        }
+    }
+
+    pub(crate) fn is_valid_sub_sealed_mutable_invariant(
+        &mut self,
+        env: &Env,
+        id: DefinitionId,
+        decl: &syntax::TypeDecl,
+        rep: &Ty,
+    ) -> bool {
+        fn has_ref_or_shared(
+            checker: &mut Checker<'_>,
+            env: &Env,
+            ty: &Ty,
+            seen: &mut HashSet<DefinitionId>,
+        ) -> bool {
+            let norm = checker.normalize(ty);
+            match norm {
+                Ty::Refined(base, _) => has_ref_or_shared(checker, env, &base, seen),
+                Ty::Array(m) | Ty::Map(_, m) => {
+                    matches!(m.mode.mode, syntax::Mode::Ref | syntax::Mode::Shared)
+                        || has_ref_or_shared(checker, env, &m.ty, seen)
+                }
+                Ty::Tuple(items) => items.iter().any(|m| {
+                    matches!(m.mode.mode, syntax::Mode::Ref | syntax::Mode::Shared)
+                        || has_ref_or_shared(checker, env, &m.ty, seen)
+                }),
+                Ty::Record(fields, _) => fields.values().any(|m| {
+                    matches!(m.mode.mode, syntax::Mode::Ref | syntax::Mode::Shared)
+                        || has_ref_or_shared(checker, env, &m.ty, seen)
+                }),
+                Ty::Adt(adt) if seen.insert(adt.definition) => {
+                    if adt.kind == crate::AdtKind::Nominal
+                        && let Some(inner) = checker.representation(env, &adt)
+                    {
+                        has_ref_or_shared(checker, env, &inner, seen)
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            }
+        }
+        if has_ref_or_shared(self, env, rep, &mut HashSet::new()) {
+            return false;
+        }
+        let base = self.normalize(rep).erased_base();
+        if self.is_shared_object_ty(env, &base) != Some(true) {
+            return false;
+        }
+        if decl.rep_vis == syntax::RepVisibility::Sub {
+            return true;
+        }
+        if let Ty::Record(fields, _) = base {
+            let Some(fvis_map) = self.adts.field_visibilities.get(&id).cloned() else {
+                return false;
+            };
+            for (fname, member) in fields {
+                let needs_sub = member.mode.variable
+                    || self.contains_live_member_schema_deep(env, &member.ty, &mut HashSet::new())
+                    || self.is_shared_object_ty(env, &member.ty) == Some(true);
+                if needs_sub && fvis_map.get(&fname) != Some(&syntax::RepVisibility::Sub) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn mark_unpacked_if_mutable_inv(&self, env: &mut Env, root_id: DefinitionId) {
+        if let Some(ty) = self.bindings.get(&root_id)
+            && let Ty::Adt(adt) = self.normalize(ty).erased_base()
+            && self.adts.mutable_invariant_adts.contains(&adt.definition)
+        {
+            env.flow.refinements.unpacked.insert(root_id);
+        }
+    }
+
+    pub(crate) fn repack_local(
+        &mut self,
+        env: &mut Env,
+        def_id: DefinitionId,
+        span: Span,
+        msg: &str,
+    ) {
+        if !env.flow.refinements.unpacked.remove(&def_id) {
+            return;
+        }
+        if env.flags.shadow || env.flow.refinements.dbm.unsat {
+            return;
+        }
+        let Some(ty) = self.bindings.get(&def_id).cloned() else {
+            return;
+        };
+        let norm = self.normalize(&ty).erased_base();
+        if let Ty::Adt(adt) = norm
+            && self.adts.mutable_invariant_adts.contains(&adt.definition)
+        {
+            self.verify_type_invariants_with_msg(
+                env,
+                &adt,
+                ProofArgVal::Place(Place::local(def_id)),
+                span,
+                msg,
+            );
+            self.seed_type_invariants(env, &Place::local(def_id), &Ty::Adt(adt));
+        }
+    }
+
+    pub(crate) fn repack_all_unpacked(&mut self, env: &mut Env, span: Span, msg: &str) {
+        if env.flow.refinements.unpacked.is_empty() {
+            return;
+        }
+        let mut ids: Vec<DefinitionId> = env.flow.refinements.unpacked.iter().copied().collect();
+        ids.sort();
+        for id in ids {
+            self.repack_local(env, id, span, msg);
         }
     }
 
@@ -372,19 +704,17 @@ impl Checker<'_> {
         let norm = self.normalize(ty);
         match norm {
             Ty::Adt(adt) => {
-                if adt.kind == crate::AdtKind::Opaque
-                    && !adt.is_transparent_in(self.hir, env.ctx.scope)
-                {
+                if !self.is_fully_accessible_in(&adt, env.ctx.scope) {
                     return;
                 }
-                let rep = if matches!(adt.kind, crate::AdtKind::Nominal | crate::AdtKind::Opaque) {
+                let rep = if adt.kind == crate::AdtKind::Nominal {
                     self.representation(env, &adt)
                 } else {
                     None
                 };
                 if self.has_type_invariants(adt.definition) {
                     let is_composite_rep = matches!(
-                        rep.as_ref().map(|r| self.normalize(r)),
+                        rep.as_ref().map(|r| self.normalize(r).erased_base()),
                         Some(Ty::Record(..) | Ty::Tuple(_))
                     );
                     let mut inner_place = place.clone();
@@ -394,6 +724,25 @@ impl Checker<'_> {
                     } else {
                         vec![inner_place.clone()]
                     };
+                    let record_expr_guards = self.lower_nominal_record_expr_guards(&adt);
+                    for (pred, _) in &record_expr_guards {
+                        for target in &targets {
+                            if env.flow.refinements.dbm.atom_count() >= 56 {
+                                break;
+                            }
+                            let mut scratch = env.flow.refinements.dbm.clone();
+                            if let Some(inst) = self.instantiate_proof_pred(
+                                env,
+                                &mut scratch,
+                                pred,
+                                &[ProofArgVal::Place(target.clone())],
+                            ) {
+                                scratch.assume(&inst);
+                                scratch.forget_temps();
+                                env.flow.refinements.dbm = scratch;
+                            }
+                        }
+                    }
                     let def = self.hir.definition(adt.definition);
                     if let Some(stmt) = def.stmt {
                         let def_file = def.name.span.file;
@@ -753,7 +1102,7 @@ impl Checker<'_> {
 
     /// Seeds contextual `Callable::preconditions` into an anonymous closure body's DBM.
     pub(crate) fn seed_closure_expected_preconditions(
-        &self,
+        &mut self,
         env: &mut Env,
         expected: &crate::Callable,
         param_ids: &[Option<DefinitionId>],
@@ -917,6 +1266,9 @@ impl Checker<'_> {
         for wp in invariants {
             match &wp.pred {
                 syntax::RefinementPred::Named(path) => {
+                    if self.is_rank_where_pred(&wp.pred) {
+                        continue;
+                    }
                     let Some((tf_id, args)) = self.extract_where_proof(path) else {
                         continue;
                     };
@@ -952,6 +1304,9 @@ impl Checker<'_> {
         for wp in invariants {
             match &wp.pred {
                 syntax::RefinementPred::Named(path) => {
+                    if self.is_rank_where_pred(&wp.pred) {
+                        continue;
+                    }
                     let Some((tf_id, args)) = self.extract_where_proof(path) else {
                         continue;
                     };
@@ -968,8 +1323,7 @@ impl Checker<'_> {
                 }
                 syntax::RefinementPred::Expr(expr) => {
                     let mut scratch = dbm.clone();
-                    if let Some(pred) = self.lower_expr_to_pred(env.dbm_ctx(), &mut scratch, *expr)
-                    {
+                    if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, *expr) {
                         scratch.assume(&pred);
                         scratch.forget_temps();
                         *dbm = scratch;

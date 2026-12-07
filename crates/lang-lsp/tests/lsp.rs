@@ -869,7 +869,7 @@ fn lsp_hover_inlay_and_e0627_surface_implicit_behavior_and_provenance() -> Resul
         "}\n",
         "fn strict_rec(n: int) -> int {\n",
         "    if n < 0 { panic(\"neg\") }\n",
-        "    if n == 0 { 0 } else { 1 + strict_rec(n - 1) }\n",
+        "    if n == 0 { 0 } else { 1 + strict_rec(n + 1) }\n",
         "}\n",
         "fn flush_batch(mut buf: []int, idx: int) -> int {\n",
         "    defer assert(len(ref buf) == 0, \"unflushed\")\n",

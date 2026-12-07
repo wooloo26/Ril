@@ -105,6 +105,8 @@ impl Default for CheckFlags {
 /// Enclosing function / handler return context (shared via `Arc` for cheap `Env::clone`).
 #[derive(Clone, Default)]
 pub(super) struct FnCtx {
+    pub(super) current_fn: Option<DefinitionId>,
+    pub(super) param_defs: HashSet<DefinitionId>,
     pub(super) expected_return: Option<Ty>,
     pub(super) inferred_return: Option<usize>,
     pub(super) return_scope: Option<Span>,

@@ -46,8 +46,8 @@ impl Checker<'_> {
                 if parts.is_none()
                     && let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path)
                 {
-                    if subset.kind == AdtKind::OpaqueSum
-                        && !subset.is_transparent_in(self.hir, env.ctx.scope)
+                    if subset.kind == AdtKind::Sum
+                        && !subset.is_payload_accessible_in(self.hir, env.ctx.scope)
                     {
                         return Or(Vec::new());
                     }
@@ -93,8 +93,8 @@ impl Checker<'_> {
                 .collect()),
             Pattern::Subset { ty, .. } => {
                 if let Ty::Adt(subset) = self.type_expr(&mut env.clone(), *ty) {
-                    if subset.kind == AdtKind::OpaqueSum
-                        && !subset.is_transparent_in(self.hir, env.ctx.scope)
+                    if subset.kind == AdtKind::Sum
+                        && !subset.is_payload_accessible_in(self.hir, env.ctx.scope)
                     {
                         return Or(Vec::new());
                     }
@@ -344,20 +344,22 @@ impl Checker<'_> {
                 "record".into(),
                 items.values().map(|item| item.ty.clone()).collect(),
             )],
-            Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) => {
+            Ty::Adt(adt) if adt.kind == AdtKind::Sum => {
                 self.match_domain(env, ty)?;
                 self.sum_variants(adt).into_iter().collect()
             }
             Ty::Adt(adt)
                 if adt.kind == AdtKind::Nominal
-                    || (adt.kind == AdtKind::Opaque
-                        && adt.is_transparent_in(self.hir, env.ctx.scope)) =>
+                    && adt.is_payload_accessible_in(self.hir, env.ctx.scope) =>
             {
                 let name = self.hir.definition(adt.definition).name.value.clone();
                 if self.hir.unit_constructor(adt.definition) {
                     vec![(name, Vec::new())]
                 } else {
-                    match self.representation(env, adt) {
+                    match self
+                        .representation(env, adt)
+                        .map(|r| self.normalize(&r).erased_base())
+                    {
                         Some(rep @ Ty::Record(_, false)) => vec![(name, vec![rep])],
                         Some(Ty::Tuple(items)) => {
                             vec![(name, items.into_iter().map(|m| m.ty).collect())]

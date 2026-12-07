@@ -253,7 +253,7 @@ pub fn walk(root: str, via should_skip_dir: fn(str) @& -> bool) @Read -> new !<[
 
 -- Must-consume linear handle owning a unique temporary directory on disk.
 -- Consume with `Fs::remove_temp_dir`, `Fs::cleanup_temp_dir` (safe in `defer`), or `Fs::keep_temp_dir`.
-pub opaque linear type TempDir(str)
+pub linear type TempDir(sub str)
 
 -- Allocates a new unique temporary directory prefixed with `prefix` (`@io`).
 pub fn temp_dir(prefix: str = "tmp-") @io -> new !<TempDir, str> {

@@ -1190,6 +1190,8 @@ impl Parser<'_> {
     }
 
     fn record_type(&mut self, pattern: bool) -> Result<Type> {
+        let allow_field_vis = !pattern && self.allow_record_field_vis;
+        self.allow_record_field_vis = false;
         self.open(".{", "}", Layout::List)?;
         self.skip_lines();
         let mut fields = Vec::new();
@@ -1281,7 +1283,36 @@ impl Parser<'_> {
                 }
                 self.rollback(cp);
             }
+            let vis_span = self.current().span;
+            if !pattern && self.is("pub") {
+                return Err(self.error(
+                    Code::E0120,
+                    vis_span,
+                    "record fields are transparent by default; omit 'pub'",
+                ));
+            }
+            let visibility = if !pattern && self.eat("sub") {
+                crate::syntax::RepVisibility::Sub
+            } else if !pattern && self.eat("pkg") {
+                crate::syntax::RepVisibility::Package
+            } else {
+                crate::syntax::RepVisibility::Transparent
+            };
+            if visibility != crate::syntax::RepVisibility::Transparent && !allow_field_vis {
+                return Err(self.error(
+                    Code::E0120,
+                    vis_span,
+                    "field visibility 'sub'/'pkg' is only allowed on root fields of a transparent nominal record type",
+                ));
+            }
             let storage = self.type_storage(pattern, true, false)?;
+            if !pattern && matches!(self.text(), "sub" | "pkg") {
+                return Err(self.error(
+                    Code::E0120,
+                    self.current().span,
+                    "write 'sub' or 'pkg' before 'var' or access mode",
+                ));
+            }
             let name = self.name(Some(Word::Value), false)?;
             let ty = if !pattern && self.is("|>") {
                 self.guard_only_type()?
@@ -1304,6 +1335,7 @@ impl Parser<'_> {
             };
             fields.push(TypeField {
                 name,
+                visibility,
                 storage,
                 ty,
                 default,

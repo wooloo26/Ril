@@ -277,7 +277,7 @@ pub fn walk_type_decl<'ast, V: AstVisitor<'ast> + ?Sized>(
                 }
             }
         }
-        TypeDefinition::Opaque => {}
+        TypeDefinition::Unit | TypeDefinition::Sealed => {}
     }
     for guard in &decl.guards {
         v.visit_path(ast, guard);

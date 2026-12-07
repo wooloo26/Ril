@@ -565,6 +565,47 @@ impl Checker<'_> {
             return;
         };
         let span = path.span;
+        if self.hir.intrinsic(id) == Some(lang_hir::Intrinsic::Rank) {
+            let angle_args: Vec<GenericArg> = path
+                .segments
+                .last()
+                .map(|s| s.arguments.clone())
+                .unwrap_or_default();
+            if angle_args.is_empty() {
+                self.error(
+                    Code::E0340,
+                    span,
+                    "Rank requires at least one integer termination measure",
+                );
+                return;
+            }
+            for arg in angle_args {
+                match arg {
+                    GenericArg::Value(expr) => {
+                        let mut arg_env = env.clone();
+                        arg_env.ctx.phase = Phase::TypeEval;
+                        arg_env.flags.shadow = true;
+                        arg_env.clear_effects_seen();
+                        self.expect(&mut arg_env, expr, &Ty::Int);
+                        if arg_env.has_effects_seen() {
+                            self.error(
+                                Code::E0409,
+                                self.ast(env.ctx.file).expr(expr).span,
+                                "Rank termination measure must be pure",
+                            );
+                        }
+                    }
+                    _ => {
+                        self.error(
+                            Code::E0306,
+                            span,
+                            "Rank termination measure must be an integer expression",
+                        );
+                    }
+                }
+            }
+            return;
+        }
         let def = self.hir.definition(id);
         let Some(stmt) = def.stmt else { return };
         let def_file = def.name.span.file;

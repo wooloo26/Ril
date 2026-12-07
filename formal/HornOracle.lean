@@ -547,8 +547,8 @@ def visibilityCases : List (String × Bool) :=
    ("private_selection", visibleFrom .priv .samePkg),
    ("visibility_leak", signatureWellFormed publicRoot [⟨true, [], .priv⟩]),
    ("public_signature_cannot_expose_package_item", signatureWellFormed publicRoot [packageRoot]),
-   ("opaque_converts_inside_scope", representationTransparent .priv .opaqueScope .sameScope),
-   ("opaque_member_outside_scope", representationTransparent .pubExport .opaqueScope .samePkg),
+   ("opaque_converts_inside_scope", representationTransparent .priv .subScope .sameScope),
+   ("opaque_member_outside_scope", representationTransparent .pubExport .subScope .samePkg),
    ("no_top_level_var", validTopLevelBinding .mutableOrLiveState)]
 
 def main (args : List String) : IO Unit := do

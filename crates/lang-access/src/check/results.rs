@@ -67,11 +67,16 @@ pub(super) fn carries_result(program: &TypedProgram, scope: lang_hir::ScopeId, t
                 .values()
                 .any(|member| visit(program, scope, &member.ty, active)),
             Ty::Adt(adt) if active.insert(adt.definition) => {
-                let visible = adt.kind != lang_ty::AdtKind::Opaque
-                    || adt.is_transparent_in(&program.hir, scope);
+                let visible = adt.is_payload_accessible_in(&program.hir, scope);
                 let result = visible
                     && if let Some(layout) = program.nominal_layout(adt) {
-                        visit(program, scope, &layout, active)
+                        match layout.erased_base() {
+                            Ty::Record(fields, _) => fields.iter().any(|(name, member)| {
+                                program.is_field_accessible_in(adt, name, scope)
+                                    && visit(program, scope, &member.ty, active)
+                            }),
+                            _ => visit(program, scope, &layout, active),
+                        }
                     } else if let Some(variants) = program.sum_variants_instantiated(adt) {
                         variants
                             .values()
@@ -190,9 +195,7 @@ impl BoundaryResults<'_> {
                 ledger.record_result_part(&mut value, self.span, part, choices, true);
             }
             Ty::Adt(adt) => {
-                let visible = adt.kind != lang_ty::AdtKind::Opaque
-                    || adt.is_transparent_in(&self.program.hir, self.scope);
-                if !visible {
+                if !adt.is_payload_accessible_in(&self.program.hir, self.scope) {
                     return value;
                 }
                 let roots = value.roots.iter().map(|root| root.region.clone()).collect();
@@ -204,8 +207,20 @@ impl BoundaryResults<'_> {
                     return value;
                 }
                 if let Some(layout) = self.program.nominal_layout(adt) {
+                    let filtered_layout = match layout.erased_base() {
+                        Ty::Record(fields, open) => {
+                            let accessible = fields
+                                .into_iter()
+                                .filter(|(name, _)| {
+                                    self.program.is_field_accessible_in(adt, name, self.scope)
+                                })
+                                .collect();
+                            Ty::Record(accessible, open)
+                        }
+                        _ => layout,
+                    };
                     self.active.push((adt.definition, roots));
-                    value = self.receive(ledger, &layout, value, choices);
+                    value = self.receive(ledger, &filtered_layout, value, choices);
                     self.active.pop();
                 } else if let Some(variants) = self.program.sum_variants_instantiated(adt)
                     && variants

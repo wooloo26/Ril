@@ -194,7 +194,6 @@ pub fn audit_std_docs(path: str, src: str) -> new []str {
             String::starts_with(trimmed, "pub proof fn ") ||
             String::starts_with(trimmed, "pub type ") ||
             String::starts_with(trimmed, "pub proof type ") ||
-            String::starts_with(trimmed, "pub opaque ") ||
             String::starts_with(trimmed, "pub linear ") ||
             String::starts_with(trimmed, "pub eff ") ||
             String::starts_with(trimmed, "pub let ") ||

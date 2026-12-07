@@ -521,20 +521,18 @@ impl TypedProgram {
                     Diagnostic::error(Code::E0814, span, "unresolved sum type in Meta::dispatch"),
                 ),
                 Ty::Adt(adt) => {
-                    if adt.kind == AdtKind::OpaqueSum
-                        && !adt.is_transparent_in(&self.hir, caller.effective_scope())
-                    {
-                        return Err(Diagnostic::error(
-                            Code::E0308,
-                            span,
-                            "opaque sum representation is sealed",
-                        ));
-                    }
-                    if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                    if adt.kind != AdtKind::Sum {
                         return Err(Diagnostic::error(
                             Code::E0301,
                             span,
                             "Meta::dispatch requires a sum type",
+                        ));
+                    }
+                    if !checker.is_fully_accessible_in(&adt, caller.effective_scope()) {
+                        return Err(Diagnostic::error(
+                            Code::E0308,
+                            span,
+                            "sum representation is sealed",
                         ));
                     }
                     Ok(checker
@@ -837,13 +835,11 @@ impl TypedProgram {
                             let checker = self.static_checker();
                             let norm = checker.normalize(ty);
                             if let Ty::Adt(adt) = norm {
-                                if adt.kind == AdtKind::Opaque
-                                    && !adt.is_transparent_in(&self.hir, caller.effective_scope())
-                                {
+                                if !checker.is_fully_accessible_in(&adt, caller.effective_scope()) {
                                     Err(Diagnostic::error(
                                         Code::E0308,
                                         plan.span,
-                                        "opaque constructor is sealed",
+                                        "type constructor is sealed",
                                     ))
                                 } else if self.has_type_invariants(adt.definition) {
                                     Err(Diagnostic::error(

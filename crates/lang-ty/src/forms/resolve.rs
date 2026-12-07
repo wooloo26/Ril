@@ -677,7 +677,12 @@ impl Checker<'_> {
                     | StdType::PanicReport
                     | StdType::PanicError => {}
                     StdType::Derived => return Ty::Draft(Box::new(arg0(self, env))),
-                    StdType::KeyOf | StdType::Len | StdType::Pre | StdType::KeyIn => {
+                    StdType::KeyOf
+                    | StdType::Len
+                    | StdType::Pre
+                    | StdType::KeyIn
+                    | StdType::IsTag
+                    | StdType::Rank => {
                         self.error(
                             Code::E0306,
                             path.span,
@@ -961,16 +966,14 @@ impl Checker<'_> {
         arguments: Vec<GenericValue>,
     ) -> Ty {
         let def = self.hir.definition(id);
-        let kind = match (&decl.definition, decl.kind) {
-            (TypeDefinition::Sum(_), TypeKind::Opaque) => AdtKind::OpaqueSum,
-            (TypeDefinition::Sum(_), _) => AdtKind::Sum,
-            (_, TypeKind::Opaque) => AdtKind::Opaque,
+        let kind = match &decl.definition {
+            TypeDefinition::Sum(_) => AdtKind::Sum,
             _ => AdtKind::Nominal,
         };
         Ty::Adt(Arc::new(Adt {
             definition: id,
             kind,
-            pkg_opaque: decl.pkg_opaque,
+            rep_vis: decl.rep_vis,
             is_linear: decl.is_linear,
             defining_scope: def.scope,
             visibility: def.visibility,
@@ -991,7 +994,7 @@ impl Checker<'_> {
         Ty::Adt(Arc::new(Adt {
             definition,
             kind: AdtKind::Sum,
-            pkg_opaque: false,
+            rep_vis: lang_syntax::syntax::RepVisibility::Transparent,
             is_linear: false,
             defining_scope: def.scope,
             visibility: def.visibility,
@@ -1046,8 +1049,8 @@ impl Checker<'_> {
         let Ty::Adt(value) = &adt else {
             return Ty::Unknown;
         };
-        if value.kind == AdtKind::OpaqueSum && !value.is_transparent_in(self.hir, env.ctx.scope) {
-            self.error(Code::E0308, span, "opaque sum constructors are sealed");
+        if value.kind == AdtKind::Sum && !value.is_payload_accessible_in(self.hir, env.ctx.scope) {
+            self.error(Code::E0308, span, "sum constructors are sealed");
             return Ty::Unknown;
         }
         let mut local = self.instantiate_adt(value);
@@ -1748,10 +1751,35 @@ impl Checker<'_> {
                     }
                 }
                 syntax::RefinementPred::Expr(expr) => {
+                    let mut saved_field_bindings: Vec<(DefinitionId, Option<Ty>)> = Vec::new();
+                    if let Some(b) = base_id
+                        && let Type::Record { fields, .. } = &self.ast(env.ctx.file).ty(b).value
+                        && let Ty::Record(resolved_fields, _) = self.normalize(&cur).erased_base()
+                    {
+                        let field_names: Vec<(Span, String)> = fields
+                            .iter()
+                            .map(|f| (f.name.span, f.name.value.clone()))
+                            .collect();
+                        for (fspan, fname) in field_names {
+                            if let Some(fid) = self.resolve(fspan)
+                                && let Some(member) = resolved_fields.get(&fname)
+                            {
+                                let prev = self.bindings.insert(fid, member.ty.clone());
+                                saved_field_bindings.push((fid, prev));
+                            }
+                        }
+                    }
                     let mut pred_env = env.clone();
                     pred_env.ctx.phase = Phase::TypeEval;
                     pred_env.flags.shadow = true;
                     let _ = self.expect(&mut pred_env, *expr, &Ty::Bool);
+                    for (fid, prev) in saved_field_bindings.into_iter().rev() {
+                        if let Some(old) = prev {
+                            self.bindings.insert(fid, old);
+                        } else {
+                            self.bindings.remove(&fid);
+                        }
+                    }
                     has_value_refinement = true;
                     cur = Ty::with_refinement(
                         cur,

@@ -217,4 +217,34 @@ mod tests {
             false,
         ));
     }
+
+    #[test]
+    fn is_tag_entailment_contradiction_join_and_forget() {
+        let mut dbm: Dbm<u32> = Dbm::new();
+        let x = Atom::Val(Place::local(1));
+        dbm.add_is_tag(x.clone(), "Some".to_owned());
+        assert!(dbm.entails_is_tag(&x, "Some"));
+        assert!(dbm.entails_not_tag(&x, "None"));
+        assert!(!dbm.entails_is_tag(&x, "None"));
+
+        let mut bad = dbm.clone();
+        bad.add_is_tag(x.clone(), "None".to_owned());
+        assert!(bad.unsat);
+
+        let mut bad2 = dbm.clone();
+        bad2.add_not_tag(x.clone(), "Some".to_owned());
+        assert!(bad2.unsat);
+
+        let mut b: Dbm<u32> = Dbm::new();
+        b.add_is_tag(x.clone(), "Ok".to_owned());
+        b.add_not_tag(x.clone(), "None".to_owned());
+        let joined = Dbm::join(&dbm, &b);
+        assert!(!joined.entails_is_tag(&x, "Some"));
+        assert!(joined.entails_not_tag(&x, "None"));
+
+        let mut cleared = dbm.clone();
+        cleared.forget(&x);
+        assert!(!cleared.entails_is_tag(&x, "Some"));
+        assert!(!cleared.entails_not_tag(&x, "None"));
+    }
 }

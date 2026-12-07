@@ -50,9 +50,9 @@ pub fn concat(a: str, b: str) -> str {
     "{a}{b}"
 }
 
--- Mutable incremental string builder backed by a chunk list (`opaque(pkg)` so stdlib
+-- Mutable incremental string builder backed by a chunk list (`pkg`-sealed so stdlib
 -- formatters and codecs can append efficiently without exposing internals).
-pub opaque(pkg) type Builder(.{ mut chunks: []str })
+pub type Builder(pkg .{ mut chunks: []str })
 
 -- Creates an empty `String::Builder`.
 pub fn builder() -> new Builder {

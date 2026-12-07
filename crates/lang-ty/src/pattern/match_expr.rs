@@ -145,6 +145,7 @@ impl Checker<'_> {
         let staged = is_meta && self.stage_match(env, span, value, arms);
         let mut remaining_env = env.clone();
         let mut merged_dbm: Option<crate::dbm::Dbm> = None;
+        let mut merged_unpacked: HashSet<lang_hir::DefinitionId> = HashSet::new();
         for (index, arm) in arms.iter().enumerate() {
             let mut local = remaining_env.clone();
             if staged {
@@ -212,6 +213,7 @@ impl Checker<'_> {
                     None => local.flow.refinements.dbm,
                     Some(cur) => crate::dbm::Dbm::join(&cur, &local.flow.refinements.dbm),
                 });
+                merged_unpacked.extend(local.flow.refinements.unpacked.iter().copied());
             }
             result = self.join(env, span, result, found);
         }
@@ -223,10 +225,11 @@ impl Checker<'_> {
         }
         if let Some(dbm) = merged_dbm {
             env.flow.refinements.dbm = dbm;
+            env.flow.refinements.unpacked = merged_unpacked;
         }
         let is_ext_extensible = matches!(
             input,
-            Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum)
+            Ty::Adt(adt) if adt.kind == AdtKind::Sum
                 && self.match_domain(env, input).is_none()
         );
         let dbm_exhaustive =
@@ -258,7 +261,7 @@ impl Checker<'_> {
         Some(match input {
             Ty::Bool => ["true", "false"].into_iter().map(str::to_owned).collect(),
             Ty::Unit => HashSet::from(["()".into()]),
-            Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) => {
+            Ty::Adt(adt) if adt.kind == AdtKind::Sum => {
                 self.sum_variants(adt).into_keys().collect()
             }
             _ => return None,
@@ -289,7 +292,7 @@ impl Checker<'_> {
                 let ty = self.named_type(&mut env.clone(), path);
                 matches!(
                     &ty,
-                    Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum)
+                    Ty::Adt(adt) if adt.kind == AdtKind::Sum
                 )
                 .then_some(ty)
             }
@@ -307,14 +310,14 @@ impl Checker<'_> {
     ) {
         let input_sealed = matches!(
             normalized,
-            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.ctx.scope)
+            Ty::Adt(adt) if adt.kind == AdtKind::Sum && !adt.is_payload_accessible_in(self.hir, env.ctx.scope)
         );
         let subset_sealed = matches!(
             subset,
-            Ty::Adt(adt) if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.ctx.scope)
+            Ty::Adt(adt) if adt.kind == AdtKind::Sum && !adt.is_payload_accessible_in(self.hir, env.ctx.scope)
         );
         if input_sealed || subset_sealed {
-            self.error(Code::E0308, span, "opaque representation is sealed");
+            self.error(Code::E0308, span, "type representation is sealed");
             if let Some(binding) = binding {
                 self.pattern(env, binding, subset);
             }
@@ -358,8 +361,8 @@ impl Checker<'_> {
                 if parts.is_none()
                     && let Some(Ty::Adt(subset)) = self.bare_subset_type(env, path)
                 {
-                    if subset.kind == AdtKind::OpaqueSum
-                        && !subset.is_transparent_in(self.hir, env.ctx.scope)
+                    if subset.kind == AdtKind::Sum
+                        && !subset.is_payload_accessible_in(self.hir, env.ctx.scope)
                     {
                         return (false, HashSet::new());
                     }

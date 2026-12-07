@@ -15,7 +15,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         type AliasInt = int
         type Marker
         type BoxRec(.{ label: str = "def", count: int })
-        opaque type SecretTag(str)
+        type SecretTag(sub str)
 
         fn make_secret(s: str) -> SecretTag { SecretTag::(s) }
         fn read_secret(t: SecretTag) -> str { t::_ }
@@ -141,9 +141,9 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
     // Reject `opaque type Bad = int` (no `=` on opaque wrapper) and distinct wrappers `type A int` vs `type B int`.
     for (src, stage, code) in [
         (
-            "opaque type Bad = int\nfn main() -> () {}\n",
+            "type Bad = sub int\nfn main() -> () {}\n",
             Stage::Parse,
-            Code::E0120,
+            Code::E0113,
         ),
         (
             "type A(int)\ntype B(int)\nfn main() -> () { let _: B = A::(1) }\n",
@@ -221,22 +221,22 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
             Code::E0306,
         ),
         (
-            "sub Secret { pub opaque type Hidden(int) }\ntype U = Secret::Hidden::_\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden(sub int) }\ntype U = Secret::Hidden::_\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "sub Secret { pub opaque type Hidden(.{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden(sub .{ x: int }) }\ntype K = Meta::FieldKey<Secret::Hidden>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0308,
         ),
         (
-            "opaque type LocalInt(int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
+            "type LocalInt(sub int)\ntype K = Meta::FieldKey<LocalInt>\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0358,
         ),
         (
-            "sub Secret { pub opaque type Hook(fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
+            "sub Secret { pub type Hook(sub fn() -> ()) }\nfn f<T |> Meta::SharedObject>(x: T) -> T { x }\nfn g(h: Secret::Hook) -> Secret::Hook { f(h) }\nfn main() -> () {}\n",
             Stage::Type,
             Code::E0301,
         ),
@@ -278,12 +278,12 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         type Box<T>(T)
         type Marker
         type Node(.{ val: int, next: ?Node })
-        opaque type LocalRec(.{ host: str })
+        type LocalRec(sub .{ host: str })
         sub Secret {
-            pub opaque type HiddenShared(.{ n: int })
-            pub opaque type HiddenValue(int)
-            pub opaque type Hook(fn() -> ())
-            pub opaque linear type Ticket(int)
+            pub type HiddenShared(sub .{ n: int })
+            pub type HiddenValue(sub int)
+            pub type Hook(sub fn() -> ())
+            pub linear type Ticket(sub int)
         }
         type Shape { Circle(f64); Rect(f64, f64); Origin }
 
@@ -293,7 +293,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         fn generic_kind<T>(x: Option<T>) -> int {
             let _ = x
             meta assert(Meta::type_kind(<Option<T>>) == Meta::TypeKind::Sum)
-            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Opaque)
+            meta assert(Meta::type_kind(<Set<T>>) == Meta::TypeKind::Nominal)
             meta assert(Meta::is_shared_object(<Set<T>>))
             meta if <T> == <str> {
                 meta Meta::compile_error("unreachable str branch")
@@ -364,24 +364,21 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         meta let _ = assert(Meta::type_kind(<[str: int]>) == Meta::TypeKind::Map)
         meta let _ = assert(Meta::type_kind(<Option<int>>) == Meta::TypeKind::Sum)
         meta let _ = assert(Meta::type_kind(<UserId>) == Meta::TypeKind::Nominal)
-        meta let _ = assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Opaque)
-        meta let _ = assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Opaque)
-        meta let _ = assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Opaque)
-        meta let _ = assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Opaque)
+        meta let _ = assert(Meta::type_kind(<LocalRec>) == Meta::TypeKind::Nominal)
+        meta let _ = assert(Meta::type_kind(<Secret::HiddenShared>) == Meta::TypeKind::Nominal)
+        meta let _ = assert(Meta::type_kind(<Secret::HiddenValue>) == Meta::TypeKind::Nominal)
+        meta let _ = assert(Meta::type_kind(<Secret::Hook>) == Meta::TypeKind::Nominal)
         meta let _ = assert(Meta::type_kind(<fn(int) -> int>) == Meta::TypeKind::Fn)
         meta let _ = assert(Meta::type_kind(<Derived<[]int>>) == Meta::TypeKind::Derived)
         meta let _ = assert(Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
 
-        meta let _ = assert(Meta::is_opaque(<LocalRec>) && !Meta::is_hidden(<LocalRec>))
-        meta let _ = assert(Meta::is_opaque(<Secret::HiddenShared>) && Meta::is_hidden(<Secret::HiddenShared>))
         meta let _ = assert(Meta::is_shared_object(<Secret::HiddenShared>) && !Meta::is_shared_object(<Secret::HiddenValue>))
-        meta let _ = assert(Meta::is_opaque_shared_object(<Secret::HiddenShared>) && !Meta::is_opaque_shared_object(<Secret::HiddenValue>))
         meta let _ = assert(!Meta::is_shared_object(<Secret::Hook>))
         meta let _ = assert(Meta::is_linear(<Secret::Ticket>) && !Meta::is_linear(<UserId>))
 
-        -- Generalized Derived<T> receiver for third-party opaque container
+        -- Generalized Derived<T> receiver for third-party sealed container
         sub Custom {
-            pub opaque type Queue<T>([]T)
+            pub type Queue<T>(sub []T)
             pub fn empty<T>() -> new Queue<T> { Queue::([]) }
             pub fn push<T>(mut q: Queue<T>, item: T) -> () {
                 Array::push(mut q::_, item)
@@ -443,7 +440,7 @@ fn de_magification_self_hosted_set_stdlib_convert_compile_error_and_wrapper_synt
         bad_draft_insert.entry.clone(),
         br#"
 sub Custom {
-    pub opaque type Bag<T>([mut]T)
+    pub type Bag<T>(sub [mut]T)
     pub fn empty<T>() -> new Bag<T> { Bag::([]) }
     pub fn put<T>(mut b: Bag<T>, mut x: T) -> () { Array::push(mut b::_, mut x) }
 }

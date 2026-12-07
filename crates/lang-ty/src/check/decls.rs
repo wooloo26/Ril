@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -291,6 +291,7 @@ impl Checker<'_> {
                         .callback_param_sigs
                         .insert(param_id, (local_file, (**cb_sig).clone()));
                 }
+                local.fn_ctx_mut().param_defs.insert(param_id);
                 self.seed_type_invariants(&mut local, &crate::dbm::Place::local(param_id), &ty.ty);
             }
         }
@@ -336,7 +337,29 @@ impl Checker<'_> {
         if let Some(body) = fun.body {
             let prev_captured = std::mem::take(&mut self.locals.captured_locals);
             self.collect_captured_locals(local.ctx.file, body, &fun.helpers);
+            local.fn_ctx_mut().current_fn = Some(id);
             local.fn_ctx_mut().return_scope = Some(self.ast(local.ctx.file).expr(body).span);
+            let rank_measures = self.where_proofs_rank_measures(&fun.signature.where_proofs);
+            if !rank_measures.is_empty() {
+                self.proof_scratch.fn_has_rank.insert(id);
+                if !local.flags.shadow && !local.flow.refinements.dbm.unsat {
+                    let mut entry_dbm = local.flow.refinements.dbm.clone();
+                    for (measures, rspan) in &rank_measures {
+                        for &m_expr in measures {
+                            let atom = self.expr_to_atom(local.dbm_ctx(), &mut entry_dbm, m_expr);
+                            if !entry_dbm.entails_le(&crate::dbm::Atom::Zero, &atom, 0) {
+                                self.proof_scratch.fn_rank_invalid.insert(id);
+                                self.error(
+                                    Code::E0323,
+                                    self.ast(local.ctx.file).expr(m_expr).span,
+                                    "function Rank termination measure must be non-negative on entry",
+                                );
+                                let _ = rspan;
+                            }
+                        }
+                    }
+                }
+            }
             let result_has_refinement = matches!(
                 self.normalize(&call.result),
                 Ty::Refined(_, _) | Ty::Literal(_)
@@ -346,6 +369,18 @@ impl Checker<'_> {
                 || result_has_refinement;
             self.expect(&mut local, body, &call.result);
             local.flags.checking_fn_tail = false;
+            if !local.flow.refinements.unpacked.is_empty() && !local.flags.shadow {
+                let mut exit_env = local.clone();
+                let defers = exit_env.frame.active_defers.clone();
+                for defer_expr in defers {
+                    self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+                }
+                self.repack_all_unpacked(
+                    &mut exit_env,
+                    self.ast(local.ctx.file).expr(body).span,
+                    "mutable invariant not restored before function exit",
+                );
+            }
             self.locals.captured_locals = prev_captured;
         }
     }
@@ -693,12 +728,24 @@ impl Checker<'_> {
                                 self.ast(local.ctx.file).ty(*ty).span,
                             );
                         }
-                        if matches!(
-                            decl.kind,
-                            lang_syntax::syntax::TypeKind::Nominal
-                                | lang_syntax::syntax::TypeKind::Opaque
-                        ) && let Some(id) = self.resolve(decl.name.span)
+                        if decl.kind == lang_syntax::syntax::TypeKind::Nominal
+                            && let Some(id) = self.resolve(decl.name.span)
                         {
+                            let peeled_ast =
+                                lang_hir::Program::peel_refined_ty(self.ast(local.ctx.file), *ty);
+                            if let syntax::Type::Record { fields, .. } =
+                                &self.ast(local.ctx.file).ty(peeled_ast).value
+                            {
+                                let mut vis_map = BTreeMap::new();
+                                for f in fields {
+                                    if f.visibility != syntax::RepVisibility::Transparent {
+                                        vis_map.insert(f.name.value.clone(), f.visibility);
+                                    }
+                                }
+                                if !vis_map.is_empty() {
+                                    self.adts.field_visibilities.insert(id, vis_map);
+                                }
+                            }
                             let self_args = decl
                                 .generics
                                 .iter()
@@ -709,7 +756,7 @@ impl Checker<'_> {
                                 let mut active = vec![self_adt];
                                 let mut cur = self.normalize(&representation);
                                 while let Ty::Adt(adt) = &cur {
-                                    if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+                                    if adt.kind != AdtKind::Nominal {
                                         break;
                                     }
                                     if active
@@ -734,14 +781,16 @@ impl Checker<'_> {
                                     cur = self.normalize(&next);
                                 }
                             }
-                            if decl.kind == lang_syntax::syntax::TypeKind::Opaque
+                            let has_sealed_rep = decl.rep_vis.is_sealed()
+                                || self.adts.field_visibilities.contains_key(&id);
+                            if has_sealed_rep
                                 && !decl.is_linear
                                 && self.is_must_consume_ty(&local, &representation)
                             {
                                 self.error(
                                     Code::E0625,
                                     decl.name.span,
-                                    "opaque type wrapping a must-consume payload must be declared 'opaque linear type'",
+                                    "sealed type wrapping a must-consume payload must be declared 'linear type'",
                                 );
                             }
                             if matches!(representation.erased_base(), Ty::Record(..)) {
@@ -753,16 +802,26 @@ impl Checker<'_> {
                                 Ty::Refined(..) | Ty::Literal(_)
                             );
                             if !decl.guards.is_empty() || rep_has_refinement {
-                                if self.contains_live_member_schema_deep(
+                                let has_live = self.contains_live_member_schema_deep(
                                     &local,
                                     &representation,
                                     &mut HashSet::new(),
-                                ) {
-                                    self.error(
-                                        Code::E0356,
-                                        decl.name.span,
-                                        "type with static invariant cannot contain mutable, var, ref, or live member storage",
-                                    );
+                                );
+                                if has_live {
+                                    if self.is_valid_sub_sealed_mutable_invariant(
+                                        &local,
+                                        id,
+                                        decl,
+                                        &representation,
+                                    ) {
+                                        self.adts.mutable_invariant_adts.insert(id);
+                                    } else {
+                                        self.error(
+                                            Code::E0356,
+                                            decl.name.span,
+                                            "type with static invariant cannot contain mutable, var, ref, or live member storage unless mutable fields are 'sub'-sealed without 'ref' or '^mut' members",
+                                        );
+                                    }
                                 }
                                 for guard in &decl.guards {
                                     if let Some(tf_id) = self.hir.resolve_static_proof_guard(guard)
@@ -781,7 +840,7 @@ impl Checker<'_> {
                                         );
                                     }
                                 }
-                                if decl.kind != lang_syntax::syntax::TypeKind::Opaque {
+                                if !has_sealed_rep {
                                     self.collect_type_invariant_exports(local.ctx.file, id, decl);
                                 }
                             }
@@ -800,13 +859,11 @@ impl Checker<'_> {
                                 self.adts.sum_variant_payloads.insert(id, variants);
                                 if self.is_must_consume_ty(&local, &Ty::Adt(Arc::clone(&adt))) {
                                     self.adts.sum_must_consume.insert(id);
-                                    if decl.kind == lang_syntax::syntax::TypeKind::Opaque
-                                        && !decl.is_linear
-                                    {
+                                    if decl.rep_vis.is_sealed() && !decl.is_linear {
                                         self.error(
                                             Code::E0625,
                                             decl.name.span,
-                                            "opaque sum containing a must-consume payload must be declared 'opaque linear type'",
+                                            "sealed sum containing a must-consume payload must be declared 'linear type'",
                                         );
                                     }
                                 }
@@ -881,13 +938,12 @@ impl Checker<'_> {
                         self.generic_env(&mut local, params);
                         let _ = self.type_expr(&mut local, *ret);
                     }
-                    TypeDefinition::Opaque => {
-                        if decl.kind == lang_syntax::syntax::TypeKind::Nominal
-                            && let Some(id) = self.resolve(decl.name.span)
-                        {
+                    TypeDefinition::Unit => {
+                        if let Some(id) = self.resolve(decl.name.span) {
                             self.adts.nominal_layouts.insert(id, Ty::Unit);
                         }
                     }
+                    TypeDefinition::Sealed => {}
                 }
             }
             StmtKind::Effect { operations, .. } => {
@@ -929,6 +985,11 @@ impl Checker<'_> {
         defer_env.flow.refinements.call_proofs.clear();
         defer_env.frame.recur_frame = None;
         self.expect(&mut defer_env, expr, &Ty::Unit);
+        self.repack_all_unpacked(
+            &mut defer_env,
+            self.ast(env.ctx.file).expr(expr).span,
+            "mutable invariant must be restored before exiting defer block",
+        );
         env.merge_effects_from(&defer_env);
         env.frame.active_defers.push(expr);
     }

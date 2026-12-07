@@ -25,7 +25,7 @@ impl Checker<'_> {
             return;
         }
         let mut scratch = env.flow.refinements.dbm.clone();
-        if let Some(pred) = self.lower_expr_to_pred(env.dbm_ctx(), &mut scratch, pred_expr)
+        if let Some(pred) = self.lower_expr_to_pred(env, &mut scratch, pred_expr)
             && !scratch.entails(&pred)
         {
             let mut diag = Diagnostic::error(Code::E0323, report_span, msg_prefix.to_owned());
@@ -448,11 +448,7 @@ impl Checker<'_> {
                                 crate::BoolSingletonPred::Expr(expr_id) => {
                                     let mut eval_env = env.clone();
                                     eval_env.ctx.file = *file;
-                                    self.lower_expr_to_pred(
-                                        eval_env.dbm_ctx(),
-                                        &mut scratch,
-                                        *expr_id,
-                                    )
+                                    self.lower_expr_to_pred(&eval_env, &mut scratch, *expr_id)
                                 }
                                 crate::BoolSingletonPred::Named { tf_id, value_args } => {
                                     let mut arg_vals = Vec::with_capacity(value_args.len());
@@ -481,7 +477,7 @@ impl Checker<'_> {
                             };
                             if let Some(p) = expected_pred
                                 && let Some(actual_pred) =
-                                    self.lower_expr_to_pred(env.dbm_ctx(), &mut scratch, expr)
+                                    self.lower_expr_to_pred(env, &mut scratch, expr)
                             {
                                 let not_p = p.negate();
                                 let not_actual = actual_pred.negate();

@@ -66,7 +66,7 @@ fn f64_nan_self_comparison_is_exempt_while_int_flags() -> Result<(), String> {
 #[test]
 fn phantom_generic_on_opaque_type_is_exempt_while_alias_flags() -> Result<(), String> {
     let src = concat!(
-        "pub opaque type Conn<State>(.{ fd: int })\n",
+        "pub type Conn<State>(sub .{ fd: int })\n",
         "pub type UnusedAlias<T, U> = T\n",
     );
     let report = run(src, &LintConfig::default())?;

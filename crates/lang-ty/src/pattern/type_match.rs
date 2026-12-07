@@ -316,8 +316,7 @@ impl Checker<'_> {
                     return Ok(false);
                 };
                 let accessible = adt.kind == AdtKind::Nominal
-                    || (adt.kind == AdtKind::Opaque
-                        && adt.is_transparent_in(self.hir, env.effective_scope()));
+                    && self.is_fully_accessible_in(adt, env.effective_scope());
                 if !accessible {
                     return Ok(false);
                 }
@@ -349,8 +348,7 @@ impl Checker<'_> {
                     return Ok(false);
                 };
                 let accessible = adt.kind == AdtKind::Sum
-                    || (adt.kind == AdtKind::OpaqueSum
-                        && adt.is_transparent_in(self.hir, env.effective_scope()));
+                    && self.is_fully_accessible_in(adt, env.effective_scope());
                 if !accessible {
                     return Ok(false);
                 }

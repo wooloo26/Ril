@@ -565,6 +565,13 @@ impl Checker<'_> {
                 }
             }
             self.assign_place(env, name, left, right, ast.expr(left).span);
+            if let Some(place) = self.resolve_place(env, left) {
+                if place.path.is_empty() {
+                    env.flow.refinements.unpacked.remove(&place.root);
+                } else {
+                    self.mark_unpacked_if_mutable_inv(env, place.root);
+                }
+            }
             Ty::Unit
         } else if comparison {
             Ty::Bool
@@ -594,14 +601,24 @@ impl Checker<'_> {
             Ty::Adt(adt) if seen.insert(adt.definition) => {
                 let result = if adt.is_linear {
                     false
-                } else if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
-                    self.sum_variants(adt)
-                        .values()
-                        .flatten()
-                        .all(|payload| self.equatable(env, payload, seen))
+                } else if adt.kind == AdtKind::Sum {
+                    let variants = self.sum_variants(adt);
+                    if variants.is_empty()
+                        && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+                    {
+                        meta.equatable
+                    } else {
+                        variants
+                            .values()
+                            .flatten()
+                            .all(|payload| self.equatable(env, payload, seen))
+                    }
+                } else if let Some(ty) = self.representation(env, adt) {
+                    self.equatable(env, &ty, seen)
+                } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                    meta.equatable
                 } else {
-                    self.representation(env, adt)
-                        .is_none_or(|ty| self.equatable(env, &ty, seen))
+                    true
                 };
                 seen.remove(&adt.definition);
                 result
@@ -614,15 +631,6 @@ impl Checker<'_> {
         let mut current = actual.clone();
         loop {
             match &current {
-                Ty::Adt(adt)
-                    if adt.kind == AdtKind::Opaque
-                        && adt.is_transparent_in(self.hir, env.ctx.scope) =>
-                {
-                    if let Some(rep) = self.representation(env, adt) {
-                        current = rep;
-                        continue;
-                    }
-                }
                 Ty::Refined(base, _) => {
                     current = (**base).clone();
                     continue;

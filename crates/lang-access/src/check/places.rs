@@ -184,6 +184,7 @@ impl<'a> Analyzer<'a> {
         if let Expr::Raw(raw_base) = self.ast(ctx.file).expr(base).value
             && let Ty::Adt(adt) = self.ty(self.ast(ctx.file).expr(raw_base).span)
             && self.program.has_type_invariants(adt.definition)
+            && !self.program.is_mutable_invariant_adt(adt.definition)
         {
             self.error(
                 Code::E0406,
@@ -601,7 +602,7 @@ impl<'a> Analyzer<'a> {
                 Ty::Draft(inner) | Ty::Refined(inner, _) => {
                     cur = std::borrow::Cow::Owned((**inner).clone());
                 }
-                Ty::Adt(adt) if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) => {
+                Ty::Adt(adt) if adt.kind == AdtKind::Nominal => {
                     if active
                         .iter()
                         .rev()

@@ -223,7 +223,7 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
     //    - callers of annotated functions do NOT re-trigger `may_abort`/`may_diverge`
     let src = concat!(
         "pub fn bad_rec(n: int) -> int {\n",
-        "    if n <= 0 { 0 } else { bad_rec(n - 1) }\n",
+        "    if n <= 0 { 0 } else { bad_rec(n + 1) }\n",
         "}\n",
         "\n",
         "pub fn bad_shift(x: int, k |> Nat) -> int {\n",
@@ -295,7 +295,7 @@ fn may_abort_is_deny_may_diverge_is_warn_and_both_require_reason_on_allow() -> R
     let bare_src = concat!(
         "-- lint: allow(may_abort, may_diverge)\n",
         "pub fn bare_rec(n: int) -> int {\n",
-        "    if n <= 0 { 0 } else { bare_rec(n - 1) }\n",
+        "    if n <= 0 { 0 } else { bare_rec(n + 1) }\n",
         "}\n",
         "\n",
         "-- lint: allow(all)\n",

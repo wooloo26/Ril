@@ -205,6 +205,28 @@ pub enum Visibility {
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum RepVisibility {
+    #[default]
+    Transparent,
+    Package,
+    Sub,
+}
+
+impl RepVisibility {
+    pub const fn is_sealed(self) -> bool {
+        !matches!(self, Self::Transparent)
+    }
+
+    pub const fn as_str(self) -> Option<&'static str> {
+        match self {
+            Self::Transparent => None,
+            Self::Package => Some("pkg"),
+            Self::Sub => Some("sub"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum Mode {
     #[default]
     Plain,
@@ -386,14 +408,13 @@ pub struct Function {
 pub enum TypeKind {
     Alias,
     Nominal,
-    Opaque,
 }
 
 #[derive(Clone, Debug)]
 pub struct TypeDecl {
     pub name: Name,
     pub kind: TypeKind,
-    pub pkg_opaque: bool,
+    pub rep_vis: RepVisibility,
     pub is_linear: bool,
     pub generics: Vec<GenericParam>,
     pub definition: TypeDefinition,
@@ -406,7 +427,8 @@ pub enum TypeDefinition {
     Function(Vec<GenericParam>, ExprId),
     BuiltinFunction(Vec<GenericParam>, TypeId),
     Sum(Vec<Variant>),
-    Opaque,
+    Unit,
+    Sealed,
 }
 
 #[derive(Clone, Debug)]
@@ -504,6 +526,7 @@ pub enum StmtKind {
 #[derive(Clone, Debug)]
 pub struct TypeField {
     pub name: Name,
+    pub visibility: RepVisibility,
     pub storage: Storage,
     pub ty: TypeId,
     pub default: Option<ExprId>,

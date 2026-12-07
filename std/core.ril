@@ -32,11 +32,11 @@ pub type Orderable = int | f64 | str | bytes
 -- Confined mutable handle to a `SharedObject` snapshot inside a `derive` callback.
 -- Permits path-targeted field, tuple-slot, collection, and variant updates without mutating
 -- the original snapshot; cannot escape the `derive` closure (`E0607`).
-pub opaque type Derived<T>
+pub type Derived<T>(sub)
 
 -- Ordered set of unique keys supporting stable equality (`E0328` on ineligible element types).
 -- Supports `len` and insertion-order traversal via `Set::to_array`; operations live in `std/set`.
-pub opaque(pkg) type Set<T>([T: ()])
+pub type Set<T>(pkg [T: ()])
 
 pkg meta fn compile_error_code(code: str, message: str) -> never
 
@@ -67,6 +67,19 @@ pub type Pre<x: T, T> -> T
 -- Erased static-layer membership primitive asserting `key` is a present member of map or `Set<T>` `c`.
 pkg type KeyIn<key: C |> KeyType, c: C, C> -> bool
 
+-- Erased static-layer sum-type tag predicate asserting `x` currently holds constructor tag `tag`.
+pub type IsTag<x: T, tag: str, T> -> bool
+
+-- Static predicate that an `Option<T>` value holds `Some(...)`.
+pub type IsSome = \x: Option<T>, T -> IsTag<x, "Some">
+
+-- Static predicate that a `Result<T, E>` value holds `Ok(...)`.
+pub type IsOk = \x: Result<T, E>, T, E -> IsTag<x, "Ok">
+
+-- Erased static-layer termination rank clause (`where Rank<e1, e2, ...>`),
+-- asserting each measure `e_i >= 0` and lexicographic strict decrease on recursion / `recur`.
+pub type Rank<measure: int> -> bool
+
 -- Static type function extracting the element or key type of an `In` target:
 -- unary predicate type function (`type(Elem) -> bool`), range, map, `Set<T>`, or `Derived<T>`.
 pub type InElem = \Target -> match <Target> {
@@ -94,6 +107,9 @@ pub type And = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> && q<x>
 -- Higher-order static predicate disjunction: holds iff `p<x> || q<x>`.
 pub type Or = \x: T, p: type(T) -> bool, q: type(T) -> bool, T -> p<x> || q<x>
 
+-- Logical implication static predicate: holds iff `!p || q` (`p` implies `q`).
+pub type Implies = \p: bool, q: bool -> !p || q
+
 -- Bi-conditional membership postcondition on a `bool` result: `ok == KeyIn<k, c>`.
 pub type IffIn = \ok: bool, k: C |> KeyType, c: C, C -> if ok { KeyIn<k, c> } else { !KeyIn<k, c> }
 
@@ -105,6 +121,12 @@ pub type Nat = 0..
 
 -- First-class strictly positive integer range type (`n >= 1`).
 pub type Positive = 1..
+
+-- First-class unsigned 8-bit integer range type (`0 <= n && n <= 255`).
+pub type Byte = 0..=255
+
+-- First-class Unicode scalar value type (`0..=0xD7FF` or `0xE000..=0x10FFFF`).
+pub type UnicodeScalar = int |> Or<0..=0xD7FF, 0xE000..=0x10FFFF>
 
 -- Static predicate that `n >= lo`.
 pub type AtLeast = \n: int, lo: int -> n >= lo

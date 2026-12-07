@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use lang_source::diag::Code;
-use lang_syntax::syntax::{FieldTail, GenericArg, Name, Storage, Type, TypeId};
+use lang_syntax::syntax::{
+    FieldTail, GenericArg, Name, RepVisibility, Storage, Type, TypeId, Visibility,
+};
 
 use super::{Frame, Walk};
 use crate::DefinitionKind;
@@ -52,6 +54,16 @@ impl Walk<'_> {
                 }
                 let mut names = HashSet::new();
                 for field in fields {
+                    let field_prev_exposure = self.exposure;
+                    match field.visibility {
+                        RepVisibility::Transparent => {}
+                        RepVisibility::Package => {
+                            self.exposure = self.exposure.min(Visibility::Package);
+                        }
+                        RepVisibility::Sub => {
+                            self.exposure = Visibility::Private;
+                        }
+                    }
                     for &attr in &field.attrs {
                         self.expr(attr);
                     }
@@ -65,6 +77,7 @@ impl Walk<'_> {
                         self.expr(value);
                         self.field_default = previous;
                     }
+                    self.exposure = field_prev_exposure;
                     if defaults {
                         self.bind_name(&field.name, false);
                     }
@@ -148,8 +161,28 @@ impl Walk<'_> {
                 if let Some(b) = base {
                     self.ty(*b);
                 }
-                for pred in preds {
-                    self.refinement_pred(pred);
+                if let Some(b) = base
+                    && let Type::Record { fields, .. } = &self.ast.ty(*b).value
+                    && !preds.is_empty()
+                {
+                    self.frames.push(Frame {
+                        synthetic_labels: true,
+                        ..Frame::default()
+                    });
+                    for field in fields {
+                        let id = self.declare(&field.name, DefinitionKind::Local, None, false);
+                        if let Some(frame) = self.frames.last_mut() {
+                            frame.bound.insert(field.name.value.clone(), id);
+                        }
+                    }
+                    for pred in preds {
+                        self.refinement_pred(pred);
+                    }
+                    self.frames.pop();
+                } else {
+                    for pred in preds {
+                        self.refinement_pred(pred);
+                    }
                 }
             }
             Type::Range { start, end, .. } => {

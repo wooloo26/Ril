@@ -16,6 +16,9 @@ use super::{LowerError, LoweredTypeFn, ProofArgVal, TfLocal, substitute_tf_pred}
 
 impl Checker<'_> {
     pub(crate) fn tf_needs_call_specialization(&self, tf_id: DefinitionId) -> bool {
+        if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag) {
+            return true;
+        }
         let def = self.hir.definition(tf_id);
         let Some(stmt) = def.stmt else {
             return false;
@@ -224,6 +227,18 @@ impl Checker<'_> {
                         is_float: treat_float,
                     });
                 }
+                ProofArgVal::KeyConst(KeyConst::Str(s))
+                    if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag) =>
+                {
+                    tf_args.push(TfLocal::Const(KeyConst::Str(s.clone())));
+                }
+                ProofArgVal::Expr(e)
+                    if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag)
+                        && let Expr::Literal(lit) = &self.ast(env.ctx.file).expr(*e).value
+                        && let Ok(crate::Value::Str(s)) = crate::literal(lit) =>
+                {
+                    tf_args.push(TfLocal::Const(KeyConst::Str(s)));
+                }
                 _ => {
                     let place = ProofPlace {
                         param_idx: idx,
@@ -250,6 +265,25 @@ impl Checker<'_> {
         stack: &mut HashSet<DefinitionId>,
     ) -> Result<ProofPred<ProofAtom>, LowerError> {
         let span = self.hir.definition(tf_id).name.span;
+        if self.hir.intrinsic(tf_id) == Some(Intrinsic::IsTag) {
+            let Some(TfLocal::Place(target_place)) = tf_args.first() else {
+                return Err(LowerError {
+                    span,
+                    reason: "IsTag requires a sum value subject",
+                });
+            };
+            let Some(TfLocal::Const(KeyConst::Str(tag))) = tf_args.get(1) else {
+                return Err(LowerError {
+                    span,
+                    reason: "IsTag requires a constant string tag name",
+                });
+            };
+            return Ok(ProofPred::IsTag {
+                target: ProofAtom::Val(target_place.clone()),
+                tag: tag.clone(),
+                negated: false,
+            });
+        }
         if !self.tf_needs_call_specialization(tf_id) {
             let lowered = if stack.is_empty() {
                 self.lower_type_fn(tf_id)?
@@ -540,9 +574,46 @@ impl Checker<'_> {
                         syntax::RefinementPred::Named(path) => {
                             if let Some(inner_tf) = self.hir.resolve_static_proof_guard(path)
                                 && inner_tf != tf_id
-                                && let Ok(lowered) = self.lower_type_fn(inner_tf)
                             {
-                                parts.push(lowered.pred);
+                                let angle_args = path
+                                    .segments
+                                    .last()
+                                    .map(|s| s.arguments.as_slice())
+                                    .unwrap_or(&[]);
+                                if angle_args.is_empty() {
+                                    if let Ok(lowered) = self.lower_type_fn(inner_tf) {
+                                        parts.push(lowered.pred);
+                                    }
+                                } else {
+                                    let empty_locals = HashMap::new();
+                                    let empty_types = HashMap::new();
+                                    let mut tf_args = vec![TfLocal::Place(ProofPlace {
+                                        param_idx: 0,
+                                        path: Vec::new(),
+                                        is_entry: false,
+                                    })];
+                                    let mut ok = true;
+                                    for arg in angle_args {
+                                        if let Ok(Some(v)) = self.lower_tf_generic_arg(
+                                            file,
+                                            arg,
+                                            &empty_locals,
+                                            &empty_types,
+                                            stack,
+                                        ) {
+                                            tf_args.push(v);
+                                        } else {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                    if ok
+                                        && let Ok(p) = self
+                                            .lower_type_fn_with_tf_args(inner_tf, &tf_args, stack)
+                                    {
+                                        parts.push(p);
+                                    }
+                                }
                             }
                         }
                         syntax::RefinementPred::Range {

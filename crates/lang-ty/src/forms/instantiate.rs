@@ -367,7 +367,7 @@ impl Checker<'_> {
             let Ty::Adt(adt) = &cur else {
                 break;
             };
-            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+            if adt.kind != AdtKind::Nominal {
                 break;
             }
             if active
@@ -391,7 +391,27 @@ impl Checker<'_> {
     }
 
     pub(crate) fn is_value_ty(&mut self, env: &Env, ty: &Ty) -> bool {
-        self.unwrap_wrapper(env, ty).is_primitive_value()
+        let unwrapped = self.unwrap_wrapper(env, ty);
+        if let Ty::Adt(adt) = unwrapped.erased_base()
+            && adt.kind == AdtKind::Nominal
+            && !self.hir.unit_constructor(adt.definition)
+            && self.representation(env, &adt).is_none()
+            && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+        {
+            return match meta.shared_object {
+                Some(crate::SharedObjectKind::Value) => true,
+                Some(crate::SharedObjectKind::Shared) => false,
+                Some(crate::SharedObjectKind::Param(idx)) => match adt.arguments.get(idx) {
+                    Some(GenericValue::Type(arg)) => {
+                        let arg = arg.clone();
+                        self.is_value_ty(env, &arg)
+                    }
+                    _ => false,
+                },
+                None => false,
+            };
+        }
+        unwrapped.is_primitive_value()
     }
 
     pub(crate) fn is_ctl_ty(&mut self, env: &Env, ty: &Ty) -> bool {
@@ -415,10 +435,10 @@ impl Checker<'_> {
             let Ty::Adt(adt) = &cur else {
                 break;
             };
-            if adt.is_linear {
+            if adt.is_linear || self.imported.must_consume.contains(&adt.definition) {
                 return true;
             }
-            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+            if adt.kind != AdtKind::Nominal {
                 break;
             }
             if self
@@ -490,7 +510,8 @@ impl Checker<'_> {
                 let rep = self.type_expr(&mut scope, ty);
                 (rep != Ty::Adt(Arc::new(adt.clone()))).then_some(rep)
             }
-            TypeDefinition::Opaque if adt.kind == AdtKind::Nominal => Some(Ty::Unit),
+            TypeDefinition::Unit => Some(Ty::Unit),
+            TypeDefinition::Sealed => None,
             _ => None,
         }
     }

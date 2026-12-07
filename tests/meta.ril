@@ -205,8 +205,8 @@ type Invalid = .{ [["key", "key"] as key]: int }
 
 -- @case static_inspection_obeys_opaque_boundaries_in_nested_values compile-pass unit=lib
 -- @file pkg/secret.ril
-pub opaque type Token(int)
-pub meta fn token(value: int) -> Token { value }
+pub type Token(sub int)
+pub meta fn token(value: int) -> Token { Token::(value) }
 pub meta fn inside() -> str { String::repr(token(42)) }
 -- @file pkg/main.ril
 use pkg/secret
@@ -264,7 +264,7 @@ fn spin(meta n: int) -> int {
 fn start() -> int { spin(0) }
 
 -- @case inferred_type_values_keep_opaque_declaration_identity compile-fail E0301
-opaque type Weight(int)
+type Weight(sub int)
 fn read(meta kind: Type<Weight>) -> int { if kind == <Weight> { 42 } else { 0 } }
 fn invalid() -> int { read(<int>) }
 -- ^ E0301
@@ -451,9 +451,9 @@ fn bad<T>(x: T) -> int {
 }
 
 -- @case opaque_value_wrapper_and_aliased_variant_ctfe compile-pass
-opaque type Weight(int)
+type Weight(sub int)
 type Shape { Circle(int); Square(int) }
-meta fn make_a() -> Weight { 1 }
+meta fn make_a() -> Weight { Weight::(1) }
 meta fn make_b() -> Weight { Weight::(1) }
 meta fn check_all() -> bool {
     let a = make_a()
@@ -465,7 +465,7 @@ meta fn check_all() -> bool {
         C(r) -> r
         Shape::Square(w) -> w
     }
-    a == b && b + 1 == 2 && a::_ == 1 && n == 1 && matched == 5
+    a == b && b::_ + 1 == 2 && a::_ == 1 && n == 1 && matched == 5
 }
 meta let OK = check_all()
 fn main() -> () { assert(OK) }
@@ -911,7 +911,7 @@ fn bad(x: int) -> str {
 
 -- @case meta_dispatch_rejects_sealed_opaque_sum_e0308 compile-fail E0308
 sub Secret {
-    pub opaque type Hidden {
+    pub type Hidden sub {
         A
         B(int)
     }

@@ -191,7 +191,8 @@ pub(super) fn walk_stmt(
                 lang_syntax::syntax::TypeDefinition::BuiltinFunction(_, ret) => {
                     walk_type(ctx, file_id, ast, src, *ret);
                 }
-                lang_syntax::syntax::TypeDefinition::Opaque => {}
+                lang_syntax::syntax::TypeDefinition::Unit
+                | lang_syntax::syntax::TypeDefinition::Sealed => {}
             }
         }
         StmtKind::Effect {

@@ -18,7 +18,7 @@ type Inst {
 }
 
 -- Compiled linear-time NFA regular expression (`O(N * M)` matching, immune to catastrophic backtracking).
-pub opaque type Regex(.{
+pub type Regex(sub .{
     insts: []Inst,
     ignore_case: bool,
 })

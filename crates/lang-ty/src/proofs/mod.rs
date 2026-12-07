@@ -473,6 +473,15 @@ fn instantiate_return_proof_pred(
             key: map_atom(dbm, key, extra_resolved)?,
             negated: *negated,
         },
+        ProofPred::IsTag {
+            target,
+            tag,
+            negated,
+        } => ProofPred::IsTag {
+            target: map_atom(dbm, target, extra_resolved)?,
+            tag: tag.clone(),
+            negated: *negated,
+        },
         ProofPred::Bool { atom, negated } => match atom {
             ProofAtom::Const(KeyConst::Bool(b)) => {
                 if *b ^ *negated {
@@ -686,6 +695,15 @@ fn substitute_tf_pred(
         } => ProofPred::Contains {
             container: subst_raw_atom(container, args)?,
             key: subst_raw_atom(key, args)?,
+            negated: *negated,
+        },
+        ProofPred::IsTag {
+            target,
+            tag,
+            negated,
+        } => ProofPred::IsTag {
+            target: subst_raw_atom(target, args)?,
+            tag: tag.clone(),
             negated: *negated,
         },
         ProofPred::Bool { atom, negated } => match atom {

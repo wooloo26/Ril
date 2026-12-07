@@ -534,6 +534,7 @@ impl<'a> Builder<'_, 'a> {
         let TypeDefinition::Data(repr) = declaration.definition else {
             return Ok(());
         };
+        let repr = lang_hir::Program::peel_refined_ty(ast, repr);
         let Type::Record {
             fields: declared, ..
         } = &ast.ty(repr).value

@@ -363,6 +363,10 @@ impl<'src, 'a> Printer<'src, 'a> {
                 fparts.push(self.print_meta_attrs(a_start, f.name.span.start, &f.attrs));
                 fparts.push(self.arena.hard_line());
             }
+            if let Some(vis_str) = f.visibility.as_str() {
+                fparts.push(self.arena.text(vis_str));
+                fparts.push(self.arena.text(" "));
+            }
             fparts.push(self.print_storage(&f.storage, true));
             fparts.push(self.arena.owned(f.name.value.clone()));
             if matches!(self.ast.ty(f.ty).value, Type::Refined(None, _)) {

@@ -154,14 +154,8 @@ impl Parser<'_> {
             self.bump();
         }
         let type_modifier = contextual_type_modifier_at(self.tokens, self.file.text(), self.pos);
-        let is_opaque_type = type_modifier == Some(ContextualTypeModifier::Opaque);
-        let is_linear_type = matches!(
-            type_modifier,
-            Some(ContextualTypeModifier::Linear | ContextualTypeModifier::InvalidLinearOpaque)
-        );
-        let declaration = matches!(self.text(), "fn" | "type" | "eff" | "sub")
-            || is_opaque_type
-            || is_linear_type;
+        let is_linear_type = type_modifier == Some(ContextualTypeModifier::Linear);
+        let declaration = matches!(self.text(), "fn" | "type" | "eff" | "sub") || is_linear_type;
         if context == Context::Block && declaration {
             return Err(self.error(
                 Code::E0703,
@@ -214,45 +208,10 @@ impl Parser<'_> {
                 }
                 StmtKind::Function(Box::new(self.function(meta, false, false)?))
             }
-            "type" => StmtKind::Type(Box::new(self.type_decl(false, false, false)?)),
-            "opaque" if is_opaque_type => {
-                self.bump();
-                let pkg_opaque = if self.is("(") {
-                    if !self.tight("(") {
-                        return Err(self.error(
-                            Code::E0120,
-                            self.current().span,
-                            "'opaque(pkg)' requires tightly attached parentheses",
-                        ));
-                    }
-                    self.open("(", ")", Layout::List)?;
-                    self.skip_lines();
-                    if !self.eat("pkg") {
-                        return Err(self.error(
-                            Code::E0120,
-                            self.current().span,
-                            "opaque scope modifier only supports 'opaque(pkg)'",
-                        ));
-                    }
-                    self.skip_lines();
-                    self.close(")")?;
-                    true
-                } else {
-                    false
-                };
-                let is_linear = self.eat("linear");
-                StmtKind::Type(Box::new(self.type_decl(true, pkg_opaque, is_linear)?))
-            }
-            "linear" if self.next_text() == "type" => {
-                self.bump();
-                StmtKind::Type(Box::new(self.type_decl(false, false, true)?))
-            }
+            "type" => StmtKind::Type(Box::new(self.type_decl(false)?)),
             "linear" if is_linear_type => {
-                return Err(self.error(
-                    Code::E0120,
-                    start,
-                    "write 'opaque [ (pkg) ] linear type' rather than 'linear opaque type'",
-                ));
+                self.bump();
+                StmtKind::Type(Box::new(self.type_decl(true)?))
             }
             "sub" => {
                 self.bump();
@@ -804,27 +763,21 @@ impl Parser<'_> {
         Ok(obligations)
     }
 
-    fn type_decl(&mut self, opaque: bool, pkg_opaque: bool, is_linear: bool) -> Result<TypeDecl> {
+    fn type_decl(&mut self, is_linear: bool) -> Result<TypeDecl> {
         self.require("type")?;
         let name = self.name(Some(Word::Pascal), false)?;
         let mut generics = self.generics()?;
-        let (kind, definition, guards) = if !opaque && !is_linear && self.eat("->") {
+        let (kind, rep_vis, definition, guards) = if !is_linear && self.eat("->") {
             self.skip_lines();
             let ret = self.ty()?;
             let params = std::mem::take(&mut generics);
             (
                 TypeKind::Alias,
+                crate::syntax::RepVisibility::Transparent,
                 TypeDefinition::BuiltinFunction(params, ret),
                 Vec::new(),
             )
         } else if self.eat("=") {
-            if opaque {
-                return Err(self.error(
-                    Code::E0120,
-                    self.last,
-                    "opaque type does not use '='; write 'opaque type Name(Underlying)'",
-                ));
-            }
             if is_linear {
                 return Err(self.error(
                     Code::E0120,
@@ -878,13 +831,26 @@ impl Parser<'_> {
                     return Err(self.error(
                         Code::E0120,
                         self.current().span,
-                        "type aliases cannot carry static invariants; use a nominal or opaque type 'type Name(T) |> ...'",
+                        "type aliases cannot carry static invariants; use a nominal type 'type Name(T) |> ...'",
                     ));
                 }
                 def
             };
-            (TypeKind::Alias, definition, Vec::new())
-        } else if self.is("{") {
+            (
+                TypeKind::Alias,
+                crate::syntax::RepVisibility::Transparent,
+                definition,
+                Vec::new(),
+            )
+        } else if self.is("{") || (matches!(self.text(), "sub" | "pkg") && self.next_text() == "{")
+        {
+            let rep_vis = if self.eat("sub") {
+                crate::syntax::RepVisibility::Sub
+            } else if self.eat("pkg") {
+                crate::syntax::RepVisibility::Package
+            } else {
+                crate::syntax::RepVisibility::Transparent
+            };
             self.open("{", "}", Layout::Block)?;
             let mut variants = Vec::new();
             self.separators();
@@ -933,97 +899,160 @@ impl Parser<'_> {
                     "sum types cannot carry static invariants",
                 ));
             }
-            let kind = if opaque {
-                TypeKind::Opaque
-            } else {
-                TypeKind::Alias
-            };
-            (kind, TypeDefinition::Sum(variants), Vec::new())
+            (
+                TypeKind::Alias,
+                rep_vis,
+                TypeDefinition::Sum(variants),
+                Vec::new(),
+            )
         } else if self.tight("(") {
             let opening = self.open("(", ")", Layout::List)?;
-            let mut elements = self.list(")", |p| {
-                if matches!(p.text(), "@" | "&") {
-                    return Err(p.error(
-                        if p.is("@") { Code::E0330 } else { Code::E0331 },
-                        p.current().span,
-                        "effect and state clauses cannot be used as data representations",
-                    ));
-                }
-                let storage_span = p.current().span;
-                let storage = p.storage(false)?;
-                let ty = p.ty()?;
-                if matches!(p.text(), "@" | "&") {
-                    return Err(p.error(
-                        Code::E0333,
-                        p.current().span,
-                        "element effect/state belongs on a callable type",
-                    ));
-                }
-                if p.is("|") {
-                    return Err(p.error(
-                        Code::E0318,
-                        p.current().span,
-                        "untagged union is not a data type",
-                    ));
-                }
-                Ok((storage_span, storage, ty))
-            })?;
-            let full_span = opening.join(self.last);
-            let ty = match elements.len() {
-                0 => {
-                    return Err(self.error(
-                        Code::E0120,
-                        full_span,
-                        "empty nominal payload; omit parentheses for a unit nominal type",
-                    ));
-                }
-                1 => {
-                    let (storage_span, storage, only) = elements
-                        .pop()
-                        .unwrap_or_else(|| lang_source::ice!("missing nominal payload"));
-                    if !storage.is_plain() {
+            self.skip_lines();
+            let rep_vis = if self.eat("sub") {
+                crate::syntax::RepVisibility::Sub
+            } else if self.eat("pkg") {
+                crate::syntax::RepVisibility::Package
+            } else {
+                crate::syntax::RepVisibility::Transparent
+            };
+            self.skip_lines();
+            if self.is(")") {
+                self.close(")")?;
+                let full_span = opening.join(self.last);
+                match rep_vis {
+                    crate::syntax::RepVisibility::Sub => {
+                        if self.is("|>") {
+                            return Err(self.error(
+                                Code::E0120,
+                                self.current().span,
+                                "bodyless sealed types cannot carry static invariants",
+                            ));
+                        }
+                        (
+                            TypeKind::Nominal,
+                            rep_vis,
+                            TypeDefinition::Sealed,
+                            Vec::new(),
+                        )
+                    }
+                    crate::syntax::RepVisibility::Package => {
                         return Err(self.error(
-                            Code::E0356,
-                            storage_span,
-                            "single nominal payload cannot carry a member storage mode",
+                            Code::E0120,
+                            full_span,
+                            "bodyless sealed type must use '(sub)', not '(pkg)'",
                         ));
                     }
-                    only
+                    crate::syntax::RepVisibility::Transparent => {
+                        return Err(self.error(
+                            Code::E0120,
+                            full_span,
+                            "empty nominal payload; omit parentheses for a unit nominal type",
+                        ));
+                    }
                 }
-                _ => {
-                    let tuple = elements
-                        .into_iter()
-                        .map(|(_, storage, ty)| (storage, ty))
-                        .collect();
-                    self.ast
-                        .add_ty(full_span, crate::syntax::Type::Tuple(tuple))
-                }
-            };
-            if matches!(self.text(), "@" | "&") {
-                return Err(self.error(
-                    Code::E0613,
-                    self.current().span,
-                    "type declaration cannot carry effect or state clauses",
-                ));
-            }
-            let pipe_span = self.is("|>").then(|| self.current().span);
-            let (refined_ty, guards) = self.parse_guarded_type_slot(Some(ty))?;
-            let ty = refined_ty.unwrap_or(ty);
-            if is_linear && (pipe_span.is_some() || !guards.is_empty()) {
-                return Err(self.error(
-                    Code::E0120,
-                    pipe_span
-                        .or_else(|| guards.first().map(|g| g.span))
-                        .unwrap_or(self.last),
-                    "linear types cannot carry static invariants",
-                ));
-            }
-            let kind = if opaque {
-                TypeKind::Opaque
             } else {
-                TypeKind::Nominal
-            };
-            (kind, TypeDefinition::Data(ty), guards)
+                let mut elements = self.list(")", |p| {
+                    if matches!(p.text(), "@" | "&") {
+                        return Err(p.error(
+                            if p.is("@") { Code::E0330 } else { Code::E0331 },
+                            p.current().span,
+                            "effect and state clauses cannot be used as data representations",
+                        ));
+                    }
+                    let storage_span = p.current().span;
+                    let storage = p.storage(false)?;
+                    let allow_field_vis = rep_vis == crate::syntax::RepVisibility::Transparent
+                        && storage.is_plain()
+                        && p.is(".{");
+                    let prev_allow = p.allow_record_field_vis;
+                    p.allow_record_field_vis = allow_field_vis;
+                    let ty_res = p.ty();
+                    p.allow_record_field_vis = prev_allow;
+                    let ty = ty_res?;
+                    if matches!(p.text(), "@" | "&") {
+                        return Err(p.error(
+                            Code::E0333,
+                            p.current().span,
+                            "element effect/state belongs on a callable type",
+                        ));
+                    }
+                    if p.is("|") {
+                        return Err(p.error(
+                            Code::E0318,
+                            p.current().span,
+                            "untagged union is not a data type",
+                        ));
+                    }
+                    Ok((storage_span, storage, ty))
+                })?;
+                let full_span = opening.join(self.last);
+                let ty = match elements.len() {
+                    0 => {
+                        return Err(self.error(
+                            Code::E0120,
+                            full_span,
+                            "empty nominal payload; omit parentheses for a unit nominal type",
+                        ));
+                    }
+                    1 => {
+                        let (storage_span, storage, only) = elements
+                            .pop()
+                            .unwrap_or_else(|| lang_source::ice!("missing nominal payload"));
+                        if !storage.is_plain() {
+                            return Err(self.error(
+                                Code::E0356,
+                                storage_span,
+                                "single nominal payload cannot carry a member storage mode",
+                            ));
+                        }
+                        only
+                    }
+                    _ => {
+                        // Multi-element tuple payloads cannot carry field-level visibility.
+                        for &(_, _, elem_ty) in &elements {
+                            if let crate::syntax::Type::Record { fields, .. } =
+                                &self.ast.ty(elem_ty).value
+                            {
+                                for f in fields {
+                                    if f.visibility != crate::syntax::RepVisibility::Transparent {
+                                        return Err(self.error(
+                                            Code::E0120,
+                                            f.name.span,
+                                            "field visibility 'sub'/'pkg' is only allowed on root fields of a nominal record type",
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        let tuple = elements
+                            .into_iter()
+                            .map(|(_, storage, ty)| (storage, ty))
+                            .collect();
+                        self.ast
+                            .add_ty(full_span, crate::syntax::Type::Tuple(tuple))
+                    }
+                };
+                if matches!(self.text(), "@" | "&") {
+                    return Err(self.error(
+                        Code::E0613,
+                        self.current().span,
+                        "type declaration cannot carry effect or state clauses",
+                    ));
+                }
+                let pipe_span = self.is("|>").then(|| self.current().span);
+                let (refined_ty, guards) = self.parse_guarded_type_slot(Some(ty))?;
+                let ty = refined_ty.unwrap_or(ty);
+                if is_linear && (pipe_span.is_some() || !guards.is_empty()) {
+                    return Err(self.error(
+                        Code::E0120,
+                        pipe_span
+                            .or_else(|| guards.first().map(|g| g.span))
+                            .unwrap_or(self.last),
+                        "linear types cannot carry static invariants",
+                    ));
+                }
+                (TypeKind::Nominal, rep_vis, TypeDefinition::Data(ty), guards)
+            }
         } else if self.is("|>") {
             return Err(self.error(
                 Code::E0120,
@@ -1033,30 +1062,23 @@ impl Parser<'_> {
         } else if matches!(self.current().kind, Kind::Newline | Kind::Eof)
             || matches!(self.text(), ";" | "}")
         {
-            if pkg_opaque {
-                return Err(self.error(
-                    Code::E0120,
-                    name.span,
-                    "bodyless opaque type cannot use 'opaque(pkg)'",
-                ));
-            }
-            let kind = if opaque {
-                TypeKind::Opaque
-            } else {
-                TypeKind::Nominal
-            };
-            (kind, TypeDefinition::Opaque, Vec::new())
+            (
+                TypeKind::Nominal,
+                crate::syntax::RepVisibility::Transparent,
+                TypeDefinition::Unit,
+                Vec::new(),
+            )
         } else {
             return Err(self.error(
                 Code::E0120,
                 self.current().span,
-                "nominal and opaque representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{ ... })'",
+                "nominal representations require tight parentheses, e.g. 'type Name(Underlying)' or 'type Name(.{ ... })'",
             ));
         };
         Ok(TypeDecl {
             name,
             kind,
-            pkg_opaque,
+            rep_vis,
             is_linear,
             generics,
             definition,

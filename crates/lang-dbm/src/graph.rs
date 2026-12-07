@@ -36,6 +36,10 @@ pub struct Dbm<R> {
     pub(crate) not_contains: HashSet<(Atom<R>, Atom<R>)>,
     /// Proven boolean facts on boolean atoms: `atom -> bool`.
     pub(crate) bool_facts: HashMap<Atom<R>, bool>,
+    /// Proven exact sum-type tag facts: `atom -> variant_tag_name`.
+    pub(crate) tag_eq: HashMap<Atom<R>, String>,
+    /// Proven negated sum-type tag facts: `(atom, excluded_variant_tag_name)`.
+    pub(crate) tag_ne: HashSet<(Atom<R>, String)>,
     /// Layer 2 general linear integer inequalities: `Σ coeff_i * atoms[idx_i] <= rhs`.
     pub(crate) lin_le: Vec<(Vec<(usize, i128)>, i128)>,
     /// Layer 0 EUF pure function applications: `(def_id, args, result_atom)`.
@@ -76,6 +80,8 @@ impl<R: RootId> Dbm<R> {
             contains: HashSet::new(),
             not_contains: HashSet::new(),
             bool_facts: HashMap::new(),
+            tag_eq: HashMap::new(),
+            tag_ne: HashSet::new(),
             lin_le: Vec::new(),
             pure_apps: Vec::new(),
             mul_le: HashSet::new(),
@@ -619,6 +625,17 @@ impl<R: RootId> Dbm<R> {
             ProofPred::Bool { atom, negated } => {
                 self.add_bool_atom(atom.clone(), !*negated);
             }
+            ProofPred::IsTag {
+                target,
+                tag,
+                negated,
+            } => {
+                if *negated {
+                    self.add_not_tag(target.clone(), tag.clone());
+                } else {
+                    self.add_is_tag(target.clone(), tag.clone());
+                }
+            }
             ProofPred::LinLe { terms, bound } => {
                 self.add_lin_le(terms, *bound);
             }
@@ -820,6 +837,17 @@ impl<R: RootId> Dbm<R> {
                 }
             }
             ProofPred::Bool { atom, negated } => self.entails_bool_atom(atom, !*negated),
+            ProofPred::IsTag {
+                target,
+                tag,
+                negated,
+            } => {
+                if *negated {
+                    self.entails_not_tag(target, tag)
+                } else {
+                    self.entails_is_tag(target, tag)
+                }
+            }
             ProofPred::LinLe { .. } => self.entails_via_simplex(pred),
             ProofPred::MulLe { a, b, rhs, negated } => {
                 if *negated {
@@ -873,6 +901,7 @@ impl<R: RootId> Dbm<R> {
             | ProofPred::DiffEq3 { .. }
             | ProofPred::Contains { .. }
             | ProofPred::Bool { .. }
+            | ProofPred::IsTag { .. }
             | ProofPred::LinLe { .. }
             | ProofPred::MulLe { .. }
             | ProofPred::FloatBound { .. } => {
@@ -1302,6 +1331,21 @@ impl<R: RootId> Dbm<R> {
                 out.bool_facts.insert(place.clone(), val);
             }
         }
+        for (target, tag) in &a.tag_eq {
+            if b.entails_is_tag(target, tag) {
+                out.tag_eq.insert(target.clone(), tag.clone());
+            }
+        }
+        for (target, tag) in &a.tag_ne {
+            if b.entails_not_tag(target, tag) {
+                out.tag_ne.insert((target.clone(), tag.clone()));
+            }
+        }
+        for (target, tag) in &b.tag_ne {
+            if a.entails_not_tag(target, tag) {
+                out.tag_ne.insert((target.clone(), tag.clone()));
+            }
+        }
         // Symmetric `lin_le` join with RHS widening (`L <= c1` ∧ `L <= c2` => `L <= max(c1, c2)`).
         let mut push_joined_lin_le = |canon: Vec<(usize, i128)>, crhs: i128| {
             if let Some(existing) = out.lin_le.iter_mut().find(|(t, _)| *t == canon) {
@@ -1443,6 +1487,8 @@ impl<R: RootId> Dbm<R> {
         self.not_contains
             .retain(|(c, k)| !Self::same_container_atom(c, atom) && k != atom);
         self.bool_facts.remove(atom);
+        self.tag_eq.remove(atom);
+        self.tag_ne.retain(|(t, _)| t != atom);
         self.pure_apps
             .retain(|(_, args, res)| res != atom && !args.iter().any(|a| a == atom));
         self.prod_eq
@@ -1483,6 +1529,8 @@ impl<R: RootId> Dbm<R> {
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.bool_facts.retain(|a, _| !pred(a));
+        self.tag_eq.retain(|a, _| !pred(a));
+        self.tag_ne.retain(|(a, _)| !pred(a));
         self.pure_apps
             .retain(|(_, args, res)| !pred(res) && !args.iter().any(&mut pred));
         self.prod_eq
@@ -1654,6 +1702,8 @@ impl<R: RootId> Dbm<R> {
         self.contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.not_contains.retain(|(c, k)| !pred(c) && !pred(k));
         self.bool_facts.retain(|a, _| !pred(a));
+        self.tag_eq.retain(|a, _| !pred(a));
+        self.tag_ne.retain(|(a, _)| !pred(a));
         self.pure_apps
             .retain(|(_, args, res)| !pred(res) && !args.iter().any(&mut pred));
         self.prod_eq
@@ -1774,6 +1824,20 @@ fn preds_entail_rec<R: RootId>(
             }
             ProofPred::Bool { atom, negated } => {
                 dbm.add_bool_atom(atom, !negated);
+                if dbm.unsat {
+                    return true;
+                }
+            }
+            ProofPred::IsTag {
+                target,
+                tag,
+                negated,
+            } => {
+                if negated {
+                    dbm.add_not_tag(target, tag);
+                } else {
+                    dbm.add_is_tag(target, tag);
+                }
                 if dbm.unsat {
                     return true;
                 }

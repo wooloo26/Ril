@@ -95,6 +95,13 @@ pub enum ProofPred<A> {
         #[serde(default)]
         negated: bool,
     },
+    /// Sum-type constructor tag predicate (`IsTag<target, tag>` when `!negated`, `!IsTag<target, tag>` when `negated`).
+    IsTag {
+        target: A,
+        tag: String,
+        #[serde(default)]
+        negated: bool,
+    },
     And(Vec<ProofPred<A>>),
     Or(Vec<ProofPred<A>>),
 }
@@ -250,6 +257,15 @@ impl<A: Clone + Eq> ProofPred<A> {
                 atom: atom.clone(),
                 negated: !negated,
             },
+            Self::IsTag {
+                target,
+                tag,
+                negated,
+            } => Self::IsTag {
+                target: target.clone(),
+                tag: tag.clone(),
+                negated: !negated,
+            },
             Self::MulLe { a, b, rhs, negated } => Self::MulLe {
                 a: a.clone(),
                 b: b.clone(),
@@ -356,6 +372,15 @@ impl<A: Clone + Eq> ProofPred<A> {
                 atom: f(atom)?,
                 negated: *negated,
             },
+            Self::IsTag {
+                target,
+                tag,
+                negated,
+            } => ProofPred::IsTag {
+                target: f(target)?,
+                tag: tag.clone(),
+                negated: *negated,
+            },
             Self::MulLe { a, b, rhs, negated } => ProofPred::MulLe {
                 a: f(a)?,
                 b: f(b)?,
@@ -415,6 +440,7 @@ impl<A: Clone + Eq> ProofPred<A> {
             Self::DiffEq3 { target, hi, lo, .. } => f(target) || f(hi) || f(lo),
             Self::Contains { container, key, .. } => f(container) || f(key),
             Self::Bool { atom, .. } => f(atom),
+            Self::IsTag { target, .. } => f(target),
             Self::MulLe { a, b, rhs, .. } => f(a) || f(b) || f(rhs),
             Self::FloatBound { atom, rhs, .. } => f(atom) || rhs.as_ref().is_some_and(f),
             Self::LinLe { terms, .. } => terms.iter().any(|(a, _)| f(a)),
@@ -428,6 +454,7 @@ impl<A: Clone + Eq> ProofPred<A> {
     {
         match self {
             Self::Bool { atom, .. } => f(atom),
+            Self::IsTag { target, .. } => f(target),
             Self::And(ps) | Self::Or(ps) => ps.iter().any(|p| p.any_bool_atom(f)),
             _ => false,
         }

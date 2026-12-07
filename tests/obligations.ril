@@ -68,7 +68,7 @@ fn use_number() -> () { use number = 0 }
 
 -- @case synchronous_cleanup compile-pass
 use std/io
-opaque type Handle(.{ id: int })
+type Handle(sub .{ id: int })
 fn close(ref _resource: Handle) @Io::Ops -> () { Io::println("closed") }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Io::Ops -> int {
@@ -78,7 +78,7 @@ fn scoped() @Io::Ops -> int {
 }
 
 -- @case synchronous_cleanup_may_diverge compile-pass
-opaque type Handle(.{ id: int })
+type Handle(sub .{ id: int })
 fn close(ref _resource: Handle) -> () { recur { recur() } }
 fn scoped() -> () {
     let handle = Handle::(.{ id: 1 })
@@ -88,7 +88,7 @@ fn scoped() -> () {
 -- @case a_cleanup_handler_write_exercises_mut_parameter compile-pass
 type Cell = .{ var count: int }
 eff Finalize { fn record(id: int) -> () }
-opaque type Handle(.{ id: int })
+type Handle(sub .{ id: int })
 fn close(ref resource: Handle) @Finalize -> () { Finalize::record(resource.id) }
 fn scoped(mut target: Cell) -> () {
     with Finalize::record = \id: int -> { target.count += id }
@@ -97,7 +97,7 @@ fn scoped(mut target: Cell) -> () {
 }
 
 -- @case defer_blocks_exit_constructor_promotion_while_referenced compile-fail E0535
-opaque type Handle(.{ var id: int })
+type Handle(sub .{ var id: int })
 fn close(mut h: Handle) -> () { h.id = 0 }
 fn scoped() -> new ?Handle {
     let mut handle = Handle::(.{ id: 42 })
@@ -108,7 +108,7 @@ fn scoped() -> new ?Handle {
 
 -- @case cleanup_cannot_perform_unhandled_ctl compile-fail E0616
 eff Yield { ctl step() -> () }
-opaque type Handle(.{ id: int })
+type Handle(sub .{ id: int })
 fn close(ref _resource: Handle) @Yield -> () { Yield::step() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn scoped() @Yield -> int {
@@ -244,7 +244,7 @@ fn read() -> int {
 
 -- @case defer_requires_covering_handler_before_defer compile-fail E0612
 eff Notify { fn stop() -> () }
-opaque type Handle(.{ id: int })
+type Handle(sub .{ id: int })
 fn close(ref _resource: Handle) @Notify -> () { Notify::stop() }
 fn acquire() -> new Handle { Handle::(.{ id: 42 }) }
 fn read() -> int {
@@ -256,7 +256,7 @@ fn read() -> int {
 
 -- @case derive_cannot_open_a_sealed_root compile-fail E0308
 -- @file pkg/secret.ril
-pub opaque type Secret(.{ value: int })
+pub type Secret(sub .{ value: int })
 pub let hidden: Secret = Secret::(.{ value: 42 })
 -- @file pkg/main.ril
 use pkg/secret
@@ -268,7 +268,7 @@ fn update() -> Secret::Secret {
 }
 
 -- @case derive_rejects_an_opaque_value_representation compile-fail E0536
-opaque type Scalar(int)
+type Scalar(sub int)
 fn update(value: Scalar) -> Scalar {
     derive(value) \mut _ -> ()
     -- ^ E0536
@@ -404,7 +404,7 @@ fn update() -> []int {
 }
 
 -- @case defer_resource_can_be_observed_and_mutated_by_helpers compile-pass
-opaque type Handle(.{ var id: int })
+type Handle(sub .{ var id: int })
 fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn observe(ref handle: Handle) -> int { handle.id }
 fn update(mut handle: Handle) -> () { handle.id += 1 }
@@ -416,7 +416,7 @@ fn work() -> int {
 }
 
 -- @case defer_mutation_satisfies_mut_use compile-pass
-opaque type Handle(.{ var id: int })
+type Handle(sub .{ var id: int })
 fn close(mut handle: Handle) -> () { handle.id = 0 }
 fn work() -> () {
     let mut handle = Handle::(.{ id: 42 })
@@ -424,7 +424,7 @@ fn work() -> () {
 }
 
 -- @case defer_read_only_binding_cannot_write compile-fail E0520
-opaque type Handle(.{ var id: int })
+type Handle(sub .{ var id: int })
 fn close(ref _handle: Handle) -> () {}
 fn work() -> () {
     let handle = Handle::(.{ id: 42 })
@@ -460,7 +460,7 @@ fn work() -> () {
 }
 
 -- @case defer_mutation_requires_writable_binding compile-fail E0520
-opaque type Handle(.{ var id: int })
+type Handle(sub .{ var id: int })
 fn close(mut handle: Handle) -> () { handle.id = 42 }
 fn work() -> () {
     let frozen = Handle::(.{ id: 41 })
@@ -1242,7 +1242,7 @@ type Port(int) |> Between<1, 65535>
 type Span(.{ lo: int, hi: int }) |> ValidSpan
 type Pair(int, int) |> Ordered
 type NonEmptyList<T>([]T) |> NonEmpty
-opaque type NonZeroId(int) |> NonZero
+type NonZeroId(sub int) |> NonZero
 
 fn make_nz(x: int) -> new ?NonZeroId {
     if x != 0 { Some(NonZeroId::(x)) } else { None }
@@ -1292,7 +1292,7 @@ fn bad() -> Pair {
 }
 
 -- @case type_invariant_opaque_no_implicit_bypass compile-fail E0301
-opaque type Port(int) |> Between<1, 65535>
+type Port(sub int) |> Between<1, 65535>
 fn forge(x: int) -> Port { x }
 -- ^ E0301
 
@@ -1720,7 +1720,7 @@ type NextState = \S: ConnState -> match <S> {
     <Connected> -> <Closed>
     <Closed> -> <never>
 }
-opaque linear type Conn<S: ConnState>(int)
+linear type Conn<S: ConnState>(sub int)
 linear type AnyConn {
     Pending(Conn<Disconnected>)
     Live(Conn<Connected>)
@@ -3179,4 +3179,219 @@ fn bad_cb(mut xs: []int) -> () {
 fn caller(mut xs: [1]int) -> () {
     run_cb(mut xs, bad_cb)
     --             ^ E0534
+}
+
+-- @case sub_sealed_mutable_invariant_pack_unpack_pass compile-pass
+sub Buf {
+    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+
+    pub fn make(limit |> Nat) -> new Counter {
+        Counter::(.{ limit })
+    }
+
+    pub fn inc(mut c: Counter) -> () {
+        if c.value < c.limit {
+            c.value += 1
+        }
+    }
+
+    pub fn reset(mut c: Counter) -> () {
+        c.value = 0
+    }
+
+    pub fn get(via c: Counter) -> |> Between<0, c.limit> {
+        c.value
+    }
+}
+
+fn use_counter() -> int {
+    let mut c = Buf::make(5)
+    Buf::inc(mut c)
+    let _lim = c.limit
+    Buf::get(ref c)
+}
+
+-- @case sub_sealed_mutable_invariant_unpacked_exit_rejected compile-fail E0323
+sub BadBuf {
+    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+
+    pub fn bad_inc(mut c: Counter) -> () {
+        -- ^ E0323
+        c.value += 1
+    }
+}
+
+-- @case sub_sealed_mutable_invariant_unpacked_reentry_rejected compile-fail E0323
+sub ReenterBuf {
+    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+
+    pub fn bad_reenter(mut c: Counter, cb: fn() -> ()) -> () {
+        c.value = -1
+        cb()
+        -- ^ E0323
+        c.value = 0
+    }
+}
+
+-- @case sub_sealed_mutable_invariant_unpacked_propagate_rejected compile-fail E0323
+sub PropBuf {
+    pub type Counter(.{ limit |> Nat, sub var value: int = 0 }) |> (0 <= value && value <= limit)
+
+    pub fn bad_prop(mut c: Counter, opt: ?int) -> new ?int {
+        c.value = -1
+        let v = opt?
+        --         ^ E0323
+        c.value = 0
+        Some(v)
+    }
+}
+
+-- @case transparent_mutable_invariant_rejected_e0356 compile-fail E0356
+type BadMutable(.{ var x: int }) |> (x >= 0)
+--   ^ E0356
+
+-- @case byte_unicode_scalar_implies_is_tag_pass compile-pass
+type ImpliesPos = \ok: bool, x: int -> Implies<ok, (x > 0)>
+
+fn check_pos(x: int) -> |> ImpliesPos<x> {
+    x > 0
+}
+
+fn take_byte(b |> Byte) -> int { b }
+fn take_scalar(cp |> UnicodeScalar) -> int { cp }
+
+fn unwrap_some<T>(x: ?T) -> T
+where
+    IsSome<x>
+{
+    match x {
+        Some(v) -> v
+    }
+}
+
+fn unwrap_ok<T, E>(r: !<T, E>) -> T
+where
+    IsOk<r>
+{
+    match r {
+        Ok(v) -> v
+    }
+}
+
+fn make_some(v: int) -> new (?int |> IsSome) {
+    Some(v)
+}
+
+fn exercise(x: int, opt: ?int, res: !<int, str>) -> int {
+    let a = take_byte(255)
+    let b = take_scalar(0xD7FF)
+    let c = take_scalar(0xE000)
+    let d = if check_pos(x) { 100 / x } else { 0 }
+    let e = match opt {
+        Some(_) -> unwrap_some(opt)
+        None -> 0
+    }
+    let f = match res {
+        Ok(_) -> unwrap_ok(res)
+        Err(_) -> 0
+    }
+    let s = make_some(1)
+    let g = unwrap_some(s)
+    a + b + c + d + e + f + g
+}
+
+-- @case unicode_scalar_rejects_surrogate compile-fail E0323
+fn take_scalar(cp |> UnicodeScalar) -> int { cp }
+fn bad() -> int {
+    take_scalar(0xD800)
+    --          ^ E0323
+}
+
+-- @case is_some_rejects_none compile-fail E0323
+fn require_some(x: ?int) -> int
+where
+    IsSome<x>
+{
+    match x {
+        Some(v) -> v
+    }
+}
+fn bad() -> int {
+    let x: ?int = None
+    require_some(x)
+    -- ^ E0323
+}
+
+-- @case rank_recur_and_lexicographic_fn_pass compile-pass
+fn count_down(n |> Nat) -> int {
+    recur n as k, 0 as acc
+    where
+        (k >= 0)
+        Rank<k>
+    {
+        if k > 0 {
+            recur(k - 1, acc + k)
+        } else {
+            acc
+        }
+    }
+}
+
+fn ack(m |> Nat, n |> Nat) -> |> Nat
+where
+    Rank<m, n>
+{
+    match {
+        m == 0 -> n + 1
+        n == 0 -> ack(m - 1, 1)
+        _ -> ack(m - 1, ack(m, n - 1))
+    }
+}
+
+fn is_even(n |> Nat) -> bool
+where
+    Rank<n>
+{
+    if n == 0 { true } else { is_odd(n - 1) }
+}
+
+fn is_odd(n |> Nat) -> bool
+where
+    Rank<n>
+{
+    if n == 0 { false } else { is_even(n - 1) }
+}
+
+-- @case rank_non_decreasing_fn_rejected compile-fail E0323
+fn bad_rec(n |> Nat) -> int
+where
+    Rank<n>
+{
+    if n == 0 { 0 } else { bad_rec(n) }
+    --                     ^ E0323
+}
+
+-- @case rank_negative_entry_rejected compile-fail E0323
+fn bad_entry(n: int) -> int
+where
+    Rank<n>
+    --   ^ E0323
+{
+    n
+}
+
+-- @case rank_non_decreasing_recur_rejected compile-fail E0323
+fn bad_loop(n |> Nat) -> int {
+    recur n as k
+    where
+        (k >= 0)
+        Rank<k>
+    {
+        if k > 0 {
+            recur(k)
+            -- ^ E0323
+        } else {
+            0
+        }
+    }
 }

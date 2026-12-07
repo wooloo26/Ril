@@ -36,6 +36,8 @@ pub(super) struct Refinements {
     /// Pre-`pop`/`pop_entry` length snapshot keyed by the call expression span, consumed on
     /// immediate `Some`/`None` pattern branching.
     pub(super) pop_pre_lens: HashMap<Span, (Place, Atom)>,
+    /// Locals/params of `sub`-sealed mutable-invariant ADTs currently unpacked after in-place field mutation.
+    pub(super) unpacked: HashSet<DefinitionId>,
 }
 
 impl Checker<'_> {

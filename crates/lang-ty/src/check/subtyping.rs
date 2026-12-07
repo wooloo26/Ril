@@ -115,22 +115,6 @@ impl Checker<'_> {
                         },
                     )
             }
-            (Ty::Adt(adt), _)
-                if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.ctx.scope)
-                    && !self.has_type_invariants(adt.definition) =>
-            {
-                self.representation(env, adt)
-                    .is_some_and(|ty| self.fits(env, &ty, &expected))
-            }
-            (_, Ty::Adt(adt))
-                if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.ctx.scope)
-                    && !self.has_type_invariants(adt.definition) =>
-            {
-                self.representation(env, adt)
-                    .is_some_and(|ty| self.fits(env, &actual, &ty))
-            }
             _ => false,
         }
     }
@@ -170,18 +154,16 @@ impl Checker<'_> {
         let make_adt = |arguments: Vec<GenericValue>| Adt {
             definition: def_id,
             kind,
-            pkg_opaque: decl.pkg_opaque,
+            rep_vis: decl.rep_vis,
             is_linear: decl.is_linear,
             defining_scope: def.scope,
             visibility: def.visibility,
             arguments,
         };
-        if matches!(kind, AdtKind::Opaque | AdtKind::OpaqueSum) {
-            let dummy = make_adt(Vec::new());
-            if !dummy.is_transparent_in(self.hir, env.ctx.scope) {
-                active.remove(&(def_id, param_idx));
-                return false;
-            }
+        let dummy = make_adt(Vec::new());
+        if !self.is_fully_accessible_in(&dummy, env.ctx.scope) {
+            active.remove(&(def_id, param_idx));
+            return false;
         }
         let Some(param_id) = decl
             .generics
@@ -192,7 +174,7 @@ impl Checker<'_> {
             return false;
         };
         let result = match kind {
-            AdtKind::Nominal | AdtKind::Opaque => {
+            AdtKind::Nominal => {
                 if let Some(layout) = self.adts.nominal_layouts.get(&def_id).cloned() {
                     self.ty_is_covariant_in(env, &layout, param_id, active)
                 } else if let lang_syntax::syntax::TypeDefinition::Data(ty_id) = decl.definition {
@@ -212,7 +194,7 @@ impl Checker<'_> {
                     false
                 }
             }
-            AdtKind::Sum | AdtKind::OpaqueSum => {
+            AdtKind::Sum => {
                 let payloads: Vec<Ty> =
                     if let Some(variants) = self.adts.sum_variant_payloads.get(&def_id) {
                         variants.values().flatten().cloned().collect()
@@ -421,22 +403,6 @@ impl Checker<'_> {
                             }
                             _ => xa == ya,
                         })
-            }
-            (Ty::Adt(adt), _)
-                if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.ctx.scope)
-                    && !self.has_type_invariants(adt.definition) =>
-            {
-                self.representation(env, adt)
-                    .is_some_and(|ty| self.equiv(env, &ty, &b))
-            }
-            (_, Ty::Adt(adt))
-                if adt.kind == AdtKind::Opaque
-                    && adt.is_transparent_in(self.hir, env.ctx.scope)
-                    && !self.has_type_invariants(adt.definition) =>
-            {
-                self.representation(env, adt)
-                    .is_some_and(|ty| self.equiv(env, &a, &ty))
             }
             _ => false,
         }

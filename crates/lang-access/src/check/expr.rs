@@ -827,7 +827,7 @@ impl Analyzer<'_> {
             }
             value
         } else if matches!(definition.kind, DefinitionKind::Variant(_))
-            && matches!(self.ty(span), Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum))
+            && matches!(self.ty(span), Ty::Adt(adt) if adt.kind == AdtKind::Sum)
         {
             let mut value = Datum::source(span, Access::Mut, true);
             value.set_variant(&definition.name.value);

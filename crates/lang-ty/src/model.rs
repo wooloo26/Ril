@@ -506,7 +506,7 @@ impl Ty {
 pub struct Adt {
     pub definition: DefinitionId,
     pub kind: AdtKind,
-    pub pkg_opaque: bool,
+    pub rep_vis: lang_syntax::syntax::RepVisibility,
     pub is_linear: bool,
     pub defining_scope: ScopeId,
     pub visibility: Visibility,
@@ -514,25 +514,50 @@ pub struct Adt {
 }
 
 impl Adt {
-    pub fn is_opaque(&self) -> bool {
-        matches!(self.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
+    pub fn is_sealed(&self) -> bool {
+        self.rep_vis.is_sealed()
     }
 
-    pub fn is_transparent_in(&self, hir: &Program, scope: ScopeId) -> bool {
-        if !self.is_opaque() {
-            return true;
+    pub fn is_payload_accessible_in(&self, hir: &Program, scope: ScopeId) -> bool {
+        match self.rep_vis {
+            lang_syntax::syntax::RepVisibility::Transparent => true,
+            lang_syntax::syntax::RepVisibility::Package => {
+                hir.same_package(self.defining_scope, scope)
+            }
+            lang_syntax::syntax::RepVisibility::Sub => self.defining_scope == scope,
         }
-        self.defining_scope == scope
-            || (self.pkg_opaque && hir.same_package(self.defining_scope, scope))
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AdtKind {
     Nominal,
-    Opaque,
     Sum,
-    OpaqueSum,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SharedObjectKind {
+    Value,
+    Shared,
+    Param(usize),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ImportedTypeMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_object: Option<SharedObjectKind>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_sealed_fields: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub key_eligible: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub equatable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clonable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub meta_exportable: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_live_members: bool,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

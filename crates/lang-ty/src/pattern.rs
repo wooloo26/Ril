@@ -263,7 +263,7 @@ impl Checker<'_> {
                     self.error(
                         Code::E0349,
                         node.span,
-                        "'::(...)' pattern is only valid for nominal or opaque wrapper types",
+                        "'::(...)' pattern is only valid for nominal wrapper types",
                     );
                     for &item in items {
                         self.pattern(env, item, &Ty::Unknown);
@@ -277,6 +277,33 @@ impl Checker<'_> {
                             .last()
                             .map_or("", |part| part.name.value.as_str())
                     });
+                let partial_record_item = match items.as_slice() {
+                    [only] => match &self.ast(env.ctx.file).pattern(*only).value {
+                        Pattern::Record { fields, rest: true } => Some(fields.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Ty::Adt(adt) = &normalized
+                    && adt.kind == AdtKind::Nominal
+                    && !self.is_fully_accessible_in(adt, env.ctx.scope)
+                {
+                    if let Some(rec_fields) = &partial_record_item
+                        && adt.is_payload_accessible_in(self.hir, env.ctx.scope)
+                    {
+                        for field in rec_fields {
+                            if !self.is_field_accessible_in(adt, &field.name.value, env.ctx.scope) {
+                                self.error(Code::E0308, field.name.span, "field is sealed");
+                            }
+                        }
+                    } else {
+                        self.error(Code::E0308, node.span, "type representation is sealed");
+                        for &item in items {
+                            self.pattern(env, item, &Ty::Unknown);
+                        }
+                        return;
+                    }
+                }
                 let payload =
                     self.wrap_pattern_payload(env, name, resolved_ctor, &normalized, node.span);
                 let unit_payload = payload.as_slice() == [Ty::Unit] && items.is_empty();
@@ -434,14 +461,11 @@ impl Checker<'_> {
             _ => None,
         });
         match (name, ty) {
-            (_, Ty::Adt(adt))
-                if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && !adt.is_transparent_in(self.hir, env.ctx.scope) =>
-            {
-                self.error(Code::E0308, span, "opaque representation is sealed");
+            (_, Ty::Adt(adt)) if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) => {
+                self.error(Code::E0308, span, "type representation is sealed");
                 Vec::new()
             }
-            (_, Ty::Adt(adt)) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) => {
+            (_, Ty::Adt(adt)) if adt.kind == AdtKind::Sum => {
                 if let Some(parent) = variant_parent
                     && parent != adt.definition
                 {
@@ -455,7 +479,7 @@ impl Checker<'_> {
                     let parent_adt = Ty::Adt(std::sync::Arc::new(super::Adt {
                         definition: parent,
                         kind: AdtKind::Sum,
-                        pkg_opaque: false,
+                        rep_vis: lang_syntax::syntax::RepVisibility::Transparent,
                         is_linear: parent_is_linear,
                         defining_scope: parent_def.scope,
                         visibility: parent_def.visibility,
@@ -525,14 +549,11 @@ impl Checker<'_> {
         span: Span,
     ) -> Vec<Ty> {
         match ty {
-            Ty::Adt(adt)
-                if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && !adt.is_transparent_in(self.hir, env.ctx.scope) =>
-            {
-                self.error(Code::E0308, span, "opaque representation is sealed");
+            Ty::Adt(adt) if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) => {
+                self.error(Code::E0308, span, "type representation is sealed");
                 Vec::new()
             }
-            Ty::Adt(adt) if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) => {
+            Ty::Adt(adt) if adt.kind == AdtKind::Sum => {
                 self.error(
                     Code::E0349,
                     span,
@@ -553,7 +574,10 @@ impl Checker<'_> {
                     );
                     return Vec::new();
                 }
-                match self.representation(env, adt) {
+                match self
+                    .representation(env, adt)
+                    .map(|r| self.normalize(&r).erased_base())
+                {
                     Some(Ty::Tuple(items)) => items.into_iter().map(|m| m.ty).collect(),
                     Some(inner) => vec![inner],
                     None => Vec::new(),

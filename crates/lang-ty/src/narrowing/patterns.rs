@@ -128,6 +128,14 @@ impl Checker<'_> {
                     return;
                 }
                 let tag_name = path.segments.last().map(|s| s.name.value.as_str());
+                if let Some(tag) = tag_name
+                    && let Some(place) = self.resolve_place(env, value_expr)
+                {
+                    env.flow
+                        .refinements
+                        .dbm
+                        .add_is_tag(Atom::Val(place), tag.to_owned());
+                }
                 if tag_name == Some("None") {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
@@ -215,6 +223,20 @@ impl Checker<'_> {
             }
             Pattern::Wrap(path, items) => {
                 let tag_name = path.segments.last().map(|s| s.name.value.as_str());
+                if let Some(tag) = tag_name
+                    && self.resolve(path.span).is_some_and(|id| {
+                        matches!(
+                            self.hir.definition(id).kind,
+                            lang_hir::DefinitionKind::Variant(_)
+                        )
+                    })
+                    && let Some(place) = self.resolve_place(env, value_expr)
+                {
+                    env.flow
+                        .refinements
+                        .dbm
+                        .add_is_tag(Atom::Val(place), tag.to_owned());
+                }
                 if tag_name == Some("Some") {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
@@ -485,6 +507,18 @@ impl Checker<'_> {
                     })
                 });
                 if inner_irrefutable {
+                    if let Some(tag) = tag_name
+                        && let Some(place) = self.resolve_place(env, value_expr)
+                    {
+                        env.flow
+                            .refinements
+                            .dbm
+                            .add_not_tag(Atom::Val(place.clone()), tag.to_owned());
+                        if let Some(other) = self.other_tag_of_two_variant_sum_from_path(path, tag)
+                        {
+                            env.flow.refinements.dbm.add_is_tag(Atom::Val(place), other);
+                        }
+                    }
                     if tag_name == Some("None") {
                         if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                             && let Some(c_place) = self.resolve_place(env, base)
@@ -532,6 +566,24 @@ impl Checker<'_> {
                         Pattern::Wildcard | Pattern::Binding(_, _)
                     )
                 });
+                if inner_irrefutable
+                    && let Some(tag) = tag_name
+                    && self.resolve(path.span).is_some_and(|id| {
+                        matches!(
+                            self.hir.definition(id).kind,
+                            lang_hir::DefinitionKind::Variant(_)
+                        )
+                    })
+                    && let Some(place) = self.resolve_place(env, value_expr)
+                {
+                    env.flow
+                        .refinements
+                        .dbm
+                        .add_not_tag(Atom::Val(place.clone()), tag.to_owned());
+                    if let Some(other) = self.other_tag_of_two_variant_sum_from_path(path, tag) {
+                        env.flow.refinements.dbm.add_is_tag(Atom::Val(place), other);
+                    }
+                }
                 if inner_irrefutable && tag_name == Some("Some") {
                     if let Some((base, index)) = self.is_map_safe_index(env, value_expr)
                         && let Some(c_place) = self.resolve_place(env, base)
@@ -821,7 +873,10 @@ impl Checker<'_> {
             let val_atom = Atom::Val(target.clone());
             let (dctx, dbm) = env.split_dbm();
             if let Some(src_place) = self.resolve_place_in(dctx.file, expr) {
-                dbm.copy_float_facts(&val_atom, &Atom::Val(src_place));
+                dbm.copy_float_facts(&val_atom, &Atom::Val(src_place.clone()));
+                dbm.copy_tag_facts(&val_atom, &Atom::Val(src_place));
+            } else if let Some(tag) = self.expr_sum_tag(dctx.file, expr) {
+                dbm.add_is_tag(val_atom, tag);
             } else if let Some(Atom::KeyConst(KeyConst::F64(bits))) =
                 self.key_expr_to_atom(dctx, dbm, expr)
             {
@@ -988,12 +1043,12 @@ impl Checker<'_> {
         }
     }
 
-    pub(crate) fn loop_fallback_dbm(&self, env: &Env, base: &Dbm, body: ExprId) -> Dbm {
+    pub(crate) fn loop_fallback_dbm(&mut self, env: &Env, base: &Dbm, body: ExprId) -> Dbm {
         self.loop_fallback_dbm_with_varying(env, base, body).0
     }
 
     pub(crate) fn loop_fallback_dbm_with_varying(
-        &self,
+        &mut self,
         env: &Env,
         base: &Dbm,
         body: ExprId,
@@ -1028,16 +1083,55 @@ impl Checker<'_> {
             }
         }
         let mut out = base.clone();
+        let mut preserved_by_root: std::collections::HashMap<DefinitionId, HashSet<String>> =
+            std::collections::HashMap::new();
+        for &coll in &resized_colls {
+            if !mutated_vars.contains(&coll)
+                && let Some(ty) = self.bindings.get(&coll).cloned()
+            {
+                let fields = self.immutable_value_record_fields(env, &ty);
+                if !fields.is_empty() {
+                    preserved_by_root.insert(coll, fields);
+                }
+            }
+        }
+        if has_open {
+            let live_ids: Vec<DefinitionId> = self.locals.live.iter().copied().collect();
+            for id in live_ids {
+                if !mutated_vars.contains(&id)
+                    && !preserved_by_root.contains_key(&id)
+                    && let Some(ty) = self.bindings.get(&id).cloned()
+                {
+                    let fields = self.immutable_value_record_fields(env, &ty);
+                    if !fields.is_empty() {
+                        preserved_by_root.insert(id, fields);
+                    }
+                }
+            }
+        }
+        let is_preserved_field = |p: &Place| -> bool {
+            p.path.len() == 1
+                && matches!(
+                    p.path.first(),
+                    Some(PathStep::Field(name))
+                        if preserved_by_root
+                            .get(&p.root)
+                            .is_some_and(|fs| fs.contains(name))
+                )
+        };
         for var in mutated_vars {
             out.forget_matching(|a| matches!(a, Atom::Val(p) if p.root == var));
         }
         for coll in resized_colls {
-            out.forget_matching(|a| matches!(a, Atom::Len(p) | Atom::Val(p) if p.root == coll));
+            out.forget_matching(|a| {
+                matches!(a, Atom::Len(p) | Atom::Val(p) if p.root == coll && !is_preserved_field(p))
+            });
         }
         if has_open {
             out.forget_matching(|a| match a {
                 Atom::Val(p) | Atom::Len(p) => {
                     self.locals.live.contains(&p.root)
+                        && !is_preserved_field(p)
                         && !(p.path.is_empty() && self.locals.confined_locals.contains(&p.root))
                 }
                 _ => false,
@@ -1396,5 +1490,77 @@ impl Checker<'_> {
                 _ => false,
             });
         }
+    }
+
+    pub(crate) fn expr_sum_tag(
+        &self,
+        file: lang_source::span::FileId,
+        expr: ExprId,
+    ) -> Option<String> {
+        let ast = self.ast(file);
+        match &ast.expr(expr).value {
+            Expr::Path(path) => {
+                let id = self.resolve(path.span)?;
+                let def = self.hir.definition(id);
+                matches!(def.kind, lang_hir::DefinitionKind::Variant(_))
+                    .then(|| def.name.value.clone())
+            }
+            Expr::Call { callee, .. } => {
+                let Expr::Path(path) = &ast.expr(*callee).value else {
+                    return None;
+                };
+                let id = self.resolve(path.span)?;
+                let def = self.hir.definition(id);
+                matches!(def.kind, lang_hir::DefinitionKind::Variant(_))
+                    .then(|| def.name.value.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn other_tag_of_two_variant_sum(
+        &self,
+        sum_id: DefinitionId,
+        excluded_tag: &str,
+    ) -> Option<String> {
+        let sum_def = self.hir.definition(sum_id);
+        let stmt = sum_def.stmt?;
+        let StmtKind::Type(decl) = &self.ast(sum_def.name.span.file).stmt(stmt).value.kind else {
+            return None;
+        };
+        let lang_syntax::syntax::TypeDefinition::Sum(variants) = &decl.definition else {
+            return None;
+        };
+        if variants.len() != 2 {
+            return None;
+        }
+        let mut names = Vec::with_capacity(2);
+        for v in variants {
+            match v {
+                lang_syntax::syntax::Variant::Constructor { name, .. } => {
+                    names.push(name.value.as_str());
+                }
+                lang_syntax::syntax::Variant::Spread(_) => return None,
+            }
+        }
+        if names.first() == Some(&excluded_tag) {
+            names.get(1).map(|s| (*s).to_owned())
+        } else if names.get(1) == Some(&excluded_tag) {
+            names.first().map(|s| (*s).to_owned())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn other_tag_of_two_variant_sum_from_path(
+        &self,
+        path: &lang_syntax::syntax::Path,
+        excluded_tag: &str,
+    ) -> Option<String> {
+        let id = self.resolve(path.span)?;
+        let lang_hir::DefinitionKind::Variant(sum_id) = self.hir.definition(id).kind else {
+            return None;
+        };
+        self.other_tag_of_two_variant_sum(sum_id, excluded_tag)
     }
 }

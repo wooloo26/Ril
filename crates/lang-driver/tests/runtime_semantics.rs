@@ -50,7 +50,7 @@ eff Log {
 
 use std/io
 
-opaque type Res(.{ id: int })
+type Res(sub .{ id: int })
 
 fn close_res(ref r: Res) @Log -> () {
     Log::emit("{Log::tag()}:{r.id}")

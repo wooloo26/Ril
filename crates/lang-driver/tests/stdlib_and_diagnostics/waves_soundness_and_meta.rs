@@ -297,12 +297,10 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
             assert(meta Meta::type_kind(<()>) == Meta::TypeKind::Unit)
             assert(meta Meta::type_kind(<(int, str)>) == Meta::TypeKind::Tuple)
             assert(meta Meta::type_kind(<Shape>) == Meta::TypeKind::Sum)
-            assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Opaque)
+            assert(meta Meta::type_kind(<Set<int>>) == Meta::TypeKind::Nominal)
             assert(meta Meta::is_shared_object(<Set<int>>))
-            assert(meta Meta::is_opaque_shared_object(<Set<int>>))
-            assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Opaque)
+            assert(meta Meta::type_kind(<Panic::Report>) == Meta::TypeKind::Nominal)
             assert(!meta Meta::is_shared_object(<Panic::Report>))
-            assert(!meta Meta::is_opaque_shared_object(<Panic::Report>))
             assert(meta Meta::type_kind(<Type<int>>) == Meta::TypeKind::Meta)
             assert(meta Meta::has_default(<Config>, "host"))
             assert(!meta Meta::has_default(<Config>, "port"))
@@ -446,9 +444,9 @@ fn wave_e_introspection_type_patterns_and_parser_conformance() -> Result<(), Str
             Code::E0323,
         ),
         (
-            "meta let BAD = Meta::is_opaque_shared_object(<int>)\nfn main() -> () {}\n",
+            "sub Secret { pub type Hidden(sub .{ x: int }) }\nmeta let BAD = Meta::fields(<Secret::Hidden>)\nfn main() -> () {}\n",
             Stage::Type,
-            Code::E0301,
+            Code::E0308,
         ),
     ] {
         let mut pkg = VirtualPackage::new(Unit::Bin);

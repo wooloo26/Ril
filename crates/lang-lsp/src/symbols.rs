@@ -63,7 +63,8 @@ fn collect_stmt_symbols(file: &File, items: &[StmtId]) -> Vec<Value> {
                         (10, kids) // Enum
                     }
                     TypeDefinition::Data(ty_id) => {
-                        let kids = match &file.ast.ty(*ty_id).value {
+                        let peeled = lang_hir::Program::peel_refined_ty(&file.ast, *ty_id);
+                        let kids = match &file.ast.ty(peeled).value {
                             lang_syntax::syntax::Type::Record { fields, .. } => fields
                                 .iter()
                                 .filter_map(|f| {

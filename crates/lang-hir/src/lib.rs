@@ -59,6 +59,8 @@ pub enum Intrinsic {
     MetaDispatch,
     CompileErrorCode,
     KeyIn,
+    IsTag,
+    Rank,
     Pre,
     ProofLen,
     Panic,
@@ -127,8 +129,8 @@ pub enum Intrinsic {
     ReflectSubFnNames,
     ReflectSubFnAttrs,
     ReflectDefaultValue,
-    ReflectIsOpaque,
-    ReflectIsOpaqueSharedObject,
+    ReflectTypeKind,
+    ReflectIsSharedObject,
     ReflectIsLinear,
     PlatformTargetOs,
     PlatformTargetArch,
@@ -174,6 +176,8 @@ pub enum StdType {
     Len,
     Pre,
     KeyIn,
+    IsTag,
+    Rank,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -483,7 +487,7 @@ impl Program {
             &file.ast.stmt(stmt).value.kind,
             StmtKind::Type(declaration)
                 if declaration.kind == lang_syntax::syntax::TypeKind::Nominal
-                && matches!(declaration.definition, TypeDefinition::Opaque)
+                && matches!(declaration.definition, TypeDefinition::Unit)
         )
     }
 
@@ -516,6 +520,8 @@ impl Program {
             StdType::Len => Some(Intrinsic::ProofLen),
             StdType::Pre => Some(Intrinsic::Pre),
             StdType::KeyIn => Some(Intrinsic::KeyIn),
+            StdType::IsTag => Some(Intrinsic::IsTag),
+            StdType::Rank => Some(Intrinsic::Rank),
             _ => None,
         }
     }

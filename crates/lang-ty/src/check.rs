@@ -27,8 +27,12 @@ use super::{
 
 pub(super) const DEFAULT_BUDGET: u64 = 10_000;
 
-pub(super) fn check(hir: Program, budget: Option<u64>) -> Result<TypedProgram, Vec<Diagnostic>> {
-    let (program, diagnostics) = check_impl(hir, budget, false, true);
+pub(super) fn check_with_imports(
+    hir: Program,
+    budget: Option<u64>,
+    imported: ImportedTables,
+) -> Result<TypedProgram, Vec<Diagnostic>> {
+    let (program, diagnostics) = check_impl(hir, budget, imported, false, true);
     if diagnostics.is_empty() {
         Ok(program)
     } else {
@@ -40,7 +44,7 @@ pub(crate) fn check_full_stdlib(
     hir: Program,
     budget: Option<u64>,
 ) -> Result<TypedProgram, Vec<Diagnostic>> {
-    let (program, diagnostics) = check_impl(hir, budget, false, false);
+    let (program, diagnostics) = check_impl(hir, budget, ImportedTables::default(), false, false);
     if diagnostics.is_empty() {
         Ok(program)
     } else {
@@ -48,18 +52,23 @@ pub(crate) fn check_full_stdlib(
     }
 }
 
-pub(super) fn check_partial(hir: Program, budget: Option<u64>) -> (TypedProgram, Vec<Diagnostic>) {
-    check_impl(hir, budget, true, true)
+pub(super) fn check_partial_with_imports(
+    hir: Program,
+    budget: Option<u64>,
+    imported: ImportedTables,
+) -> (TypedProgram, Vec<Diagnostic>) {
+    check_impl(hir, budget, imported, true, true)
 }
 
 fn check_impl(
     hir: Program,
     budget: Option<u64>,
+    imported: ImportedTables,
     partial: bool,
     prune_unreachable_stdlib: bool,
 ) -> (TypedProgram, Vec<Diagnostic>) {
     let reachable_stdlib = prune_unreachable_stdlib.then(|| hir.reachable_stdlib_defs());
-    let mut ck = Checker::new(&hir, budget);
+    let mut ck = Checker::new(&hir, budget, imported);
     for (id, def) in hir.definitions() {
         if def.kind == DefinitionKind::Function && def.stmt.is_some() {
             ck.declare_function(id);
@@ -128,6 +137,7 @@ fn check_impl(
             )
         })
         .collect();
+    ck.finalize_fn_sct();
     let static_generic_arguments = std::mem::take(&mut ck.generic_arguments)
         .into_iter()
         .map(|(span, arguments)| {
@@ -168,6 +178,7 @@ fn check_impl(
         proofs,
         effects,
         mut adts,
+        imported,
         budget,
         inspection_scopes,
         subset_tags,
@@ -197,7 +208,7 @@ fn check_impl(
         proofs,
         effects,
         adts,
-        imported: ImportedTables::default(),
+        imported,
     };
     if let Err(spec_diags) = program.validate_specializations() {
         diagnostics.extend(spec_diags);
@@ -239,6 +250,10 @@ pub(super) struct RecursionGuards {
 #[derive(Default)]
 pub(super) struct ProofScratch {
     pub(super) recur_sct: HashMap<Span, RecurTerminationTrack>,
+    pub(super) fn_sct_params: HashMap<DefinitionId, Vec<super::sct::FnSctParam>>,
+    pub(super) fn_sct_edges: Vec<super::sct::FnSctEdge>,
+    pub(super) fn_has_rank: HashSet<DefinitionId>,
+    pub(super) fn_rank_invalid: HashSet<DefinitionId>,
     pub(super) lowered_proof_preds:
         HashMap<DefinitionId, Result<super::proofs::LoweredTypeFn, super::proofs::LowerError>>,
     pub(super) narrow_errors: HashMap<Span, (Code, Span)>,
@@ -264,6 +279,7 @@ pub(super) struct Checker<'a> {
     pub(super) proofs: ProofTables,
     pub(super) effects: EffectTables,
     pub(super) adts: AdtTables,
+    pub(super) imported: ImportedTables,
     pub(super) infer: InferState,
     pub(super) locals: LocalAuthoritySets,
     pub(super) guards: RecursionGuards,
@@ -281,7 +297,7 @@ pub(super) struct ImplicitExits {
 }
 
 impl<'a> Checker<'a> {
-    pub(super) fn new(hir: &'a Program, budget: Option<u64>) -> Self {
+    pub(super) fn new(hir: &'a Program, budget: Option<u64>, imported: ImportedTables) -> Self {
         Self {
             hir,
             diagnostics: Vec::new(),
@@ -300,6 +316,7 @@ impl<'a> Checker<'a> {
             proofs: ProofTables::default(),
             effects: EffectTables::default(),
             adts: AdtTables::default(),
+            imported,
             infer: InferState::default(),
             locals: LocalAuthoritySets::default(),
             guards: RecursionGuards::default(),
@@ -310,8 +327,133 @@ impl<'a> Checker<'a> {
         }
     }
 
+    pub(super) fn field_visibility(
+        &self,
+        def_id: DefinitionId,
+        field: &str,
+    ) -> syntax::RepVisibility {
+        if let Some(vis) = self
+            .adts
+            .field_visibilities
+            .get(&def_id)
+            .and_then(|map| map.get(field).copied())
+        {
+            return vis;
+        }
+        // Fallback to AST declaration if type declaration hasn't been visited yet.
+        let def = self.hir.definition(def_id);
+        let Some(stmt) = def.stmt else {
+            return syntax::RepVisibility::Transparent;
+        };
+        let ast = self.ast(def.name.span.file);
+        if let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
+            && let syntax::TypeDefinition::Data(ty_id) = decl.definition
+        {
+            let inner = match &ast.ty(ty_id).value {
+                syntax::Type::Refined(Some(b), _) => *b,
+                _ => ty_id,
+            };
+            if let syntax::Type::Record { fields, .. } = &ast.ty(inner).value
+                && let Some(f) = fields.iter().find(|f| f.name.value == field)
+            {
+                return f.visibility;
+            }
+        }
+        syntax::RepVisibility::Transparent
+    }
+
+    pub(super) fn is_field_accessible_in(
+        &self,
+        adt: &super::Adt,
+        field: &str,
+        scope: ScopeId,
+    ) -> bool {
+        if !adt.is_payload_accessible_in(self.hir, scope) {
+            return false;
+        }
+        match self.field_visibility(adt.definition, field) {
+            syntax::RepVisibility::Transparent => true,
+            syntax::RepVisibility::Package => self.hir.same_package(adt.defining_scope, scope),
+            syntax::RepVisibility::Sub => adt.defining_scope == scope,
+        }
+    }
+
+    pub(super) fn is_fully_accessible_in(&self, adt: &super::Adt, scope: ScopeId) -> bool {
+        if !adt.is_payload_accessible_in(self.hir, scope) {
+            return false;
+        }
+        if self
+            .imported
+            .type_meta
+            .get(&adt.definition)
+            .is_some_and(|meta| meta.has_sealed_fields)
+        {
+            return false;
+        }
+        if let Some(fields) = self.adts.field_visibilities.get(&adt.definition) {
+            for &vis in fields.values() {
+                let visible = match vis {
+                    syntax::RepVisibility::Transparent => true,
+                    syntax::RepVisibility::Package => {
+                        self.hir.same_package(adt.defining_scope, scope)
+                    }
+                    syntax::RepVisibility::Sub => adt.defining_scope == scope,
+                };
+                if !visible {
+                    return false;
+                }
+            }
+            return true;
+        }
+        // Fallback to AST declaration if type declaration hasn't been visited yet.
+        let def = self.hir.definition(adt.definition);
+        let Some(stmt) = def.stmt else {
+            return true;
+        };
+        let ast = self.ast(def.name.span.file);
+        if let StmtKind::Type(decl) = &ast.stmt(stmt).value.kind
+            && let syntax::TypeDefinition::Data(ty_id) = decl.definition
+        {
+            let inner = match &ast.ty(ty_id).value {
+                syntax::Type::Refined(Some(b), _) => *b,
+                _ => ty_id,
+            };
+            if let syntax::Type::Record { fields, .. } = &ast.ty(inner).value {
+                for f in fields {
+                    let visible = match f.visibility {
+                        syntax::RepVisibility::Transparent => true,
+                        syntax::RepVisibility::Package => {
+                            self.hir.same_package(adt.defining_scope, scope)
+                        }
+                        syntax::RepVisibility::Sub => adt.defining_scope == scope,
+                    };
+                    if !visible {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
     pub(super) fn for_static_evaluation(program: &'a TypedProgram) -> Self {
-        let mut checker = Self::new(&program.hir, Some(program.staging.static_budget));
+        let mut checker = Self::new(
+            &program.hir,
+            Some(program.staging.static_budget),
+            program.imported.clone(),
+        );
+        checker
+            .adts
+            .field_visibilities
+            .clone_from(&program.adts.field_visibilities);
+        checker
+            .adts
+            .nominal_layouts
+            .clone_from(&program.adts.nominal_layouts);
+        checker
+            .adts
+            .record_adts
+            .clone_from(&program.adts.record_adts);
         checker.types.clone_from(&program.types);
         checker.bindings.clone_from(&program.bindings);
         checker.callables.clone_from(&program.callables);
@@ -639,21 +781,34 @@ impl<'a> Checker<'a> {
             | Ty::TypeValue(_)
             | Ty::Domain(_) => Some(false),
             Ty::Adt(adt) => match adt.kind {
-                super::AdtKind::Sum | super::AdtKind::OpaqueSum => Some(true),
-                super::AdtKind::Nominal | super::AdtKind::Opaque => {
+                super::AdtKind::Sum => Some(true),
+                super::AdtKind::Nominal => {
                     let underlying = self.unwrap_wrapper(env, &target);
                     match &underlying {
                         Ty::Literal(_) => Some(false),
                         Ty::Refined(base, _) => self.is_shared_object_ty(env, base),
                         Ty::Param(_) | Ty::Infer(_) | Ty::Projection(..) | Ty::Unknown => None,
                         Ty::Record(..) | Ty::Tuple(_) | Ty::Array(_) | Ty::Map(..) => Some(true),
-                        Ty::Adt(inner)
-                            if matches!(
-                                inner.kind,
-                                super::AdtKind::Sum | super::AdtKind::OpaqueSum
-                            ) =>
-                        {
-                            Some(true)
+                        Ty::Adt(inner) if inner.kind == super::AdtKind::Sum => Some(true),
+                        Ty::Adt(inner) => {
+                            if let Some(meta) = self.imported.type_meta.get(&inner.definition) {
+                                match meta.shared_object {
+                                    Some(crate::SharedObjectKind::Value) => Some(false),
+                                    Some(crate::SharedObjectKind::Shared) => Some(true),
+                                    Some(crate::SharedObjectKind::Param(idx)) => {
+                                        match inner.arguments.get(idx) {
+                                            Some(GenericValue::Type(arg)) => {
+                                                let arg = arg.clone();
+                                                self.is_shared_object_ty(env, &arg)
+                                            }
+                                            _ => None,
+                                        }
+                                    }
+                                    None => Some(false),
+                                }
+                            } else {
+                                Some(false)
+                            }
                         }
                         _ => Some(false),
                     }
@@ -671,15 +826,13 @@ impl<'a> Checker<'a> {
         };
         let inner_ty = match target {
             Ty::Adt(adt)
-                if adt.kind == super::AdtKind::Opaque
-                    && !adt.is_transparent_in(self.hir, env.effective_scope()) =>
+                if adt.kind == super::AdtKind::Nominal
+                    && !self.is_fully_accessible_in(adt, env.effective_scope()) =>
             {
-                self.error(Code::E0308, span, "opaque representation is sealed");
+                self.error(Code::E0308, span, "type representation is sealed");
                 Ty::Unknown
             }
-            Ty::Adt(adt)
-                if matches!(adt.kind, super::AdtKind::Nominal | super::AdtKind::Opaque) =>
-            {
+            Ty::Adt(adt) if adt.kind == super::AdtKind::Nominal => {
                 if self.hir.unit_constructor(adt.definition) {
                     Ty::Unit
                 } else {
@@ -691,7 +844,7 @@ impl<'a> Checker<'a> {
                 self.error(
                     Code::E0301,
                     span,
-                    "'::_' requires an accessible nominal or opaque wrapper type",
+                    "'::_' requires an accessible nominal wrapper type",
                 );
                 Ty::Unknown
             }
@@ -739,6 +892,7 @@ impl<'a> Checker<'a> {
         seen: &mut HashSet<DefinitionId>,
     ) -> bool {
         match self.normalize(ty) {
+            Ty::Refined(base, _) => self.contains_live_member_schema_deep(env, &base, seen),
             Ty::Draft(_) => true,
             Ty::Array(m) | Ty::Map(_, m) => {
                 m.mode.variable
@@ -763,13 +917,28 @@ impl<'a> Checker<'a> {
                     GenericValue::Type(t) => self.contains_live_member_schema_deep(env, t, seen),
                     _ => false,
                 }) || match adt.kind {
-                    AdtKind::Nominal | AdtKind::Opaque => self
-                        .representation(env, &adt)
-                        .is_some_and(|rep| self.contains_live_member_schema_deep(env, &rep, seen)),
-                    AdtKind::Sum | AdtKind::OpaqueSum => {
-                        self.sum_variants(&adt).values().flatten().any(|payload| {
-                            self.contains_live_member_schema_deep(env, payload, seen)
-                        })
+                    AdtKind::Nominal => {
+                        if let Some(rep) = self.representation(env, &adt) {
+                            self.contains_live_member_schema_deep(env, &rep, seen)
+                        } else {
+                            self.imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .is_some_and(|meta| meta.has_live_members)
+                        }
+                    }
+                    AdtKind::Sum => {
+                        let variants = self.sum_variants(&adt);
+                        if variants.is_empty() {
+                            self.imported
+                                .type_meta
+                                .get(&adt.definition)
+                                .is_some_and(|meta| meta.has_live_members)
+                        } else {
+                            variants.values().flatten().any(|payload| {
+                                self.contains_live_member_schema_deep(env, payload, seen)
+                            })
+                        }
                     }
                 };
                 seen.remove(&adt.definition);
@@ -829,9 +998,7 @@ impl<'a> Checker<'a> {
                     })
             }
             Ty::Adt(adt) => {
-                if matches!(adt.kind, AdtKind::Opaque | AdtKind::OpaqueSum)
-                    && !adt.is_transparent_in(self.hir, env.effective_scope())
-                {
+                if !self.is_fully_accessible_in(&adt, env.effective_scope()) {
                     return false;
                 }
                 if !seen.insert(adt.definition) {
@@ -844,10 +1011,10 @@ impl<'a> Checker<'a> {
                 });
                 let body_ok = args_ok
                     && match adt.kind {
-                        AdtKind::Nominal | AdtKind::Opaque => self
+                        AdtKind::Nominal => self
                             .representation(env, &adt)
                             .is_some_and(|rep| self.is_inductively_acyclic_inner(env, &rep, seen)),
-                        AdtKind::Sum | AdtKind::OpaqueSum => {
+                        AdtKind::Sum => {
                             let variants = self.sum_variants(&adt);
                             variants.values().flatten().all(|payload| {
                                 self.is_inductively_acyclic_inner(env, payload, seen)
@@ -1035,7 +1202,7 @@ impl Checker<'_> {
                         }
                     }
                 }
-                StmtKind::Type(decl) if decl.kind != syntax::TypeKind::Opaque => {
+                StmtKind::Type(decl) if !decl.rep_vis.is_sealed() => {
                     visited.insert(id);
                     queue.push_back((stmt.span, def.name.span));
                 }
@@ -1077,7 +1244,7 @@ impl Checker<'_> {
                             queue.push_back((target_stmt.span, origin_span));
                         }
                     }
-                    StmtKind::Type(decl) if decl.kind != syntax::TypeKind::Opaque => {
+                    StmtKind::Type(decl) if !decl.rep_vis.is_sealed() => {
                         if visited.insert(target_id) {
                             queue.push_back((target_stmt.span, origin_span));
                         }

@@ -603,7 +603,15 @@ impl Checker<'_> {
                 self.check_guard(env, guard, &check_subject);
             }
             for wp in &signature.where_proofs {
-                self.check_where_pred(env, &wp.pred);
+                if wp.is_exit && self.is_rank_where_pred(&wp.pred) {
+                    self.error(
+                        Code::E0306,
+                        wp.span,
+                        "Rank is an entry termination measure, not an exit postcondition",
+                    );
+                } else {
+                    self.check_where_pred(env, &wp.pred);
+                }
             }
             self.validate_implicit_indices(env.ctx.file, signature);
         }

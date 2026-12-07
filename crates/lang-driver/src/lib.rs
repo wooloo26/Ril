@@ -238,7 +238,7 @@ impl Compiler {
         pkg: &VirtualPackage,
     ) -> Result<(TypedProgram, Analysis), Vec<Diagnostic>> {
         let prepared = prepare_inputs(pkg, self.cache());
-        let (_, program, imports, behaviors, must_consume, must_consume_params) =
+        let (_, program, imports, behaviors, must_consume, must_consume_params, type_meta) =
             run_frontend_full(pkg, Stage::Hir, prepared, self.cache())?;
         let program =
             program.ok_or_else(|| vec![Diagnostic::unsupported("missing frontend program")])?;
@@ -249,6 +249,7 @@ impl Compiler {
             behaviors,
             &must_consume,
             &must_consume_params,
+            &type_meta,
         )?;
         let analysis = access::check_with_imports(&typed, &imported_access)?;
         Ok((typed, analysis))
@@ -366,6 +367,7 @@ impl Compiler {
         let behaviors = prepared.behaviors.clone();
         let must_consume = prepared.must_consume_types.clone();
         let must_consume_params = prepared.must_consume_params.clone();
+        let type_meta = prepared.type_meta.clone();
         let interface_blobs = prepared.interface_blobs.clone();
         let mut diagnostics = prepared.diagnostics.clone();
 
@@ -417,7 +419,10 @@ impl Compiler {
             &mut hir_prog,
             &interface_blobs,
         ));
-        let (mut typed, type_diags) = ty::check_partial(hir_prog, pkg.budget);
+        let imported_tables =
+            build_imported_tables(&hir_prog, &must_consume, &must_consume_params, &type_meta);
+        let (typed, type_diags) =
+            ty::check_partial_with_imports(hir_prog, pkg.budget, imported_tables);
         let had_type_errors = !type_diags.is_empty();
         diagnostics.extend(type_diags);
         let mut imported_access = access::ImportedAccess::default();
@@ -444,25 +449,6 @@ impl Compiler {
                     behaviors
                         .remove(&typed.hir.export_name(id))
                         .map(|beh| (id, beh))
-                })
-                .collect();
-        }
-        if !must_consume.is_empty() {
-            typed.imported.must_consume = typed
-                .hir
-                .definitions()
-                .filter(|(id, _)| must_consume.contains(&typed.hir.export_name(*id)))
-                .map(|(id, _)| id)
-                .collect();
-        }
-        if !must_consume_params.is_empty() {
-            typed.imported.must_consume_params = typed
-                .hir
-                .definitions()
-                .filter_map(|(id, _)| {
-                    must_consume_params
-                        .get(&typed.hir.export_name(id))
-                        .map(|params| (id, params.clone()))
                 })
                 .collect();
         }
@@ -515,7 +501,7 @@ impl Compiler {
             return hit;
         }
         let result = (|| {
-            let (_, program, imports, behaviors, must_consume, must_consume_params) =
+            let (_, program, imports, behaviors, must_consume, must_consume_params, type_meta) =
                 run_frontend_full(pkg, Stage::Hir, prepared, self.cache())?;
             let program =
                 program.ok_or_else(|| vec![Diagnostic::unsupported("missing frontend program")])?;
@@ -526,6 +512,7 @@ impl Compiler {
                 behaviors,
                 &must_consume,
                 &must_consume_params,
+                &type_meta,
             )?;
             Ok((Arc::new(typed), Arc::new(imported_access)))
         })();
@@ -670,6 +657,43 @@ impl Driver {
     }
 }
 
+fn build_imported_tables(
+    program: &Program,
+    must_consume: &BTreeSet<String>,
+    must_consume_params: &BTreeMap<String, Vec<usize>>,
+    type_meta: &BTreeMap<String, ty::ImportedTypeMeta>,
+) -> ty::ImportedTables {
+    let mut tables = ty::ImportedTables::default();
+    if !must_consume.is_empty() {
+        tables.must_consume = program
+            .definitions()
+            .filter(|(id, _)| must_consume.contains(&program.export_name(*id)))
+            .map(|(id, _)| id)
+            .collect();
+    }
+    if !must_consume_params.is_empty() {
+        tables.must_consume_params = program
+            .definitions()
+            .filter_map(|(id, _)| {
+                must_consume_params
+                    .get(&program.export_name(id))
+                    .map(|params| (id, params.clone()))
+            })
+            .collect();
+    }
+    if !type_meta.is_empty() {
+        tables.type_meta = program
+            .definitions()
+            .filter_map(|(id, _)| {
+                type_meta
+                    .get(&program.export_name(id))
+                    .map(|meta| (id, meta.clone()))
+            })
+            .collect();
+    }
+    tables
+}
+
 fn check_types(
     program: Program,
     budget: Option<u64>,
@@ -677,8 +701,11 @@ fn check_types(
     behaviors: BTreeMap<String, BehaviorSummary>,
     must_consume: &BTreeSet<String>,
     must_consume_params: &BTreeMap<String, Vec<usize>>,
+    type_meta: &BTreeMap<String, ty::ImportedTypeMeta>,
 ) -> Result<(TypedProgram, access::ImportedAccess), Vec<Diagnostic>> {
-    let mut typed = ty::check(program, budget)?;
+    let imported_tables =
+        build_imported_tables(&program, must_consume, must_consume_params, type_meta);
+    let typed = ty::check_with_imports(program, budget, imported_tables)?;
     let mut imported_access = access::ImportedAccess::default();
     if !imports.is_empty() {
         let mut imports = imports;
@@ -706,25 +733,6 @@ fn check_types(
             })
             .collect();
     }
-    if !must_consume.is_empty() {
-        typed.imported.must_consume = typed
-            .hir
-            .definitions()
-            .filter(|(id, _)| must_consume.contains(&typed.hir.export_name(*id)))
-            .map(|(id, _)| id)
-            .collect();
-    }
-    if !must_consume_params.is_empty() {
-        typed.imported.must_consume_params = typed
-            .hir
-            .definitions()
-            .filter_map(|(id, _)| {
-                must_consume_params
-                    .get(&typed.hir.export_name(id))
-                    .map(|params| (id, params.clone()))
-            })
-            .collect();
-    }
     Ok((typed, imported_access))
 }
 
@@ -744,6 +752,7 @@ struct PreparedInputs {
     behaviors: BTreeMap<String, BehaviorSummary>,
     must_consume_types: BTreeSet<String>,
     must_consume_params: BTreeMap<String, Vec<usize>>,
+    type_meta: BTreeMap<String, ty::ImportedTypeMeta>,
     interface_blobs: BTreeMap<(String, String), Arc<[u8]>>,
     diagnostics: Vec<Diagnostic>,
     package_key: PackageKey,
@@ -759,6 +768,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
     let mut behaviors = BTreeMap::new();
     let mut must_consume_types = BTreeSet::new();
     let mut must_consume_params = BTreeMap::new();
+    let mut type_meta = BTreeMap::new();
     let mut interface_blobs: BTreeMap<(String, String), Arc<[u8]>> = BTreeMap::new();
     let mut fingerprints = Vec::new();
     let mut codegen_hashes = Vec::new();
@@ -814,6 +824,12 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
                             .flatten()
                     },
                 ));
+                type_meta.extend(interface.declarations.iter().filter_map(|(name, decl)| {
+                    decl.type_meta.as_ref().and_then(|meta| {
+                        name.strip_prefix(&prefix)
+                            .map(|local| (format!("{}::{local}", logical.display()), meta.clone()))
+                    })
+                }));
                 let cg_hash = if interface.codegen_abi_hash.is_empty() {
                     interface.abi_hash.clone()
                 } else {
@@ -895,6 +911,7 @@ fn prepare_inputs(pkg: &VirtualPackage, cache: Option<&IncrementalCache>) -> Pre
         behaviors,
         must_consume_types,
         must_consume_params,
+        type_meta,
         interface_blobs,
         diagnostics,
         package_key: PackageKey::new(pkg.unit, pkg.entry.clone(), fingerprints),
@@ -908,7 +925,7 @@ fn run_frontend(
     prepared: PreparedInputs,
     cache: Option<&IncrementalCache>,
 ) -> Result<Option<Program>, Vec<Diagnostic>> {
-    run_frontend_full(pkg, stage, prepared, cache).map(|(_, program, _, _, _, _)| program)
+    run_frontend_full(pkg, stage, prepared, cache).map(|(_, program, _, _, _, _, _)| program)
 }
 
 type FrontendOutput = (
@@ -918,6 +935,7 @@ type FrontendOutput = (
     BTreeMap<String, BehaviorSummary>,
     BTreeSet<String>,
     BTreeMap<String, Vec<usize>>,
+    BTreeMap<String, ty::ImportedTypeMeta>,
 );
 
 fn run_frontend_full(
@@ -934,6 +952,7 @@ fn run_frontend_full(
         behaviors,
         must_consume_types,
         must_consume_params,
+        type_meta,
         interface_blobs,
         mut diagnostics,
         ..
@@ -947,6 +966,7 @@ fn run_frontend_full(
                 behaviors,
                 must_consume_types,
                 must_consume_params,
+                type_meta,
             ))
         } else {
             Err(diagnostics)
@@ -1010,6 +1030,7 @@ fn run_frontend_full(
             behaviors,
             must_consume_types,
             must_consume_params,
+            type_meta,
         ));
     }
     let Some(entry) = entry else {
@@ -1032,6 +1053,7 @@ fn run_frontend_full(
         behaviors,
         must_consume_types,
         must_consume_params,
+        type_meta,
     ))
 }
 

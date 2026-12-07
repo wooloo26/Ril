@@ -46,18 +46,34 @@ impl Checker<'_> {
         }
         if let Ty::Adt(adt) = &ty {
             match adt.kind {
-                AdtKind::Opaque | AdtKind::OpaqueSum
-                    if !adt.is_transparent_in(self.hir, env.ctx.scope) =>
-                {
-                    self.error(Code::E0308, span, "opaque representation is sealed");
-                    return Ty::Unknown;
-                }
-                AdtKind::Nominal | AdtKind::Opaque => {
+                AdtKind::Nominal => {
+                    if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) {
+                        self.error(Code::E0308, span, "type representation is sealed");
+                        return Ty::Unknown;
+                    }
+                    match field {
+                        Coordinate::Name(name) => {
+                            if !self.is_field_accessible_in(adt, &name.value, env.ctx.scope) {
+                                self.error(Code::E0308, span, "field is sealed");
+                                return Ty::Unknown;
+                            }
+                        }
+                        Coordinate::Computed(_) | Coordinate::Index(_) => {
+                            if !self.is_fully_accessible_in(adt, env.ctx.scope) {
+                                self.error(Code::E0308, span, "type representation is sealed");
+                                return Ty::Unknown;
+                            }
+                        }
+                    }
                     if let Some(rep) = self.representation(env, adt) {
-                        ty = rep;
+                        ty = self.normalize(&rep).erased_base();
                     }
                 }
-                AdtKind::Sum | AdtKind::OpaqueSum if type_level => {
+                AdtKind::Sum if type_level => {
+                    if !adt.is_payload_accessible_in(self.hir, env.ctx.scope) {
+                        self.error(Code::E0308, span, "type representation is sealed");
+                        return Ty::Unknown;
+                    }
                     let variant_name = match field {
                         Coordinate::Name(name) => Some(name.value.clone()),
                         Coordinate::Computed(expr) => {
@@ -190,8 +206,7 @@ impl Checker<'_> {
             }
             (Ty::Adt(adt), _)
                 if adt.kind == AdtKind::Nominal
-                    || adt.kind == AdtKind::Opaque
-                        && adt.is_transparent_in(self.hir, env.effective_scope()) =>
+                    && self.is_fully_accessible_in(&adt, env.effective_scope()) =>
             {
                 self.representation(env, &adt)
                     .is_some_and(|ty| self.has_key(env, &ty, key))
@@ -240,7 +255,21 @@ impl Checker<'_> {
                 .values()
                 .any(|field| self.is_must_consume_ty_inner(env, &field.ty)),
             Ty::Adt(adt) => {
-                if adt.is_linear {
+                if adt.is_linear || self.imported.must_consume.contains(&adt.definition) {
+                    return true;
+                }
+                if let Some(params) = self
+                    .imported
+                    .must_consume_params
+                    .get(&adt.definition)
+                    .cloned()
+                    && params.into_iter().any(|idx| {
+                        matches!(
+                            adt.arguments.get(idx),
+                            Some(GenericValue::Type(arg)) if self.is_must_consume_ty_inner(env, arg)
+                        )
+                    })
+                {
                     return true;
                 }
                 if self
@@ -254,7 +283,7 @@ impl Checker<'_> {
                     return false;
                 }
                 self.guards.must_consume_active.push(Arc::clone(&adt));
-                let result = if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+                let result = if adt.kind == AdtKind::Sum {
                     self.sum_variants(&adt)
                         .values()
                         .flatten()
@@ -297,14 +326,24 @@ impl Checker<'_> {
             Ty::Adt(adt) if seen.insert(adt.definition) => {
                 let result = if adt.is_linear {
                     false
-                } else if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
-                    self.sum_variants(&adt)
-                        .values()
-                        .flatten()
-                        .all(|payload| self.eligible_key(env, payload, seen))
+                } else if adt.kind == AdtKind::Sum {
+                    let variants = self.sum_variants(&adt);
+                    if variants.is_empty()
+                        && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+                    {
+                        meta.key_eligible
+                    } else {
+                        variants
+                            .values()
+                            .flatten()
+                            .all(|payload| self.eligible_key(env, payload, seen))
+                    }
+                } else if let Some(ty) = self.representation(env, &adt) {
+                    self.eligible_key(env, &ty, seen)
+                } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                    meta.key_eligible
                 } else {
-                    self.representation(env, &adt)
-                        .is_none_or(|ty| self.eligible_key(env, &ty, seen))
+                    true
                 };
                 seen.remove(&adt.definition);
                 result
@@ -344,14 +383,24 @@ impl Checker<'_> {
                 if !seen.insert(adt.definition) {
                     return true;
                 }
-                let result = if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
-                    self.sum_variants(&adt)
-                        .values()
-                        .flatten()
-                        .all(|payload| self.meta_exportable(env, payload, seen))
+                let result = if adt.kind == AdtKind::Sum {
+                    let variants = self.sum_variants(&adt);
+                    if variants.is_empty()
+                        && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+                    {
+                        meta.meta_exportable
+                    } else {
+                        variants
+                            .values()
+                            .flatten()
+                            .all(|payload| self.meta_exportable(env, payload, seen))
+                    }
+                } else if let Some(ty) = self.representation(env, &adt) {
+                    self.meta_exportable(env, &ty, seen)
+                } else if let Some(meta) = self.imported.type_meta.get(&adt.definition) {
+                    meta.meta_exportable
                 } else {
-                    self.representation(env, &adt)
-                        .is_none_or(|ty| self.meta_exportable(env, &ty, seen))
+                    true
                 };
                 seen.remove(&adt.definition);
                 result

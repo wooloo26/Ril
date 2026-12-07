@@ -218,12 +218,18 @@ structure ScopedGuarantees : Prop where
       body.escapesControlFlow = false ∧ body.handlersPrecededDefer = true
 
 structure VisibilityGuarantees : Prop where
-  opaqueScopeBoundary :
+  subScopeAndPkgScopeBoundary :
     VisibilityModel.visibleFrom .pubExport .samePkg = true ∧
     VisibilityModel.visibleFrom .pubExport .externalPkg = true ∧
-    VisibilityModel.representationTransparent .pubExport .opaqueScope .sameScope = true ∧
-    VisibilityModel.representationTransparent .pubExport .opaqueScope .samePkg = false ∧
-    VisibilityModel.representationTransparent .pubExport .opaqueScope .externalPkg = false
+    VisibilityModel.representationTransparent .pubExport .subScope .sameScope = true ∧
+    VisibilityModel.representationTransparent .pubExport .subScope .samePkg = false ∧
+    VisibilityModel.representationTransparent .pubExport .subScope .externalPkg = false ∧
+    VisibilityModel.representationTransparent .pubExport .pkgScope .sameScope = true ∧
+    VisibilityModel.representationTransparent .pubExport .pkgScope .samePkg = true ∧
+    VisibilityModel.representationTransparent .pubExport .pkgScope .externalPkg = false ∧
+    VisibilityModel.fieldAccessible .pubExport .transparent .transparent .externalPkg = true ∧
+    VisibilityModel.fieldAccessible .pubExport .transparent .subScope .externalPkg = false ∧
+    VisibilityModel.fullyAccessible .pubExport .transparent [.transparent, .subScope] .externalPkg = false
   signatureVisibility : ∀ (decl : VisibilityModel.DeclarationVisibility) refs,
     VisibilityModel.signatureWellFormed decl refs = true ↔
       ∀ ref ∈ refs, decl.effective.rank ≤ ref.effective.rank
@@ -235,8 +241,8 @@ structure VisibilityGuarantees : Prop where
     VisibilityModel.canMatchVariants s ctx = true → (∀ v ∈ s.variants, v ∈ covered) →
       VisibilityModel.exhaustiveMatch s ctx covered false = true ∧
         VisibilityModel.exhaustiveMatch s ctx covered true = false
-  opaqueScopeSumBlocksOutsideMatch : ∀ (s : VisibilityModel.SumDef) ctx covered hasWildcard,
-    s.op = .opaqueScope → ctx ≠ .sameScope →
+  subScopeSumBlocksOutsideMatch : ∀ (s : VisibilityModel.SumDef) ctx covered hasWildcard,
+    s.rep = .subScope → ctx ≠ .sameScope →
       VisibilityModel.exhaustiveMatch s ctx covered hasWildcard = false
   pkgAnchorIsolation :
     VisibilityModel.visibleFrom .pubPkg (VisibilityModel.importContext .pkg) = true ∧
@@ -387,11 +393,11 @@ theorem verified : Guarantees where
     fun _ _ _ _ hlook hsc => Integrated.scoped_rejects_reassignment hlook hsc,
     fun _ _ _ _ h hf hp hinner => Integrated.leaveScope_deactivates_inner_binding h hf hp hinner,
     Integrated.defer_body_contract_iff⟩
-  visibility := ⟨VisibilityModel.opaqueScope_boundary,
+  visibility := ⟨VisibilityModel.subScope_and_pkgScope_boundary,
     VisibilityModel.signature_visibility_iff,
     VisibilityModel.topLevel_rejects_mutable_and_live_state,
     fun _ _ _ => VisibilityModel.closed_sum_exhaustiveness,
-    fun _ _ _ _ hop hout => VisibilityModel.opaqueScope_sum_blocks_outside_scope_match hop hout,
+    fun _ _ _ _ hrep hout => VisibilityModel.subScope_sum_blocks_outside_scope_match hrep hout,
     VisibilityModel.pkg_anchor_isolates_package_visibility,
     fun _ _ _ _ hmem => VisibilityModel.enclosing_sub_caps_pathVisibility hmem⟩
 

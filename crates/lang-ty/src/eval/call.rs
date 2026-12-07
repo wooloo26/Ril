@@ -103,9 +103,9 @@ impl Checker<'_> {
                     match &self.ast(def_file).stmt(stmt).value.kind {
                         StmtKind::Type(decl) => match decl.definition {
                             syntax::TypeDefinition::Data(ty_id) => {
-                                if let syntax::Type::Record { fields, .. } =
-                                    &self.ast(def_file).ty(ty_id).value
-                                {
+                                let ast = self.ast(def_file);
+                                let peeled = lang_hir::Program::peel_refined_ty(ast, ty_id);
+                                if let syntax::Type::Record { fields, .. } = &ast.ty(peeled).value {
                                     fields
                                         .iter()
                                         .filter_map(|f| {

@@ -48,7 +48,19 @@ enum CallMutationKind {
 }
 
 impl Checker<'_> {
-    pub(super) fn propagate(&mut self, env: &Env, actual: Ty, span: Span) -> Ty {
+    pub(super) fn propagate(&mut self, env: &mut Env, actual: Ty, span: Span) -> Ty {
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            let mut exit_env = env.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            self.repack_all_unpacked(
+                &mut exit_env,
+                span,
+                "mutable invariant not restored before '?' early exit",
+            );
+        }
         let actual = self.normalize(&actual);
         self.propagation_inputs.insert(span, actual.clone());
         if let Some((ok, error)) = actual.as_result(self.hir) {
@@ -123,6 +135,19 @@ impl Checker<'_> {
             && !env.flags.shadow
         {
             self.closure_exits(index).returns.push((span, actual));
+        }
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            let mut exit_env = env.clone();
+            let defers = exit_env.frame.active_defers.clone();
+            for defer_expr in defers {
+                self.invalidate_loop_mutations(&mut exit_env, defer_expr);
+            }
+            self.repack_all_unpacked(
+                &mut exit_env,
+                span,
+                "mutable invariant not restored before return",
+            );
+            env.flow.refinements.unpacked.clear();
         }
         self.verify_fn_return_proofs(env, value, span);
     }
@@ -234,6 +259,7 @@ impl Checker<'_> {
         local.fn_ctx_mut().expected_return = expected_call
             .map(|sig| sig.result.clone())
             .or_else(|| expected_tf.map(|(_, res)| res.clone()));
+        local.fn_ctx_mut().current_fn = None;
         local.fn_ctx_mut().inferred_return = None;
         local.fn_ctx_mut().return_scope = Some(self.ast(env.ctx.file).expr(body).span);
         local.fn_ctx_mut().return_proofs.clear();
@@ -665,6 +691,72 @@ impl Checker<'_> {
         let bound = self.check_call_arguments(env, &call, &generics, def_id, args, span);
         let mutation_kind = self.classify_call_mutation(def_id);
 
+        // Pack/Unpack: repack any unpacked mutable-invariant object passed as a whole argument,
+        // or any externally observable / param / ^mut / captured / defer-referenced unpacked
+        // object before a potentially re-entrant or unwinding call.
+        if !env.flags.shadow && !env.flow.refinements.unpacked.is_empty() {
+            for arg in args {
+                if let Some(place) = self.resolve_place(env, arg.value)
+                    && place.path.is_empty()
+                    && env.flow.refinements.unpacked.contains(&place.root)
+                {
+                    let arg_span = self.ast(env.ctx.file).expr(arg.value).span;
+                    self.repack_local(
+                        env,
+                        place.root,
+                        arg_span,
+                        "mutable invariant must be restored before passing object to call",
+                    );
+                }
+            }
+            let is_non_reentrant_leaf = mutation_kind != CallMutationKind::General
+                || def_id
+                    .and_then(|id| self.hir.intrinsic(id))
+                    .is_some_and(|intr| {
+                        matches!(
+                            intr,
+                            lang_hir::Intrinsic::Len
+                                | lang_hir::Intrinsic::ArrayPush
+                                | lang_hir::Intrinsic::ArrayPop
+                                | lang_hir::Intrinsic::MapRemove
+                                | lang_hir::Intrinsic::MapPopEntry
+                        )
+                    });
+            if !is_non_reentrant_leaf && !env.flow.refinements.unpacked.is_empty() {
+                let defer_refs: HashSet<DefinitionId> = env
+                    .frame
+                    .active_defers
+                    .iter()
+                    .flat_map(|&de| {
+                        let dspan = self.ast(env.ctx.file).expr(de).span;
+                        self.hir.references_within(dspan).map(|(_, id)| id)
+                    })
+                    .collect();
+                let mut to_repack: Vec<DefinitionId> = env
+                    .flow
+                    .refinements
+                    .unpacked
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        env.fn_ctx.param_defs.contains(id)
+                            || self.locals.shared_live.contains(id)
+                            || self.locals.captured_locals.contains(id)
+                            || defer_refs.contains(id)
+                    })
+                    .collect();
+                to_repack.sort();
+                for id in to_repack {
+                    self.repack_local(
+                        env,
+                        id,
+                        span,
+                        "mutable invariant must be restored before call that may re-enter or unwind",
+                    );
+                }
+            }
+        }
+
         // 1. Check static parameter proofs on pre-call DBM (mapped by formal index!).
         self.check_call_preconditions(env, &call, &generics, def_id, &bound.arg_by_formal, span);
 
@@ -687,6 +779,16 @@ impl Checker<'_> {
 
         // 2. Sound call invalidation (including plain args containing writable/shared member schemas!).
         self.apply_call_invalidation(env, &call, mutation_kind, args, &bound.arg_by_formal, span);
+
+        // Pack/Unpack: mutating a sub-field or `::_` inner of a mutable-invariant ADT unpacks its root.
+        for arg in args {
+            if matches!(arg.mode, Mode::Mut | Mode::Shared)
+                && let Some(place) = self.resolve_place(env, arg.value)
+                && !place.path.is_empty()
+            {
+                self.mark_unpacked_if_mutable_inv(env, place.root);
+            }
+        }
 
         // 3. Seed return static proofs AFTER call invalidation!
         if !env.flags.shadow {
@@ -1045,6 +1147,8 @@ impl Checker<'_> {
                 };
                 if let Ty::Adt(adt) = &inner_base
                     && self.has_type_invariants(adt.definition)
+                    && (arg.mode == Mode::Shared
+                        || !self.adts.mutable_invariant_adts.contains(&adt.definition))
                 {
                     self.error(
                         Code::E0406,
@@ -1927,17 +2031,16 @@ impl Checker<'_> {
             return norm_target;
         };
 
-        if adt.kind == AdtKind::OpaqueSum && !adt.is_transparent_in(self.hir, env.effective_scope())
-        {
-            self.error(Code::E0308, span, "opaque sum variants are sealed");
-            return Ty::Unknown;
-        }
-        if !matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+        if adt.kind != AdtKind::Sum {
             self.error(
                 Code::E0301,
                 span,
                 "dynamic variant '::[...]' requires a sum type",
             );
+            return Ty::Unknown;
+        }
+        if !self.is_fully_accessible_in(adt, env.effective_scope()) {
+            self.error(Code::E0308, span, "sum variants are sealed");
             return Ty::Unknown;
         }
         let variants = self.sum_variants(adt);
@@ -2050,7 +2153,7 @@ impl Checker<'_> {
             }
             return Ty::Unknown;
         };
-        if matches!(adt.kind, AdtKind::Sum | AdtKind::OpaqueSum) {
+        if adt.kind == AdtKind::Sum {
             for arg in args {
                 self.expr(env, arg.value, None);
             }
@@ -2061,7 +2164,7 @@ impl Checker<'_> {
             );
             return Ty::Unknown;
         }
-        if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.ctx.scope) {
+        if !self.is_fully_accessible_in(adt, env.ctx.scope) {
             for arg in args {
                 self.expr(env, arg.value, None);
             }
@@ -2072,7 +2175,7 @@ impl Checker<'_> {
                     "Panic::Report has no accessible constructor",
                 );
             } else {
-                self.error(Code::E0308, span, "opaque constructor is sealed");
+                self.error(Code::E0308, span, "type constructor is sealed");
             }
             return Ty::Unknown;
         }
@@ -2091,6 +2194,7 @@ impl Checker<'_> {
         }
         let has_invariants = self.has_type_invariants(adt.definition);
         if has_invariants
+            && !self.adts.mutable_invariant_adts.contains(&adt.definition)
             && let Some(ref rep_ty) = rep
             && self.contains_live_member_schema_deep(env, rep_ty, &mut HashSet::new())
         {
@@ -2100,7 +2204,8 @@ impl Checker<'_> {
                 "type with static invariant cannot be instantiated with mutable, var, ref, or live member storage",
             );
         }
-        if let Some(Ty::Record(required, open)) = rep {
+        let rep_base = rep.as_ref().map(|r| self.normalize(r).erased_base());
+        if let Some(Ty::Record(required, open)) = rep_base {
             if args.len() != 1 {
                 for arg in args {
                     self.expr(env, arg.value, None);
@@ -2153,7 +2258,7 @@ impl Checker<'_> {
             }
             return ty;
         }
-        if let Some(Ty::Tuple(fields)) = &rep
+        if let Some(Ty::Tuple(fields)) = &rep_base
             && let [arg] = args
             && fields.len() >= 2
         {
@@ -2184,12 +2289,12 @@ impl Checker<'_> {
             }
             return ty;
         }
-        if args.is_empty() && matches!(rep, Some(Ty::Unit)) {
+        if args.is_empty() && matches!(rep_base, Some(Ty::Unit)) {
             return ty;
         }
-        let params = match rep {
+        let params = match rep_base {
             Some(Ty::Tuple(fields)) => fields.into_iter().map(|m| m.ty).collect(),
-            Some(one) => vec![one],
+            Some(_) => vec![rep.unwrap_or_else(|| unreachable!())],
             None => unreachable!(),
         };
         if args.len() != params.len() {

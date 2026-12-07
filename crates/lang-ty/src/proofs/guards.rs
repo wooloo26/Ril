@@ -139,11 +139,56 @@ impl Checker<'_> {
             if wp.is_exit == is_exit
                 && let syntax::RefinementPred::Named(path) = &wp.pred
                 && let Some((tf_id, args)) = self.extract_where_proof(path)
+                && self.hir.intrinsic(tf_id) != Some(Intrinsic::Rank)
             {
                 out.push((tf_id, args, wp.span));
             }
         }
         out
+    }
+
+    pub(crate) fn where_proofs_rank_measures(
+        &self,
+        proofs: &[syntax::WhereProof],
+    ) -> Vec<(Vec<ExprId>, Span)> {
+        let mut out = Vec::new();
+        for wp in proofs {
+            if !wp.is_exit
+                && let syntax::RefinementPred::Named(path) = &wp.pred
+                && let Some(id) = self.hir.resolve_static_proof_guard(path)
+                && self.hir.intrinsic(id) == Some(Intrinsic::Rank)
+            {
+                let measures: Vec<ExprId> = path
+                    .segments
+                    .last()
+                    .map(|s| {
+                        s.arguments
+                            .iter()
+                            .filter_map(|a| match a {
+                                syntax::GenericArg::Value(e) => Some(*e),
+                                _ => None,
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !measures.is_empty() {
+                    out.push((measures, wp.span));
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn is_rank_where_pred(&self, pred: &syntax::RefinementPred) -> bool {
+        matches!(
+            pred,
+            syntax::RefinementPred::Named(path)
+                if self
+                    .hir
+                    .resolve_static_proof_guard(path)
+                    .and_then(|id| self.hir.intrinsic(id))
+                    == Some(Intrinsic::Rank)
+        )
     }
 
     pub(super) fn where_expr_proofs_of(

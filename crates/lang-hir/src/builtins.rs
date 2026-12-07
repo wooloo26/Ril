@@ -79,6 +79,8 @@ pub const PRIMITIVE_TYPES: &[PrimitiveTypeSpec] = {
         ptype("Core", "Len", Len, None),
         ptype("Core", "Pre", Pre, None),
         ptype("Core", "KeyIn", KeyIn, None),
+        ptype("Core", "IsTag", IsTag, None),
+        ptype("Core", "Rank", Rank, None),
     ]
 };
 
@@ -461,13 +463,13 @@ pub const PRIMITIVE_FNS: &[PrimitiveSpec] = {
         prim("Meta", "sum_tags", Static, None, Some(SumTags)),
         prim("Meta", "sum_cases", Static, None, Some(SumCases)),
         prim("Meta", "dispatch", Both, None, Some(MetaDispatch)),
-        prim("Meta", "is_opaque", Static, None, Some(ReflectIsOpaque)),
+        prim("Meta", "type_kind", Static, None, Some(ReflectTypeKind)),
         prim(
             "Meta",
-            "is_opaque_shared_object",
+            "is_shared_object",
             Static,
             None,
-            Some(ReflectIsOpaqueSharedObject),
+            Some(ReflectIsSharedObject),
         ),
         prim("Meta", "is_linear", Static, None, Some(ReflectIsLinear)),
         prim("Meta", "type_attrs", Static, None, Some(ReflectTypeAttrs)),
@@ -854,6 +856,7 @@ pub(super) fn registered_type(
         }
     })?;
     if actual.kind != expected.kind
+        || actual.rep_vis != expected.rep_vis
         || actual.is_linear != expected.is_linear
         || signature(file, actual.name.span, declaration, &actual.generics)
             != signature(

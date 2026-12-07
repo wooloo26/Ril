@@ -5,11 +5,11 @@ use std::{
 
 use lang_hir::{DefinitionId, Program, ScopeId};
 use lang_source::span::Span;
-use lang_syntax::syntax::Mode;
+use lang_syntax::syntax::{Mode, RepVisibility};
 
 use crate::{
-    Adt, AdtKind, Callable, GenericValue, Parameter, Ty, Value, check, effects,
-    nested_type_argument, proofs, reception, staging,
+    Adt, AdtKind, Callable, GenericValue, ImportedTypeMeta, Parameter, SharedObjectKind, Ty, Value,
+    check, effects, nested_type_argument, proofs, reception, staging,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -96,13 +96,16 @@ pub struct AdtTables {
     pub(crate) sum_variant_payloads: HashMap<DefinitionId, BTreeMap<String, Vec<Ty>>>,
     pub sum_must_consume: HashSet<DefinitionId>,
     pub(crate) record_adts: HashSet<DefinitionId>,
+    pub field_visibilities: HashMap<DefinitionId, BTreeMap<String, RepVisibility>>,
+    pub mutable_invariant_adts: HashSet<DefinitionId>,
 }
 
-/// Cross-package `.rili` imported must-consume metadata attached after type checking.
-#[derive(Default)]
+/// Cross-package `.rili` imported type metadata passed before type checking.
+#[derive(Clone, Default)]
 pub struct ImportedTables {
     pub must_consume: HashSet<DefinitionId>,
     pub must_consume_params: HashMap<DefinitionId, Vec<usize>>,
+    pub type_meta: HashMap<DefinitionId, ImportedTypeMeta>,
 }
 
 pub struct TypedProgram {
@@ -167,6 +170,10 @@ impl TypedProgram {
                 .is_some_and(|rep| matches!(rep, Ty::Refined(..) | Ty::Literal(_)))
     }
 
+    pub fn is_mutable_invariant_adt(&self, def_id: DefinitionId) -> bool {
+        self.adts.mutable_invariant_adts.contains(&def_id)
+    }
+
     pub fn inspection_scope(&self, span: Span) -> Option<ScopeId> {
         self.inspection_scopes.get(&span).copied()
     }
@@ -175,11 +182,57 @@ impl TypedProgram {
         self.adts.record_adts.contains(&id)
     }
 
+    pub fn field_visibility(&self, def_id: DefinitionId, field: &str) -> RepVisibility {
+        self.adts
+            .field_visibilities
+            .get(&def_id)
+            .and_then(|map| map.get(field).copied())
+            .unwrap_or(RepVisibility::Transparent)
+    }
+
+    pub fn is_field_accessible_in(&self, adt: &Adt, field: &str, scope: ScopeId) -> bool {
+        if !adt.is_payload_accessible_in(&self.hir, scope) {
+            return false;
+        }
+        match self.field_visibility(adt.definition, field) {
+            RepVisibility::Transparent => true,
+            RepVisibility::Package => self.hir.same_package(adt.defining_scope, scope),
+            RepVisibility::Sub => adt.defining_scope == scope,
+        }
+    }
+
+    pub fn is_fully_accessible_in(&self, adt: &Adt, scope: ScopeId) -> bool {
+        if !adt.is_payload_accessible_in(&self.hir, scope) {
+            return false;
+        }
+        if self
+            .imported
+            .type_meta
+            .get(&adt.definition)
+            .is_some_and(|meta| meta.has_sealed_fields)
+        {
+            return false;
+        }
+        if let Some(fields) = self.adts.field_visibilities.get(&adt.definition) {
+            for &vis in fields.values() {
+                let visible = match vis {
+                    RepVisibility::Transparent => true,
+                    RepVisibility::Package => self.hir.same_package(adt.defining_scope, scope),
+                    RepVisibility::Sub => adt.defining_scope == scope,
+                };
+                if !visible {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn unwrap_wrapper(&self, ty: &Ty) -> Ty {
         let mut cur = ty.clone();
         let mut active: Vec<Arc<Adt>> = Vec::new();
         while let Ty::Adt(adt) = &cur {
-            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+            if adt.kind != AdtKind::Nominal {
                 break;
             }
             if active
@@ -203,6 +256,22 @@ impl TypedProgram {
     }
 
     pub fn is_value(&self, ty: &Ty) -> bool {
+        if let Ty::Adt(adt) = ty.erased_base()
+            && adt.kind == AdtKind::Nominal
+            && !self.hir.unit_constructor(adt.definition)
+            && self.nominal_layout(&adt).is_none()
+            && let Some(meta) = self.imported.type_meta.get(&adt.definition)
+        {
+            return match meta.shared_object {
+                Some(SharedObjectKind::Value) => true,
+                Some(SharedObjectKind::Shared) => false,
+                Some(SharedObjectKind::Param(idx)) => matches!(
+                    adt.arguments.get(idx),
+                    Some(GenericValue::Type(arg)) if self.is_value(arg)
+                ),
+                None => false,
+            };
+        }
         self.unwrap_wrapper(ty).is_primitive_value()
     }
 
@@ -232,8 +301,8 @@ impl TypedProgram {
                 Ty::Record(..) | Ty::Array(_) | Ty::Map(..) => return Some(true),
                 Ty::Tuple(items) => return Some(!items.is_empty()),
                 Ty::Adt(adt) => match adt.kind {
-                    AdtKind::Sum | AdtKind::OpaqueSum => return Some(true),
-                    AdtKind::Nominal | AdtKind::Opaque => {
+                    AdtKind::Sum => return Some(true),
+                    AdtKind::Nominal => {
                         if self.hir.unit_constructor(adt.definition) {
                             return Some(false);
                         }
@@ -246,8 +315,22 @@ impl TypedProgram {
                             return None;
                         }
                         active.push(Arc::clone(adt));
-                        let rep = self.nominal_layout(adt)?;
-                        cur = rep;
+                        if let Some(rep) = self.nominal_layout(adt) {
+                            cur = rep;
+                        } else {
+                            let meta = self.imported.type_meta.get(&adt.definition)?;
+                            return match meta.shared_object {
+                                Some(SharedObjectKind::Value) => Some(false),
+                                Some(SharedObjectKind::Shared) => Some(true),
+                                Some(SharedObjectKind::Param(idx)) => {
+                                    match adt.arguments.get(idx) {
+                                        Some(GenericValue::Type(arg)) => self.is_shared_object(arg),
+                                        _ => None,
+                                    }
+                                }
+                                None => None,
+                            };
+                        }
                     }
                 },
             }
@@ -268,7 +351,7 @@ impl TypedProgram {
             if adt.is_linear || self.imported.must_consume.contains(&adt.definition) {
                 return true;
             }
-            if !matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+            if adt.kind != AdtKind::Nominal {
                 break;
             }
             if active
@@ -385,7 +468,7 @@ impl TypedProgram {
                                 Some(GenericValue::Type(inner)) if walk(program, inner, target, active)
                             )
                         })
-                    } else if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+                    } else if adt.kind == AdtKind::Nominal {
                         program
                             .nominal_layout(adt)
                             .is_some_and(|rep| walk(program, &rep, target, active))
@@ -433,7 +516,7 @@ impl TypedProgram {
                                 Some(GenericValue::Type(inner)) if self.is_must_consume_inner(inner, active)
                             )
                         })
-                } else if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) {
+                } else if adt.kind == AdtKind::Nominal {
                     self.nominal_layout(adt)
                         .is_some_and(|rep| self.is_must_consume_inner(&rep, active))
                 } else if let Some(payloads) = self.sum_variant_payloads_instantiated(adt) {

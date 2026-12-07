@@ -340,6 +340,16 @@ impl Checker<'_> {
             self.check_where_pred(&mut loop_env, &inv.pred);
         }
 
+        // Pack/Unpack: any unpacked mutable-invariant objects must be repacked before entering a recur loop.
+        self.repack_all_unpacked(
+            env,
+            span,
+            "mutable invariant must be restored before entering recur loop",
+        );
+
+        let rank_measures = self.where_proofs_rank_measures(&spec.invariants);
+        let mut entry_rank_invalid = false;
+
         // Verify entry invariants before widening to loop-invariant DBM.
         if !spec.invariants.is_empty() {
             let mut entry_env = Box::new((*loop_env).clone());
@@ -367,6 +377,25 @@ impl Checker<'_> {
                 span,
                 "recur loop invariant not satisfied on entry",
             );
+            if !rank_measures.is_empty()
+                && !entry_env.flags.shadow
+                && !entry_env.flow.refinements.dbm.unsat
+            {
+                let mut rank_dbm = entry_env.flow.refinements.dbm.clone();
+                for (measures, _rspan) in &rank_measures {
+                    for &m_expr in measures {
+                        let atom = self.expr_to_atom(entry_env.dbm_ctx(), &mut rank_dbm, m_expr);
+                        if !rank_dbm.entails_le(&Atom::Zero, &atom, 0) {
+                            entry_rank_invalid = true;
+                            self.error(
+                                Code::E0323,
+                                self.ast(env.ctx.file).expr(m_expr).span,
+                                "recur Rank termination measure must be non-negative on entry",
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         // Collect every definition bound by any `RecurInit` pattern (including destructured
@@ -540,18 +569,25 @@ impl Checker<'_> {
         }
 
         let entry_defer_depth = loop_env.frame.active_defers.len();
+        let has_rank = !rank_measures.is_empty();
         loop_env.frame.recur_frame = Some(Box::new(RecurFrame {
             slots,
             invariants: spec.invariants.clone(),
+            rank_measures,
             loop_span: span,
             varying_outer,
             all_state_defs: all_state_defs.clone(),
             tracked_containers,
             entry_defer_depth,
         }));
-        self.proof_scratch
-            .recur_sct
-            .insert(span, RecurTerminationTrack::default());
+        self.proof_scratch.recur_sct.insert(
+            span,
+            RecurTerminationTrack {
+                has_rank,
+                invalid_jump: entry_rank_invalid,
+                ..RecurTerminationTrack::default()
+            },
+        );
 
         let body_expected = if has_single_cursor && exit.is_none() {
             Some(&Ty::Never)
@@ -1108,6 +1144,11 @@ impl Checker<'_> {
                 self.invalidate_loop_mutations(&mut post_env, defer_expr);
             }
         }
+        self.repack_all_unpacked(
+            &mut post_env,
+            span,
+            "mutable invariant must be restored before recur(...) jump",
+        );
 
         // Populate tracked exclusive-`mut` container draining columns in the SCT matrix.
         if !post_env.flow.refinements.dbm.unsat {
@@ -1133,10 +1174,29 @@ impl Checker<'_> {
             }
         }
 
-        // Re-verify explicit loop invariants for the next iteration state.
-        if !frame.invariants.is_empty() && !env.flags.shadow && !post_env.flow.refinements.dbm.unsat
+        // Re-verify explicit loop invariants and `where Rank<...>` termination measures for the next iteration state.
+        let mut jump_rank_ok = true;
+        if (!frame.invariants.is_empty() || !frame.rank_measures.is_empty())
+            && !env.flags.shadow
+            && !post_env.flow.refinements.dbm.unsat
         {
             let mut next_dbm = post_env.flow.refinements.dbm.clone();
+            let cur_rank_temps: Vec<Vec<Atom>> = frame
+                .rank_measures
+                .iter()
+                .map(|(measures, _)| {
+                    measures
+                        .iter()
+                        .map(|&m_expr| {
+                            let a = self.expr_to_atom(post_env.dbm_ctx(), &mut next_dbm, m_expr);
+                            let tmp = next_dbm.fresh_temp();
+                            next_dbm.add_le(tmp.clone(), a.clone(), 0);
+                            next_dbm.add_le(a, tmp.clone(), 0);
+                            tmp
+                        })
+                        .collect()
+                })
+                .collect();
             let all_defs: HashSet<DefinitionId> = frame.all_state_defs.iter().copied().collect();
             let mut next_val_temps = Vec::with_capacity(inv_val_updates.len());
             for (def_id, expr_opt) in inv_val_updates {
@@ -1179,6 +1239,50 @@ impl Checker<'_> {
                 next_dbm.add_le(cur.clone(), tmp.clone(), 0);
                 next_dbm.add_le(tmp, cur, 0);
             }
+            for ((measures, rspan), cur_atoms) in
+                frame.rank_measures.iter().zip(cur_rank_temps.iter())
+            {
+                let next_atoms: Vec<Atom> = measures
+                    .iter()
+                    .map(|&m_expr| self.expr_to_atom(post_env.dbm_ctx(), &mut next_dbm, m_expr))
+                    .collect();
+                let mut all_nonneg = true;
+                for next_a in &next_atoms {
+                    if !next_dbm.entails_le(&Atom::Zero, next_a, 0) {
+                        all_nonneg = false;
+                        break;
+                    }
+                }
+                let mut lex_dec = false;
+                if all_nonneg {
+                    for k in 0..next_atoms.len() {
+                        let prefix_le =
+                            (0..k).all(|j| match (next_atoms.get(j), cur_atoms.get(j)) {
+                                (Some(na), Some(ca)) => next_dbm.entails_le(na, ca, 0),
+                                _ => false,
+                            });
+                        if prefix_le
+                            && let (Some(na), Some(ca)) = (next_atoms.get(k), cur_atoms.get(k))
+                            && next_dbm.entails_le(na, ca, -1)
+                        {
+                            lex_dec = true;
+                            break;
+                        }
+                    }
+                }
+                if !all_nonneg || !lex_dec {
+                    jump_rank_ok = false;
+                    let mut diag = lang_source::diag::Diagnostic::error(
+                        Code::E0323,
+                        span,
+                        "recur(...) jump does not strictly decrease non-negative Rank termination measure",
+                    );
+                    if !self.hir.is_stdlib_file(rspan.file) {
+                        diag = diag.with_label(*rspan, "required by this Rank clause");
+                    }
+                    self.diagnostics.push(diag);
+                }
+            }
             let mut next_env = Box::new(post_env);
             next_env.flow.refinements.dbm = next_dbm;
             self.verify_loop_invariants(
@@ -1191,6 +1295,10 @@ impl Checker<'_> {
 
         if let Some(track) = self.proof_scratch.recur_sct.get_mut(&frame.loop_span) {
             track.jump_count += 1;
+            if !jump_rank_ok {
+                track.rank_all_ok = false;
+                track.invalid_jump = true;
+            }
             track.matrices.push(sct_mat);
         }
         Ty::Never

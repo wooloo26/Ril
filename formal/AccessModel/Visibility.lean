@@ -49,16 +49,29 @@ def visibleFrom (vis : Visibility) (ctx : ObserverContext) : Bool :=
   | .pubPkg, .externalPkg => false
   | .pubExport, _ => true
 
-inductive Opacity where
+inductive RepVisibility where
   | transparent
-  | opaqueScope
+  | pkgScope
+  | subScope
   deriving Repr, DecidableEq
 
-def representationTransparent (vis : Visibility) (op : Opacity) (ctx : ObserverContext) : Bool :=
+def representationTransparent (vis : Visibility) (rep : RepVisibility) (ctx : ObserverContext) : Bool :=
   visibleFrom vis ctx &&
-  match op with
+  match rep with
   | .transparent => true
-  | .opaqueScope => decide (ctx = .sameScope)
+  | .pkgScope => decide (ctx = .sameScope ∨ ctx = .samePkg)
+  | .subScope => decide (ctx = .sameScope)
+
+def fieldAccessible (vis : Visibility) (payloadRep fieldRep : RepVisibility) (ctx : ObserverContext) : Bool :=
+  representationTransparent vis payloadRep ctx &&
+  match fieldRep with
+  | .transparent => true
+  | .pkgScope => decide (ctx = .sameScope ∨ ctx = .samePkg)
+  | .subScope => decide (ctx = .sameScope)
+
+def fullyAccessible (vis : Visibility) (payloadRep : RepVisibility) (fields : List RepVisibility) (ctx : ObserverContext) : Bool :=
+  representationTransparent vis payloadRep ctx &&
+  fields.all (fun f => fieldAccessible vis payloadRep f ctx)
 
 /-- A library file with no `pub` items is package-sealed (`pubExport` capped at `pubPkg`). -/
 def effectiveVisibility (moduleHasPub : Bool) (declVis : Visibility) : Visibility :=
@@ -102,12 +115,12 @@ def validTopLevelBinding : TopLevelBindingKind → Bool
 
 structure SumDef where
   vis : Visibility
-  op : Opacity
+  rep : RepVisibility
   variants : List Nat
   deriving Repr, DecidableEq
 
 def canMatchVariants (s : SumDef) (ctx : ObserverContext) : Bool :=
-  representationTransparent s.vis s.op ctx
+  representationTransparent s.vis s.rep ctx
 
 /-- Exhaustiveness and non-redundancy check for closed sum pattern matching:
 matching requires either every declared variant without a redundant wildcard,
@@ -129,12 +142,18 @@ theorem visibility_le_trans {a b c : Visibility}
   simp only [Visibility.le, decide_eq_true_eq] at hab hbc ⊢
   omega
 
-theorem opaqueScope_boundary :
+theorem subScope_and_pkgScope_boundary :
     visibleFrom .pubExport .samePkg = true ∧
     visibleFrom .pubExport .externalPkg = true ∧
-    representationTransparent .pubExport .opaqueScope .sameScope = true ∧
-    representationTransparent .pubExport .opaqueScope .samePkg = false ∧
-    representationTransparent .pubExport .opaqueScope .externalPkg = false := by
+    representationTransparent .pubExport .subScope .sameScope = true ∧
+    representationTransparent .pubExport .subScope .samePkg = false ∧
+    representationTransparent .pubExport .subScope .externalPkg = false ∧
+    representationTransparent .pubExport .pkgScope .sameScope = true ∧
+    representationTransparent .pubExport .pkgScope .samePkg = true ∧
+    representationTransparent .pubExport .pkgScope .externalPkg = false ∧
+    fieldAccessible .pubExport .transparent .transparent .externalPkg = true ∧
+    fieldAccessible .pubExport .transparent .subScope .externalPkg = false ∧
+    fullyAccessible .pubExport .transparent [.transparent, .subScope] .externalPkg = false := by
   decide
 
 theorem pubPkg_hidden_externally :
@@ -162,9 +181,9 @@ theorem closed_sum_exhaustiveness {s : SumDef} {ctx : ObserverContext} {covered 
     List.all_eq_true.mpr (fun v hv => decide_eq_true (hall v hv))
   simp [exhaustiveMatch, hcan, hallBool]
 
-theorem opaqueScope_sum_blocks_outside_scope_match {s : SumDef} {ctx : ObserverContext}
+theorem subScope_sum_blocks_outside_scope_match {s : SumDef} {ctx : ObserverContext}
     {covered : List Nat} {hasWildcard : Bool}
-    (hop : s.op = .opaqueScope) (hout : ctx ≠ .sameScope) :
+    (hrep : s.rep = .subScope) (hout : ctx ≠ .sameScope) :
     exhaustiveMatch s ctx covered hasWildcard = false := by
   cases ctx <;> simp_all [exhaustiveMatch, canMatchVariants, representationTransparent]
 

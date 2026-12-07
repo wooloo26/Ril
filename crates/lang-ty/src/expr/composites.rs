@@ -107,8 +107,12 @@ impl Checker<'_> {
         }
         let is_record = match &base {
             Ty::Record(..) => true,
-            Ty::Adt(adt) if matches!(adt.kind, AdtKind::Nominal | AdtKind::Opaque) => {
-                matches!(self.representation(env, adt), Some(Ty::Record(..)))
+            Ty::Adt(adt) if adt.kind == AdtKind::Nominal => {
+                matches!(
+                    self.representation(env, adt)
+                        .map(|r| self.normalize(&r).erased_base()),
+                    Some(Ty::Record(..))
+                )
             }
             _ => false,
         };
@@ -285,8 +289,8 @@ impl Checker<'_> {
             expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
         };
         if let Some(Ty::Adt(adt)) = &data {
-            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.ctx.scope) {
-                self.error(Code::E0308, span, "opaque type construction is sealed");
+            if !self.is_fully_accessible_in(adt, env.ctx.scope) {
+                self.error(Code::E0308, span, "type construction is sealed");
                 return Ty::Unknown;
             }
             self.error(
@@ -544,8 +548,8 @@ impl Checker<'_> {
             expected.filter(|ty| matches!(ty, Ty::Record(..))).cloned()
         };
         if let Some(Ty::Adt(adt)) = &data {
-            if adt.kind == AdtKind::Opaque && !adt.is_transparent_in(self.hir, env.ctx.scope) {
-                self.error(Code::E0308, span, "opaque type construction is sealed");
+            if !self.is_fully_accessible_in(adt, env.ctx.scope) {
+                self.error(Code::E0308, span, "type construction is sealed");
                 return Ty::Unknown;
             }
             self.error(
